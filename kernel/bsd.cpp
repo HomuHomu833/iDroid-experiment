@@ -3059,6 +3059,23 @@ static bool cancel_point(int n) {
   return n >= 0 && static_cast<size_t>(n) < std::size(gen::kBsd) && table[n];
 }
 
+// XNU bsd/kern/syscalls.master: a number with no call is nosys (SIGSYS, then ENOSYS), or
+// enosys (ENOSYS alone) where some configuration has a call there; a number past the
+// table is nosys too. The holes iOS 27's libsystem_kernel stubs reach (fw/kernel_census.py
+// on 24B156) are calls 26.5 lacks: they get ENOSYS alone, as a call ikernel misses.
+static bool is_nosys(int n) {
+  static constexpr int kEnosys[] = {8,   11,  17,  19,  21,  22,  275, 276, 299, 300, 381, 391, 392, 393,
+                                    458, 459, 483, 489, 492, 493, 494, 495, 501, 502, 503, 504, 505, 506,
+                                    507, 508, 509, 510, 511, 512, 513, 514, 519, 522, 523, 532, 556, 557};
+  static constexpr int kIos27[] = {0, 214, 215, 246, 247, 249, 352, 519};
+  constexpr int kTable = static_cast<int>(sizeof gen::kBsd / sizeof gen::kBsd[0]);
+  if (n < 0) return false;
+  if (n < kTable && gen::kBsd[n].name) return false;
+  for (int e : kEnosys) if (e == n) return false;
+  for (int e : kIos27) if (e == n) return false;
+  return true;
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   if (syscall_cancel_check(c.th, cancel_point(n))) return Sys::fail(d::EINTR_);
   if (static_cast<int>(a[0]) >= fileport::kPrivate && takes_fd(n) &&
@@ -4617,6 +4634,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       };
       if (bsd_aio::call(n, a, &r, kAioOps)) return r;
       ILOG(kMissing, "bsd %s (%d)", bsd_name(n), n);
+      if (is_nosys(n)) post_sigsys_to_caller();
       return Sys::fail(d::ENOSYS_);
     }
   }

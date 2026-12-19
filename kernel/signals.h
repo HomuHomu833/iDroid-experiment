@@ -152,6 +152,8 @@ void guest_disable_threadsignal(ThreadHost* th);
 bool syscall_cancel_check(ThreadHost* th, bool cancel_point);
 // __pthread_kill(thread port, signal): 0, ESRCH or EINVAL.
 int guest_pthread_kill(uint32_t port, int dsig);
+// XNU's nosys (bsd/kern/subr_xxx.c): SIGSYS to the calling thread, taken as it leaves the call.
+void post_sigsys_to_caller();
 // __sigwait(set, sig*): takes a pending signal of the set, or waits for one; 0 or an errno.
 int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr);
 

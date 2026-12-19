@@ -596,6 +596,13 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
     }
     siginfo_t si_copy = g_pending_siginfo[dsig];
     int32_t sender_pid = g_pending_sender_pid[dsig];
+    if (dsig == 12 && act.handler == 0) {
+      // SIGSYS's default action ends the process. The host never delivers it to the guest
+      // (host SIGSYS is the trap), so end with it here: its wait status then reads 12.
+      signal(SIGSYS, SIG_DFL);
+      syscall(SYS_tgkill, getpid(), gettid(), SIGSYS);
+      for (;;) pause();
+    }
     if (act.handler > 1 && act.tramp) {
       th->has_sigsuspend_restore = 0;
       if (can_restart && (act.flags & kDarwinSaRestart)) {
@@ -2259,6 +2266,16 @@ bool syscall_cancel_check(ThreadHost* th, bool cancel_point) {
   }
   if (f & kUtNotCancelPt) f = __atomic_and_fetch(&th->cancel_flags, ~kUtNotCancelPt, __ATOMIC_ACQ_REL);
   return (f & (kUtCancelDisable | kUtCancel | kUtCanceled)) == kUtCancel;
+}
+
+void post_sigsys_to_caller() {
+  ThreadHost* th = current_thread();
+  if (!th) return;
+  constexpr int kSigsys = 12;
+  g_pending_siginfo[kSigsys] = {};
+  g_pending_siginfo[kSigsys].si_signo = SIGSYS;
+  g_pending_sender_pid[kSigsys] = proc::self_pid();
+  __atomic_fetch_or(&th->pending_sigs, 1u << (kSigsys - 1), __ATOMIC_RELEASE);
 }
 
 int guest_pthread_kill(uint32_t port, int dsig) {

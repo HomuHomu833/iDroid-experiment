@@ -108,7 +108,7 @@ missing interface with the projects that name it. A name in a test or a table of
 | **Done:** `TASK_SECURITY_CONFIG_INFO` (task_info 32). Device test `tests/guest/startupsysctl.c`. | Computed from the image as exec does: platform restrictions (3 for platform binaries, else the `-string` or integer entitlement), hardened heap, script restrictions, IPC containment vessel, guard objects, hardened process version. Shortcut: TPRO and the browser engines' level 1 (entitlement names unpublished). | `osfmk/kern/task.c`, `bsd/kern/kern_exec.c` (`imgact_setup_runtime_mitigations`), `bsd/kern/mach_loader.c` |
 | **Nothing to do:** `host_get_multiuser_config_flags` (MIG 229) | `mach_host.defs` skips it in the kernel: iOS libsyscall answers from the commpage (`_COMM_PAGE_MULTIUSER_CONFIG`, 0 = not multi-user), so XNU never receives 229. | `osfmk/mach/mach_host.defs`, `libsyscall/mach/host.c` |
 | **Done:** `mach_port_names` (3200), `mach_vm_page_query`, `mach_vm_page_range_query`. Device test `tests/guest/machquery.c`. | Names and types of the caller's or a controlled task's space (two OOL arrays). Page dispositions of the caller's own map: `PAGE_PRESENT` from mincore. Shortcuts: REF/DIRTY/PAGED_OUT bits; another task's pages (`KERN_INVALID_ARGUMENT`, `kMissing`). | `osfmk/ipc/mach_port.c`, `osfmk/vm/vm_user.c`, `osfmk/vm/vm_map.c` |
-| Unknown syscall numbers (**waits for the firmware census**) | XNU's `nosys` posts `SIGSYS` and returns `ENOSYS`; `enosys` (old creat, execv, break, lseek, mount, umount) returns `ENOSYS` alone; a number past the table is `nosys`. Not done yet on purpose: iOS 27 already reused 26.5 holes (148 `pipe2`, 149 `dup3`), so `SIGSYS` on a 26.5 hole could kill an iOS 27 caller of a call ikernel lacks. List the numbers the firmware's `libsystem_kernel` stubs use first, then post `SIGSYS` only for holes no stub reaches. | `bsd/kern/subr_xxx.c`, `syscalls.master` |
+| **Done:** XNU's `nosys`. Device test `tests/guest/nosys.c`. | A number with no call in any configuration, or past the table, posts `SIGSYS` to the caller and returns `ENOSYS`; `enosys` numbers return `ENOSYS` alone. The census (below) found eight holes of 26.5 that iOS 27's stubs use (0, 214, 215, 246, 247, 249, 352, 519): they stay `ENOSYS` alone, logged `kMissing`. A default-action `SIGSYS` ends the process with status 12. Known gap: a `SIGSYS` sent with `kill` arrives as host `SIGSYS`, the trap signal, and is taken for a syscall. | `bsd/kern/subr_xxx.c`, `syscalls.master` |
 
 ### Tier 2: tools users run (system_cmds, top, lsof, ps, netstat, ifconfig)
 
@@ -180,6 +180,13 @@ itself asks for. A new `fw/kernel_census.py`, run on the prepared shared cache:
    runningboardd first.
 4. The syscall numbers in `libsystem_kernel`'s `svc #0x80` stubs, to catch iOS 27 syscalls
    26.5 lacks (as `pipe2` and `dup3` were).
+
+**First run** (`python3 fw/kernel_census.py CACHE_DIR`, 24B156): 458 BSD numbers and 64 Mach
+trap numbers in `svc #0x80` stubs. iOS 27 holes in 26.5's BSD table: 0 (indirect), 214, 215,
+246, 247, 249, 352, 519; in the Mach trap table: 3, 4, 108. These are the first Tier 2 items:
+find what each stub's caller is. 529 sysctl-shaped strings, 446 not found as literals in
+`kernel/` (generated families such as `hw.optional.arm.FEAT_*` count as missing, so the list
+is leads, not gaps).
 
 Then boot with `--log missing` and compare: the census says what can be asked, the log what
 is asked during boot.
