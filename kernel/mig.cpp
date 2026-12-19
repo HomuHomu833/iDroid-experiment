@@ -112,7 +112,7 @@ class Reply {
     }
     if (!complex) return simple(sp.ret, sp.payload.data(), static_cast<uint32_t>(sp.payload.size()));
     header(true);
-    uint32_t count = static_cast<uint32_t>(sp.ports.size()) + (sp.has_ool ? 1 : 0);
+    uint32_t count = static_cast<uint32_t>(sp.ports.size()) + (sp.has_ool ? 1 : 0) + (sp.has_ool2 ? 1 : 0);
     put(&count, 4);
     for (uint32_t name : sp.ports) {
       uint32_t pad1 = 0, bits = (sp.port_disposition << 16);
@@ -127,6 +127,14 @@ class Reply {
       d[9] = 0;   // physical copy
       d[11] = 1;  // MACH_MSG_OOL_DESCRIPTOR
       memcpy(d + 12, &sp.ool_len, 4);
+      put(d, 16);
+    }
+    if (sp.has_ool2) {
+      uint64_t addr = reinterpret_cast<uint64_t>(sp.ool2);
+      uint8_t d[16] = {};
+      memcpy(d, &addr, 8);
+      d[11] = 1;  // MACH_MSG_OOL_DESCRIPTOR, physical copy
+      memcpy(d + 12, &sp.ool2_len, 4);
       put(d, 16);
     }
     if (!sp.payload.empty()) {
@@ -535,6 +543,10 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
       memcpy(out, raw, n * 4);
       return n;
     }
+    case 32:  // TASK_SECURITY_CONFIG_INFO (1 word; libplatform's os_security_config_get)
+      if (cap < 1 || pid < 0) return 0;
+      out[0] = static_cast<int32_t>(trap::security_config_of(pid));
+      return 1;
     case 13: {  // TASK_SECURITY_TOKEN (2 words)
       if (cap < 2) return 0;
       proc::Cred cr{};
@@ -668,6 +680,22 @@ bool parse(Request& rq) {
 
 Kobj kobject(uint32_t name) { return ipc::kobject_of(name); }
 
+// VM_PAGE_QUERY_* disposition of the caller's guest page at `page` (XNU osfmk/vm/vm_map.c
+// vm_map_page_range_info_internal): 0 where nothing is mapped; PAGE_PRESENT when any host
+// page of it is resident. shortcut: REF, DIRTY, PAGED_OUT and the code-signing bits are not
+// known from mincore; upgrade from /proc/self/pagemap if a caller needs them.
+static int32_t page_disposition(uint64_t page) {
+  page = vm::round_down(page);
+  if (!vm::range_in_guest(page, vm::kPage) || vm::is_free(page, vm::kPage)) return 0;
+  const long host_page = sysconf(_SC_PAGESIZE);
+  for (uint64_t at = page; at < page + vm::kPage; at += static_cast<uint64_t>(host_page)) {
+    unsigned char v = 0;
+    if (::mincore(reinterpret_cast<void*>(at), static_cast<size_t>(host_page), &v) == 0 && (v & 1))
+      return 1;  // VM_PAGE_QUERY_PAGE_PRESENT
+  }
+  return 0;
+}
+
 uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_t cap,
                uint32_t* out_size, uint64_t* reply_notifier) {
   Reply r(rq, out, cap);
@@ -687,6 +715,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
   if ((kind == Kobj::kTaskInfo && rq.id != gen::MIG_task_info_from_user &&
        rq.id != gen::MIG_mach_port_space_basic_info && rq.id != gen::MIG_mach_vm_region_recurse &&
        rq.id != gen::MIG_vm_region_recurse_64 && rq.id != gen::MIG_mach_task_is_self &&
+       rq.id != gen::MIG_mach_vm_page_query && rq.id != gen::MIG_mach_vm_page_range_query &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
       (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics)) {
     n = r.simple(MIG_BAD_ID);
@@ -725,6 +754,26 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint32_t load[5] = {4};
       ipc::processor_set_counts(load[1], load[2]);
       n = r.simple(KERN_SUCCESS, load, sizeof load);
+      return 0;
+    }
+    case gen::MIG_mach_port_names: {
+      // XNU osfmk/ipc/mach_port.c: (task) -> OOL names, OOL types, their counts. The task
+      // control port is the space (ipc_space_t); another flavor converts to no space.
+      int task = kind == Kobj::kTask ? resolve_task() : -1;
+      static thread_local std::vector<uint32_t> names, types;
+      if (task < 0 || !ipc::port_names(task, names, types)) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      ReplySpec sp;
+      sp.has_ool = sp.has_ool2 = true;
+      sp.ool = names.data();
+      sp.ool_len = static_cast<uint32_t>(names.size() * 4);
+      sp.ool2 = types.data();
+      sp.ool2_len = static_cast<uint32_t>(types.size() * 4);
+      sp.u32(static_cast<uint32_t>(names.size()));
+      sp.u32(static_cast<uint32_t>(types.size()));
+      n = r.spec(sp);
       return 0;
     }
     case gen::MIG_mach_port_space_basic_info: {
@@ -1494,6 +1543,55 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         memcpy(out8 + 12, &max, 4);
         n = r.simple(KERN_SUCCESS, out8, 16);
       }
+      return 0;
+    }
+    case gen::MIG_mach_vm_page_query:
+    case gen::MIG_mach_vm_page_range_query: {
+      // XNU osfmk/vm/vm_user.c. page_query: (offset) -> disposition, ref_count.
+      // page_range_query: (address, size, dispositions, count) -> count; an int per page is
+      // copied out to `dispositions`, at most count of them.
+      const bool range = rq.id == gen::MIG_mach_vm_page_range_query;
+      if ((rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.data_size != (range ? 32u : 8u) ||
+          (kind != Kobj::kTask && kind != Kobj::kTaskInfo)) {
+        n = r.simple(kind == Kobj::kTask || kind == Kobj::kTaskInfo ? -304 /*MIG_BAD_ARGUMENTS*/
+                                                                     : KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      // shortcut: another task's pages are not looked at (its memory is another host
+      // process); upgrade through /proc/PID/pagemap if a tool asks.
+      if (resolve_task() != ipc::current_task()) {
+        ILOG(kMissing, "mach_vm_page%s_query of another task", range ? "_range" : "");
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (!range) {
+        int32_t reply[2] = {page_disposition(arg<uint64_t>(rq, 0)), 0};
+        reply[1] = reply[0] ? 1 : 0;  // ref_count: the one object holding a present page
+        n = r.simple(KERN_SUCCESS, reply, sizeof reply);
+        return 0;
+      }
+      const uint64_t address = arg<uint64_t>(rq, 0), size = arg<uint64_t>(rq, 8);
+      uint64_t dst = arg<uint64_t>(rq, 16), count = arg<uint64_t>(rq, 24), want, ignored;
+      const uint64_t start = vm::round_down(address), end = address + size;
+      if (__builtin_mul_overflow(count, 4ull, &want) || __builtin_add_overflow(dst, want, &ignored) ||
+          end < address || vm::round_up(end) < end) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (!size || !count) {  // nothing asked: the in-out count comes back as it was
+        n = r.simple(KERN_SUCCESS, &count, sizeof count);
+        return 0;
+      }
+      uint64_t done = 0;
+      const uint64_t pages = (vm::round_up(end) - start) / vm::kPage;
+      for (; done < pages && done < count; ++done) {
+        const int32_t d = page_disposition(start + done * vm::kPage);
+        if (!trap::copy_out(dst + done * 4, &d, sizeof d)) {
+          n = r.simple(14);  // XNU returns copyout's EFAULT as the kern_return_t
+          return 0;
+        }
+      }
+      n = r.simple(KERN_SUCCESS, &done, sizeof done);
       return 0;
     }
     case gen::MIG_mach_vm_region_recurse:

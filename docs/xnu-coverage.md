@@ -32,7 +32,7 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-204 of 345 handled, 141 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+212 of 345 handled, 133 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
 201:mach_host.host_kernel_version 203:mach_host.mach_memory_object_memory_entry
@@ -52,15 +52,14 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 1001:clock.clock_get_attributes 1200:clock_priv.clock_set_time 1201:clock_priv.clock_set_attributes
 3000:processor.processor_start_from_user 3001:processor.processor_exit_from_user
 3002:processor.processor_info 3003:processor.processor_control 3004:processor.processor_assign
-3005:processor.processor_get_assignment 3200:mach_port.mach_port_names
-3203:mach_port.mach_port_allocate_name 3210:mach_port.mach_port_set_mscount
-3211:mach_port.mach_port_get_set_status_from_user 3216:mach_port.mach_port_set_seqno
-3219:mach_port.mach_port_allocate_qos 3220:mach_port.mach_port_allocate_full
-3221:mach_port.task_set_port_space 3222:mach_port.mach_port_get_srights
-3223:mach_port.mach_port_space_info_from_user 3224:mach_port.mach_port_dnrequest_info
-3230:mach_port.mach_port_kobject_from_user 3236:mach_port.mach_port_special_reply_port_reset_link
-3237:mach_port.mach_port_guard_with_flags 3238:mach_port.mach_port_swap_guard
-3239:mach_port.mach_port_kobject_description_from_user
+3005:processor.processor_get_assignment 3203:mach_port.mach_port_allocate_name
+3210:mach_port.mach_port_set_mscount 3211:mach_port.mach_port_get_set_status_from_user
+3216:mach_port.mach_port_set_seqno 3219:mach_port.mach_port_allocate_qos
+3220:mach_port.mach_port_allocate_full 3221:mach_port.task_set_port_space
+3222:mach_port.mach_port_get_srights 3223:mach_port.mach_port_space_info_from_user
+3224:mach_port.mach_port_dnrequest_info 3230:mach_port.mach_port_kobject_from_user
+3236:mach_port.mach_port_special_reply_port_reset_link 3237:mach_port.mach_port_guard_with_flags
+3238:mach_port.mach_port_swap_guard 3239:mach_port.mach_port_kobject_description_from_user
 3241:mach_port.mach_port_get_service_port_info 3401:task.task_terminate 3406:task.task_set_info
 3411:task.thread_create_from_user 3433:task.task_get_state 3434:task.task_set_state
 3435:task.task_set_phys_footprint_limit 3438:task.task_purgable_info 3439:task.task_get_mach_voucher
@@ -70,28 +69,25 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 3447:task.task_register_dyld_shared_cache_image_info 3448:task.task_register_dyld_set_dyld_state
 3449:task.task_register_dyld_get_process_state 3450:task.task_map_corpse_info_64
 3451:task.task_inspect 3452:task.task_get_exc_guard_behavior 3453:task.task_set_exc_guard_behavior
-3455:task.mach_task_is_self 3456:task.task_dyld_process_info_notify_register
-3459:task.task_dyld_process_info_notify_deregister 3460:task.task_get_exception_ports_info
-3461:task.task_test_sync_upcall 3462:task.task_set_corpse_forking_behavior
-3463:task.task_test_async_upcall_propagation 3464:task.task_map_kcdata_object_64
-3465:task.task_register_hardened_exception_handler 3601:thread_act.act_get_state_to_user
-3602:thread_act.act_set_state_from_user 3604:thread_act.thread_set_state_from_user
-3607:thread_act.thread_abort 3608:thread_act.thread_abort_safely
-3610:thread_act.thread_get_special_port_from_user 3611:thread_act.thread_set_special_port
-3625:thread_act.thread_get_mach_voucher 3626:thread_act.thread_set_mach_voucher
-3627:thread_act.thread_swap_mach_voucher 3628:thread_act.thread_convert_thread_state
-3629:thread_act.thread_raise_exception 3630:thread_act.thread_get_exception_ports_info
-3631:thread_act.thread_adopt_exception_handler 3632:thread_act.thread_suspend2
-3633:thread_act.thread_resume2 3800:vm_map.vm_region 3805:vm_map.vm_read 3806:vm_map.vm_read_list
+3456:task.task_dyld_process_info_notify_register 3459:task.task_dyld_process_info_notify_deregister
+3460:task.task_get_exception_ports_info 3461:task.task_test_sync_upcall
+3462:task.task_set_corpse_forking_behavior 3463:task.task_test_async_upcall_propagation
+3464:task.task_map_kcdata_object_64 3465:task.task_register_hardened_exception_handler
+3601:thread_act.act_get_state_to_user 3602:thread_act.act_set_state_from_user
+3604:thread_act.thread_set_state_from_user 3607:thread_act.thread_abort
+3608:thread_act.thread_abort_safely 3610:thread_act.thread_get_special_port_from_user
+3611:thread_act.thread_set_special_port 3625:thread_act.thread_get_mach_voucher
+3626:thread_act.thread_set_mach_voucher 3627:thread_act.thread_swap_mach_voucher
+3628:thread_act.thread_convert_thread_state 3629:thread_act.thread_raise_exception
+3630:thread_act.thread_get_exception_ports_info 3631:thread_act.thread_adopt_exception_handler
+3632:thread_act.thread_suspend2 3633:thread_act.thread_resume2 3806:vm_map.vm_read_list
 3807:vm_map.vm_write 3810:vm_map.vm_msync 3813:vm_map.vm_machine_attribute 3815:vm_map.task_wire
 3817:vm_map.vm_map_page_query 3818:vm_map.mach_vm_region_info 3819:vm_map.vm_mapped_pages_info
-3821:vm_map.vm_region_recurse 3822:vm_map.vm_region_recurse_64 3823:vm_map.mach_vm_region_info_64
-3824:vm_map.vm_region_64 3830:vm_map.vm_purgable_control 3831:vm_map.vm_map_exec_lockdown
-3833:vm_map.vm_reallocate 4005:processor_set.processor_set_tasks
+3821:vm_map.vm_region_recurse 3823:vm_map.mach_vm_region_info_64 3830:vm_map.vm_purgable_control
+3831:vm_map.vm_map_exec_lockdown 3833:vm_map.vm_reallocate 4005:processor_set.processor_set_tasks
 4009:processor_set.processor_set_info 4010:processor_set.processor_set_tasks_with_flavor
 4805:mach_vm.mach_vm_read_list 4806:mach_vm.mach_vm_write 4809:mach_vm.mach_vm_msync
-4812:mach_vm.mach_vm_machine_attribute 4814:mach_vm.mach_vm_page_query
-4819:mach_vm.mach_vm_page_info 4820:mach_vm.mach_vm_page_range_query
+4812:mach_vm.mach_vm_machine_attribute 4819:mach_vm.mach_vm_page_info
 4827:mach_vm.mach_vm_update_pointers_with_remote_tags 4829:mach_vm.mach_vm_reallocate
 4900:memory_entry.mach_memory_entry_purgable_control
 4901:memory_entry.mach_memory_entry_access_tracking
@@ -175,11 +171,11 @@ UL_OPCODE_MASK=0x000000FF UL_FLAGS_MASK=0xFFFFFF00
 
 ## task_info flavors (osfmk/mach/task_info.h)
 
-24 of 30 handled, 6 with no mention.
+25 of 30 handled, 5 with no mention.
 
 ```
 TASK_VM_INFO_PURGEABLE_ACCOUNT=27 TASK_DEBUG_INFO_INTERNAL=29 TASK_SUSPEND_STATS_INFO=30
-TASK_SUSPEND_SOURCES_INFO=31 TASK_SECURITY_CONFIG_INFO=32 TASK_IPC_SPACE_POLICY_INFO=33
+TASK_SUSPEND_SOURCES_INFO=31 TASK_IPC_SPACE_POLICY_INFO=33
 ```
 
 ## thread_info flavors (osfmk/mach/thread_info.h)
@@ -309,7 +305,7 @@ _DKIOCSETSTATIC
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-125 of 2471 handled, 2346 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+138 of 2603 handled, 2465 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -318,16 +314,15 @@ hw.cpufrequency_max hw.cpufrequency_min hw.cputhreadtype hw.engineering_sample h
 hw.fixfrequency hw.l1dcachesize_compat hw.l1icachesize_compat hw.l2cachesize_compat hw.l2settings
 hw.l3cachesize hw.l3cachesize_compat hw.l3settings hw.memfrequency hw.memfrequency_max
 hw.memfrequency_min hw.mempath hw.memsize_physical hw.memsize_usable hw.optional hw.optional.adx
-hw.optional.aes hw.optional.arm hw.optional.arm.caps hw.optional.arm.flag_name
-hw.optional.arm.sme_max_svl_b hw.optional.arm_kernel_protect hw.optional.avx1_0 hw.optional.avx2_0
-hw.optional.avx512bw hw.optional.avx512cd hw.optional.avx512dq hw.optional.avx512f
-hw.optional.avx512ifma hw.optional.avx512vbmi hw.optional.avx512vl hw.optional.bmi1 hw.optional.bmi2
-hw.optional.breakpoint hw.optional.enfstrg hw.optional.f16c hw.optional.fma hw.optional.hle
-hw.optional.ic_inval_filters hw.optional.legacy_name hw.optional.mmx hw.optional.mpx
-hw.optional.ptrauth hw.optional.rdrand hw.optional.rtm hw.optional.sgx hw.optional.sse
-hw.optional.sse2 hw.optional.sse3 hw.optional.sse4_1 hw.optional.sse4_2 hw.optional.supplementalsse3
-hw.optional.ucnormal_mem hw.optional.watchpoint hw.optional.wkdm_popcount hw.optional.x86_64
-hw.packages hw.pagesize_compat hw.perflevel0 hw.perflevel1 hw.prffrequency hw.prffrequency_max
+hw.optional.aes hw.optional.arm hw.optional.arm.flag_name hw.optional.arm_kernel_protect
+hw.optional.avx1_0 hw.optional.avx2_0 hw.optional.avx512bw hw.optional.avx512cd hw.optional.avx512dq
+hw.optional.avx512f hw.optional.avx512ifma hw.optional.avx512vbmi hw.optional.avx512vl
+hw.optional.bmi1 hw.optional.bmi2 hw.optional.enfstrg hw.optional.f16c hw.optional.floatingpoint
+hw.optional.fma hw.optional.hle hw.optional.ic_inval_filters hw.optional.legacy_name hw.optional.mmx
+hw.optional.mpx hw.optional.ptrauth hw.optional.rdrand hw.optional.rtm hw.optional.sgx
+hw.optional.sse hw.optional.sse2 hw.optional.sse3 hw.optional.sse4_1 hw.optional.sse4_2
+hw.optional.supplementalsse3 hw.optional.wkdm_popcount hw.optional.x86_64 hw.packages
+hw.pagesize_compat hw.perflevel0 hw.perflevel1 hw.prffrequency hw.prffrequency_max
 hw.prffrequency_min hw.serialdebugmode hw.tbfrequency_compat hw.use_kernelmanagerd
 hw.use_recovery_securityd hw.vectorunit kern.affinity_sets_enabled kern.affinity_sets_mapping
 kern.aiomax kern.aioprocmax kern.aiothreads kern.apfsprebootuuid kern.audit_session_debug
@@ -360,20 +355,20 @@ kern.entropy.health.repetition.count.test.reset_count kern.entropy.health.repeti
 kern.entropy.health.startup_done kern.eventhandler kern.exc_resource_threads_enabled
 kern.exclaves_boot_stage kern.exclaves_debug kern.exclaves_inspection_status
 kern.file_perm_guard_exception kern.filesetuuid kern.flush_cache_on_write kern.free_vnodes
-kern.gpu_pmem_selector kern.grade_cputype kern.grade_override kern.hcall_probe kern.hibernatecount
-kern.hibernatefile kern.hibernategraphicsready kern.hibernatehidready kern.hibernatelockscreenready
-kern.hibernatemode kern.hibernatepreview kern.hibernatestatistics kern.hibernatewakenotification
+kern.gpu_pmem_selector kern.grade_override kern.hcall_probe kern.hibernatecount kern.hibernatefile
+kern.hibernategraphicsready kern.hibernatehidready kern.hibernatelockscreenready kern.hibernatemode
+kern.hibernatepreview kern.hibernatestatistics kern.hibernatewakenotification
 kern.high_mutex_spin_abs kern.hv_disable kern.hv_support kern.imgsrcdev kern.imgsrcinfo
-kern.interrupt_masked_debug_mode kern.interrupt_masked_threshold_mt kern.iokit_test_service_setup
-kern.iokittest kern.ios13extended_footprint_limit_mb kern.iossupportversion kern.ipc
-kern.ipc.accept_list_waits kern.ipc.bigpipes kern.ipc.do_drain_domains
-kern.ipc.do_recvmsg_x_donttrunc kern.ipc.extbkidlercvhiwat kern.ipc.extbkidlestat
-kern.ipc.extbkidletime kern.ipc.io.policy.log kern.ipc.io_policy kern.ipc.maxextbkidleperproc
-kern.ipc.maxpipekva kern.ipc.maxpipekvawired kern.ipc.maxrecvmsgx kern.ipc.maxsendmsgx
-kern.ipc.mb_drain_force kern.ipc.mb_drain_maxint kern.ipc.mb_memory_pressure_percentage
-kern.ipc.mb_normalized kern.ipc.mb_stat kern.ipc.mb_tag_stats kern.ipc.mb_tag_test
-kern.ipc.mb_watchdog kern.ipc.mb_wd_dump kern.ipc.mbstat kern.ipc.mbtxcf kern.ipc.mbtxcf.aborted
-kern.ipc.mbtxcf.callbacks kern.ipc.mbtxcf.index kern.ipc.mbtxcf.requested
+kern.interrupt_masked_debug_mode kern.interrupt_masked_threshold_mt
+kern.interrupt_timer_coalescing_enabled kern.iokit_test_service_setup kern.iokittest
+kern.ios13extended_footprint_limit_mb kern.iossupportversion kern.ipc kern.ipc.accept_list_waits
+kern.ipc.bigpipes kern.ipc.do_drain_domains kern.ipc.do_recvmsg_x_donttrunc
+kern.ipc.extbkidlercvhiwat kern.ipc.extbkidlestat kern.ipc.extbkidletime kern.ipc.io.policy.log
+kern.ipc.io_policy kern.ipc.maxextbkidleperproc kern.ipc.maxpipekva kern.ipc.maxpipekvawired
+kern.ipc.maxrecvmsgx kern.ipc.maxsendmsgx kern.ipc.mb_drain_force kern.ipc.mb_drain_maxint
+kern.ipc.mb_memory_pressure_percentage kern.ipc.mb_normalized kern.ipc.mb_stat kern.ipc.mb_tag_stats
+kern.ipc.mb_tag_test kern.ipc.mb_watchdog kern.ipc.mb_wd_dump kern.ipc.mbstat kern.ipc.mbtxcf
+kern.ipc.mbtxcf.aborted kern.ipc.mbtxcf.callbacks kern.ipc.mbtxcf.index kern.ipc.mbtxcf.requested
 kern.ipc.mc_threshold_scale_factor kern.ipc.missingpktinfo kern.ipc.mleak_sample_factor
 kern.ipc.mleak_table kern.ipc.mleak_top_trace kern.ipc.njclbytes kern.ipc.nmbclusters
 kern.ipc.notsent_lowat kern.ipc.pipekva kern.ipc.pipekvawired kern.ipc.pipes kern.ipc.sendmsg_x_mode
@@ -551,64 +546,105 @@ kern.timer.longterm.qlen kern.timer.longterm.scan_interval kern.timer.longterm.s
 kern.timer.longterm.scan_pauses kern.timer.longterm.scans kern.timer.longterm.threshold
 kern.timer.scan_interval kern.timer.scan_limit kern.timer.scan_pauses kern.timer.scan_postpones
 kern.timer_coalesce_bg_ns_max kern.timer_coalesce_bg_scale kern.timer_coalesce_fp_ns_max
-kern.timer_coalesce_fp_scale kern.timer_coalesce_kt_ns_max kern.timer_coalesce_kt_scale
-kern.timer_coalesce_tier0_ns_max kern.timer_coalesce_tier0_scale kern.timer_coalesce_tier1_ns_max
-kern.timer_coalesce_tier1_scale kern.timer_coalesce_tier2_ns_max kern.timer_coalesce_tier2_scale
-kern.timer_coalesce_tier3_ns_max kern.timer_coalesce_tier3_scale kern.timer_coalesce_tier4_ns_max
-kern.timer_coalesce_tier4_scale kern.timer_coalesce_tier5_ns_max kern.timer_coalesce_tier5_scale
-kern.timer_coalesce_ts_ns_max kern.timer_coalesce_ts_scale kern.timer_resort_threshold_ns
-kern.total_corpses_allowed kern.total_corpses_count kern.trial kern.trial_deployment_id
-kern.trial_experiment_id kern.trial_treatment_id kern.tty kern.tty.ptmx_max
-kern.turnstile_boost_stats kern.turnstile_unboost_stats kern.turnstiles_test_lock
-kern.turnstiles_test_unlock kern.ucoredump kern.ulock_adaptive_spin_usecs kern.unlink_kernelcore
-kern.unrestrict_coalitions kern.unwedge_thread kern.useractive_abs_time kern.userinactive_abs_time
-kern.userspacerebootpurpose kern.userspacereboottime kern.usrstack kern.vfsnspace kern.vm_max_batch
+kern.timer_coalesce_fp_scale kern.timer_coalesce_idle_entry_hard_deadline_max
+kern.timer_coalesce_kt_ns_max kern.timer_coalesce_kt_scale kern.timer_coalesce_tier0_ns_max
+kern.timer_coalesce_tier0_scale kern.timer_coalesce_tier1_ns_max kern.timer_coalesce_tier1_scale
+kern.timer_coalesce_tier2_ns_max kern.timer_coalesce_tier2_scale kern.timer_coalesce_tier3_ns_max
+kern.timer_coalesce_tier3_scale kern.timer_coalesce_tier4_ns_max kern.timer_coalesce_tier4_scale
+kern.timer_coalesce_tier5_ns_max kern.timer_coalesce_tier5_scale kern.timer_coalesce_ts_ns_max
+kern.timer_coalesce_ts_scale kern.timer_resort_threshold_ns kern.total_corpses_allowed
+kern.total_corpses_count kern.trial kern.trial_deployment_id kern.trial_experiment_id
+kern.trial_treatment_id kern.tty kern.tty.ptmx_max kern.turnstile_boost_stats
+kern.turnstile_unboost_stats kern.turnstiles_test_lock kern.turnstiles_test_unlock kern.ucoredump
+kern.ulock_adaptive_spin_usecs kern.unlink_kernelcore kern.unrestrict_coalitions kern.unwedge_thread
+kern.useractive_abs_time kern.userinactive_abs_time kern.userspacerebootpurpose
+kern.userspacereboottime kern.usrstack kern.vfsnspace kern.vm_max_batch
 kern.vm_max_delayed_work_limit kern.vm_page_free_min kern.vm_page_free_reserved
 kern.vm_page_free_target kern.vm_page_max_speculative_age_q kern.vm_page_speculative_percentage
 kern.vm_page_speculative_q_age_ms kern.vm_pressure_level_transition_threshold kern.vnguard
 kern.vnguard.flags kern.wake_abs_time kern.wakereason kern.wedge_thread kern.workload_config
-kern.wq_limit_cooperative_threads kern.wq_max_constrained_threads kern.zleak kern.zleak.active
-kern.zleak.max_zonemap_size kern.zleak.zone_threshold kern.zone_guard_pages
-kern.zone_map_jetsam_limit kern.zone_map_size_and_capacity kern.zone_reset_all_peaks
-kern.zone_reset_peak kern.zone_wired_pages kern.zones_collectable_bytes kpc.actionid kpc.classes
-kpc.config kpc.config_count kpc.counter_count kpc.counters kpc.counting kpc.pc_capture_supported
-kpc.period kpc.pmu_version kpc.sw_inc kpc.thread_counters kpc.thread_counting kperf.action
-kperf.action.count kperf.action.filter_by_pid kperf.action.filter_by_task
-kperf.action.kcallstack_depth kperf.action.samplers kperf.action.ucallstack_depth
-kperf.action.userdata kperf.already_pending_ipis kperf.blessed_pid kperf.blessed_preempt
-kperf.debug_level kperf.kdbg_cswitch kperf.kdebug kperf.kdebug.action kperf.kdebug.filter kperf.lazy
-kperf.lazy.cpu_action kperf.lazy.cpu_time_threshold kperf.lazy.wait_action
-kperf.lazy.wait_time_threshold kperf.lightweight_pet kperf.limits kperf.limits.max_action_count
-kperf.limits.timer_min_bg_period_ns kperf.limits.timer_min_bg_pet_period_ns
-kperf.limits.timer_min_period_ns kperf.limits.timer_min_pet_period_ns kperf.pet_idle_rate
-kperf.reset kperf.sampling kperf.timer kperf.timer.action kperf.timer.count kperf.timer.period
-kperf.timer.pet_timer ktrace.active_mask ktrace.background_pid ktrace.configured_by
-ktrace.init_background ktrace.owning_pid ktrace.state machdep.cpu machdep.cpu.core_count
-machdep.cpu.cores_per_package machdep.cpu.logical_per_package machdep.cpu.thread_count
-machdep.ctrr_type machdep.deferred_ipi_timeout machdep.idle_io_wfe_masked
-machdep.idle_io_wfe_unmasked machdep.idle_timer_wfe machdep.max_port_table_size
-machdep.phy_read_delay_panic machdep.phy_write_delay_panic machdep.ptrauth_enabled
+kern.zleak kern.zleak.active kern.zleak.max_zonemap_size kern.zleak.zone_threshold
+kern.zone_guard_pages kern.zone_map_jetsam_limit kern.zone_map_size_and_capacity
+kern.zone_reset_all_peaks kern.zone_reset_peak kern.zone_wired_pages kern.zones_collectable_bytes
+kpc.actionid kpc.classes kpc.config kpc.config_count kpc.counter_count kpc.counters kpc.counting
+kpc.pc_capture_supported kpc.period kpc.pmu_version kpc.sw_inc kpc.thread_counters
+kpc.thread_counting kperf.action kperf.action.count kperf.action.filter_by_pid
+kperf.action.filter_by_task kperf.action.kcallstack_depth kperf.action.samplers
+kperf.action.ucallstack_depth kperf.action.userdata kperf.already_pending_ipis kperf.blessed_pid
+kperf.blessed_preempt kperf.debug_level kperf.kdbg_cswitch kperf.kdebug kperf.kdebug.action
+kperf.kdebug.filter kperf.lazy kperf.lazy.cpu_action kperf.lazy.cpu_time_threshold
+kperf.lazy.wait_action kperf.lazy.wait_time_threshold kperf.lightweight_pet kperf.limits
+kperf.limits.max_action_count kperf.limits.timer_min_bg_period_ns
+kperf.limits.timer_min_bg_pet_period_ns kperf.limits.timer_min_period_ns
+kperf.limits.timer_min_pet_period_ns kperf.pet_idle_rate kperf.reset kperf.sampling kperf.timer
+kperf.timer.action kperf.timer.count kperf.timer.period kperf.timer.pet_timer ktrace.active_mask
+ktrace.background_pid ktrace.configured_by ktrace.init_background ktrace.owning_pid ktrace.state
+machdep.cpu machdep.cpu.address.bits.physical machdep.cpu.address.bits.virtual
+machdep.cpu.address_bits machdep.cpu.arch.perf.events machdep.cpu.arch.perf.events_number
+machdep.cpu.arch.perf.fixed_number machdep.cpu.arch.perf.fixed_width machdep.cpu.arch.perf.number
+machdep.cpu.arch.perf.width machdep.cpu.arch_perf machdep.cpu.brand machdep.cpu.cache
+machdep.cpu.cache.L2_associativity machdep.cpu.cache.linesize machdep.cpu.cache.size
+machdep.cpu.core_count machdep.cpu.cores_per_package machdep.cpu.extfamily
+machdep.cpu.extfeature_bits machdep.cpu.extfeatures machdep.cpu.extmodel machdep.cpu.family
+machdep.cpu.feature_bits machdep.cpu.features machdep.cpu.flex.ratio.desired
+machdep.cpu.flex.ratio.max machdep.cpu.flex.ratio.min machdep.cpu.flex_ratio
+machdep.cpu.leaf7_feature_bits machdep.cpu.leaf7_feature_bits_edx machdep.cpu.leaf7_features
+machdep.cpu.logical_per_package machdep.cpu.max_basic machdep.cpu.max_ext
+machdep.cpu.microcode_version machdep.cpu.mwait machdep.cpu.mwait.extensions
+machdep.cpu.mwait.linesize_max machdep.cpu.mwait.linesize_min machdep.cpu.mwait.sub_Cstates
+machdep.cpu.processor_flag machdep.cpu.stepping machdep.cpu.thermal machdep.cpu.thermal.ACNT_MCNT
+machdep.cpu.thermal.core_power_limits machdep.cpu.thermal.dynamic_acceleration
+machdep.cpu.thermal.energy_policy machdep.cpu.thermal.fine_grain_clock_mod
+machdep.cpu.thermal.hardware_feedback machdep.cpu.thermal.invariant_APIC_timer
+machdep.cpu.thermal.package_thermal_intr machdep.cpu.thermal.sensor machdep.cpu.thermal.thresholds
+machdep.cpu.thread_count machdep.cpu.tlb machdep.cpu.tlb.data.large
+machdep.cpu.tlb.data.large_level1 machdep.cpu.tlb.data.small machdep.cpu.tlb.data.small_level1
+machdep.cpu.tlb.inst machdep.cpu.tlb.inst.large machdep.cpu.tlb.inst.small machdep.cpu.tlb.shared
+machdep.cpu.tsc.ccc.denominator machdep.cpu.tsc.ccc.numerator machdep.cpu.tsc_ccc
+machdep.cpu.ucupdate machdep.cpu.vendor machdep.cpu.xsave machdep.cpu.xsave.extended_state
+machdep.cpu.xsave.extended_state1 machdep.ctrr_type machdep.deferred_ipi_timeout
+machdep.eager_timer_evaluation_max machdep.eager_timer_evaluations machdep.fpsimd_fault_popc
+machdep.idle_io_wfe_masked machdep.idle_io_wfe_unmasked machdep.idle_timer_wfe
+machdep.insn_copy_optout_task machdep.max_port_table_size machdep.memmap machdep.memmap.ACPINVS
+machdep.memmap.ACPIReclaim machdep.memmap.Conventional machdep.memmap.Other machdep.memmap.PalCode
+machdep.memmap.Reserved machdep.memmap.RuntimeServices machdep.memmap.Unusable machdep.misc
+machdep.misc.fake_pte_corruption machdep.misc.insnstream_force_clmismatch
+machdep.misc.interrupt_latency_max machdep.misc.interrupt_watchdog_events
+machdep.misc.kernel_timeout_spin machdep.misc.machine_check_panic machdep.misc.misc_svisor_read
+machdep.misc.nmis machdep.misc.panic_restart_timeout machdep.misc.spin_forever
+machdep.misc.timer_queue_trace machdep.misc.traptrace_enabled machdep.phy_read_delay_panic
+machdep.phy_write_delay_panic machdep.phyreaddelaypanic machdep.phywritedelaypanic machdep.pltrace
+machdep.pmap machdep.pmap.hashcnts machdep.pmap.hashmax machdep.pmap.hashwalks
+machdep.pmap.kern_pv_reserve machdep.pmap.kernel_text_ps machdep.pmap_asserts
+machdep.pmap_asserts_traced machdep.pmap_pagezero_mitigation machdep.ptrauth_enabled
 machdep.remotetime machdep.remotetime.bridge_timer_enable machdep.remotetime.bridge_timer_init_flag
 machdep.remotetime.conversion_params machdep.remotetime.mach_bridge_remote_time
-machdep.report_phy_read_delay machdep.report_phy_write_delay machdep.sim_stretched_io_ns
-machdep.simulate_wkdm2p_error machdep.task_get_fatal_port machdep.time_since_reset
-machdep.timebase_validation machdep.tlto machdep.trace_phy_read_delay machdep.trace_phy_write_delay
-machdep.user_idle_level machdep.virtual_address_size machdep.wfe_allowed machdep.wfe_rec_clamp
-machdep.wfe_rec_max machdep.wfe_rec_none machdep.wfe_rec_override_mat
-machdep.wkdm_isa_2p_war_required machdep.wkdmdretries machdep.wkdmdretriespb net.aop
-net.aop.driver_stats net.aop.proc_activity_bitmaps net.aop.protocol_stats net.api_stats net.cfil
-net.cfil.active_count net.cfil.behavior_flags net.cfil.close_wait_timeout net.cfil.filter_list
-net.cfil.log net.cfil.log_data net.cfil.log_pid net.cfil.log_port net.cfil.log_proto
-net.cfil.log_stats net.cfil.sbtrim net.cfil.sock_attached_count net.cfil.sock_list net.cfil.stats
-net.classq net.classq.flow.q.l4s_local_ce_report net.classq.flow.q.l4s_min_delay_threshold
-net.classq.flow.q.max_pkt_pacing_interval net.classq.flow.q.pkt_compressor
-net.classq.flow.q.pkt_pacing_leeway net.classq.flow_congestion_feedback net.classq.flow_control_adv
-net.classq.flow_q net.classq.fq.codel.enable_ecn net.classq.fq.codel.enable_l4s
-net.classq.fq.codel.enable_pacing net.classq.fq.codel.fq_empty_purge_delay
-net.classq.fq.codel.target_qdelay net.classq.fq.codel.update_interval net.classq.fq_codel
-net.classq.l4s_ce_threshold net.classq.scheduler.available_models net.classq.verbose net.diagnose
-net.filter_state net.flow.divert.debug_log net.flow.divert.disable_guard_proxy net.flow_divert
-net.inet net.inet.apn.fallback.enable net.inet.apn_fallback net.inet.icmp net.inet.icmp.bmcastecho
+machdep.report_phy_read_delay machdep.report_phy_write_delay machdep.reportphyreadabs
+machdep.reportphywriteabs machdep.sim_stretched_io_ns machdep.simulate_wkdm2p_error
+machdep.task_get_fatal_port machdep.time_since_reset machdep.timebase_validation machdep.tlto
+machdep.trace_phy_read_delay machdep.trace_phy_write_delay machdep.tracephyreadabs
+machdep.tracephywriteabs machdep.tsc machdep.tsc.at_boot machdep.tsc.deep_idle_rebase
+machdep.tsc.frequency machdep.tsc.nanotime machdep.tsc.nanotime.generation
+machdep.tsc.nanotime.ns_base machdep.tsc.nanotime.scale machdep.tsc.nanotime.shift
+machdep.tsc.nanotime.tsc_base machdep.tsc.rebase_abs_time machdep.tsc.synch_deltas
+machdep.user_idle_level machdep.vectors machdep.vectors.IPI machdep.vectors.timer
+machdep.virtual_address_size machdep.wfe_allowed machdep.wfe_rec_clamp machdep.wfe_rec_max
+machdep.wfe_rec_none machdep.wfe_rec_override_mat machdep.wkdm_isa_2p_war_required
+machdep.wkdmdretries machdep.wkdmdretriespb machdep.x2apic_enabled machdep.x86_fp_simd_isr_uses
+net.aop net.aop.driver_stats net.aop.proc_activity_bitmaps net.aop.protocol_stats net.api_stats
+net.cfil net.cfil.active_count net.cfil.behavior_flags net.cfil.close_wait_timeout
+net.cfil.filter_list net.cfil.log net.cfil.log_data net.cfil.log_pid net.cfil.log_port
+net.cfil.log_proto net.cfil.log_stats net.cfil.sbtrim net.cfil.sock_attached_count
+net.cfil.sock_list net.cfil.stats net.classq net.classq.flow.q.l4s_local_ce_report
+net.classq.flow.q.l4s_min_delay_threshold net.classq.flow.q.max_pkt_pacing_interval
+net.classq.flow.q.pkt_compressor net.classq.flow.q.pkt_pacing_leeway
+net.classq.flow_congestion_feedback net.classq.flow_control_adv net.classq.flow_q
+net.classq.fq.codel.enable_ecn net.classq.fq.codel.enable_l4s net.classq.fq.codel.enable_pacing
+net.classq.fq.codel.fq_empty_purge_delay net.classq.fq.codel.target_qdelay
+net.classq.fq.codel.update_interval net.classq.fq_codel net.classq.l4s_ce_threshold
+net.classq.scheduler.available_models net.classq.verbose net.diagnose net.filter_state
+net.flow.divert.debug_log net.flow.divert.disable_guard_proxy net.flow_divert net.inet
+net.inet.apn.fallback.enable net.inet.apn_fallback net.inet.icmp net.inet.icmp.bmcastecho
 net.inet.icmp.drop_redirect net.inet.icmp.log_redirect net.inet.icmp.maskrepl net.inet.icmp.stats
 net.inet.icmp.suppress_icmp_port_unreach net.inet.icmp.timestamp net.inet.icmp.verbose net.inet.igmp
 net.inet.igmp.default_version net.inet.igmp.gsrdelay net.inet.igmp.ifinfo net.inet.igmp.legacysupp
@@ -837,7 +873,6 @@ net.tracker.extended_idle_timeout net.tracker.idle_timeout net.tracker.log net.u
 net.utun.max_pending_input net.utun.ring_size net.utun.rx_fsw_ring_size net.utun.tx_fsw_ring_size
 net.vsock net.vsock.pcbcount net.vsock.pcblist net.vsock.private.pcbcount net.vsock.private.pcblist
 net.vsock.recvspace net.vsock.sendspace net.vsock_private security.codesigning
-security.codesigning.config security.codesigning.monitor
 security.codesigning.security_boot_mode_complete security.codesigning.trustcaches
 security.codesigning.trustcaches.num_engineering security.codesigning.trustcaches.num_loadable
 security.codesigning.trustcaches.num_static security.mac.device_enforce security.mac.labelvnodes
@@ -1080,31 +1115,31 @@ vm.wkswhw
 
 ## Missing and used by open-source user space
 
-Projects scanned: AvailabilityVersions, CF, CommonCrypto, DiskArbitration, IOHIDFamily, IOKitTools, IOKitUser, Libc, Libinfo, Libnotify, Libsystem, PowerManagement, Security, adv_cmds, basic_cmds, bootstrap_cmds, configd, copyfile, doc_cmds, dyld, file_cmds, libclosure, libdispatch, libfs, libmalloc, libplatform, libpthread, libutil, lsof, mDNSResponder, misc_cmds, network_cmds, objc4, removefile, shell_cmds, syslog, system_cmds, text_cmds, top. A use is the name in code (a syscall: its wrapper, `__name` or `SYS_name`; a sysctl: the quoted name). Tests and tools of those projects count, so read each use before porting.
+Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, CommonCrypto, configd, copyfile, DiskArbitration, doc_cmds, dyld, file_cmds, IOHIDFamily, IOKitTools, IOKitUser, Libc, libclosure, libdispatch, libfs, Libinfo, libmalloc, Libnotify, libplatform, libpthread, Libsystem, libutil, lsof, mDNSResponder, misc_cmds, network_cmds, objc4, PowerManagement, removefile, Security, shell_cmds, syslog, system_cmds, text_cmds, top. A use is the name in code (a syscall: its wrapper, `__name` or `SYS_name`; a sysctl: the quoted name). Tests and tools of those projects count, so read each use before porting.
 
 
 ### BSD syscalls (bsd/kern/syscalls.master)
 
 ```
-51:acct: Libc Security libpthread shell_cmds system_cmds
-56:revoke: DiskArbitration Libc Security libdispatch network_cmds system_cmds
-61:chroot: Libc Security libplatform libpthread network_cmds shell_cmds system_cmds
-66:vfork: Libc Libsystem file_cmds shell_cmds system_cmds
+51:acct: Libc libpthread Security shell_cmds system_cmds
+56:revoke: DiskArbitration Libc libdispatch network_cmds Security system_cmds
+61:chroot: Libc libplatform libpthread network_cmds Security shell_cmds system_cmds
+66:vfork: file_cmds Libc Libsystem shell_cmds system_cmds
 85:swapon: Libc
 140:adjtime: Libc syslog
 155:nfssvc: Libc
 165:quotactl: libdispatch
 196:getdirentries: IOKitUser Libc system_cmds
-205:undelete: Libc file_cmds system_cmds
+205:undelete: file_cmds Libc system_cmds
 222:getdirentriesattr: Libc system_cmds
 223:exchangedata: Libc system_cmds
 225:searchfs: Libc system_cmds
-227:copyfile: Libc PowerManagement Security configd copyfile file_cmds libutil syslog system_cmds
-258:msgctl: Libc file_cmds
+227:copyfile: configd copyfile file_cmds Libc libutil PowerManagement Security syslog system_cmds
+258:msgctl: file_cmds Libc
 259:msgget: file_cmds
 260:msgsnd: adv_cmds
 261:msgrcv: adv_cmds
-263:shmctl: Libc file_cmds
+263:shmctl: file_cmds Libc
 264:shmdt: Libnotify
 265:shmget: file_cmds
 489:mremap_encrypted: dyld
@@ -1120,7 +1155,7 @@ Projects scanned: AvailabilityVersions, CF, CommonCrypto, DiskArbitration, IOHID
 213:mach_host.processor_set_default: system_cmds
 220:mach_host.mach_zone_info: system_cmds
 227:mach_host.mach_memory_info: system_cmds
-229:mach_host.host_get_multiuser_config_flags: Libinfo configd
+229:mach_host.host_get_multiuser_config_flags: configd Libinfo
 231:mach_host.mach_zone_info_for_zone: system_cmds
 233:mach_host.mach_zone_get_zlog_zones: system_cmds
 234:mach_host.mach_zone_get_btlog_records: system_cmds
@@ -1128,7 +1163,6 @@ Projects scanned: AvailabilityVersions, CF, CommonCrypto, DiskArbitration, IOHID
 407:host_priv.host_processors: system_cmds
 420:host_priv.host_processor_set_priv: system_cmds top
 3002:processor.processor_info: system_cmds
-3200:mach_port.mach_port_names: configd
 3224:mach_port.mach_port_dnrequest_info: libdispatch
 3438:task.task_purgable_info: system_cmds
 3442:task.task_generate_corpse: system_cmds
@@ -1139,22 +1173,16 @@ Projects scanned: AvailabilityVersions, CF, CommonCrypto, DiskArbitration, IOHID
 3448:task.task_register_dyld_set_dyld_state: dyld
 3449:task.task_register_dyld_get_process_state: dyld
 3450:task.task_map_corpse_info_64: dyld system_cmds
-3455:task.mach_task_is_self: libmalloc system_cmds
 3456:task.task_dyld_process_info_notify_register: dyld
 3459:task.task_dyld_process_info_notify_deregister: dyld
 3460:task.task_get_exception_ports_info: system_cmds
 3625:thread_act.thread_get_mach_voucher: system_cmds
 3630:thread_act.thread_get_exception_ports_info: system_cmds
-3800:vm_map.vm_region: IOKitUser dyld libpthread lsof
-3805:vm_map.vm_read: bootstrap_cmds dyld
-3824:vm_map.vm_region_64: Libc
-3830:vm_map.vm_purgable_control: CF libmalloc
+3830:vm_map.vm_purgable_control: libmalloc
 4005:processor_set.processor_set_tasks: top
 4009:processor_set.processor_set_info: system_cmds
 4010:processor_set.processor_set_tasks_with_flavor: system_cmds top
-4814:mach_vm.mach_vm_page_query: libmalloc
 4819:mach_vm.mach_vm_page_info: system_cmds
-4820:mach_vm.mach_vm_page_range_query: libmalloc system_cmds
 5404:mach_voucher.mach_voucher_debug_info: libdispatch system_cmds
 ```
 
@@ -1184,12 +1212,6 @@ EVFILT_AIO=-3: libdispatch
 EVFILT_SYSCOUNT=18: libdispatch
 ```
 
-### task_info flavors (osfmk/mach/task_info.h)
-
-```
-TASK_SECURITY_CONFIG_INFO=32: libplatform
-```
-
 ### ioctl requests (_IO* in bsd/sys, bsd/net, bsd/netinet*, bsd/dev)
 
 ```
@@ -1205,7 +1227,7 @@ DKIOCSYNCHRONIZE: system_cmds
 DTRACEHIOC_ADDDOF: dyld
 DTRACEHIOC_REMOVE: dyld
 FIOASYNC: system_cmds
-FIODTYPE: Libc file_cmds shell_cmds
+FIODTYPE: file_cmds Libc shell_cmds
 FSIOC_SYNC_VOLUME: Libc
 SIOCATMARK: Libc
 SIOCDIFADDR: network_cmds
@@ -1329,17 +1351,15 @@ TIOCSTOP: Libc
 ### sysctl names (SYSCTL_* declarations, debug.* left out)
 
 ```
-hw.optional.arm.caps: dyld
 hw.optional.ptrauth: objc4
 hw.use_kernelmanagerd: IOKitUser system_cmds
 kern.apfsprebootuuid: configd libutil
-kern.bootuuid: Security libutil
+kern.bootuuid: libutil Security
 kern.clockrate: network_cmds
 kern.corefile: system_cmds
 kern.entropy.filter.rejected_sample_count: Security
 kern.entropy.filter.total_sample_count: Security
 kern.entropy.health.startup_done: Security
-kern.grade_cputype: dyld
 kern.ipc.extbkidlestat: network_cmds
 kern.ipc.mb_stat: network_cmds
 kern.ipc.mb_tag_stats: network_cmds
@@ -1355,8 +1375,9 @@ kern.sysv.shmmin: Libc
 kern.total_corpses_count: system_cmds
 kern.useractive_abs_time: PowerManagement
 kern.wake_abs_time: PowerManagement
-kern.wq_limit_cooperative_threads: libdispatch
-kern.wq_max_constrained_threads: libpthread
+machdep.memmap.Other: top
+machdep.memmap.Reserved: top
+machdep.memmap.Unusable: top
 machdep.virtual_address_size: system_cmds
 net.api_stats: network_cmds
 net.inet.igmp.ifinfo: network_cmds
@@ -1394,7 +1415,6 @@ net.systm.kctl.reg_list: network_cmds
 net.systm.kctl.stats: network_cmds
 net.systm.kevt.pcblist: network_cmds
 net.systm.kevt.stats: network_cmds
-security.codesigning.config: Libc libpthread
 sysctl.proc_translated: libmalloc
 vfs.generic.maxtypenum: adv_cmds
 vfs.generic.print_busy_vnodes: DiskArbitration

@@ -371,10 +371,66 @@ bool entitlement(const char* guest_path, const char* key, char* out, size_t cap)
     if (len >= cap) len = cap - 1;
     memcpy(out, p, len);
     out[len] = 0;
+  } else if (skip("<integer>")) {
+    size_t len = 0;
+    while (p + len < end && p[len] != '<' && len + 1 < cap) ++len;
+    memcpy(out, p, len);
+    out[len] = 0;
   } else {
     snprintf(out, cap, "true");
   }
   return true;
+}
+
+// TASK_SECURITY_CONFIG_INFO's word (XNU osfmk/kern/task.h struct task_security_config): what
+// exec sets from the image's entitlements (bsd/kern/kern_exec.c imgact_setup_runtime_mitigations,
+// bsd/kern/mach_loader.c for the hardened process version).
+// shortcut: tpro, the browser engines' platform restrictions (level 1, entitlement names not
+// published) and an entitlement given both its legacy and new name (XNU fails exec) are not
+// looked at; upgrade when a firmware binary is seen to carry them.
+uint32_t security_config_of(int32_t pid) {
+  char gpath[path::kMax];
+  proc::ExecImage img;
+  if (!proc::image_of(pid, gpath, sizeof gpath, &img)) return 0;
+  bool platform = codesign_parse::is_system_binary_path(gpath);
+  if (!platform) {
+    Hold lock(g_sig_mu);
+    const Sig* s = sig_of(gpath, &img);
+    platform = s && codesign_parse::is_platform_binary(gpath, s->parsed);
+  }
+  char v[32];
+  auto has = [&](const char* key) { return entitlement(gpath, key, v, sizeof v); };
+  auto number = [&](const char* key, long* n) {
+    if (!has(key)) return false;
+    char* e;
+    *n = strtol(v, &e, 10);
+    return e != v && !*e;
+  };
+  uint32_t hp = 0;  // hardened_process_version: 0, or the version asked for, at most 2
+  if (has("com.apple.developer.hardened-process") || has("com.apple.security.hardened-process")) {
+    long n = 2;
+    if (!number("com.apple.security.hardened-process.enhanced-security-version-string", &n))
+      number("com.apple.security.hardened-process.enhanced-security-version", &n);
+    hp = n < 0 ? 0 : n > 2 ? 2 : static_cast<uint32_t>(n);
+  }
+  uint32_t restrictions = 0;
+  long level = 0;
+  if (platform) restrictions = 3;  // platform binaries get the highest level
+  else if (number("com.apple.security.hardened-process.platform-restrictions-string", &level) &&
+           level >= 2 && level < 8)
+    restrictions = static_cast<uint32_t>(level);
+  else if (has("com.apple.security.hardened-process.platform-restrictions"))
+    restrictions = 2;
+  const bool guard = !has("com.apple.security.hardened-process.no-guard-objects") &&
+                     (hp >= 2 || (platform && has("com.apple.developer.driverkit")));
+  uint32_t config = restrictions << 3 | hp << 16;
+  if (has("com.apple.developer.hardened-process.hardened-heap") ||
+      has("com.apple.security.hardened-process.hardened-heap"))
+    config |= 1u << 0;
+  if (has("com.apple.security.script-restrictions")) config |= 1u << 6;
+  if (has("com.apple.security.hardened-process.containment.ipc")) config |= 1u << 7;
+  if (guard) config |= 1u << 8;
+  return config;
 }
 
 // csops(pid, ops, useraddr, usersize) / csops_audittoken(pid, ops, useraddr, usersize, token)

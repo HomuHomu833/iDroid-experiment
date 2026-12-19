@@ -30,6 +30,7 @@
 #include "proc.h"
 #include "sensors.h"
 #include "sysctl_reply.h"
+#include "threads.h"
 #include "trap.h"
 #include "vm.h"
 
@@ -58,6 +59,8 @@ struct Entry {
   const char* name;
   int oid[4];  // CTL_* numbers for the classic MIBs; {0} -> synthetic OID from the index
   Getter get;
+  // Names whose handler reads the new value (XNU SYSCTL_PROC): the call's arguments, oldp at a[2].
+  Sys (*rw)(const uint64_t* a) = nullptr;
 };
 
 int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
@@ -154,6 +157,57 @@ const char* boot_session_uuid() {
   return g_boot_session_uuid;
 }
 
+// An int answer, as XNU's SYSCTL_OUT gives it: ENOMEM when oldp has no room.
+Sys out_int(int32_t v, uint64_t oldp, uint64_t oldlenp) {
+  if (!oldlenp) return Sys::ok();
+  uint64_t cap, len = sizeof v;
+  if (!copy_in(&cap, oldlenp, sizeof cap)) return Sys::fail(d::EFAULT_);
+  if (oldp && cap < len) return Sys::fail(d::ENOMEM_);
+  if (oldp && !copy_out(oldp, &v, sizeof v)) return Sys::fail(d::EFAULT_);
+  return copy_out(oldlenp, &len, sizeof len) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// kern.grade_cputype: newp = {cputype, cpusubtype} -> how much exec prefers that slice, 0 =
+// not at all (XNU bsd/kern/kern_sysctl.c sysctl_grade_cputype, bsd/dev/arm/kern_machdep.c
+// ml_grade_binary on an arm64e host). dyld ranks a fat file's slices by it.
+Sys grade_cputype(const uint64_t* a) {
+  int32_t t[2] = {};  // no new value: XNU grades {0, 0}
+  if (a[4]) {
+    if (a[5] < sizeof t) return Sys::fail(d::EINVAL_);
+    if (!copy_in(t, a[4], sizeof t)) return Sys::fail(d::EFAULT_);
+  }
+  constexpr int32_t kArm64 = 0x0100000c;
+  constexpr uint32_t kFeatureMask = 0xff000000, kPtrAuthAbi = 0x80000000;
+  const uint32_t sub = static_cast<uint32_t>(t[1]) & ~kFeatureMask, features = static_cast<uint32_t>(t[1]) & kFeatureMask;
+  int32_t grade = 0;
+  if (t[0] == kArm64) {
+    if (sub == 2) {  // CPU_SUBTYPE_ARM64E
+      // iOS refuses unversioned (iOS 13) arm64e; the preferred ptrauth ABI is v0 on iOS, v1 on macOS.
+      const bool mac = loader::is_macos();
+      if (mac || (features & kPtrAuthAbi)) grade = ((features >> 24) & 0xf) <= (mac ? 1u : 0u) ? 12 : 11;
+    } else if (sub == 1) {
+      grade = 10;  // CPU_SUBTYPE_ARM64_V8
+    } else if (sub == 0) {
+      grade = 9;  // CPU_SUBTYPE_ARM64_ALL
+    }
+  }
+  return out_int(grade, a[2], a[3]);
+}
+
+// kern.wq_limit_cooperative_threads (write-only; XNU bsd/pthread/pthread_workqueue.c):
+// libdispatch's strict cooperative pool asks for -1 before its workqueue has any thread.
+Sys wq_limit_cooperative_threads(const uint64_t* a) {
+  int32_t v = 0;
+  if (!a[4]) return out_int(0, a[2], a[3]);
+  if (a[5] != sizeof v) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
+  if (v != 0 && v != -1) return Sys::fail(d::EINVAL_);
+  // shortcut: the strict per-QoS limit is accepted but not applied to the cooperative pool,
+  // and a process with no workqueue yet is not told ENOTSUP; upgrade if dispatch shows it.
+  if (threads::worker_count() > 0) return Sys::fail(d::ENOTSUP_);
+  return Sys::ok();
+}
+
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
@@ -195,6 +249,15 @@ const Entry kEntries[] = {
     {"kern.num_tasks", {0}, [] { return i32(4096); }},
     {"kern.num_threads", {0}, [] { return i32(20480); }},
     {"kern.wq_max_threads", {0}, [] { return i32(512); }},
+    // WORKQUEUE_MAXTHREADS / 8; ncpu * 5 is never more on these devices.
+    {"kern.wq_max_constrained_threads", {0}, [] { return i32(64); }},
+    {"kern.wq_limit_cooperative_threads", {0}, [] { return i32(0); }, wq_limit_cooperative_threads},
+    {"kern.grade_cputype", {0}, [] { return Value{T::kOpaque}; }, grade_cputype},
+    // XNU bsd/kern/kern_codesigning.c: a release kernel with its monitor (TXM on an A15 iPhone,
+    // PPL on an M1 Mac) and no lockdown mode keeps every feature code_signing_configuration
+    // starts with. shortcut: CS_CONFIG_REM_SUPPORTED comes from TXM's policy, unknown here.
+    {"security.codesigning.monitor", {0}, [] { return i32(loader::is_macos() ? 1 : 2); }},
+    {"security.codesigning.config", {0}, [] { return i32(static_cast<int32_t>(0xFC000000u)); }},
     {"kern.uuid", {0}, [] { return str("2E2AB47B-9C29-3D5B-9F11-2F6E6C2C1A27"); }},
     {"kern.bootsessionuuid", {0}, [] { return str(boot_session_uuid()); }},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},
@@ -911,6 +974,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
     return Sys::fail(d::ENOENT_);
   }
+  if (e->rw) return e->rw(a);
   if (a[4]) return Sys::ok();  // writes are accepted and ignored
   return read_value(*e, a[2], a[3]);
 }
@@ -950,6 +1014,7 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     ILOG(kMissing, "sysctlbyname %.*s", static_cast<int>(a[1]), nm);
     return Sys::fail(d::ENOENT_);
   }
+  if (e->rw) return e->rw(a);
   if (a[4]) return Sys::ok();
   return read_value(*e, a[2], a[3]);
 }

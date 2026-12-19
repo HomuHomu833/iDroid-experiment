@@ -45,6 +45,9 @@ struct ReplySpec {
   const void* ool = nullptr;
   uint32_t ool_len = 0;
   bool has_ool = false;
+  const void* ool2 = nullptr;  // a second out-of-line array, after the first
+  uint32_t ool2_len = 0;
+  bool has_ool2 = false;
   std::vector<uint8_t> payload;
   MethodReply method;
   void method_output(const void* bytes, uint32_t len, const uint64_t* scalars, uint32_t count, uint64_t written) {

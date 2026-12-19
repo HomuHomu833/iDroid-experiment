@@ -3656,6 +3656,22 @@ int port_type_in(int t, uint32_t name, uint32_t* type) {
 }
 }  // namespace
 
+bool port_names(int t, std::vector<uint32_t>& names, std::vector<uint32_t>& types) {
+  names.clear();
+  types.clear();
+  IpcHold h;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used) return false;
+  const Task& tk = g->tasks[t];
+  const Entry* es = g_names_all + static_cast<size_t>(t) * kMaxNames;
+  for (uint32_t i = 1; i < tk.name_hi && i < kMaxNames; ++i) {
+    uint32_t type;
+    if (!es[i].used || port_type_in(t, name_of(i), &type)) continue;
+    names.push_back(name_of(i));
+    types.push_back(type);
+  }
+  return true;
+}
+
 int port_type(uint32_t name, uint32_t* type) {
   if (!name) return 15;
   if (name == kDead) {

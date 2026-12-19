@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The sysctls libraries read at startup, as a release iPhone kernel answers them:
+// security.codesigning.* (XNU bsd/kern/kern_codesigning.c), kern.grade_cputype (dyld ranks
+// fat slices by it; bsd/dev/arm/kern_machdep.c), the workqueue limits libdispatch and
+// libpthread read (bsd/pthread/pthread_workqueue.c), and three names only DEVELOPMENT or
+// Rosetta kernels have. Also TASK_SECURITY_CONFIG_INFO, which libplatform reads at startup.
+#include <errno.h>
+#include <mach/mach.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/sysctl.h>
+
+static int bad;
+static void check(const char* what, int ok) {
+  printf("%-60s %s\n", what, ok ? "ok" : "FAIL");
+  bad += !ok;
+}
+
+static int grade(int32_t type, uint32_t subtype) {
+  int32_t t[2] = {type, (int32_t)subtype};
+  int g = -1;
+  size_t len = sizeof g;
+  if (sysctlbyname("kern.grade_cputype", &g, &len, t, sizeof t) != 0) return -errno;
+  return len == sizeof g ? g : -1000;
+}
+
+static int absent(const char* name) {
+  int v;
+  size_t len = sizeof v;
+  return sysctlbyname(name, &v, &len, NULL, 0) == -1 && errno == ENOENT;
+}
+
+int main(void) {
+  uint32_t v = 0;
+  size_t len = sizeof v;
+  check("security.codesigning.monitor is TXM",
+        sysctlbyname("security.codesigning.monitor", &v, &len, NULL, 0) == 0 && v == 2);
+  len = sizeof v;
+  check("security.codesigning.config: monitor on, every feature, no exemption",
+        sysctlbyname("security.codesigning.config", &v, &len, NULL, 0) == 0 && v == 0xFC000000u);
+
+  const int32_t arm64 = 0x0100000c;
+  check("grade: arm64e with the ptrauth ABI is preferred", grade(arm64, 0x80000002u) == 12);
+  check("grade: a later ptrauth ABI version runs as arm64", grade(arm64, 0x81000002u) == 11);
+  check("grade: unversioned arm64e is refused", grade(arm64, 2) == 0);
+  check("grade: arm64 v8", grade(arm64, 1) == 10);
+  check("grade: arm64 all", grade(arm64, 0) == 9);
+  check("grade: x86_64 is refused", grade(0x01000007, 3) == 0);
+  int g = -1;
+  len = 2;
+  int32_t t[2] = {arm64, 0};
+  check("grade: a short buffer is ENOMEM",
+        sysctlbyname("kern.grade_cputype", &g, &len, t, sizeof t) == -1 && errno == ENOMEM);
+  check("grade: a short new value is EINVAL",
+        sysctlbyname("kern.grade_cputype", &g, &len, t, 4) == -1 && errno == EINVAL);
+
+  int n = 0;
+  len = sizeof n;
+  check("kern.wq_max_constrained_threads is 64",
+        sysctlbyname("kern.wq_max_constrained_threads", &n, &len, NULL, 0) == 0 && n == 64);
+  int bogus = 5;
+  check("kern.wq_limit_cooperative_threads takes only 0 or -1",
+        sysctlbyname("kern.wq_limit_cooperative_threads", NULL, NULL, &bogus, sizeof bogus) == -1 &&
+            errno == EINVAL);
+  n = -1;
+  len = sizeof n;
+  check("kern.wq_limit_cooperative_threads reads 0",
+        sysctlbyname("kern.wq_limit_cooperative_threads", &n, &len, NULL, 0) == 0 && n == 0);
+
+  check("vm.reclaim.enabled is DEVELOPMENT only", absent("vm.reclaim.enabled"));
+  check("vm.footprint_suspend is DEVELOPMENT only", absent("vm.footprint_suspend"));
+  check("sysctl.proc_translated needs Rosetta", absent("sysctl.proc_translated"));
+
+  uint32_t config[4] = {0xdead};
+  mach_msg_type_number_t count = 4;
+  kern_return_t kr = task_info(mach_task_self(), 32 /*TASK_SECURITY_CONFIG_INFO*/, (task_info_t)config, &count);
+  check("TASK_SECURITY_CONFIG_INFO: a platform binary gets restrictions level 3",
+        kr == KERN_SUCCESS && count == 1 && config[0] == (3u << 3));
+  count = 0;
+  check("TASK_SECURITY_CONFIG_INFO: no room is KERN_INVALID_ARGUMENT",
+        task_info(mach_task_self(), 32, (task_info_t)config, &count) == KERN_INVALID_ARGUMENT);
+
+  puts(bad ? "FAILED" : "done");
+  return bad != 0;
+}
