@@ -78,11 +78,14 @@ Checked against xnu 26.5 already: `waitid` argument validation matches `kern_exi
 `gettimeofday`'s `uint32_t` seconds cast matches `kern_time.c`;
 `mach_vm_reclaim_update_kernel_accounting_trap` has 3 arguments in `syscall_sw.c`.
 
+Done: `settimeofday` now checks the entitlement, then Seatbelt's `system-set-time`, and
+normalizes `usec` like `timeval_fixusec`. Root is still required on iOS, standing in for the
+closed platform policy.
+
 Still to check or fix, each against the cited source:
 
 | Item | Concern | Reference |
 |---|---|---|
-| `settimeofday` | WIP needs root or the entitlement on both platforms. XNU checks the entitlement, then the MAC hook, and requires root **only on macOS**. Large `usec` values are normalized by `timeval_fixusec`, not rejected; there is no `UINT32_MAX` check. | `bsd/kern/kern_time.c` |
 | `semaphore_wait` and `semaphore_signal_thread` | New `waiting_on` field on thread ports. A waiter with a thread key no longer returns `KERN_ABORTED` when interrupted (`!thread_key && interrupted`), and every Mach semaphore wait passes a key. Confirm or fix the signal-interruption semantics. | `osfmk/kern/sync_sema.c` |
 | `clock_sleep_trap` | Error order, the `KERN_ABORTED` path, and which clock `TIME_RELATIVE` uses. | `osfmk/kern/clock_oldops.c` |
 | `mach_voucher_extract_attr_recipe_trap` | The hard-coded "Bank Context" text and size limits. | `osfmk/ipc/ipc_voucher.c`, `osfmk/bank/bank.c` |
@@ -154,11 +157,14 @@ Found while building the report, worth doing early:
   `vm_reallocate`, `mach_vm_reallocate` and `mach_memory_info_redacted`, and drops
   `processor_set_threads` and `processor_set_stack_usage`. Regenerate it with
   `tools/gen_mig_names.py`, but keep any iOS 27 entries the firmware shows.
-- **`UL_COMPARE_AND_WAIT64`** has no handler. `os_sync_wait_on_address` with 8-byte values
-  uses it.
-- **fcntl:** `F_GETOWN`, `F_PREALLOCATE` (used by `cp`, `ditto` and installers),
-  `F_SETSIZE`, `F_FLUSH_DATA`, `F_SETLEASE`/`F_GETLEASE`, `F_GETLKPID`, `F_NOCACHE_EXT`,
-  `F_TRANSFEREXTENTS`, `F_ATTRIBUTION_TAG`, `F_DIRLSEEK`.
+- **ulock (done):** rewritten after `bsd/kern/sys_ulock.c`: flag masks, `EDOM`,
+  `EOWNERDEAD`, `ENOENT`, `EALREADY`, `ULF_DEADLINE`, `ULF_WAKE_THREAD`, and the
+  remaining-waiter return value. `UL_COMPARE_AND_WAIT64` was already handled; the coverage
+  tool had missed it. Device test: `tests/guest/threadsig.c`.
+- **fcntl (done):** `F_GETOWN`/`F_SETOWN`, `F_PREALLOCATE`, `F_SETSIZE`, `F_FLUSH_DATA`,
+  `F_GETLKPID`, `F_NOCACHE_EXT`, `F_NODIRECT`, `F_SINGLE_WRITER`, `F_GLOBAL_NOCACHE`.
+  Device test: `tests/guest/fcntlcmds.c`. Still open: `F_SETLEASE`/`F_GETLEASE`,
+  `F_TRANSFEREXTENTS`, `F_ATTRIBUTION_TAG`, `F_DIRLSEEK`, `F_LOG2PHYS*`.
 - **MIG:** `host_kernel_version`, `mach_zone_info` and the `mach_memory_info` family (used
   by `zprint`, `vmmap` and `footprint`), `processor_info`, `clock_get_attributes`,
   `thread_abort`, `thread_get_special_port_from_user`, `mach_port_names` and
@@ -170,8 +176,10 @@ Found while building the report, worth doing early:
 
 The 81 BSD syscalls, grouped, most likely blockers first:
 
-1. **Threads and signals:** `__pthread_markcancel`, `__pthread_canceled`,
-   `__disable_threadsignal`, `__sigwait_nocancel` (libpthread cancellation), `vfork`.
+1. **Threads and signals:** `vfork`. Done: `__pthread_markcancel`, `__pthread_canceled`,
+   `__disable_threadsignal`, and cancellation points (every syscall with a `_nocancel` twin).
+   `__pthread_kill` and `__sigwait` were stubs that answered success; they now deliver and
+   consume signals as `bsd/kern/kern_sig.c` does.
 2. **Old filesystem calls still used by Unix tools:** `getdirentries`, `getdirentriesattr`,
    `exchangedata`, `searchfs`, `copyfile`, `delete`, `undelete`, `revoke`, `chroot`,
    `fhopen`, `getfh`, `fs_snapshot`, `__mac_getfsstat`, `__mac_mount`, `quotactl`, `acct`.
@@ -192,6 +200,15 @@ The 81 BSD syscalls, grouped, most likely blockers first:
 
 Stubs to revisit (they answer success without doing the work): `minherit`, `mlock`,
 `munlock`, `workq_open`, `kdebug_trace*`, `macx_triggers`.
+
+## Android compatibility
+
+Every host feature must work on Android 8 (API 26, the app's `minSdk`) through current
+releases. Android's seccomp filter kills an app with `SIGSYS` on a syscall it does not
+allow, so a host syscall newer than API 26 must be gated at run time with
+`android_get_device_api_level()` (see `allowed(since)` in `kernel/pidfd.h`). A negative API
+level means plain Linux, where the call is allowed. Without the call, fall back to what
+works on API 26.
 
 ## Phase 4: behavior of existing handlers
 

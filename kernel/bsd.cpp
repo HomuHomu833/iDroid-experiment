@@ -1513,6 +1513,96 @@ Sys do_fcntl(const uint64_t* a) {
     case 10: case 93:            // F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT
     case 90: case 91: case 92:    // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
       return do_fcntl_lock(fd, cmd, arg);
+    case 66:   // F_GETLKPID: F_GETLK of the lock that would block l_pid, which XNU also
+      return do_fcntl_lock(fd, 7, arg);  // asks of the file's lock list: answered as F_GETLK
+    case 5:    // F_GETOWN
+    case 6: {  // F_SETOWN
+      // XNU keeps a socket's owner as given and a pipe's as given (read back negated). Any
+      // other file asks its tty (TIOCGPGRP/TIOCSPGRP), ENOTTY for one that is not a tty.
+      struct stat st;
+      if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
+      const bool sock = S_ISSOCK(st.st_mode), pipe = S_ISFIFO(st.st_mode) && anonymous_pipe(fd);
+      if (sock || pipe) {
+        // The host keeps the owner, translated, so SIGIO reaches the guest process.
+        if (cmd == 5) {
+          errno = 0;
+          const int v = fcntl(fd, F_GETOWN);  // a process group reads back negative
+          if (v == -1 && errno) return host(v);
+          const int g = v > 0 ? std::max(proc::guest_pid_of(v), 0) : v < 0 ? -proc::guest_pgid_of_host(-v) : 0;
+          return Sys::ok(static_cast<uint32_t>(pipe ? -g : g));
+        }
+        const int g = static_cast<int>(arg);
+        // shortcut: an owner with no host process is kept as none; XNU stores any value.
+        const int32_t h = g > 0 ? proc::host_pid_of(g) : g < 0 ? proc::host_pgid_of_guest(-g) : 0;
+        fcntl(fd, F_SETOWN, h <= 0 ? 0 : g > 0 ? h : -h);
+        return Sys::ok();
+      }
+      if (!isatty(fd)) return Sys::fail(d::ENOTTY_);
+      if (cmd == 5) {
+        const pid_t h = tcgetpgrp(fd);
+        if (h < 0) return host(h);
+        return Sys::ok(static_cast<uint32_t>(-proc::guest_pgid_of_host(h)));
+      }
+      int g = static_cast<int>(arg);
+      if (g > 0) {
+        if (proc::host_pid_of(g) < 0) return Sys::fail(d::ESRCH_);
+        g = proc::pgid_of(g);
+      } else {
+        g = -g;
+      }
+      const int32_t h = proc::host_pgid_of_guest(g);
+      if (h < 0) return Sys::fail(d::EPERM_);
+      return host(tcsetpgrp(fd, h));
+    }
+    case 42:   // F_PREALLOCATE
+    case 43:   // F_SETSIZE
+    case 55:   // F_GLOBAL_NOCACHE
+    case 62:   // F_NODIRECT
+    case 76:   // F_SINGLE_WRITER
+    case 112:  // F_NOCACHE_EXT
+    case 40: { // F_FLUSH_DATA
+      // A file's own (vnode) commands: EBADF of a pipe or a socket.
+      struct stat st;
+      if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
+      if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(fd))) return Sys::fail(d::EBADF_);
+      if (cmd == 112 && !S_ISREG(st.st_mode)) return Sys::fail(d::EBADF_);
+      if (cmd == 40) return host(fdatasync(fd));
+      // Caching hints: accepted, not acted on (the host page cache decides).
+      // shortcut: F_GLOBAL_NOCACHE's earlier setting is not kept, so it reads back as 0.
+      if (cmd == 55 || cmd == 62 || cmd == 76 || cmd == 112) return Sys::ok(0);
+      const int fl = fcntl(fd, F_GETFL);
+      if (fl < 0) return host(fl);
+      if ((fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
+      if (cmd == 43) {
+        if (!vm::range_in_guest(arg, 8)) return Sys::fail(d::EFAULT_);
+        int64_t size;
+        memcpy(&size, gp<uint8_t>(arg), 8);
+        // Growing a file without zero filling is root's only (the host zero fills anyway).
+        if (proc::cred().euid) return Sys::fail(d::EACCES_);
+        return host(ftruncate(fd, size));
+      }
+      // fstore_t: flags, posmode, offset, length, bytesalloc (out).
+      struct FStore { uint32_t flags; int32_t posmode; int64_t offset, length, bytesalloc; } fs;
+      static_assert(sizeof(FStore) == 32);
+      if (!vm::range_in_guest(arg, sizeof fs)) return Sys::fail(d::EFAULT_);
+      memcpy(&fs, gp<uint8_t>(arg), sizeof fs);
+      fs.bytesalloc = 0;
+      if (fs.posmode == 3 ? fs.offset != 0 : fs.posmode == 4 ? fs.offset <= 0 : true)
+        return Sys::fail(d::EINVAL_);
+      // Space past the file's end (F_PEOFPOSMODE), its size kept. shortcut: F_VOLPOSMODE's
+      // volume offset is a placement hint the host has no way to honor: allocated the same.
+      int err = 0;
+      if (fs.length > 0) {
+        if (fallocate(fd, FALLOC_FL_KEEP_SIZE, st.st_size, fs.length) == 0) {
+          const int64_t blk = st.st_blksize > 0 ? st.st_blksize : 4096;
+          fs.bytesalloc = (fs.length + blk - 1) / blk * blk;
+        } else {
+          err = errno == EOPNOTSUPP ? d::ENOTSUP_ : d::err(errno);
+        }
+      }
+      memcpy(gp<uint8_t>(arg), &fs, sizeof fs);
+      return err ? Sys::fail(err) : Sys::ok();
+    }
     case 95:   // F_SETCONFINED: the fd stays in this process (no effect here)
       return Sys::ok();
     case 96:   // F_GETCONFINED
@@ -2363,15 +2453,21 @@ Sys psynch_rw_unlock(const uint64_t* a) {
   return Sys::ok(bits);
 }
 
-// Waiters per unfair-lock address in this process. XNU returns how many waiters remain
-// after this one leaves: libplatform keeps the lock's "waiters" bit from it (its unlock
-// then wakes the next one), and pthread_dependency_wait_np accepts only 0.
-struct UlockWaiters {
+// XNU bsd/kern/sys_ulock.c keeps one queue (ull_t) per address with its waiters' count,
+// its opcode and the unfair lock's owner. Here each waiting thread of this process has a
+// record and sleeps on its own word, so a wake reaches exactly the threads XNU's would:
+// one, all, or a named thread. The record is made and the value compared under the
+// table's lock, as XNU compares under the queue's lock, so no wake is lost. The shared
+// opcodes have waiters in other processes and sleep on the address itself instead.
+struct UlockWaiter {
   uint64_t addr;
-  int32_t n;
+  uint64_t thread_key;        // the waiting thread's port, for ULF_WAKE_THREAD
+  uint8_t opcode;             // 0: free slot
+  std::atomic<uint32_t> woken;
 };
 constexpr int kUlockSlots = 512;
-UlockWaiters g_ulock_waiters[kUlockSlots];
+UlockWaiter g_ulock_waiters[kUlockSlots];
+int g_ulock_hi = 0;  // one past the highest slot in use
 Lock g_ulock_waiters_lock;
 
 }  // namespace
@@ -2537,7 +2633,12 @@ void reset_sync_after_fork() {
   bsd_aio::reset();
   memobj::reset_lock_after_fork();
   vm::reset_reclaim_lock_after_fork();
-  for (auto& w : g_ulock_waiters) w = {0, 0};
+  for (auto& w : g_ulock_waiters) {  // only the forking thread exists in the child
+    w.addr = w.thread_key = 0;
+    w.opcode = 0;
+    w.woken.store(0, std::memory_order_relaxed);
+  }
+  g_ulock_hi = 0;
   new (&g_ulock_waiters_lock) Lock();
   for (auto& g : g_mutex_grants) {
     g.addr.store(0);
@@ -2623,71 +2724,167 @@ Sys psynch_mutexdrop(uint64_t m) {
   return Sys::ok(0);
 }
 
-void ulock_waiter_enter(uint64_t addr) {
-  Hold h(g_ulock_waiters_lock);
-  int free_slot = -1;
-  for (int i = 0; i < kUlockSlots; ++i) {
-    if (g_ulock_waiters[i].n > 0 && g_ulock_waiters[i].addr == addr) {
-      ++g_ulock_waiters[i].n;
-      return;
-    }
-    if (free_slot < 0 && g_ulock_waiters[i].n == 0) free_slot = i;
-  }
-  if (free_slot >= 0) g_ulock_waiters[free_slot] = {addr, 1};
+// __pthread_testcancel(1) for a call that is a cancellation point only by a flag.
+Sys pthread_testcancel_syscall(ThreadHost* th) {
+  return syscall_cancel_check(th, true) ? Sys::fail(d::EINTR_) : Sys::ok();
 }
 
-// Leaves and returns the waiters that remain.
-int ulock_waiter_leave(uint64_t addr) {
-  Hold h(g_ulock_waiters_lock);
-  int left = 0;
-  for (auto& w : g_ulock_waiters)
-    if (w.n > 0 && w.addr == addr) {
-      left = --w.n;
-      break;
-    }
-  return left;
-}
+// XNU bsd/sys/ulock.h flags, and the masks each call accepts.
+constexpr uint32_t kUlfWakeAll = 0x100, kUlfWakeThread = 0x200, kUlfWakeAllowNonOwner = 0x400;
+constexpr uint32_t kUlfWaitWorkqDataContention = 0x10000, kUlfWaitCancelPoint = 0x20000,
+                   kUlfWaitAdaptiveSpin = 0x40000, kUlfNoErrno = 0x01000000, kUlfDeadline = 0x02000000;
+constexpr uint32_t kUlfWaitMask = kUlfNoErrno | kUlfDeadline | kUlfWaitWorkqDataContention |
+                                  kUlfWaitCancelPoint | kUlfWaitAdaptiveSpin;
+constexpr uint32_t kUlfWakeMask = kUlfNoErrno | kUlfWakeAll | kUlfWakeThread | kUlfWakeAllowNonOwner;
+// UL_UNFAIR_LOCK64_SHARED (4) is not one of the opcodes either call takes.
+bool ulock_valid(uint32_t type) { return type == 1 || type == 2 || type == 3 || type == 5 || type == 6; }
 
-Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
-  uint32_t type = op & 0xFF;
-  bool shared = ulock_shared(type);
-  if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
-  if (ulock_64(type)) {
-    uint64_t cur;
-    memcpy(&cur, gp<uint8_t>(addr), 8);
-    if (cur != value) return ulock_result(op, 0);
+Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout) {
+  const uint32_t type = op & 0xFF, flags = op & ~0xFFu;
+  if (flags & kUlfWaitCancelPoint) {
+    if (Sys r = pthread_testcancel_syscall(th); r.err) return r;
   }
+  if ((flags & kUlfWaitMask) != flags || !ulock_valid(type)) return ulock_result(op, d::EINVAL_);
+  const size_t size = ulock_64(type) ? 8 : 4;
+  if (!addr || (addr & (size - 1))) return ulock_result(op, d::EINVAL_);
   struct timespec ts, *tp = nullptr;
-  if (timeout_ns) {
-    ts.tv_sec = static_cast<time_t>(timeout_ns / 1000000000ull);
-    ts.tv_nsec = static_cast<long>(timeout_ns % 1000000000ull);
+  if (timeout) {
+    uint64_t ns = timeout;
+    if (flags & kUlfDeadline) {  // a mach_absolute_time() deadline, not an interval
+      const uint64_t now = commpage::absolute_time();
+      ns = timeout > now ? commpage::ticks_to_ns_saturating(timeout - now) : 0;
+    }
+    ts.tv_sec = static_cast<time_t>(ns / 1000000000ull);
+    ts.tv_nsec = static_cast<long>(ns % 1000000000ull);
     tp = &ts;
   }
-  // Unfair locks report the waiters that remain (process-private ones are counted here;
-  // a shared one across processes reports one, which costs at most a needless wake).
-  bool unfair = type == 2 || type == 4;
-  if (type == 2) ulock_waiter_enter(addr);
+  auto finish = [&](long r, uint64_t left) {
+    const int err = r < 0 ? errno : 0;
+    if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
+    if (err == EINTR) return ulock_result(op, d::EINTR_);
+    if (err && err != EAGAIN) return ulock_result(op, d::err(err));
+    return ulock_result(op, 0, left);
+  };
+
+  if (ulock_shared(type)) {
+    // uaddr_findobj: an address outside every mapping is EINVAL, not EFAULT.
+    if (!vm::range_in_guest(addr, size)) return ulock_result(op, d::EINVAL_);
+    uint64_t cur = 0;
+    if (!copy_in(&cur, addr, size)) return ulock_result(op, d::EFAULT_);
+    if (cur != value) return ulock_result(op, 0);
+    long r;
+    {
+      threads::BlockingGuard bg;
+      r = syscall(SYS_futex, addr, FUTEX_WAIT, static_cast<uint32_t>(value), tp, 0, 0);
+    }
+    // shortcut: waiters in other processes are not counted, so this reports none left where
+    // XNU reports how many remain. Count them in the shared arena if a caller needs it.
+    return finish(r, 0);
+  }
+
+  // UL_UNFAIR_LOCK: the value names the owner's thread port (ulock_owner_value_to_port_name).
+  // One that is not a thread of this task, or is this thread, is EOWNERDEAD; MACH_PORT_DEAD
+  // (ESRCH) only leaves the wait without an owner.
+  bool owner_dead = false;
+  if (type == 2) {
+    const uint32_t name = static_cast<uint32_t>(value) | 3;
+    const uint64_t key = ipc::kobject_key(name, mig::Kobj::kThread);
+    owner_dead = name != 0xFFFFFFFFu && (!key || key == th->thread_port_key);
+  }
+  UlockWaiter* me = nullptr;
+  {
+    Hold h(g_ulock_waiters_lock);
+    int others = 0, slot = -1;
+    for (int i = 0; i < g_ulock_hi; ++i) {
+      UlockWaiter& w = g_ulock_waiters[i];
+      if (!w.opcode) {
+        if (slot < 0) slot = i;
+      } else if (w.addr == addr) {
+        if (w.opcode != type) return ulock_result(op, d::EDOM_);  // the queue's opcode differs
+        ++others;
+      }
+    }
+    uint64_t cur = 0;
+    if (!copy_in(&cur, addr, size)) return ulock_result(op, d::EFAULT_);
+    if (cur != value) return ulock_result(op, 0, others);
+    if (owner_dead) return ulock_result(op, d::EOWNERDEAD_);
+    if (slot < 0 && g_ulock_hi < kUlockSlots) slot = g_ulock_hi++;
+    if (slot < 0) {
+      ILOG(kMissing, "ulock: more than %d waiting threads", kUlockSlots);
+      return ulock_result(op, d::ENOMEM_);  // XNU's answer when it cannot make a queue
+    }
+    me = &g_ulock_waiters[slot];
+    me->addr = addr;
+    me->thread_key = th ? th->thread_port_key : 0;
+    me->opcode = static_cast<uint8_t>(type);
+    me->woken.store(0, std::memory_order_relaxed);
+  }
   long r;
   {
     threads::BlockingGuard bg;
-    r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
-                static_cast<uint32_t>(value), tp, 0, 0);
+    r = syscall(SYS_futex, &me->woken, FUTEX_WAIT_PRIVATE, 0, tp, 0, 0);
   }
-  int err = r < 0 ? errno : 0;
-  uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
-  if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
-  if (err == EINTR) return ulock_result(op, d::EINTR_);
-  if (err && err != EAGAIN) return ulock_result(op, d::err(err));
-  return unfair ? Sys::ok(left) : ulock_result(op, 0);  // EAGAIN: the value changed
+  const int saved = errno;
+  uint64_t left = 0;
+  {
+    Hold h(g_ulock_waiters_lock);
+    // A wake that raced the timeout or the signal still counts: XNU's thread was awakened.
+    if (r < 0 && me->woken.load(std::memory_order_relaxed)) r = 0;
+    me->opcode = 0;
+    for (int i = 0; i < g_ulock_hi; ++i)
+      left += g_ulock_waiters[i].opcode && g_ulock_waiters[i].addr == addr;
+    while (g_ulock_hi > 0 && !g_ulock_waiters[g_ulock_hi - 1].opcode) --g_ulock_hi;
+  }
+  errno = saved;
+  return finish(r, left);
 }
 
-Sys do_ulock_wake(uint32_t op, uint64_t addr) {
-  uint32_t type = op & 0xFF;
-  bool shared = ulock_shared(type);
-  bool all = op & 0x100;  // ULF_WAKE_ALL
-  long r = syscall(SYS_futex, addr, shared ? FUTEX_WAKE : FUTEX_WAKE_PRIVATE, all ? 0x7fffffff : 1, 0, 0, 0);
-  if (r < 0) return ulock_result(op, d::err(errno));
-  if (r == 0) return ulock_result(op, d::ENOENT_);
+Sys do_ulock_wake(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t wake_value) {
+  const uint32_t type = op & 0xFF, flags = op & ~0xFFu;
+  if (!ulock_valid(type) || (flags & kUlfWakeMask) != flags) return ulock_result(op, d::EINVAL_);
+  const bool unfair = type == 2, all = flags & kUlfWakeAll;
+  if ((flags & kUlfWakeThread) && (all || unfair)) return ulock_result(op, d::EINVAL_);
+  if ((flags & kUlfWakeAllowNonOwner) && !unfair) return ulock_result(op, d::EINVAL_);
+  if (!addr) return ulock_result(op, d::EINVAL_);
+  uint64_t target = 0;
+  if (flags & kUlfWakeThread) {
+    // A thread of this task other than the caller (PORT_INTRANS_THREAD_NOT_CURRENT_THREAD).
+    target = ipc::kobject_key(static_cast<uint32_t>(wake_value), mig::Kobj::kThread);
+    if (!target || (th && target == th->thread_port_key)) return ulock_result(op, d::ESRCH_);
+  }
+
+  if (ulock_shared(type)) {
+    if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EINVAL_);
+    // shortcut: a named thread in a shared wait cannot be singled out on the address, so
+    // every waiter wakes; callers recheck their value, as after any ulock wake.
+    const int n = all || target ? 0x7fffffff : 1;
+    long r = syscall(SYS_futex, addr, FUTEX_WAKE, n, 0, 0, 0);
+    if (r < 0) return ulock_result(op, d::err(errno));
+    return ulock_result(op, r ? 0 : d::ENOENT_);
+  }
+
+  Hold h(g_ulock_waiters_lock);
+  bool any = false, found = false;
+  for (int i = 0; i < g_ulock_hi; ++i) {
+    UlockWaiter& w = g_ulock_waiters[i];
+    if (!w.opcode || w.addr != addr) continue;
+    if (w.opcode != type) return ulock_result(op, d::EDOM_);
+    any = true;
+  }
+  if (!any) return ulock_result(op, d::ENOENT_);  // no queue for the address
+  // shortcut: XNU tracks the unfair lock's owner and ignores a late wake from another
+  // thread without ULF_WAKE_ALLOW_NON_OWNER; here every wake goes through, which at most
+  // wakes a waiter that finds the lock still held and waits again.
+  for (int i = 0; i < g_ulock_hi; ++i) {
+    UlockWaiter& w = g_ulock_waiters[i];
+    if (!w.opcode || w.addr != addr || w.woken.load(std::memory_order_relaxed)) continue;
+    if (target && w.thread_key != target) continue;
+    w.woken.store(1, std::memory_order_relaxed);
+    syscall(SYS_futex, &w.woken, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0);
+    found = true;
+    if (!all) break;
+  }
+  if (target && !found) return ulock_result(op, d::EALREADY_);  // KERN_NOT_WAITING
   return ulock_result(op, 0);
 }
 
@@ -2831,7 +3028,25 @@ static const char* descriptor_operation(int n) {
   }
 }
 
+// XNU: a system call with a _nocancel twin is a cancellation point. It calls
+// __pthread_testcancel(1) first, then its twin's body.
+static bool cancel_point(int n) {
+  static const auto* table = [] {
+    static bool t[std::size(gen::kBsd)] = {};
+    for (size_t i = 0; i < std::size(gen::kBsd); ++i) {
+      if (!gen::kBsd[i].name) continue;
+      char twin[64];
+      snprintf(twin, sizeof twin, "%s_nocancel", gen::kBsd[i].name);
+      for (const auto& e : gen::kBsd)
+        if (e.name && !strcmp(e.name, twin)) t[i] = true;
+    }
+    return t;
+  }();
+  return n >= 0 && static_cast<size_t>(n) < std::size(gen::kBsd) && table[n];
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
+  if (syscall_cancel_check(c.th, cancel_point(n))) return Sys::fail(d::EINTR_);
   if (static_cast<int>(a[0]) >= fileport::kPrivate && takes_fd(n) &&
       (is_open_receiver(a[0]) || gpu::is_host_pidfd(static_cast<int>(a[0]))))
     return Sys::fail(d::EBADF_);
@@ -3619,17 +3834,30 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return Sys::ok();
     }
     case B_settimeofday: {
-      // XNU bsd/kern/kern_time.c validates both inputs before changing the calendar.
+      // XNU bsd/kern/kern_time.c: without com.apple.private.settime the MAC policy decides
+      // (Seatbelt's system-set-time), and macOS also requires root. Then both inputs are
+      // copied in, and only then validated.
       char entitled[16];
-      if (proc::cred().euid && !entitlement(g_exe_path, "com.apple.private.settime", entitled, sizeof entitled))
-        return Sys::fail(d::EPERM_);
+      if (!entitlement(g_exe_path, "com.apple.private.settime", entitled, sizeof entitled)) {
+        bool denied = false;
+        if (int e = sandbox::check_profile(0, "system-set-time", "", &denied)) return Sys::fail(e);
+        // shortcut: iOS's platform policy is in the closed Sandbox kext; requiring root stands
+        // in for it. Replace with what a real iPhone answers once an ABI record exists.
+        if (denied || proc::cred().euid) return Sys::fail(d::EPERM_);
+      }
       struct { int64_t sec; int32_t usec, pad; } tv{};
       uint64_t zone = 0;
       if ((a[0] && !copy_in(&tv, a[0], sizeof tv)) || (a[1] && !copy_in(&zone, a[1], sizeof zone)))
         return Sys::fail(d::EFAULT_);
-      if (tv.sec < 0 || tv.usec < 0 || tv.sec > UINT32_MAX || tv.sec + tv.usec / 1000000 > UINT32_MAX)
-        return Sys::fail(d::EPERM_);
-      const int64_t us = tv.sec * 1000000 + tv.usec;
+      int64_t us = 0;
+      if (a[0]) {
+        if (tv.sec < 0 || tv.usec < 0) return Sys::fail(d::EPERM_);
+        // timeval_fixusec carries whole seconds out of usec; overflow is EPERM. The calendar
+        // here is kept in microseconds, so a time past that range is refused the same way.
+        if (__builtin_add_overflow(tv.sec, tv.usec / 1000000, &tv.sec) ||
+            __builtin_mul_overflow(tv.sec, 1000000, &us) || __builtin_add_overflow(us, tv.usec % 1000000, &us))
+          return Sys::fail(d::EPERM_);
+      }
       commpage::set_calendar(a[0] ? &us : nullptr, a[1] ? &zone : nullptr);
       return Sys::ok();
     }
@@ -3716,11 +3944,21 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int err = guest_sigaltstack(c.th, a[0], a[1]);
       return err ? Sys::fail(err) : Sys::ok();
     }
-    case B___sigwait:
+    case B___sigwait: case B___sigwait_nocancel:
+      if (int e = guest_sigwait(c.th, a[0], a[1])) return Sys::fail(e);
+      return Sys::ok();
+    case B___pthread_markcancel:
+      if (int e = guest_pthread_markcancel(static_cast<uint32_t>(a[0]))) return Sys::fail(e);
+      return Sys::ok();
+    case B___pthread_canceled:
+      if (int e = guest_pthread_canceled(c.th, static_cast<int>(a[0]))) return Sys::fail(e);
+      return Sys::ok();
+    case B___disable_threadsignal:
+      guest_disable_threadsignal(c.th);
       return Sys::ok();
     case B_kill: return proc::kill(c, a);
     case B___pthread_kill:
-      ILOG(kMissing, "%s(%llu, %llu)", bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1]);
+      if (int e = guest_pthread_kill(static_cast<uint32_t>(a[0]), static_cast<int>(a[1]))) return Sys::fail(e);
       return Sys::ok();
 
     case B_shared_region_check_np:
@@ -4126,9 +4364,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_psynch_rw_rdlock: return psynch_rw_lock(0, a);
     case B_psynch_rw_wrlock: return psynch_rw_lock(1, a);
     case B_psynch_rw_unlock: return psynch_rw_unlock(a);
-    case B_ulock_wait: return do_ulock_wait(static_cast<uint32_t>(a[0]), a[1], a[2], a[3] * 1000);
-    case B_ulock_wait2: return do_ulock_wait(static_cast<uint32_t>(a[0]), a[1], a[2], a[3]);
-    case B_ulock_wake: return do_ulock_wake(static_cast<uint32_t>(a[0]), a[1]);
+    // ulock_wait's timeout is a uint32_t of microseconds (XNU sys_ulock_wait).
+    case B_ulock_wait:
+      return do_ulock_wait(c.th, static_cast<uint32_t>(a[0]), a[1], a[2], static_cast<uint32_t>(a[3]) * 1000ull);
+    case B_ulock_wait2: return do_ulock_wait(c.th, static_cast<uint32_t>(a[0]), a[1], a[2], a[3]);
+    case B_ulock_wake: return do_ulock_wake(c.th, static_cast<uint32_t>(a[0]), a[1], a[2]);
     case B_mach_eventlink_signal: return eventlink_result(ipc::eventlink_signal(static_cast<uint32_t>(a[0])), 0);
     case B_mach_eventlink_wait_until: return eventlink_wait_trap(a, false);
     case B_mach_eventlink_signal_wait_until: return eventlink_wait_trap(a, true);

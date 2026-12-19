@@ -73,6 +73,9 @@ struct ThreadHost {
   uint32_t qos_policy_state;
   int32_t nice_delta;
   int32_t nice_lock;
+  // XNU's uthread uu_flag bits for pthread cancellation and exit (kUt* below). Other threads
+  // set kUtCancel (__pthread_markcancel), so it is changed with atomic operations.
+  uint32_t cancel_flags;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -115,6 +118,27 @@ ThreadHost* self_thread();     // valid on any host thread after thread_prepare
 // Invokes `fn` on the live thread of this task named by `port` (holding retired-thread
 // teardown while looking up a peer so its ThreadHost and host_tid stay live).
 bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx);
+
+// pthread cancellation and per-thread signals, as XNU bsd/kern/kern_sig.c answers them.
+// uu_flag bits (bsd/sys/user.h): an ending thread takes no signal, the thread is in a system
+// call that is not a cancellation point, marked for cancel, cancelled, cancel disabled.
+inline constexpr uint32_t kUtNoSigmask = 0x2, kUtNotCancelPt = 0x4, kUtCancel = 0x8,
+                          kUtCanceled = 0x10, kUtCancelDisable = 0x20;
+// __pthread_markcancel(thread port): 0 or ESRCH. Interrupts the thread's wait as
+// thread_abort_safely does, unless it is in a call that is no cancellation point.
+int guest_pthread_markcancel(uint32_t port);
+// __pthread_canceled(action): 0, or EINVAL where action 0 finds no cancel to act on.
+int guest_pthread_canceled(ThreadHost* th, int action);
+// __disable_threadsignal: pthread_exit's; the thread takes no more signals or cancels.
+void guest_disable_threadsignal(ThreadHost* th);
+// At the start of every system call: a cancellation point (true) clears kUtNotCancelPt and
+// answers whether the call must end at once with EINTR (__pthread_testcancel(1)); any other
+// call sets kUtNotCancelPt.
+bool syscall_cancel_check(ThreadHost* th, bool cancel_point);
+// __pthread_kill(thread port, signal): 0, ESRCH or EINVAL.
+int guest_pthread_kill(uint32_t port, int dsig);
+// __sigwait(set, sig*): takes a pending signal of the set, or waits for one; 0 or an errno.
+int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr);
 
 // kill -PWR PID from outside: every thread of the process logs where its guest code is
 // (the program counter and the frames' return addresses; in a system call, the call's).

@@ -368,6 +368,12 @@ static void test_seatbelt_rules() {
   auto other = profile->evaluate({"process-exec", Subject::Path, "/bin/sh"});
   check("Seatbelt returns the exec modifier only for the matched executable",
         ps.allow && ps.no_sandbox && !other.allow && !other.no_sandbox);
+  {
+    auto allow = Profile::parse("(version 1) (allow default)");
+    auto deny = Profile::parse("(version 1) (allow default) (deny system-set-time)");
+    check("Seatbelt decides system-set-time, which settimeofday asks",
+          allow && deny && allow->permits({"system-set-time"}) && !deny->permits({"system-set-time"}));
+  }
   check("Seatbelt rejects path traversal in rules and requests",
         !profile->permits({"file-write-create", Subject::Path, "/scratch/../brew"}) &&
         !Profile::parse(R"sb((version 1) (deny default) (allow file-write* (literal "/scratch/../brew")))sb"));

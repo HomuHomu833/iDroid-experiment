@@ -1089,6 +1089,7 @@ ThreadHost* thread_prepare() {
   th->qos_policy_state = 0;
   th->nice_delta = INT32_MIN;
   th->nice_lock = 0;
+  th->cancel_flags = 0;
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
@@ -2151,6 +2152,124 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
   }
   sync_host_sigmask(restored_mask);
   return true;
+}
+
+namespace {
+// thread_abort_safely: kTerminateSignal has no SA_RESTART, so the thread's blocked host wait
+// ends with EINTR; with no termination asked its handler does nothing else.
+void abort_safely(ThreadHost* th) { syscall(SYS_tgkill, getpid(), th->host_tid, kTerminateSignal); }
+}  // namespace
+
+int guest_pthread_markcancel(uint32_t port) {
+  const bool found = thread_with_port(port, [](ThreadHost* t, void*) {
+    uint32_t f = __atomic_load_n(&t->cancel_flags, __ATOMIC_ACQUIRE);
+    if (f & (kUtCancel | kUtCanceled)) return;
+    f = __atomic_fetch_or(&t->cancel_flags, kUtCancel | kUtNoSigmask, __ATOMIC_ACQ_REL);
+    if (!(f & (kUtNotCancelPt | kUtCancelDisable))) abort_safely(t);
+  }, nullptr);
+  return found ? 0 : d::ESRCH_;
+}
+
+int guest_pthread_canceled(ThreadHost* th, int action) {
+  if (!th) return d::EINVAL_;
+  if (action == 1) {
+    __atomic_fetch_and(&th->cancel_flags, ~kUtCancelDisable, __ATOMIC_ACQ_REL);
+    return 0;
+  }
+  if (action == 2) {
+    __atomic_fetch_or(&th->cancel_flags, kUtCancelDisable, __ATOMIC_ACQ_REL);
+    return 0;
+  }
+  // Any other action is 0's: a pending cancel becomes the thread's cancellation.
+  uint32_t f = __atomic_load_n(&th->cancel_flags, __ATOMIC_ACQUIRE);
+  while ((f & (kUtCancelDisable | kUtCancel | kUtCanceled)) == kUtCancel)
+    if (__atomic_compare_exchange_n(&th->cancel_flags, &f, (f & ~kUtCancel) | kUtCanceled | kUtNoSigmask,
+                                    false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      return 0;
+  return d::EINVAL_;
+}
+
+void guest_disable_threadsignal(ThreadHost* th) {
+  if (th) __atomic_fetch_or(&th->cancel_flags, kUtNoSigmask | kUtCancelDisable, __ATOMIC_ACQ_REL);
+}
+
+bool syscall_cancel_check(ThreadHost* th, bool cancel_point) {
+  if (!th) return false;
+  uint32_t f = __atomic_load_n(&th->cancel_flags, __ATOMIC_ACQUIRE);
+  if (!cancel_point) {
+    // Only this thread changes the bit, so the common case is one load.
+    if (!(f & kUtNotCancelPt)) __atomic_fetch_or(&th->cancel_flags, kUtNotCancelPt, __ATOMIC_ACQ_REL);
+    return false;
+  }
+  if (f & kUtNotCancelPt) f = __atomic_and_fetch(&th->cancel_flags, ~kUtNotCancelPt, __ATOMIC_ACQ_REL);
+  return (f & (kUtCancelDisable | kUtCancel | kUtCanceled)) == kUtCancel;
+}
+
+int guest_pthread_kill(uint32_t port, int dsig) {
+  struct Kill {
+    int dsig, err;
+  } k{dsig, 0};
+  // PORT_INTRANS_OPTIONS_NONE: any thread of this task, the caller included.
+  const bool found = thread_with_port(port, [](ThreadHost* t, void* arg) {
+    auto* k = static_cast<Kill*>(arg);
+    if (static_cast<uint32_t>(k->dsig) >= 32) {  // NSIG
+      k->err = d::EINVAL_;
+    } else if (__atomic_load_n(&t->cancel_flags, __ATOMIC_ACQUIRE) & kUtNoSigmask) {
+      k->err = d::ESRCH_;
+    } else if (k->dsig &&
+               syscall(SYS_tgkill, getpid(), t->host_tid, proc::darwin_signal_to_linux(k->dsig)) != 0) {
+      k->err = d::ESRCH_;  // it ended meanwhile
+    }
+  }, &k);
+  // shortcut: XNU answers ENOTSUP for a workqueue thread whose pthread did not allow kills
+  // (BSDTHREAD_CTL_WORKQ_ALLOW_KILL); workqueue threads are not told apart here yet.
+  return found ? k.err : d::ESRCH_;
+}
+
+int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
+  if (!set_addr) return d::EINVAL_;
+  uint32_t set = 0;
+  if (!trap::copy_in(&set, set_addr, sizeof set)) return d::EFAULT_;
+  set &= ~kUncatchableDarwinMask;  // sigcantmask
+  if (!set) return d::EINVAL_;
+  // As guest_sigsuspend: block every deliverable host signal while looking at the pending
+  // bits, then sleep with only the waited ones open, so none is lost in between. The waited
+  // signal is taken, not delivered: XNU masks all others meanwhile (uu_sigmask).
+  sigset_t all_deliv, saved_lmask, lmask;
+  sigemptyset(&all_deliv);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0) sigaddset(&all_deliv, lsig);
+  }
+  pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
+  lmask = saved_lmask;
+  apply_darwin_mask_to_sigset(~set, &lmask);
+  int got = 0;
+  for (;;) {
+    if (th && load(&th->terminating)) {
+      pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+      return d::EINTR_;
+    }
+    // shortcut: XNU also takes a signal pending on another thread of the process; here
+    // the caller's and the process's pending bits are looked at.
+    const uint32_t th_pend = th ? __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE) : 0;
+    const uint32_t gl_pend = __atomic_load_n(&g_pending_guest_sigs, __ATOMIC_ACQUIRE);
+    if (const uint32_t ready = (th_pend | gl_pend) & set) {
+      const int dsig = __builtin_ffs(static_cast<int>(ready));
+      const uint32_t bit = 1u << (dsig - 1);
+      if ((th && (__atomic_fetch_and(&th->pending_sigs, ~bit, __ATOMIC_ACQ_REL) & bit)) ||
+          (__atomic_fetch_and(&g_pending_guest_sigs, ~bit, __ATOMIC_ACQ_REL) & bit)) {
+        got = dsig;
+        break;
+      }
+      continue;  // another thread took it first
+    }
+    threads::BlockingGuard bg;
+    ::sigsuspend(&lmask);
+  }
+  pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+  if (sig_addr && !trap::copy_out(sig_addr, &got, sizeof got)) return d::EFAULT_;
+  return 0;
 }
 
 bool guest_signal_is_caught(int dsig) {

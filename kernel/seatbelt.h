@@ -146,6 +146,7 @@ inline bool Profile::known_operation(std::string_view op, bool group) {
       "file-write-create", "file-write-unlink", "file-write-mode", "file-write-owner",
       "file-write-setugid", "file-write-xattr", "network-outbound", "network-inbound",
       "network-bind", "mach-lookup", "process-exec", "lsopen", "appleevent-send",
+      "system-set-time",
   };
   for (auto leaf : leaves)
     if (leaf == op) return true;
