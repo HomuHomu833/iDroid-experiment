@@ -48,6 +48,7 @@ namespace proc {
 static std::atomic<uint32_t> g_sig_events{0};
 static std::atomic<uint32_t> g_posts[32];
 int32_t self_pid() { return 100; }
+uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL
 std::atomic<uint32_t>* events_word() { return &g_sig_events; }
 void post_signal(int32_t pid, int dsig) {
   if (pid == self_pid() && dsig >= 1 && dsig < 32) g_posts[dsig].fetch_add(1, std::memory_order_relaxed);

@@ -83,6 +83,7 @@ struct Knote {
   bool enabled;
   bool active;       // condition holds / fired and not yet delivered
   bool in_active;    // linked into g_kqs[kq].active_head
+  uint8_t mem_seen;  // EVFILT_MEMORYSTATUS: last pressure level seen (NOTE_* 0x1/0x2/0x4 fit a byte, in padding)
   uint16_t active_prev, active_next;  // 1-based circular active list (0 when unlinked)
   int64_t fired;     // timers: expirations; user: pending
   uint64_t deadline; // timers (mach absolute)
@@ -97,7 +98,6 @@ struct Knote {
   uint32_t p_pending;         // EVFILT_PROC, EVFILT_MEMORYSTATUS: NOTE_* bits not yet delivered
   int32_t p_status;           // its exit status
   uint32_t sig_total;           // EVFILT_SIGNAL: its last delivered count of posted signals
-  uint32_t mem_seen;            // EVFILT_MEMORYSTATUS: the pressure level last seen
   bool busy;                  // being produced (g_lock may be dropped meanwhile)
   bool dying;                 // being dropped (g_lock may be dropped meanwhile)
   bool defer_delete;          // a delete was answered EINPROGRESS (the owner acknowledges)

@@ -49,6 +49,7 @@ namespace proc {
 static std::atomic<uint32_t> g_proc_events{0};
 static std::atomic<uint32_t> g_event_lookups{0}, g_execs{0};
 int32_t self_pid() { return 100; }
+uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL
 std::atomic<uint32_t>* events_word() {
   ++g_event_lookups;
   return &g_proc_events;

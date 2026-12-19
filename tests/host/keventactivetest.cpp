@@ -66,6 +66,7 @@ void necp_route_tick() {}
 
 namespace proc {
 int32_t self_pid() { return 1; }
+uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL
 std::atomic<uint32_t>* events_word() { return nullptr; }
 bool poll_children() { return false; }
 void unwatch_exit(ExitWatch*) {}

@@ -17,6 +17,7 @@ namespace darwin { int err(int e) { return e; } }
 namespace trap { bool icmp_poll_err_is_readable(int) { return false; } }
 namespace proc {
 int32_t self_pid() { return 1; }
+uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL
 void unwatch_exit(ExitWatch*) {}
 bool event_state(int32_t, uint32_t*, uint32_t*, bool*, int32_t*, ExitWatch**) { return false; }
 void post_signal(int32_t, int) {}
