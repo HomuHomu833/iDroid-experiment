@@ -146,6 +146,9 @@ int snapshot_net(NetSnapshot* out, int max_out) {
   return 1;
 }
 }  // namespace proc
+namespace sandbox {
+bool network_denied(const char*, const char*) { return false; }  // no profile applied
+}  // namespace sandbox
 }  // namespace idroid
 
 namespace idroid::trap {

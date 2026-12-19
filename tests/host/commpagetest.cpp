@@ -21,6 +21,7 @@
 #include "../../kernel/cpu_topo.h"
 #include "../../kernel/log.h"
 #include "../../kernel/quiescent.h"
+#include "../../kernel/shm.h"
 #include "../../kernel/vm.h"
 
 extern "C" {
@@ -147,6 +148,7 @@ bool cluster_pages_match(const cpu_topo::Info& topo) {
 int main() {
   test_fast_time_scale();
   test_order();
+  shm::init();  // the calendar lives in the shared arena, as under main()
   commpage::install();
   check(g_fast_time_mode == 1, "fast_time is active on this host counter rate");
   check(!memcmp(reinterpret_cast<void*>(vm::kCommpage), "commpage 64-bit", 16) &&
