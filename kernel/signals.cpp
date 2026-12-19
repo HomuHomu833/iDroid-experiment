@@ -2270,18 +2270,20 @@ int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
   if (!trap::copy_in(&set, set_addr, sizeof set)) return d::EFAULT_;
   set &= ~kUncatchableDarwinMask;  // sigcantmask
   if (!set) return d::EINVAL_;
-  // As guest_sigsuspend: block every deliverable host signal while looking at the pending
-  // bits, then sleep with only the waited ones open, so none is lost in between. The waited
-  // signal is taken, not delivered: XNU masks all others meanwhile (uu_sigmask).
-  sigset_t all_deliv, saved_lmask, lmask;
+  // Block every deliverable host signal while looking at the pending bits, then take a
+  // waited one from the host while it stays blocked: sigwaitinfo takes it whatever its host
+  // disposition (unblocking a SIG_DFL one, as sigsuspend would, lets Linux end the process).
+  // The waited signal is taken, not delivered: XNU masks all others meanwhile (uu_sigmask).
+  sigset_t all_deliv, saved_lmask, wset;
   sigemptyset(&all_deliv);
+  sigemptyset(&wset);
   for (int dsig : kDeliverableDarwinSigs) {
     int lsig = proc::darwin_signal_to_linux(dsig);
-    if (lsig > 0) sigaddset(&all_deliv, lsig);
+    if (lsig <= 0) continue;
+    sigaddset(&all_deliv, lsig);
+    if (set & (1u << (dsig - 1))) sigaddset(&wset, lsig);
   }
   pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
-  lmask = saved_lmask;
-  apply_darwin_mask_to_sigset(~set, &lmask);
   int got = 0;
   for (;;) {
     if (th && load(&th->terminating)) {
@@ -2289,7 +2291,7 @@ int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
       return d::EINTR_;
     }
     // shortcut: XNU also takes a signal pending on another thread of the process; here
-    // the caller's and the process's pending bits are looked at.
+    // the caller's, the process's and the host's process-directed ones are looked at.
     const uint32_t th_pend = th ? __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE) : 0;
     const uint32_t gl_pend = __atomic_load_n(&g_pending_guest_sigs, __ATOMIC_ACQUIRE);
     if (const uint32_t ready = (th_pend | gl_pend) & set) {
@@ -2303,7 +2305,13 @@ int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
       continue;  // another thread took it first
     }
     threads::BlockingGuard bg;
-    ::sigsuspend(&lmask);
+    // Also takes one pending on the process; an internal wake (thread_terminate) is EINTR.
+    if (const int lsig = sigwaitinfo(&wset, nullptr); lsig > 0) {
+      if (const int dsig = deliverable_linux_to_darwin(lsig)) {
+        got = dsig;
+        break;
+      }
+    }
   }
   pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
   if (sig_addr && !trap::copy_out(sig_addr, &got, sizeof got)) return d::EFAULT_;
