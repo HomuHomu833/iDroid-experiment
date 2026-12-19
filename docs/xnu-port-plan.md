@@ -155,8 +155,11 @@ Found while building the report, worth doing early:
 - **`kernel/gen/mig_names.inc` is older than xnu 26.5,** while `trap_names.inc` is newer
   (it has iOS 27's `pipe2` and `dup3`). 26.5 adds `thread_suspend2`, `thread_resume2`,
   `vm_reallocate`, `mach_vm_reallocate` and `mach_memory_info_redacted`, and drops
-  `processor_set_threads` and `processor_set_stack_usage`. Regenerate it with
-  `tools/gen_mig_names.py`, but keep any iOS 27 entries the firmware shows.
+  `processor_set_threads` and `processor_set_stack_usage`. Done: regenerated with
+  `tools/gen_mig_names.py`. The five new routines still answer `MIG_BAD_ID`, as an older
+  kernel would. No library in the open sources calls them, so implement them only once
+  the firmware is shown to (`thread_suspend2` hands out a send right to a resume port, and
+  dropping it resumes the thread; `mach_vm_reallocate` moves a range in place).
 - **ulock (done):** rewritten after `bsd/kern/sys_ulock.c`: flag masks, `EDOM`,
   `EOWNERDEAD`, `ENOENT`, `EALREADY`, `ULF_DEADLINE`, `ULF_WAKE_THREAD`, and the
   remaining-waiter return value. `UL_COMPARE_AND_WAIT64` was already handled; the coverage
