@@ -80,6 +80,7 @@ void adopt_peer(pid_t pid) { ucred peer{}; peer.pid = g_host_pid = pid;
 namespace fileport { bool is_endpoint(int) { return false; } bool is_internal_fd(int) { return false; } }
 namespace kevent { bool is_internal_fd(int) { return false; } void fd_gone(int) {} void fd_duplicated(int, int) {} }
 namespace wifi { bool is_internal_fd(int) { return false; } }
+namespace sandbox { bool fd_denied(int, const char*) { return false; } }
 namespace path {
 constexpr size_t kMax = 4096;
 int resolutions = 0;
@@ -92,7 +93,8 @@ namespace darwin { int open_flags_to_linux(int flags, const char*) { return flag
 namespace proc { namespace d = idroid::darwin; bool is_image_fd(int) { return false; } void set_cwd(const char*) {} }
 namespace trap {
 namespace d = idroid::darwin;
-struct Ctx {};
+struct Ctx { void* th = nullptr; };
+bool syscall_cancel_check(void*, bool) { return false; }
 struct Sys { int err; static Sys ok() { return {0}; } static Sys fail(int e) { return {e}; } };
 bool is_open_receiver(int) { return false; }
 bool net_is_internal_fd(int) { return false; }
@@ -101,7 +103,7 @@ void necp_duplicated(int, int) {}
 int spawn_open(const char*, int, unsigned) { std::abort(); }
 Lock g_open_lock, fd_slots[256];
 std::vector<int> g_pending_opens;
-''' + function(bsd, "Lock& fd_slot(int fd) {") + "\ntemplate<class F>\n" + function(bsd, "int change_fd(") + "\n" + function(bsd, "int close_guest_slot(") + "\n" + function(bsd, "int replace_guest_slot(") + "\n" + function(bsd, "static bool takes_fd(") + "\n" + front + "\n" + function(info, "bool is_hidden_fd(") + r'''
+''' + function(bsd, "Lock& fd_slot(int fd) {") + "\ntemplate<class F>\n" + function(bsd, "int change_fd(") + "\n" + function(bsd, "int close_guest_slot(") + "\n" + function(bsd, "int replace_guest_slot(") + "\n" + function(bsd, "static bool takes_fd(") + "\n" + function(bsd, "static const char* descriptor_operation(") + "\n" + function(bsd, "static bool cancel_point(") + "\n" + front + "\n" + function(info, "bool is_hidden_fd(") + r'''
 }
 namespace proc {
 void file_actions(uint64_t fa, bool setexec, unsigned flags) {

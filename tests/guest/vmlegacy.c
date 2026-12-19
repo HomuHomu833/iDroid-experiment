@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // mach_task_is_self for a task port other than mach_task_self_ (libsyscall answers that one
-// itself), and the vm_map subsystem's vm_region, vm_region_64 and vm_read, which on arm64 are
+// itself), and the vm_map subsystem's vm_region_64 and vm_read, which on arm64 are
 // the mach_vm_* routines under their old ids (XNU osfmk/kern/ipc_tt.c, osfmk/vm/vm_user.c).
 #include <mach/mach.h>
 #include <stdio.h>
@@ -37,8 +37,9 @@ int main(void) {
   vm_region_basic_info_data_t info32;
   cnt = VM_REGION_BASIC_INFO_COUNT;
   addr = (vm_address_t)kData;
-  kr = vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO, (vm_region_info_t)&info32, &cnt, &object);
-  check("vm_region with the 32-bit-offset flavor", kr == KERN_SUCCESS && (info32.protection & VM_PROT_READ));
+  // The iOS SDK exports no vm_region stub for arm64e; its flavor goes through vm_region_64.
+  kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO, (vm_region_info_t)&info32, &cnt, &object);
+  check("vm_region_64 with the 32-bit-offset flavor", kr == KERN_SUCCESS && (info32.protection & VM_PROT_READ));
 
   vm_offset_t data = 0;
   mach_msg_type_number_t data_cnt = 0;

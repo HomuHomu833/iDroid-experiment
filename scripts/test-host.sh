@@ -149,6 +149,8 @@ push_host_tests() {
     set -- "$@" "build/host/$t"
   done
   adb push -q "$@" /data/local/tmp/idroid/ >/dev/null
+  # A Windows host pushes without execute bits.
+  adb shell "cd /data/local/tmp/idroid && chmod 755 $(echo $HOST_TESTS) locktest"
 }
 
 export ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-5554}"
