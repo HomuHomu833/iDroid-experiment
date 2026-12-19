@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Compare an XNU source tree's kernel interfaces with what kernel/*.cpp handles, as markdown.
+
+usage: python3 tools/xnu_coverage.py XNU_SRC_DIR > docs/xnu-coverage.md
+
+Sections: BSD syscalls, Mach traps, MIG routines, sysctl names, and the commands or flavors of
+the multiplexed calls (fcntl, proc_info, kevent filters, csops, memorystatus_control, ulock,
+task/thread/host info). Only names and numbers are read from XNU (AGENTS.md: clean-room).
+
+How "handled" is decided:
+  - syscalls and traps: the kernel names B_<name> or M_<name> (kernel/gen/trap_names.inc).
+  - MIG: the kernel names MIG_<name>, has `case <id>`, or the id is in a range dispatched
+    as a whole (IOKit, 2800-2899). Port and semaphore routines also count when their
+    _kernelrpc_..._trap or ..._trap is handled: libsystem_kernel calls the trap.
+    Subsystems the kernel only sends (notify, exc, mach_exc) or that a user-space server
+    answers (task_access) are left out.
+  - constants and sysctls: the name appears anywhere in kernel/ (comments count), or the
+    value appears as `case <value>` in the files that serve that call. shortcut: a value
+    match can be a different switch's case, so "handled" may be too generous; the
+    "no mention" lists are the ones to read first.
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import gen_mig_names  # noqa: E402
+import gen_trap_names  # noqa: E402
+
+KERNEL = {p.name: p.read_text() for p in (ROOT / "kernel").glob("*.cpp")}
+KERNEL.update({p.name: p.read_text() for p in (ROOT / "kernel").glob("*.h")})
+ALL = "".join(KERNEL.values())
+
+
+def code(*files):
+    return "".join(KERNEL.get(f, "") for f in files) if files else ALL
+
+
+def mentioned(name):
+    return re.search(rf"\b{re.escape(name)}\b", ALL) is not None
+
+
+def has_case(value, text):
+    return re.search(rf"\bcase\s+\(?{re.escape(str(value))}\)?\s*:", text) is not None
+
+
+def section(title, total, missing, note=""):
+    print(f"\n## {title}\n")
+    print(f"{total - len(missing)} of {total} handled, {len(missing)} with no mention.{note}\n")
+    if missing:
+        print("```\n" + wrap(missing) + "\n```")
+
+
+def wrap(names, width=100):
+    lines, line = [], ""
+    for n in names:
+        if line and len(line) + 1 + len(n) > width:
+            lines.append(line)
+            line = n
+        else:
+            line = f"{line} {n}".strip()
+    return "\n".join(lines + [line] if line else lines)
+
+
+def traps(xnu):
+    handled_b = set(re.findall(r"\bB_(\w+)", ALL))
+    handled_m = set(re.findall(r"\bM_(\w+)", ALL))
+    bsd = gen_trap_names.bsd(xnu)
+    mach = gen_trap_names.mach(xnu)
+    section("BSD syscalls (bsd/kern/syscalls.master)", len(bsd),
+            [f"{n}:{name}" for n, (name, _) in sorted(bsd.items()) if name not in handled_b])
+    section("Mach traps (osfmk/kern/syscall_sw.c)", len(mach),
+            [f"{n}:{name}" for n, (name, _) in sorted(mach.items()) if name not in handled_m])
+    gen = (ROOT / "kernel/gen/trap_names.inc").read_text()
+    ours = set(re.findall(r'\{"(\w+)",', gen))
+    theirs = {name for name, _ in list(bsd.values()) + list(mach.values())}
+    print("\nkernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware, or "
+          f"removed since): `{' '.join(sorted(ours - theirs)) or 'none'}`; only in this tree: "
+          f"`{' '.join(sorted(theirs - ours)) or 'none'}`.")
+    return handled_m
+
+
+def mig(xnu, handled_m):
+    outbound = {"notify", "exc", "mach_exc", "task_access"}
+    names = set(re.findall(r"\bMIG_(\w+)", ALL))
+    rows, per = [], {}
+    for rel in gen_mig_names.DEFS + ["osfmk/device/device.defs"]:
+        p = xnu / rel
+        if not p.exists():
+            continue
+        sub, routines = gen_mig_names.parse(p)
+        if not sub or sub[0] in outbound or (sub[0], sub[1]) in per:
+            continue
+        per[(sub[0], sub[1])] = True
+        for i, n in enumerate(routines):
+            if n and not n.isupper():
+                rows.append((sub[1] + i, n, sub[0]))
+    missing = []
+    for msg_id, n, sub in sorted(set(rows)):
+        base = re.sub(r"_(from|to)_user$", "", n)
+        trap = {f"_kernelrpc_{base}_trap", f"{base}_trap", f"_kernelrpc_{base}"} & handled_m
+        if n in names or base in names or trap or has_case(msg_id, ALL) or 2800 <= msg_id < 2900:
+            continue
+        missing.append(f"{msg_id}:{sub}.{n}")
+    section("MIG routines (osfmk/mach/*.defs, device.defs)", len(set(rows)), missing,
+            " Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) "
+            "are left out.")
+
+
+def sysctls(xnu):
+    decl = re.compile(r"^\s*SYSCTL_(?:INT|UINT|LONG|ULONG|QUAD|PROC|STRING|NODE|OPAQUE|STRUCT|"
+                      r"COMPAT_INT|COMPAT_UINT)\(\s*_(\w+)\s*,\s*[^,]+,\s*(\w+)\s*,", re.M)
+    names = set()
+    for p in list(xnu.glob("bsd/**/*.c")) + list(xnu.glob("osfmk/**/*.c")) + \
+            list(xnu.glob("security/**/*.c")) + list(xnu.glob("iokit/**/*.cpp")) + \
+            list(xnu.glob("libkern/**/*.c*")):
+        if re.search(r"/(i386|x86_64)/", str(p)):  # Intel-only sysctls
+            continue
+        for parent, leaf in decl.findall(p.read_text(errors="replace")):
+            if parent.startswith(("debug", "kern_kdbg")):  # debug.* is not ABI
+                continue
+            names.add(parent.replace("_", ".") + "." + leaf)
+    text = code()
+    missing = sorted(n for n in names
+                     if f'"{n}"' not in text and f'"{n.rsplit(".", 1)[1]}"' not in text)
+    section("sysctl names (SYSCTL_* declarations, debug.* left out)", len(names), missing,
+            " Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are "
+            "DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.")
+
+
+CONSTANTS = [
+    # title, header, name pattern, files that serve the call
+    ("fcntl commands", "bsd/sys/fcntl.h", r"F_[A-Z0-9_]+",
+     ("bsd.cpp", "bsd_fd.cpp", "bsd_fs.cpp", "bsd_lock.cpp")),
+    ("proc_info flavors and calls", "bsd/sys/proc_info.h",
+     r"PROC_(?:PID\w+|INFO_CALL_\w+|PIDFD\w+|PIDFILEPORT\w+)", ("bsd_proc.cpp", "proc.cpp")),
+    ("proc_info private flavors", "bsd/sys/proc_info_private.h",
+     r"PROC_(?:PID\w+|INFO_CALL_\w+|PIDFD\w+)", ("bsd_proc.cpp", "proc.cpp")),
+    ("kevent filters", "bsd/sys/event.h", r"EVFILT_\w+", ("kevent.cpp",)),
+    ("csops operations", "bsd/sys/codesign.h", r"CS_OPS_\w+", ("codesign.cpp",)),
+    ("memorystatus_control commands", "bsd/sys/kern_memorystatus.h", r"MEMORYSTATUS_CMD_\w+",
+     ("bsd_proc.cpp", "proc.cpp", "bsd_misc.cpp")),
+    ("ulock operations", "bsd/sys/ulock.h", r"UL_\w+", ("bsd_lock.cpp", "bsd.cpp")),
+    ("task_info flavors", "osfmk/mach/task_info.h", r"TASK_\w+_INFO\w*", ("mig.cpp", "proc.cpp")),
+    ("thread_info flavors", "osfmk/mach/thread_info.h", r"THREAD_\w+_INFO\w*", ("mig.cpp", "threads.cpp")),
+    ("host_info flavors", "osfmk/mach/host_info.h", r"HOST_\w+_INFO\w*", ("mig.cpp",)),
+]
+
+
+def constants(xnu):
+    for title, header, pattern, files in CONSTANTS:
+        p = xnu / header
+        if not p.exists():
+            continue
+        text = gen_mig_names.strip(p.read_text(errors="replace"))
+        found = {}
+        for name, value in re.findall(rf"^\s*#\s*define\s+({pattern})\s+\(?\s*(-?(?:0x[0-9a-fA-F]+|\d+))\s*\)?\s*$",
+                                      text, re.M):
+            found.setdefault(name, value)
+        if not found:
+            continue
+        serve = code(*files)
+        missing = [f"{n}={v}" for n, v in found.items()
+                   if not mentioned(n) and not has_case(v, serve) and not has_case(int(v, 0), serve)]
+        section(f"{title} ({header})", len(found), missing)
+
+
+def main(xnu_dir):
+    xnu = Path(xnu_dir)
+    tag = (xnu / ".git").exists() and __import__("subprocess").run(
+        ["git", "-C", str(xnu), "describe", "--tags", "--always"], capture_output=True,
+        text=True).stdout.strip()
+    print("# Kernel interfaces: XNU compared with ikernel\n")
+    print(f"Generated by `tools/xnu_coverage.py` from `{tag or xnu}`. Regenerate it after "
+          "changing kernel/, rather than editing it.")
+    handled_m = traps(xnu)
+    mig(xnu, handled_m)
+    constants(xnu)
+    sysctls(xnu)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    main(sys.argv[1])

@@ -1,7 +1,11 @@
 # Plan: match XNU 26 (iOS and macOS) in ikernel
 
-Working plan for this fork's branch. It is meant to be picked up by a new session that has
-`adb` and a rooted device. Delete it, or move it out, before any pull request upstream.
+Working plan for this fork. It is meant to be picked up by a new session that has `adb` and a
+rooted device. This fork does not send pull requests upstream; upstream is only merged in.
+
+The full gap list, generated from the XNU tree, is [xnu-coverage.md](xnu-coverage.md)
+(`python3 tools/xnu_coverage.py work/src/xnu > docs/xnu-coverage.md`). Regenerate it after
+each batch of work, and use it to pick what to do next.
 
 ## Scope
 
@@ -64,7 +68,9 @@ done; wait
   semtest, stattest, every kevent test. Not run under qemu (they need a real arm64 kernel):
   `threadinfotest` (PAC), `proclifecycle` (child subreaper), and `socktest`'s IPv6 and
   multicast cases. **Run all of them on the device.**
-- `tools/trap_coverage.py` lists the syscalls and traps no handler names.
+- `tools/xnu_coverage.py` compares an XNU tree with `kernel/`: syscalls, Mach traps, MIG
+  routines, sysctl names, and the commands or flavors of fcntl, proc_info, kevent, csops,
+  memorystatus_control, ulock and task/thread/host info. Output: `docs/xnu-coverage.md`.
 
 ## Phase 0: finish the WIP commit `bf85241`
 
@@ -124,10 +130,45 @@ otherwise add follow-up commits.
   `security/mac_base.c` does. Check every `Sandbox`, `AMFI` and `Quarantine` call number
   the firmware's libraries make against the xnu 26.5 call tables.
 
-## Phase 3: syscalls with no handler
+## Phase 3: interfaces with no handler
 
-`python3 tools/trap_coverage.py` reports 81 of 457 BSD syscalls with no handler (every Mach
-trap has one). Grouped, most likely blockers first:
+Totals against xnu-12377.121.6 (`docs/xnu-coverage.md`):
+
+| Interface | Handled | Missing |
+|---|---|---|
+| BSD syscalls | 374 of 455 | 81 |
+| Mach traps | 62 of 62 | 0 |
+| MIG routines (served by the kernel) | 204 of 345 | 141 |
+| fcntl commands | 53 of 84 | 31 (a few are flags, not commands) |
+| proc_info flavors (public, private) | 29 of 31, 32 of 43 | 2, 11 |
+| memorystatus_control commands | 23 of 39 | 16 |
+| ulock operations | 5 of 11 | 6 (most are debug-only) |
+| task_info, thread_info, host_info flavors | 24 of 30, 6 of 7, 9 of 10 | 6, 1, 1 |
+| kevent filters, csops operations | 11 of 13, 17 of 18 | 2, 1 |
+| sysctl names (x86 and `debug.*` left out) | 125 of 2471 | 2346, mostly `net.*` and `vm.*` internals |
+
+Found while building the report, worth doing early:
+
+- **`kernel/gen/mig_names.inc` is older than xnu 26.5,** while `trap_names.inc` is newer
+  (it has iOS 27's `pipe2` and `dup3`). 26.5 adds `thread_suspend2`, `thread_resume2`,
+  `vm_reallocate`, `mach_vm_reallocate` and `mach_memory_info_redacted`, and drops
+  `processor_set_threads` and `processor_set_stack_usage`. Regenerate it with
+  `tools/gen_mig_names.py`, but keep any iOS 27 entries the firmware shows.
+- **`UL_COMPARE_AND_WAIT64`** has no handler. `os_sync_wait_on_address` with 8-byte values
+  uses it.
+- **fcntl:** `F_GETOWN`, `F_PREALLOCATE` (used by `cp`, `ditto` and installers),
+  `F_SETSIZE`, `F_FLUSH_DATA`, `F_SETLEASE`/`F_GETLEASE`, `F_GETLKPID`, `F_NOCACHE_EXT`,
+  `F_TRANSFEREXTENTS`, `F_ATTRIBUTION_TAG`, `F_DIRLSEEK`.
+- **MIG:** `host_kernel_version`, `mach_zone_info` and the `mach_memory_info` family (used
+  by `zprint`, `vmmap` and `footprint`), `processor_info`, `clock_get_attributes`,
+  `thread_abort`, `thread_get_special_port_from_user`, `mach_port_names` and
+  `mach_port_space_info_from_user` (used by `lsmp`). For debuggers and crash tools:
+  `mach_vm_write`, `mach_vm_read_list`, `mach_vm_page_info`, `mach_vm_page_range_query`,
+  `task_get_state`/`task_set_state`, `thread_abort`, `thread_abort_safely` and
+  `task_generate_corpse`. The 32-bit-era `vm_map` subsystem (`vm_read`, `vm_region`, and so on)
+  matters less: modern callers use `mach_vm_*`.
+
+The 81 BSD syscalls, grouped, most likely blockers first:
 
 1. **Threads and signals:** `__pthread_markcancel`, `__pthread_canceled`,
    `__disable_threadsignal`, `__sigwait_nocancel` (libpthread cancellation), `vfork`.
