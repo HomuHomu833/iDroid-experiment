@@ -686,6 +686,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
   };
   if ((kind == Kobj::kTaskInfo && rq.id != gen::MIG_task_info_from_user &&
        rq.id != gen::MIG_mach_port_space_basic_info && rq.id != gen::MIG_mach_vm_region_recurse &&
+       rq.id != gen::MIG_vm_region_recurse_64 && rq.id != gen::MIG_mach_task_is_self &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
       (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics)) {
     n = r.simple(MIG_BAD_ID);
@@ -696,7 +697,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
   // task_info flavors (not TASK_DYLD_INFO, special ports, VM ops, or task state changes).
   // mach_port_extract_right on one is KERN_INVALID_TASK, below, as XNU answers.
   if (kind == Kobj::kTaskName && rq.id != gen::MIG_task_info_from_user &&
-      rq.id != gen::MIG_mach_port_extract_right) {
+      rq.id != gen::MIG_mach_port_extract_right && rq.id != gen::MIG_mach_task_is_self) {
     n = r.simple(KERN_INVALID_ARGUMENT);
     return 0;
   }
@@ -923,6 +924,28 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
            (unsigned long long)st.pc, (unsigned long long)st.sp);
       uint32_t disp = MACH_MSG_TYPE_MOVE_SEND;
       n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_mach_task_is_self: {
+      // XNU osfmk/kern/ipc_tt.c: any task port flavor (task_name_t) -> whether it names the
+      // caller's task. libsyscall answers mach_task_self_ itself; libmalloc's zone
+      // introspection asks for every other task port it is given.
+      if ((rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.data_size != 0) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      int32_t is_self;
+      if (kind == Kobj::kTask) {
+        is_self = static_cast<int>(rq.kobj_data) == ipc::current_task();
+      } else if (kind == Kobj::kTaskInfo) {
+        is_self = resolve_task() >= 0 && resolve_task() == ipc::current_task();
+      } else if (kind == Kobj::kTaskName) {
+        is_self = rq.kobj_pid > 0 && rq.kobj_pid == proc::self_pid();
+      } else {
+        n = r.simple(KERN_INVALID_ARGUMENT);  // not a task port: TASK_NULL
+        return 0;
+      }
+      n = r.simple(KERN_SUCCESS, &is_self, sizeof is_self);
       return 0;
     }
     case gen::MIG_task_info_from_user: {
@@ -1474,6 +1497,9 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     }
     case gen::MIG_mach_vm_region_recurse:
+    case gen::MIG_vm_region_recurse_64:  // XNU vm_user.c: the same routine on LP64
+    case gen::MIG_vm_region:             // flavor 10 is its 32-bit-offset basic info
+    case gen::MIG_vm_region_64:
     case gen::MIG_mach_vm_region: {
       // (address, flavor/depth, infoCnt) -> address, size, [depth,] info, [object_name]:
       // the first mapped region at or above address from the host's map (a region here
@@ -1481,7 +1507,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint64_t want = arg<uint64_t>(rq, 0);
       int32_t flavor = arg<int32_t>(rq, 8);
       uint32_t cnt = arg<uint32_t>(rq, 12);
-      bool recurse = rq.id == gen::MIG_mach_vm_region_recurse;
+      bool recurse = rq.id == gen::MIG_mach_vm_region_recurse || rq.id == gen::MIG_vm_region_recurse_64;
       if (recurse && ((kind != Kobj::kTask && kind != Kobj::kTaskInfo) || rq.data_size < 16 || cnt < 12)) {
         n = r.simple(KERN_INVALID_ARGUMENT);
         return 0;
@@ -1689,6 +1715,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(KERN_SUCCESS, &outsize, sizeof outsize);
       return 0;
     }
+    case gen::MIG_vm_read:  // XNU vm_user.c: vm_read is mach_vm_read with LP64 vm_address_t
     case gen::MIG_mach_vm_read: {
       // (address, size) -> data (out-of-line copy), dataCnt; the target task's memory
       uint64_t addr = arg<uint64_t>(rq, 0), size = arg<uint64_t>(rq, 8);
