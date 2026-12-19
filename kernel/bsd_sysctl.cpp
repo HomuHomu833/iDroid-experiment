@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <pthread.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -60,13 +61,85 @@ struct Entry {
 };
 
 int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
-int hwcap(unsigned long bit) { return (getauxval(AT_HWCAP) & bit) != 0 ? 1 : 0; }
-int hwcap2(unsigned long bit) { return (getauxval(AT_HWCAP2) & bit) != 0 ? 1 : 0; }
 int64_t memsize() {
   struct sysinfo si;
   sysinfo(&si);
   return static_cast<int64_t>(si.totalram) * si.mem_unit;
 }
+
+// The CPU features XNU reports (hw.optional.arm.*, arm.caps), as a bitmap of CAP_BIT_* bits
+// (xnu osfmk/arm/cpu_capabilities_public.h, 92 bits in 12 bytes). Guest code runs on the host
+// CPU, so each bit comes from the host: its HWCAPs (Linux uapi asm/hwcap.h bit numbers, as
+// old NDK headers lack the newer names), or the ID registers Linux lets user space read.
+// Never set: SME and MTE (Apple's ABI for them is not the host's, as the commpage says),
+// SPECRES (Linux does not enable its instructions at EL0), FP_SyncExceptions (no FP traps).
+struct ArmCaps { uint8_t bytes[12]; };
+const ArmCaps& arm_caps() {
+  static const ArmCaps caps = [] {
+    ArmCaps c{};
+    const uint64_t hw = getauxval(AT_HWCAP), hw2 = getauxval(AT_HWCAP2);
+    auto set = [&](int bit, bool on) { if (on) c.bytes[bit >> 3] |= uint8_t(1u << (bit & 7)); };
+    auto h1 = [&](int b) { return ((hw >> b) & 1) != 0; };
+    auto h2 = [&](int b) { return ((hw2 >> b) & 1) != 0; };
+    // The ID registers trap to the kernel, which answers its sanitized copy: only with
+    // HWCAP_CPUID (Linux 4.11), else the read is SIGILL (Android 8 kernels may be 4.4).
+    uint64_t isar1 = 0, pfr0 = 0;
+    if (h1(11)) {
+      __asm__ volatile("mrs %0, ID_AA64ISAR1_EL1" : "=r"(isar1));
+      __asm__ volatile("mrs %0, ID_AA64PFR0_EL1" : "=r"(pfr0));
+    }
+    // Pointer authentication level: the larger of the IMPDEF (API) and QARMA (APA) fields;
+    // XNU reads API alone, as Apple's CPUs use their own algorithm.
+    const unsigned pac = std::max((isar1 >> 8) & 0xf, (isar1 >> 4) & 0xf);
+    set(0, h1(27));                 // FlagM
+    set(1, h2(7));                  // FlagM2
+    set(2, h1(23));                 // FHM (ASIMDFHM)
+    set(3, h1(20));                 // DotProd (ASIMDDP)
+    set(4, h1(17));                 // SHA3
+    set(5, h1(12));                 // RDM (ASIMDRDM)
+    set(6, h1(8));                  // LSE (ATOMICS)
+    set(7, h1(6));                  // SHA256 (SHA2)
+    set(8, h1(21));                 // SHA512
+    set(9, h1(5));                  // SHA1
+    set(10, h1(3));                 // AES
+    set(11, h1(4));                 // PMULL
+    set(13, h1(29));                // SB
+    set(14, h2(8));                 // FRINTTS (FRINT)
+    set(15, h1(15));                // LRCPC
+    set(16, h1(26));                // LRCPC2 (ILRCPC)
+    set(17, h1(14));                // FCMA
+    set(18, h1(13));                // JSCVT
+    set(19, h1(30));                // PAuth (PACA)
+    set(20, h1(30) && pac >= 3);    // PAuth2
+    set(21, h1(30) && pac >= 4);    // FPAC
+    set(22, h1(16));                // DPB (DCPOP)
+    set(23, h2(0));                 // DPB2 (DCPODP)
+    set(24, h2(14));                // BF16
+    set(25, h2(13));                // I8MM
+    set(26, h2(31));                // WFxT
+    set(27, h2(21));                // RPRES
+    set(28, h2(19));                // ECV
+    set(29, h2(20));                // AFP
+    set(30, h1(25));                // LSE2 (USCAT)
+    set(31, ((pfr0 >> 56) & 0xf) >= 1);  // CSV2
+    set(32, ((pfr0 >> 60) & 0xf) >= 1);  // CSV3
+    set(33, h1(24));                // DIT
+    set(34, h1(9));                 // FP16 (FPHP)
+    set(35, h1(28));                // SSBS
+    set(36, h2(17));                // BTI
+    set(49, h1(1));                 // AdvSIMD (ASIMD)
+    set(50, h1(1));                 // AdvSIMD_HPFPCvt: half-precision conversion is base AdvSIMD
+    set(51, h1(7));                 // CRC32
+    set(58, ((isar1 >> 28) & 0xf) >= 1);  // PACIMP (GPI)
+    set(64, h2(44));                // HBC
+    set(65, h2(32));                // EBF16
+    set(67, h2(34));                // CSSC
+    set(68, h1(30) && pac >= 5);    // FPACCOMBINE
+    return c;
+  }();
+  return caps;
+}
+int arm_cap(int bit) { return (arm_caps().bytes[bit >> 3] >> (bit & 7)) & 1; }
 
 Value str(const char* s) { return {T::kStr, s}; }
 Value i32(int64_t v) { return {T::kI32, nullptr, v}; }
@@ -200,38 +273,99 @@ const Entry kEntries[] = {
     {"hw.perflevel1.l1dcachesize", {0}, [] { return i32(65536); }},
     {"hw.perflevel1.l2cachesize", {0}, [] { return i32(4194304); }},
     {"hw.optional.arm64", {0}, [] { return i32(1); }},
-    {"hw.optional.neon", {0}, [] { return i32(1); }},
-    {"hw.optional.floatingpoint", {0}, [] { return i32(1); }},
-    {"hw.optional.armv8_crc32", {0}, [] { return i32(hwcap(HWCAP_CRC32)); }},
-    {"hw.optional.armv8_1_atomics", {0}, [] { return i32(hwcap(HWCAP_ATOMICS)); }},
-    {"hw.optional.armv8_2_fhm", {0}, [] { return i32(hwcap(HWCAP_ASIMDFHM)); }},
-    {"hw.optional.armv8_2_sha3", {0}, [] { return i32(hwcap(HWCAP_SHA3)); }},
-    {"hw.optional.armv8_2_sha512", {0}, [] { return i32(hwcap(HWCAP_SHA512)); }},
-    {"hw.optional.armv8_3_compnum", {0}, [] { return i32(hwcap(HWCAP_FCMA)); }},
-    {"hw.optional.arm.FEAT_LSE", {0}, [] { return i32(hwcap(HWCAP_ATOMICS)); }},
-    {"hw.optional.arm.FEAT_LSE2", {0}, [] { return i32(hwcap(HWCAP_USCAT)); }},
-    {"hw.optional.arm.FEAT_FP16", {0}, [] { return i32(hwcap(HWCAP_FPHP)); }},
-    {"hw.optional.arm.FEAT_FHM", {0}, [] { return i32(hwcap(HWCAP_ASIMDFHM)); }},
-    {"hw.optional.arm.FEAT_DotProd", {0}, [] { return i32(hwcap(HWCAP_ASIMDDP)); }},
-    {"hw.optional.arm.FEAT_FCMA", {0}, [] { return i32(hwcap(HWCAP_FCMA)); }},
-    {"hw.optional.arm.FEAT_JSCVT", {0}, [] { return i32(hwcap(HWCAP_JSCVT)); }},
-    {"hw.optional.arm.FEAT_LRCPC", {0}, [] { return i32(hwcap(HWCAP_LRCPC)); }},
-    {"hw.optional.arm.FEAT_LRCPC2", {0}, [] { return i32(hwcap(HWCAP_ILRCPC)); }},
-    {"hw.optional.arm.FEAT_SHA3", {0}, [] { return i32(hwcap(HWCAP_SHA3)); }},
-    {"hw.optional.arm.FEAT_SHA512", {0}, [] { return i32(hwcap(HWCAP_SHA512)); }},
-    {"hw.optional.arm.FEAT_FlagM", {0}, [] { return i32(hwcap(HWCAP_FLAGM)); }},
-    {"hw.optional.arm.FEAT_FlagM2", {0}, [] { return i32(hwcap2(HWCAP2_FLAGM2)); }},
-    {"hw.optional.arm.FEAT_FRINTTS", {0}, [] { return i32(hwcap2(HWCAP2_FRINT)); }},
-    {"hw.optional.arm.FEAT_I8MM", {0}, [] { return i32(hwcap2(HWCAP2_I8MM)); }},
-    {"hw.optional.arm.FEAT_BF16", {0}, [] { return i32(hwcap2(HWCAP2_BF16)); }},
-    {"hw.optional.arm.FEAT_DIT", {0}, [] { return i32(hwcap(HWCAP_DIT)); }},
-    {"hw.optional.arm.FEAT_DPB", {0}, [] { return i32(hwcap(HWCAP_DCPOP)); }},
-    {"hw.optional.arm.FEAT_DPB2", {0}, [] { return i32(hwcap2(HWCAP2_DCPODP)); }},
-    {"hw.optional.arm.FEAT_SB", {0}, [] { return i32(hwcap(HWCAP_SB)); }},
-    {"hw.optional.arm.FEAT_BTI", {0}, [] { return i32(hwcap2(HWCAP2_BTI)); }},
-    {"hw.optional.arm.FEAT_SME", {0}, [] { return i32(0); }},
-    {"hw.optional.arm.FEAT_SME2", {0}, [] { return i32(0); }},
-    {"hw.optional.arm.FEAT_PAuth", {0}, [] { return i32(hwcap(HWCAP_PACA)); }},
+    // XNU bsd/kern/kern_mib.c: one hw.optional.arm.<name> per osfmk/arm/arm_features.inc entry,
+    // the legacy names beside them, and arm.caps, their CAP_BIT_* bitmap. ARM_FEAT names
+    // the bit (osfmk/arm/cpu_capabilities_public.h) the value is read from.
+#define ARM_FEAT(name, bit) {"hw.optional.arm." name, {0}, [] { return i32(arm_cap(bit)); }}
+    ARM_FEAT("FEAT_FlagM", 0),
+    ARM_FEAT("FEAT_FlagM2", 1),
+    ARM_FEAT("FEAT_FHM", 2),
+    ARM_FEAT("FEAT_DotProd", 3),
+    ARM_FEAT("FEAT_SHA3", 4),
+    ARM_FEAT("FEAT_RDM", 5),
+    ARM_FEAT("FEAT_LSE", 6),
+    ARM_FEAT("FEAT_SHA256", 7),
+    ARM_FEAT("FEAT_SHA512", 8),
+    ARM_FEAT("FEAT_SHA1", 9),
+    ARM_FEAT("FEAT_AES", 10),
+    ARM_FEAT("FEAT_PMULL", 11),
+    ARM_FEAT("FEAT_SPECRES", 12),
+    ARM_FEAT("FEAT_SB", 13),
+    ARM_FEAT("FEAT_FRINTTS", 14),
+    ARM_FEAT("FEAT_LRCPC", 15),
+    ARM_FEAT("FEAT_LRCPC2", 16),
+    ARM_FEAT("FEAT_FCMA", 17),
+    ARM_FEAT("FEAT_JSCVT", 18),
+    ARM_FEAT("FEAT_PAuth", 19),
+    ARM_FEAT("FEAT_PAuth2", 20),
+    ARM_FEAT("FEAT_FPAC", 21),
+    ARM_FEAT("FEAT_DPB", 22),
+    ARM_FEAT("FEAT_DPB2", 23),
+    ARM_FEAT("FEAT_BF16", 24),
+    ARM_FEAT("FEAT_I8MM", 25),
+    ARM_FEAT("FEAT_WFxT", 26),
+    ARM_FEAT("FEAT_RPRES", 27),
+    ARM_FEAT("FEAT_ECV", 28),
+    ARM_FEAT("FEAT_AFP", 29),
+    ARM_FEAT("FEAT_LSE2", 30),
+    ARM_FEAT("FEAT_CSV2", 31),
+    ARM_FEAT("FEAT_CSV3", 32),
+    ARM_FEAT("FEAT_DIT", 33),
+    ARM_FEAT("FEAT_FP16", 34),
+    ARM_FEAT("FEAT_SSBS", 35),
+    ARM_FEAT("FEAT_BTI", 36),
+    ARM_FEAT("FEAT_SME", 40),
+    ARM_FEAT("FEAT_SME2", 41),
+    ARM_FEAT("FEAT_SME_F64F64", 42),
+    ARM_FEAT("FEAT_SME_I16I64", 43),
+    ARM_FEAT("FEAT_SME2p1", 44),
+    ARM_FEAT("FEAT_SME_F16F16", 45),
+    ARM_FEAT("FEAT_SME_B16B16", 46),
+    ARM_FEAT("FEAT_CRC32", 51),
+    ARM_FEAT("FEAT_PACIMP", 58),
+    ARM_FEAT("FEAT_MTE", 60),
+    ARM_FEAT("FEAT_MTE2", 61),
+    ARM_FEAT("FEAT_MTE3", 62),
+    ARM_FEAT("FEAT_MTE4", 63),
+    ARM_FEAT("FEAT_HBC", 64),
+    ARM_FEAT("FEAT_EBF16", 65),
+    ARM_FEAT("FEAT_SPECRES2", 66),
+    ARM_FEAT("FEAT_CSSC", 67),
+    ARM_FEAT("FEAT_FPACCOMBINE", 68),
+    ARM_FEAT("FEAT_MTE_ASYNC", 69),
+    ARM_FEAT("FEAT_MTE_CANONICAL_TAGS", 70),
+    ARM_FEAT("FEAT_MTE_STORE_ONLY", 71),
+    ARM_FEAT("FEAT_MTE_NO_ADDRESS_TAGS", 72),
+    ARM_FEAT("FEAT_SVE_B16B16", 91),
+    ARM_FEAT("AdvSIMD", 49),
+    ARM_FEAT("AdvSIMD_HPFPCvt", 50),
+    ARM_FEAT("SME_F32F32", 52),
+    ARM_FEAT("SME_BI32I32", 53),
+    ARM_FEAT("SME_B16F32", 54),
+    ARM_FEAT("SME_F16F32", 55),
+    ARM_FEAT("SME_I8I32", 56),
+    ARM_FEAT("SME_I16I32", 57),
+    ARM_FEAT("FP_SyncExceptions", 73),
+#undef ARM_FEAT
+    {"hw.optional.neon", {0}, [] { return i32(arm_cap(49)); }},
+    {"hw.optional.neon_hpfp", {0}, [] { return i32(arm_cap(50)); }},
+    {"hw.optional.neon_fp16", {0}, [] { return i32(arm_cap(34)); }},
+    {"hw.optional.armv8_crc32", {0}, [] { return i32(arm_cap(51)); }},
+    {"hw.optional.armv8_gpi", {0}, [] { return i32(arm_cap(58)); }},
+    {"hw.optional.armv8_1_atomics", {0}, [] { return i32(arm_cap(6)); }},
+    {"hw.optional.armv8_2_fhm", {0}, [] { return i32(arm_cap(2)); }},
+    {"hw.optional.armv8_2_sha512", {0}, [] { return i32(arm_cap(8)); }},
+    {"hw.optional.armv8_2_sha3", {0}, [] { return i32(arm_cap(4)); }},
+    {"hw.optional.armv8_3_compnum", {0}, [] { return i32(arm_cap(17)); }},
+    {"hw.optional.arm.caps", {0}, [] {
+      return Value{T::kOpaque, nullptr, 0, arm_caps().bytes, sizeof arm_caps().bytes};
+    }},
+    {"hw.optional.arm.sme_max_svl_b", {0}, [] { return i32(0); }},  // no SME (see arm_caps)
+    // Hardware breakpoints and watchpoints a debugger may set: none here. ucnormal_mem: 0
+    // where the CPU has no uncached normal memory mode user space may map.
+    {"hw.optional.watchpoint", {0}, [] { return i32(0); }},
+    {"hw.optional.breakpoint", {0}, [] { return i32(0); }},
+    {"hw.optional.ucnormal_mem", {0}, [] { return i32(0); }},
     {"hw.optional.amx_version", {0}, [] { return i32(0); }},
     {"vm.memory_pressure", {0}, [] { return i32(proc::memorystatus_level() < 25 ? 1 : 0); }},
     {"kern.memorystatus_vm_pressure_level", {0}, [] { return i32(proc::memorystatus_pressure()); }},
