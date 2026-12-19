@@ -3656,6 +3656,16 @@ int port_type_in(int t, uint32_t name, uint32_t* type) {
 }
 }  // namespace
 
+void live_tasks(std::vector<std::pair<int, int32_t>>& out) {
+  out.clear();
+  IpcHold h;
+  for (int t = 0; t < kMaxTasks; ++t) {
+    if (!g->tasks[t].used) continue;
+    const int32_t pid = pid_of_task(t);
+    if (pid > 0) out.emplace_back(t, pid);
+  }
+}
+
 bool port_names(int t, std::vector<uint32_t>& names, std::vector<uint32_t>& types) {
   names.clear();
   types.clear();

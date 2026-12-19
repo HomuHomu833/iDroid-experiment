@@ -32,11 +32,10 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-212 of 345 handled, 133 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+218 of 345 handled, 127 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
-201:mach_host.host_kernel_version 203:mach_host.mach_memory_object_memory_entry
-209:mach_host.host_virtual_physical_table_info 213:mach_host.processor_set_default
+203:mach_host.mach_memory_object_memory_entry 209:mach_host.host_virtual_physical_table_info
 215:mach_host.mach_memory_object_memory_entry_64 218:mach_host.host_lockgroup_info
 220:mach_host.mach_zone_info 221:mach_host.mach_zone_force_gc
 222:mach_host._kernelrpc_host_create_mach_voucher 226:mach_host.host_get_atm_diagnostic_flag
@@ -46,10 +45,10 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 233:mach_host.mach_zone_get_zlog_zones 234:mach_host.mach_zone_get_btlog_records
 235:mach_host.mach_memory_info_redacted 400:host_priv.host_get_boot_info 401:host_priv.host_reboot
 402:host_priv.host_priv_statistics 403:host_priv.host_default_memory_manager 404:host_priv.vm_wire
-407:host_priv.host_processors 418:host_priv.mach_vm_wire 420:host_priv.host_processor_set_priv
-423:host_priv.host_set_UNDServer 424:host_priv.host_get_UNDServer
-600:host_security.host_security_create_task_token 601:host_security.host_security_set_task_token
-1001:clock.clock_get_attributes 1200:clock_priv.clock_set_time 1201:clock_priv.clock_set_attributes
+407:host_priv.host_processors 418:host_priv.mach_vm_wire 423:host_priv.host_set_UNDServer
+424:host_priv.host_get_UNDServer 600:host_security.host_security_create_task_token
+601:host_security.host_security_set_task_token 1001:clock.clock_get_attributes
+1200:clock_priv.clock_set_time 1201:clock_priv.clock_set_attributes
 3000:processor.processor_start_from_user 3001:processor.processor_exit_from_user
 3002:processor.processor_info 3003:processor.processor_control 3004:processor.processor_assign
 3005:processor.processor_get_assignment 3203:mach_port.mach_port_allocate_name
@@ -84,12 +83,10 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 3807:vm_map.vm_write 3810:vm_map.vm_msync 3813:vm_map.vm_machine_attribute 3815:vm_map.task_wire
 3817:vm_map.vm_map_page_query 3818:vm_map.mach_vm_region_info 3819:vm_map.vm_mapped_pages_info
 3821:vm_map.vm_region_recurse 3823:vm_map.mach_vm_region_info_64 3830:vm_map.vm_purgable_control
-3831:vm_map.vm_map_exec_lockdown 3833:vm_map.vm_reallocate 4005:processor_set.processor_set_tasks
-4009:processor_set.processor_set_info 4010:processor_set.processor_set_tasks_with_flavor
-4805:mach_vm.mach_vm_read_list 4806:mach_vm.mach_vm_write 4809:mach_vm.mach_vm_msync
-4812:mach_vm.mach_vm_machine_attribute 4819:mach_vm.mach_vm_page_info
-4827:mach_vm.mach_vm_update_pointers_with_remote_tags 4829:mach_vm.mach_vm_reallocate
-4900:memory_entry.mach_memory_entry_purgable_control
+3831:vm_map.vm_map_exec_lockdown 3833:vm_map.vm_reallocate 4805:mach_vm.mach_vm_read_list
+4806:mach_vm.mach_vm_write 4809:mach_vm.mach_vm_msync 4812:mach_vm.mach_vm_machine_attribute
+4819:mach_vm.mach_vm_page_info 4827:mach_vm.mach_vm_update_pointers_with_remote_tags
+4829:mach_vm.mach_vm_reallocate 4900:memory_entry.mach_memory_entry_purgable_control
 4901:memory_entry.mach_memory_entry_access_tracking
 4903:memory_entry.mach_memory_entry_get_page_counts
 5400:mach_voucher.mach_voucher_extract_attr_content
@@ -171,11 +168,10 @@ UL_OPCODE_MASK=0x000000FF UL_FLAGS_MASK=0xFFFFFF00
 
 ## task_info flavors (osfmk/mach/task_info.h)
 
-25 of 30 handled, 5 with no mention.
+27 of 30 handled, 3 with no mention.
 
 ```
-TASK_VM_INFO_PURGEABLE_ACCOUNT=27 TASK_DEBUG_INFO_INTERNAL=29 TASK_SUSPEND_STATS_INFO=30
-TASK_SUSPEND_SOURCES_INFO=31 TASK_IPC_SPACE_POLICY_INFO=33
+TASK_VM_INFO_PURGEABLE_ACCOUNT=27 TASK_DEBUG_INFO_INTERNAL=29 TASK_IPC_SPACE_POLICY_INFO=33
 ```
 
 ## thread_info flavors (osfmk/mach/thread_info.h)
@@ -1148,8 +1144,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 ### MIG routines (osfmk/mach/*.defs, device.defs)
 
 ```
-201:mach_host.host_kernel_version: system_cmds
-213:mach_host.processor_set_default: system_cmds
 220:mach_host.mach_zone_info: system_cmds
 227:mach_host.mach_memory_info: system_cmds
 229:mach_host.host_get_multiuser_config_flags: configd Libinfo
@@ -1158,7 +1152,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 234:mach_host.mach_zone_get_btlog_records: system_cmds
 401:host_priv.host_reboot: Libc
 407:host_priv.host_processors: system_cmds
-420:host_priv.host_processor_set_priv: system_cmds top
 3002:processor.processor_info: system_cmds
 3224:mach_port.mach_port_dnrequest_info: libdispatch
 3438:task.task_purgable_info: system_cmds
@@ -1176,9 +1169,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 3625:thread_act.thread_get_mach_voucher: system_cmds
 3630:thread_act.thread_get_exception_ports_info: system_cmds
 3830:vm_map.vm_purgable_control: libmalloc
-4005:processor_set.processor_set_tasks: top
-4009:processor_set.processor_set_info: system_cmds
-4010:processor_set.processor_set_tasks_with_flavor: system_cmds top
 4819:mach_vm.mach_vm_page_info: system_cmds
 5404:mach_voucher.mach_voucher_debug_info: libdispatch system_cmds
 ```

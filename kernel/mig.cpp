@@ -717,7 +717,9 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_vm_region_recurse_64 && rq.id != gen::MIG_mach_task_is_self &&
        rq.id != gen::MIG_mach_vm_page_query && rq.id != gen::MIG_mach_vm_page_range_query &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
-      (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics)) {
+      (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics &&
+       rq.id != gen::MIG_processor_set_info && rq.id != gen::MIG_processor_set_tasks &&
+       rq.id != gen::MIG_processor_set_tasks_with_flavor)) {
     n = r.simple(MIG_BAD_ID);
     return 0;
   }
@@ -742,6 +744,109 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       name = ipc::kobject_port(Kobj::kProcessorSet, 0);
       uint32_t one = 1;
       n = r.ool_ports(&name, one, MACH_MSG_TYPE_MOVE_SEND, &one, 4);
+      return 0;
+    }
+    // XNU osfmk/kern/host.c, ipc_host.c, processor.c. The one processor set has a name port
+    // (kobject data 0) and a control port (data 1): processor_set_default and
+    // host_processor_sets give the name, host_processor_set_priv the control port, and only
+    // the control port lists tasks. info and statistics take either.
+    case gen::MIG_processor_set_default: {
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint32_t name = ipc::kobject_port(Kobj::kProcessorSet, 0), disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_host_processor_set_priv: {
+      uint64_t pdata = 0;
+      if (kind != Kobj::kHostPriv || rq.nports < 1 ||
+          ipc::kobject_of(rq.ports[0], &pdata) != Kobj::kProcessorSet) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint32_t name = ipc::kobject_port(Kobj::kProcessorSet, 1), disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_processor_set_tasks:
+    case gen::MIG_processor_set_tasks_with_flavor: {
+      // (pset[, flavor]) -> OOL ports of every live task, as the flavor's port. The
+      // kernel's own task is left out, as on a SECURE_KERNEL (iOS).
+      // shortcut: AMFI's proc_check_expose_task_with_flavor (closed) is not applied; the
+      // ports are what task_for_pid and task_read_for_pid give here. Upgrade with them.
+      const int32_t flavor = rq.id == gen::MIG_processor_set_tasks ? 0 : arg<int32_t>(rq, 0);
+      if (rq.kobj_data != 1 || flavor < 0 || flavor > 3) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      static thread_local std::vector<std::pair<int, int32_t>> live;
+      static thread_local std::vector<uint32_t> names;
+      ipc::live_tasks(live);
+      names.clear();
+      for (const auto& [t, pid] : live) {
+        uint32_t name = 0;
+        if (flavor == 0) {  // TASK_FLAVOR_CONTROL
+          name = ipc::task_port_name(t, pid);
+        } else if (flavor == 3) {  // TASK_FLAVOR_NAME
+          name = ipc::task_name_port_name(t, pid);
+        } else {  // READ, INSPECT: the read port, as task_read_for_pid gives it
+          name = ipc::kobject_port(Kobj::kTaskInfo, (static_cast<uint64_t>(static_cast<uint32_t>(pid)) << 32) |
+                                                        static_cast<uint32_t>(t));
+        }
+        if (name) names.push_back(name);
+      }
+      uint32_t count = static_cast<uint32_t>(names.size());
+      n = r.ool_ports(names.data(), count, MACH_MSG_TYPE_MOVE_SEND, &count, 4);
+      return 0;
+    }
+    case gen::MIG_processor_set_info: {
+      // (set_name, flavor, info_outCnt) -> host, info_out[info_outCnt]
+      if (kind != Kobj::kProcessorSet || rq.data_size < 8) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const int32_t flavor = arg<int32_t>(rq, 0);
+      const uint32_t room = arg<uint32_t>(rq, 4);
+      int32_t info[2] = {};
+      uint32_t cnt = 1;
+      constexpr int32_t kBasepriDefault = 31, kMaxpriKernel = 95;  // osfmk/kern/sched.h
+      switch (flavor) {
+        case 5: info[0] = ncpu(); info[1] = 1 /*POLICY_TIMESHARE*/; cnt = 2; break;  // BASIC_INFO
+        case 3: info[0] = 1 | 2 | 4; break;  // ENABLED_POLICIES: TIMESHARE | RR | FIFO
+        case 10: case 30: info[0] = kBasepriDefault; break;  // TIMESHARE_, FIFO_DEFAULT
+        case 20: info[0] = kBasepriDefault; info[1] = 1; cnt = 2; break;  // RR_DEFAULT (quantum 1)
+        case 11: case 21: case 31: info[0] = kMaxpriKernel; break;  // the _LIMITS
+        default: n = r.simple(KERN_INVALID_ARGUMENT); return 0;
+      }
+      if (room < cnt) {
+        n = r.simple(5 /*KERN_FAILURE*/);
+        return 0;
+      }
+      ReplySpec sp;
+      sp.ports.push_back(ipc::kHostName);
+      sp.port_disposition = MACH_MSG_TYPE_COPY_SEND;
+      sp.u32(cnt);
+      sp.append(info, cnt * 4);
+      n = r.spec(sp);
+      return 0;
+    }
+    case gen::MIG_host_kernel_version: {
+      // kernel_version_t: c_string[*:512], sent as offset, count (with the NUL), the bytes.
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const char* v = trap::kernel_version();
+      ReplySpec sp;
+      const uint32_t len = static_cast<uint32_t>(strnlen(v, 511)) + 1;
+      sp.u32(0);
+      sp.u32(len);
+      sp.append(v, len - 1);
+      sp.append("", 1);
+      sp.pad();
+      n = r.spec(sp);
       return 0;
     }
     case gen::MIG_processor_set_statistics: {

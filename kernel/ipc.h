@@ -27,6 +27,8 @@ inline constexpr uint32_t kMaxTaskRecvPorts = 16384;
 void processor_set_counts(uint32_t& tasks, uint32_t& threads);
 bool port_space_basic_info(int t, uint32_t& table_size, uint32_t& inuse);
 // mach_port_names: every name in task t's space with its mach_port_type, in table order.
+// The live tasks (index, guest pid), for processor_set_tasks.
+void live_tasks(std::vector<std::pair<int, int32_t>>& out);
 bool port_names(int t, std::vector<uint32_t>& names, std::vector<uint32_t>& types);
 
 // Creates the shared IPC tables (in the shared arena) and the first task.

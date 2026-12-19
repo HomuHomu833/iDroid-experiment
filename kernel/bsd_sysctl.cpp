@@ -36,6 +36,13 @@
 
 namespace idroid { extern char g_exe_path[1024]; }
 namespace idroid::trap {
+
+// kern.version and host_kernel_version: XNU's version string.
+const char* kernel_version() {
+  return loader::is_macos()
+      ? "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8103"
+      : identity::get().kern_version;
+}
 Sys resolve4(const uint64_t* a);
 Sys dns4(const uint64_t* a);
 Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp);
@@ -226,9 +233,7 @@ const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
     {"kern.osrevision", {1, 3}, [] { return i32(199506); }},
-    {"kern.version", {1, 4}, [] { return str(loader::is_macos()
-        ? "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8103"
-        : identity::get().kern_version); }},
+    {"kern.version", {1, 4}, [] { return str(kernel_version()); }},
     {"kern.maxvnodes", {1, 5}, [] { return i32(150000); }},
     {"kern.maxproc", {1, 6}, [] { return i32(2000); }},
     {"kern.maxfiles", {1, 7}, [] { return i32(150000); }},

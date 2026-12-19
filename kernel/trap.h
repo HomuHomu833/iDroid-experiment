@@ -77,6 +77,7 @@ void necp_reset(NecpReset how);
 bool entitlement(const char* guest_path, const char* key, char* out, size_t cap);
 // TASK_SECURITY_CONFIG_INFO of a process: the mitigations its exec turned on.
 uint32_t security_config_of(int32_t pid);
+const char* kernel_version();
 void codesign_before_fork();
 void codesign_after_fork(bool child);
 
