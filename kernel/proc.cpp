@@ -2736,6 +2736,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     guest_signals_on_fork(current_thread());
     trap::necp_reset(trap::NecpReset::Spawn);
   } else {
+    stay_if_ending();
+    threads::kill_others();
+    trap::reset_sync_after_fork();
+    gpu::reset_after_fork();
     // Collapse any per-thread __pthread_chdir into the process cwd before PSFA_CHDIR runs.
     path::fork_child();
     set_cwd(path::process_cwd());
@@ -2834,6 +2838,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (flags & 0x08) {  // POSIX_SPAWN_SETSIGMASK: apply signal mask
     guest_signals_set_mask(current_thread(), sigmask);
   }
+  if (setexec) kevent::reset_after_exec();  // retire old queues after file actions
   if (spawn_proc_type) g_proc_type = spawn_proc_type;
   trap::necp_reset(trap::NecpReset::Exec);
   exec_image_impl(gpath, gpath, argv, envp, setexec);
@@ -2944,7 +2949,6 @@ static void prepare_exec_replace() {
   // Other threads of the old image end with it (exec keeps only the calling thread).
   stay_if_ending();
   threads::kill_others();
-  threads::reset_after_fork();
   kevent::reset_after_exec();
   gpu::reset_after_fork();
   iosurface::reset_after_fork();
@@ -3770,7 +3774,7 @@ trap::Sys wait_child(int32_t selector, int options, int& st, ThreadHost* thread,
     }
     if (!live) return trap::Sys::fail(d::ECHILD_);
     if (options & WNOHANG) return trap::Sys::ok(0);
-    if (guest_signal_has_pending(thread)) return trap::Sys::fail(d::EINTR_);
+    if (thread_ending() || guest_signal_has_pending(thread)) return trap::Sys::fail(d::EINTR_);
     if (wait_host) {
       // A published, specific child can be waited for directly. Do not
       // consume its status here. A competing waiter may win, so recheck
@@ -3780,7 +3784,7 @@ trap::Sys wait_child(int32_t selector, int options, int& st, ThreadHost* thread,
       if (options & WUNTRACED) flags |= WSTOPPED;
       threads::BlockingGuard bg;
       if (waitid(P_PID, static_cast<id_t>(wait_host), &info, flags) < 0) {
-        if (errno == EINTR && guest_signal_has_pending(thread)) return trap::Sys::fail(d::EINTR_);
+        if (errno == EINTR && (thread_ending() || guest_signal_has_pending(thread))) return trap::Sys::fail(d::EINTR_);
         if (errno != EINTR && errno != ECHILD) return trap::Sys::fail(d::err(errno));
       }
       continue;

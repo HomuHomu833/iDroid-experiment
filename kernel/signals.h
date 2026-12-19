@@ -182,8 +182,10 @@ int thread_resume_port(uint32_t port);
 int thread_terminate_port(uint32_t port);
 // This thread is being ended by thread_terminate: a wait should end without taking anything.
 bool thread_ending();
-// Exec ends every other guest thread before replacing their address space.
-void end_other_guest_threads();
+// Safe points in host waits that do not return through call_leave.
+void end_if_terminating();
+// Request termination of all other guest threads. True once none remain.
+bool stop_exec_siblings();
 // ARM_THREAD_STATE64 (flavor 6, 68 words) or ARM_THREAD_STATE (1, unified: 70 words) into
 // `out` (room for `*count` words); `*count` becomes the words written.
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);

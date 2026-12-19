@@ -3004,12 +3004,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (n == B_sem_post) {
         sem::post(w);
         *out = Sys::ok();
-      } else if (n == B_sem_trywait) {
-        int e = sem::trywait(w);
-        *out = e ? Sys::fail(e) : Sys::ok();
       } else {
-        sem::wait(w);
-        *out = Sys::ok();
+        int e = n == B_sem_trywait ? sem::trywait(w) : sem::wait(w);
+        *out = e ? Sys::fail(e) : Sys::ok();
       }
       munmap(m, 4096);
       return true;

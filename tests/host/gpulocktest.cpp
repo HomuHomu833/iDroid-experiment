@@ -33,6 +33,7 @@
 #include "../../kernel/vm.h"
 
 namespace idroid {
+bool thread_ending() { return false; }
 char g_exe_path[1024] = "gpulocktest";
 uint32_t g_log_mask = 0;
 void logf(const char* fmt, ...) {

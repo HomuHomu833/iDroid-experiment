@@ -31,6 +31,7 @@
 #include "path.h"
 #include "pidfd.h"
 #include "shm.h"
+#include "signals.h"
 #include "vm.h"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -350,7 +351,7 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
   msg.msg_iovlen = rq.struct_in_size ? 2 : 1;
   ssize_t n;
   do n = sendmsg(fd, &msg, MSG_NOSIGNAL);
-  while (n < 0 && errno == EINTR);
+  while (n < 0 && errno == EINTR && !thread_ending());
   if (n != static_cast<ssize_t>(sizeof rq + rq.struct_in_size)) return false;
   const bool small_reply = rq.op != gpulink::kHello && rq.struct_out_max <= 256;
   alignas(gpulink::Reply) uint8_t small_buf[sizeof rp + 256];
@@ -370,8 +371,10 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
   reply.msg_iovlen = 1;
   reply.msg_control = control;
   reply.msg_controllen = sizeof control;
+  // WaitCompletions can sleep indefinitely when exec has stopped the
+  // submitting threads. Discard the connection along with its pending reply.
   do n = recvmsg(fd, &reply, MSG_CMSG_CLOEXEC);
-  while (n < 0 && errno == EINTR);
+  while (n < 0 && errno == EINTR && !thread_ending());
   if (n < 0) return false;  // No control message was received.
   int got = -1;
   for (cmsghdr* cm = CMSG_FIRSTHDR(&reply); cm; cm = CMSG_NXTHDR(&reply, cm))
@@ -907,7 +910,9 @@ void reset_after_fork() {
   new (&g_calls_lock) std::mutex();
   g_calls = {};
   if (g_host.empty()) {
-    g_slot = -1;  // the parent's, by its pid in the table
+    // Exec retains the PID and must release its record slot. A fork child
+    // only forgets its local reference (give_back checks the holder PID).
+    give_back();
   } else {
     for (int fd : g_idle) ::close(fd);
     for (int fd : g_busy) ::close(fd);
