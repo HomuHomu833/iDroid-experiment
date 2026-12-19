@@ -71,6 +71,7 @@
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
+#include "sysv_sem.h"
 #include "threads.h"
 #include "ipc.h"
 #include "isa_compat.h"
@@ -491,7 +492,7 @@ int write_denied(const char* path, int fd, uid_t uid, gid_t gid) {
   if (!S_ISREG(st.st_mode)) return 0;
   if (unreadable) return (st.st_mode & 0600) == 0200 ? 0 : EACCES;
   d::apply_guest_mode(st, path, fd, true, true, false);
-  int shift = uid == st.st_uid ? 6 : gid == st.st_gid || proc::has_supplementary(st.st_gid) ? 3 : 0;
+  int shift = uid == st.st_uid ? 6 : proc::in_group(proc::cred(), st.st_gid, gid) ? 3 : 0;
   return (mode & (2 << shift)) ? 0 : EACCES;
 }
 
@@ -1013,7 +1014,7 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
     if ((mode & X_OK) && !S_ISDIR(st.st_mode) && !(st.st_mode & 0111)) return d::EACCES_;
     return 0;
   }
-  const int shift = st.st_uid == uid ? 6 : st.st_gid == gid || proc::has_supplementary(st.st_gid) ? 3 : 0;
+  const int shift = st.st_uid == uid ? 6 : proc::in_group(cr, st.st_gid, gid) ? 3 : 0;
   const uint32_t bits = (static_cast<uint32_t>(st.st_mode) >> shift) & 7;
   if ((mode & R_OK) && !(bits & 4)) return d::EACCES_;
   if ((mode & W_OK) && !(bits & 2)) return d::EACCES_;
@@ -3766,6 +3767,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(msync(reinterpret_cast<void*>(a[0]), a[1], how));
     }
 
+    case B_semget: return sysv_sem::get(a[0], a[1], a[2]);
+    case B_semctl: return sysv_sem::control(a[0], a[1], a[2], a[3]);
+    case B_semop: return sysv_sem::operate(a[0], a[1], a[2]);
     case B_getpid: return Sys::ok(static_cast<uint64_t>(proc::self_pid()));
     case B_setprivexec: {
       // XNU kern_prot.c: a per-process flag returning its previous value.

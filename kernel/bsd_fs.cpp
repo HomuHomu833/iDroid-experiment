@@ -992,7 +992,7 @@ int hold_file(int fd) {
 bool guest_may_write(const struct stat& st, const proc::Cred& cr) {
   if (cr.euid == 0) return true;
   if (st.st_uid == cr.euid) return (st.st_mode & 0200) != 0;
-  if (st.st_gid == cr.egid || proc::has_supplementary(st.st_gid)) return (st.st_mode & 0020) != 0;
+  if (proc::in_group(cr, st.st_gid, cr.egid)) return (st.st_mode & 0020) != 0;
   return (st.st_mode & 0002) != 0;
 }
 
@@ -3262,33 +3262,28 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_setgroups: case B_initgroups: {
-      // (ngroups, gidset[, gmuid]): XNU's setgroups1. The whole list is copied in before any
-      // of it is committed; the first entry becomes the effective group.
-      const uint64_t count = a[0];
-      if (count > proc::Cred::kNgroups) { *out = Sys::fail(d::EINVAL_); return true; }
-      uint32_t list[proc::Cred::kNgroups] = {};
-      if (count && !copy_in(list, a[1], count * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
-      int err = proc::set_groups(list, static_cast<uint32_t>(count));
-      *out = err ? Sys::fail(err) : Sys::ok();
+      // (ngroups, gidset[, gmuid]): root's, as XNU's; anyone else's is answered and kept out,
+      // as before. At most 16 (NGROUPS), each kept once.
+      const uint32_t n = static_cast<uint32_t>(a[0]);
+      if (n > 16) { *out = Sys::fail(d::EINVAL_); return true; }
+      uint32_t g[16] = {};
+      if (n && !copy_in(g, a[1], n * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      if (proc::cred().euid == 0) proc::set_groups(g, n);
+      *out = Sys::ok();
       return true;
     }
     case B_setlogin:
       *out = Sys::ok();
       return true;
-    // XNU bsd/kern/kern_prot.c leaves both obsolete group APIs unsupported.
-    case B_setsgroups: case B_getsgroups: case B_setwgroups: case B_getwgroups:
-      *out = Sys::fail(d::ENOTSUP_);
-      return true;
     case B_getgroups: {
-      // (size, gidset): the group list, effective group first, at most NGROUPS entries.
-      uint32_t list[proc::Cred::kNgroups];
-      const uint32_t count = proc::group_list(list);
-      const uint64_t size = a[0];
-      if (size) {
-        if (size < count) { *out = Sys::fail(d::EINVAL_); return true; }
-        if (!copy_out(a[1], list, count * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
-      }
-      *out = Sys::ok(count);
+      // (gidsetsize, gidset): proc::group_list, the groups membership counts; with a size of
+      // 0, only how many.
+      uint32_t g[16];
+      const uint32_t n = proc::group_list(proc::cred(), g);
+      if (a[0] == 0) { *out = Sys::ok(n); return true; }
+      if (a[0] < n) { *out = Sys::fail(d::EINVAL_); return true; }
+      if (!copy_out(a[1], g, n * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      *out = Sys::ok(n);
       return true;
     }
     case B_getlogin:

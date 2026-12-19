@@ -21,6 +21,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <string_view>
 
 #include "fileport.h"
 #include "gpu_link.h"
@@ -114,9 +115,55 @@ constexpr uint32_t kSurfaceRowsMost = 4096;
 // `linear_row_alignment` word at 0x454, which the host writes where it offers the surfaces'
 // pages to every guest, else 0.
 constexpr uint32_t kDeviceInfoVersion = 3;
+constexpr size_t kDeviceInfoArchNameLenAt = 8;
 constexpr size_t kDeviceInfoRowAlignmentAt = 0x454;
+constexpr size_t kDeviceInfoArchNameAt = 0x458 + 256;  // after name[RGFX_DEVICE_NAME_LEN]
+constexpr size_t kDeviceInfoArchNameMax = 64;
 // From the device info, at adopt (before the first fork).
 uint32_t g_surface_rows = kSurfaceRowsLeast;
+uint32_t g_vendor_id = 0, g_device_id = 0;
+
+bool parse_hex_u32(std::string_view s, uint32_t* out) {
+  if (s.empty() || s.size() > 8) return false;
+  uint32_t v = 0;
+  for (char c : s) {
+    uint32_t d;
+    if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+    else if (c >= 'a' && c <= 'f') d = static_cast<uint32_t>(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') d = static_cast<uint32_t>(c - 'A' + 10);
+    else return false;
+    v = (v << 4) | d;
+  }
+  *out = v;
+  return true;
+}
+
+// Parses "vulkan_<vendor>_<device>[_...]" from RgfxDeviceInfo::architecture_name.
+bool parse_pci_ids(const std::vector<uint8_t>& info, uint32_t info_size,
+                   uint32_t* vendor_out, uint32_t* device_out) {
+  *vendor_out = 0;
+  *device_out = 0;
+  if (info_size < kDeviceInfoArchNameAt + kDeviceInfoArchNameMax || info.size() < info_size)
+    return false;
+  uint32_t version = 0, len = 0;
+  memcpy(&version, info.data(), sizeof version);
+  memcpy(&len, info.data() + kDeviceInfoArchNameLenAt, sizeof len);
+  if (version != kDeviceInfoVersion || len <= 7 || len > kDeviceInfoArchNameMax) return false;
+  std::string_view arch(reinterpret_cast<const char*>(info.data() + kDeviceInfoArchNameAt), len);
+  if (!arch.starts_with("vulkan_")) return false;
+  arch.remove_prefix(7);
+  size_t sep = arch.find('_');
+  if (sep == std::string_view::npos) return false;
+  uint32_t vendor = 0, device = 0;
+  if (!parse_hex_u32(arch.substr(0, sep), &vendor) || vendor == 0) return false;
+  arch.remove_prefix(sep + 1);
+  size_t end = arch.find('_');
+  if (!parse_hex_u32(end == std::string_view::npos ? arch : arch.substr(0, end), &device))
+    return false;
+  *vendor_out = vendor;
+  *device_out = device;
+  return true;
+}
 
 // The alignment the device info asks IOSurface for, as the guest kext reads it.
 uint32_t row_alignment_of(const std::vector<uint8_t>& info, uint32_t info_size) {
@@ -182,6 +229,7 @@ bool adopt(const char* from, const std::vector<uint8_t>& bytes) {
   g_info.assign(bytes.begin() + sizeof r, bytes.end());
   g_present = true;
   g_surface_rows = row_alignment_of(g_info, r.device_info_size);
+  parse_pci_ids(g_info, r.device_info_size, &g_vendor_id, &g_device_id);
   if (g_surface_rows > kSurfaceRowsLeast)
     logf("ikernel: IOSurface aligns the bytes per row and plane offsets it works out to %u, as the "
          "GPU's host takes linear images in place", g_surface_rows);
@@ -703,6 +751,12 @@ bool use_host(const char* socket_path) {
 }
 
 bool present() { return g_present; }
+bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
+  if (!g_present || g_vendor_id == 0) return false;
+  if (vendor_id) *vendor_id = g_vendor_id;
+  if (device_id) *device_id = g_device_id;
+  return true;
+}
 bool is_host_pidfd(int fd) { return fd >= 0 && fd == g_host_pidfd; }
 bool has_host() {
   if (!g_present || g_host.empty() || g_host_pid <= 0) return false;
