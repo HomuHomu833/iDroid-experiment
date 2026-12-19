@@ -52,7 +52,7 @@ int main(void) {
   int enabled = 0;
   count = 1;
   check("processor_set_info ENABLED_POLICIES",
-        processor_set_info(name, PROCESSOR_SET_ENABLED_POLICIES, &host, (processor_set_info_t)&enabled, &count) ==
+        processor_set_info(name, 3 /*PROCESSOR_SET_ENABLED_POLICIES, xnu mach/processor_info.h*/, &host, (processor_set_info_t)&enabled, &count) ==
                 KERN_SUCCESS && enabled == (POLICY_TIMESHARE | POLICY_RR | POLICY_FIFO));
   count = 0;
   check("processor_set_info: no room is KERN_FAILURE",
