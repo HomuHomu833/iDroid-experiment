@@ -4,7 +4,14 @@
 // mach_vm_page_query / mach_vm_page_range_query (osfmk/vm/vm_user.c), which libmalloc's
 // footprint and introspection call, on the caller's own task.
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
+// (<mach/mach_vm.h> is not in the iOS SDK; the calls are in libSystem.)
+typedef uint64_t mach_vm_address_t;
+typedef uint64_t mach_vm_size_t;
+kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t*, mach_vm_size_t, int);
+kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
+kern_return_t mach_vm_page_query(vm_map_t, mach_vm_address_t, integer_t*, integer_t*);
+kern_return_t mach_vm_page_range_query(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t,
+                                       mach_vm_size_t*);
 #include <stdio.h>
 #include <string.h>
 

@@ -59,6 +59,7 @@ int protect(uint64_t, uint64_t, int) { return 0; }
 int deallocate(uint64_t, uint64_t) { return 0; }
 bool write_held(uint64_t) { return false; }
 uint64_t mapped_bytes() { return 0; }
+bool is_free(uint64_t, uint64_t) { return true; }
 int reclaim_allocate(uint32_t, uint32_t, uint64_t*, uint64_t*) { return 4; }
 int reclaim_flush(uint32_t, uint64_t*, uint64_t*) { return 4; }
 int reclaim_resize(uint32_t, uint64_t*, uint64_t*) { return 4; }
@@ -203,6 +204,7 @@ uint32_t kobject_copyout_send(uint64_t key, mig::Kobj kind) {
 }
 void processor_set_counts(uint32_t& tasks, uint32_t& threads) { tasks = 1; threads = 1; }
 bool port_space_basic_info(int, uint32_t& table_size, uint32_t& inuse) { table_size = 0; inuse = 0; return false; }
+bool port_names(int, std::vector<uint32_t>&, std::vector<uint32_t>&) { return false; }
 void set_reclaim_buffer(uint64_t, uint64_t) {}
 bool get_reclaim_buffer(int, uint64_t*, uint64_t*) { return false; }
 }  // namespace ipc
@@ -343,6 +345,7 @@ int translate_signal(int s) { return s; }
 bool deliver_signal(int, const siginfo_t*, ucontext_t*) { return false; }
 AuditIdentity audit_identity_of_pid(int32_t pid) { return {proc::asid_of_pid(pid), -1}; }
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
+uint32_t security_config_of(int32_t) { return 0; }
 }  // namespace trap
 
 namespace loader {
