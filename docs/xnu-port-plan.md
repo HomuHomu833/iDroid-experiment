@@ -1,0 +1,179 @@
+# Plan: match XNU 26 (iOS and macOS) in ikernel
+
+Working plan for this fork's branch. It is meant to be picked up by a new session that has
+`adb` and a rooted device. Delete it, or move it out, before any pull request upstream.
+
+## Scope
+
+- **In scope, matched 1:1 with XNU where possible:** BSD syscalls, Mach traps, Mach IPC/MIG
+  replies, `kqueue`/`kevent`, ulock/psynch/workq, the MAC framework (`__mac_syscall`), and
+  the Sandbox (Seatbelt) decisions a program can observe. That covers argument validation,
+  errno and `kern_return_t` values and their order, struct layouts, and side effects.
+- **Priority:** anything that stops a real program from running. Portable Ruby hit
+  `fdatasync`, `waitid`, `sandbox-exec`, legacy `stat`, and `clock_sleep_trap`; the WIP
+  commit `bf85241` came out of that. Use the same blocker-first method (below) for each new
+  program.
+- **Out of scope:** App Store, accounts, iCloud, StoreKit, and other userland services.
+  Change them only where a kernel answer is wrong.
+- **Rules that do not change** (AGENTS.md, CONTRIBUTING.md): clean-room only. Read Apple's
+  code to learn the behavior, then write our own; never copy APSL code. Numbers, struct
+  layouts and names are allowed with their origin cited (`// XNU bsd/kern/kern_time.c`).
+  SPDX header on new files, `git commit -s`.
+
+## Reference sources
+
+`work/` is git-ignored, so a new session has to fetch these again. The core projects are
+published once for both platforms, in `distribution-macOS` tag `macos-265` (the iOS
+manifest only lists WebKit and libiconv). Every tag below is that release's:
+
+```sh
+mkdir -p work/src && cd work/src
+for p in xnu:xnu-12377.121.6 dyld:dyld-1378 libpthread:libpthread-539.100.4 \
+         libdispatch:libdispatch-1542.100.32 libplatform:libplatform-375.120.2 \
+         Libc:Libc-1752.120.2 Libsystem:Libsystem-1356 Libinfo:Libinfo-600 \
+         libmalloc:libmalloc-812.100.31 Libnotify:Libnotify-348.120.4 \
+         IOKitUser:IOKitUser-100231.120.3 Security:Security-61901.120.67 \
+         objc4:objc4-951.7 libclosure:libclosure-96 configd:configd-1405.120.5 \
+         system_cmds:system_cmds-1042.120.1 file_cmds:file_cmds-479 \
+         AvailabilityVersions:AvailabilityVersions-157.2; do
+  git clone -q --depth 1 --branch "${p#*:}" "https://github.com/apple-oss-distributions/${p%%:*}.git" &
+done; wait
+```
+
+**Limits of the sources:**
+
+- **iOS 27 has no published source.** The firmware is iOS 27.2.1; xnu-12377.121.6 is
+  iOS/macOS 26.5. `kernel/gen/trap_names.inc` already has two iOS 27 syscalls that 26.5
+  lacks: `pipe2` (148) and `dup3` (149). For anything 27-only, the firmware's
+  `libsystem_kernel` stubs and the ABI tests are the reference.
+- **Seatbelt itself is closed source.** XNU has only the MAC framework (`security/`) and the
+  hook points. Allow/deny decisions have to be matched by observation: the
+  `tests/abi/` records from a real device or Mac, and the profiles the firmware ships
+  (`/System/Library/Sandbox/Profiles/*.sb` on macOS; read at runtime, never committed).
+
+## Done in the planning session
+
+- Upstream `tiann/iDroid` main (`4dd8a9a`) is already merged. Re-check with
+  `git fetch https://github.com/tiann/iDroid main && git log HEAD..FETCH_HEAD`.
+- `455e437`: `Knote` back to 200 bytes (`mem_seen` from `ee9b5ac` grew it and broke
+  `keventactivetest`'s layout assert).
+- `d5a9193`: host tests build again after the WIP (stubs for `copy_out`, `copy_in`,
+  `network_denied`, kext history; `commpagetest` now sets up the shared arena).
+- All 88 host tests build, cross-compiled on x86_64 for arm64 (see "Build without the NDK").
+  These pass under qemu: sandboxtest, coalitionpolicytest, commpagetest, waittest,
+  semtest, stattest, every kevent test. Not run under qemu (they need a real arm64 kernel):
+  `threadinfotest` (PAC), `proclifecycle` (child subreaper), and `socktest`'s IPv6 and
+  multicast cases. **Run all of them on the device.**
+- `tools/trap_coverage.py` lists the syscalls and traps no handler names.
+
+## Phase 0: finish the WIP commit `bf85241`
+
+Checked against xnu 26.5 already: `waitid` argument validation matches `kern_exit.c`;
+`gettimeofday`'s `uint32_t` seconds cast matches `kern_time.c`;
+`mach_vm_reclaim_update_kernel_accounting_trap` has 3 arguments in `syscall_sw.c`.
+
+Still to check or fix, each against the cited source:
+
+| Item | Concern | Reference |
+|---|---|---|
+| `settimeofday` | WIP needs root or the entitlement on both platforms. XNU checks the entitlement, then the MAC hook, and requires root **only on macOS**. Large `usec` values are normalized by `timeval_fixusec`, not rejected; there is no `UINT32_MAX` check. | `bsd/kern/kern_time.c` |
+| `semaphore_wait` and `semaphore_signal_thread` | New `waiting_on` field on thread ports. A waiter with a thread key no longer returns `KERN_ABORTED` when interrupted (`!thread_key && interrupted`), and every Mach semaphore wait passes a key. Confirm or fix the signal-interruption semantics. | `osfmk/kern/sync_sema.c` |
+| `clock_sleep_trap` | Error order, the `KERN_ABORTED` path, and which clock `TIME_RELATIVE` uses. | `osfmk/kern/clock_oldops.c` |
+| `mach_voucher_extract_attr_recipe_trap` | The hard-coded "Bank Context" text and size limits. | `osfmk/ipc/ipc_voucher.c`, `osfmk/bank/bank.c` |
+| `setprivexec` | A function-static flag: inherited across fork, never reset at exec. Check what XNU does at exec. | `bsd/kern/kern_prot.c`, `kern_exec.c` |
+| `debug_control_port_for_pid` | Only answers for the caller itself. Check XNU's permission rules. | `osfmk/kern/task.c`, `bsd/kern/kern_proc.c` |
+| `psynch_rw_upgrade`, `_downgrade`, `_unlock2`, `_longrdlock`, `_yieldwrlock` | Answers taken from the pthread shims; confirm against the current kext. | `bsd/pthread/pthread_shims.c`, libpthread `kern/` |
+| `macx_swapon` and the other `macx_*` traps | Return BSD `ENOTSUP` through a Mach trap; confirm. | `bsd/vm/dp_backing_file.c` |
+| Seatbelt | See Phase 2. The WIP enforces only `sandbox-exec -p` on a macOS guest. | |
+
+Then **run on the device**: `tests/guest/bootfixes.c`, `clock_traps.rb`, `seatbelt.rb` (macOS
+guest with portable Ruby), `scripts/test-abi.sh`, and the full `scripts/test-host.sh`.
+Last, turn `bf85241` into topic commits with real messages and sign-off. It is already
+pushed (the fork's `main` and this branch), so **ask the user before rewriting history**;
+otherwise add follow-up commits.
+
+## Phase 1: blocker-first loop (repeat per program)
+
+1. Pick a real program that should run: portable Ruby, Python, git, Homebrew bottles
+   (`brew` itself), the firmware's own `system_cmds` and `file_cmds` tools, a shell
+   running a test suite (Ruby's `make test-all`, Python's `-m test`).
+2. Run it with `scripts/run.sh --log missing,trap ...` (`docs/development.md`) and collect
+   every `kMissing` line and every errno the program reports.
+3. For each: read the XNU source, write the handler or fix the answer, and add a guest or
+   ABI test that pins XNU's behavior (`tests/abi/README.md`; record on a real Mac or
+   iPhone where possible).
+4. Rerun until the program's own test suite passes, or fails only on things out of scope.
+
+## Phase 2: Seatbelt and MAC
+
+- **Hook coverage.** List every MAC hook a policy can deny in
+  `security/mac_framework.h` (`mac_vnode_check_*`, `mac_socket_check_*`,
+  `mac_proc_check_*`, `mac_iokit_check_*`, `mac_file_check_*`, `mac_system_check_*`, and so on).
+  Map each to the ikernel call site that must ask `sandbox::` and the SBPL operation
+  name. Today only open, stat, the fd operations, `mmap`, `exec` and some socket calls ask.
+- **Profiles.** Add `sandbox-exec -f FILE` and `-n NAME` (Homebrew uses `-f`), and
+  `sandbox_init` with named profiles read from the firmware at runtime. Keep rejecting
+  clauses the evaluator does not understand (`ENOTSUP`), so nothing runs less restricted
+  than it asked.
+- **Performance.** `sandbox::check_profile` re-parses another process's profile on every
+  query (launchd asks on each bootstrap lookup). Cache it by process generation.
+- **iOS containers.** The app container profile is compiled into the closed kext.
+  Approximate it with the existing container rules; match observed `sandbox_check`
+  answers from a real iPhone, not guesses.
+- **`__mac_syscall`.** The WIP now returns `ENOPOLICY` for unknown policies, as
+  `security/mac_base.c` does. Check every `Sandbox`, `AMFI` and `Quarantine` call number
+  the firmware's libraries make against the xnu 26.5 call tables.
+
+## Phase 3: syscalls with no handler
+
+`python3 tools/trap_coverage.py` reports 81 of 457 BSD syscalls with no handler (every Mach
+trap has one). Grouped, most likely blockers first:
+
+1. **Threads and signals:** `__pthread_markcancel`, `__pthread_canceled`,
+   `__disable_threadsignal`, `__sigwait_nocancel` (libpthread cancellation), `vfork`.
+2. **Old filesystem calls still used by Unix tools:** `getdirentries`, `getdirentriesattr`,
+   `exchangedata`, `searchfs`, `copyfile`, `delete`, `undelete`, `revoke`, `chroot`,
+   `fhopen`, `getfh`, `fs_snapshot`, `__mac_getfsstat`, `__mac_mount`, `quotactl`, `acct`.
+3. **SysV IPC:** `sem*`, `msg*`, `shm*`, `semsys`, `msgsys`, `shmsys`. Android apps cannot
+   use host SysV IPC (SELinux), so build them on the shared arena.
+4. **Time:** `adjtime`, `ntp_adjtime`, `ntp_gettime`, `__mach_bridge_remote_time`.
+5. **Memory:** `mlockall`, `munlockall`, `vm_pressure_monitor`, `mremap_encrypted`,
+   `map_with_linking_np`, `shared_region_map_and_slide_2_np` (check whether dyld reaches
+   it or the loader covers it).
+6. **MAC labels:** `__mac_get_*`, `__mac_set_*`, `__mac_execve`. Answer what XNU answers
+   when no policy keeps labels.
+7. **Networking:** `disconnectx`, `peeloff`, `socket_delegate`, `necp_match_policy`,
+   `necp_session_open`, `necp_session_action`, `netagent_trigger`, `__nexus_get_opt`,
+   `__channel_get_opt`, `net_qos_guideline`.
+8. **Rest:** `audit`, `auditctl`, `proc_trace_log`, `oslog_coproc*`, `panic_with_data`,
+   `tracker_action`, `pid_hibernate`, `swapon`, `nfssvc`, `pivot_root`, `graftdmg`,
+   `ungraftdmg`. Usually a correct errno is enough.
+
+Stubs to revisit (they answer success without doing the work): `minherit`, `mlock`,
+`munlock`, `workq_open`, `kdebug_trace*`, `macx_triggers`.
+
+## Phase 4: behavior of existing handlers
+
+Calls that already have a handler can still answer differently from XNU. Go area by area,
+reading the XNU source and adding ABI tests: ulock/psynch, `kevent` and workloops,
+`mach_msg2` and port rights, `mach_vm_*`, `proc_info`, `sysctl`, `fcntl` and `ioctl`, IOKit
+user clients. Keep the iOS and macOS answers apart where XNU does (`XNU_TARGET_OS_OSX`).
+
+## Build without the NDK (x86_64 container)
+
+If the next session has no NDK, this cross build works for `kernel/` and `tests/host`:
+
+```sh
+apt-get install -y g++-aarch64-linux-gnu qemu-user-static libvulkan-dev
+```
+
+Make a fake NDK directory whose `toolchains/llvm/prebuilt/x/bin/clang` and `clang++` are
+wrappers that run `/usr/bin/clang`/`clang++ "$@" --target=aarch64-linux-gnu`, then:
+
+```sh
+ANDROID_NDK=/path/to/fake-ndk sh scripts/test-host.sh build
+qemu-aarch64-static build/host/sandboxtest
+```
+
+With a real NDK and `adb`, use the normal `scripts/build.sh` and `scripts/test-*.sh`
+(AGENTS.md "Quick commands").
