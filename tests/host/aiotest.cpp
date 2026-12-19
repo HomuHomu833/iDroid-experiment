@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -669,6 +670,35 @@ int main() {
     idroid::threads::g_blocking_leave = prev_leave;
     check(guard_enters >= 1 && guard_enters == guard_leaves,
           "aio_suspend enters and leaves BlockingGuard on constrained worker");
+  }
+
+  {
+    // aio_writev / aio_readv (iOS 27): aio_iov and aio_iovcnt in aio_buf's and aio_nbytes's places.
+    char a1[] = "vec", a2[] = "tored";
+    struct iovec wv[2] = {{a1, 3}, {a2, 5}};
+    DarwinAiocb vcb = make_cb(fd, 100, wv, 2);
+    check(run(B_aio_writev, ptr(&vcb)).err == 0, "aio_writev succeeds");
+    check(run(B_aio_return, ptr(&vcb)).v0 == 8, "aio_writev wrote both iovecs");
+    char back[9] = {};
+    check(pread(fd, back, 8, 100) == 8 && memcmp(back, "vectored", 8) == 0, "aio_writev data in order");
+    char r1[4] = {}, r2[5] = {};
+    struct iovec rv[2] = {{r1, 4}, {r2, 4}};
+    DarwinAiocb rcb = make_cb(fd, 100, rv, 2);
+    check(run(B_aio_readv, ptr(&rcb)).err == 0, "aio_readv succeeds");
+    check(run(B_aio_return, ptr(&rcb)).v0 == 8 && memcmp(r1, "vect", 4) == 0 && memcmp(r2, "ored", 4) == 0,
+          "aio_readv scatters into both iovecs");
+    DarwinAiocb zero_cnt = make_cb(fd, 0, rv, 0);
+    check(run(B_aio_readv, ptr(&zero_cnt)).err == d::EINVAL_, "aio_readv: no iovecs is EINVAL");
+    DarwinAiocb many = make_cb(fd, 0, rv, 1025);
+    check(run(B_aio_readv, ptr(&many)).err == d::EINVAL_, "aio_readv: past AIO_UIO_MAXIOV is EINVAL");
+    struct iovec huge[2] = {{r1, 0x7fffffff}, {r2, 2}};
+    DarwinAiocb over = make_cb(fd, 0, huge, 2);
+    check(run(B_aio_readv, ptr(&over)).err == d::EINVAL_, "aio_readv: a total past INT_MAX is EINVAL");
+    DarwinAiocb lw = make_cb(fd, 200, wv, 2, 4 /*LIO_WRITEV*/);
+    uint64_t lio[1] = {ptr(&lw)};
+    check(run(B_lio_listio, 2 /*LIO_WAIT*/, ptr(lio), 1).err == 0, "lio_listio takes LIO_WRITEV");
+    check(run(B_aio_return, ptr(&lw)).v0 == 8 && pread(fd, back, 8, 200) == 8 && memcmp(back, "vectored", 8) == 0,
+          "lio_listio LIO_WRITEV wrote the iovecs");
   }
 
   close(fd);

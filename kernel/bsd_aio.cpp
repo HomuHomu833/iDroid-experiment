@@ -13,6 +13,7 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,7 +39,27 @@ constexpr int kDarwinNSig = 32;
 constexpr int kDarwinSigKill = 9;
 constexpr int kDarwinSigStop = 17;
 
-enum class Kind : uint8_t { kRead, kWrite, kFsync, kDsync };
+enum class Kind : uint8_t { kRead, kWrite, kFsync, kDsync, kReadv, kWritev };
+bool reads(Kind k) { return k == Kind::kRead || k == Kind::kReadv; }
+bool vectored(Kind k) { return k == Kind::kReadv || k == Kind::kWritev; }
+
+// aio_readv and aio_writev (iOS 27, sys/aio.h): aio_iov and aio_iovcnt share aio_buf's and
+// aio_nbytes's places. At most AIO_UIO_MAXIOV (UIO_MAXIOV, 1024) of them, none longer than
+// SSIZE_MAX and together within a 32-bit int (aio_read(2)). Darwin's iovec is Linux's.
+constexpr uint64_t kAioUioMaxiov = 1024;
+thread_local struct iovec t_iov[kAioUioMaxiov];
+
+int copy_in_iov(const DarwinAiocb& cb, const Ops& ops) {
+  if (cb.nbytes == 0 || cb.nbytes > kAioUioMaxiov) return d::EINVAL_;
+  if (!cb.buf || !ops.copy_in(t_iov, cb.buf, cb.nbytes * sizeof(struct iovec))) return d::EFAULT_;
+  uint64_t total = 0;
+  for (uint64_t i = 0; i < cb.nbytes; ++i) {
+    if (t_iov[i].iov_len > static_cast<size_t>(SSIZE_MAX)) return d::EINVAL_;
+    total += t_iov[i].iov_len;
+    if (total > static_cast<uint64_t>(INT32_MAX)) return d::EINVAL_;
+  }
+  return 0;
+}
 
 struct Entry {
   bool used;
@@ -90,7 +111,7 @@ int validate_fd(int fd, Kind kind, const Ops& ops, FdMeta* meta_out) {
   int fl = fcntl(fd, F_GETFL);
   if (fl < 0) return d::EBADF_;
   int acc = fl & O_ACCMODE;
-  if (kind == Kind::kRead) {
+  if (reads(kind)) {
     if (acc == O_WRONLY) return d::EBADF_;
   } else {
     if (acc == O_RDONLY) return d::EBADF_;
@@ -116,6 +137,10 @@ int validate_request(const DarwinAiocb& cb, Kind kind, const Ops& ops, FdMeta* m
     if (cb.offset < 0 || cb.nbytes > static_cast<uint64_t>(INT32_MAX) || cb.buf == 0) {
       return d::EINVAL_;
     }
+  }
+  if (vectored(kind)) {
+    if (cb.offset < 0) return d::EINVAL_;
+    if (int e = copy_in_iov(cb, ops)) return e;
   }
   if (int e = validate_sigevent(cb.sigevent)) return e;
   return validate_fd(cb.fildes, kind, ops, meta_out);
@@ -197,6 +222,26 @@ int execute_validated(uint64_t uaiocbp, const DarwinAiocb& cb, Kind kind, const 
     // as an I/O EFAULT completion without touching host memory, matching unmapped guest pages.
     r = -1;
     errno = EFAULT;
+  } else if (vectored(kind)) {
+    // The list again: lio_listio checks every entry before it does the first.
+    int bad = copy_in_iov(cb, ops);
+    const int cnt = static_cast<int>(cb.nbytes);
+    for (int i = 0; !bad && i < cnt; ++i)
+      if (t_iov[i].iov_len && !ops.range_in_guest(reinterpret_cast<uint64_t>(t_iov[i].iov_base), t_iov[i].iov_len))
+        bad = d::EFAULT_;
+    if (bad) {
+      r = -1;
+      errno = bad == d::EFAULT_ ? EFAULT : EINVAL;
+    } else if (kind == Kind::kReadv) {
+      do {
+        r = preadv(cb.fildes, t_iov, cnt, static_cast<off_t>(cb.offset));
+      } while (r < 0 && errno == EINTR);
+    } else {
+      const bool append = (meta.fl & O_APPEND) != 0;
+      do {
+        r = append ? writev(cb.fildes, t_iov, cnt) : pwritev(cb.fildes, t_iov, cnt, static_cast<off_t>(cb.offset));
+      } while (r < 0 && errno == EINTR);
+    }
   } else if (kind == Kind::kRead) {
     do {
       r = pread(cb.fildes, reinterpret_cast<void*>(cb.buf), nbytes, static_cast<off_t>(cb.offset));
@@ -411,6 +456,10 @@ Sys do_lio_listio(int mode, uint64_t list_addr, int nent, uint64_t sig_addr, con
       kind = Kind::kRead;
     } else if (cb.lio_opcode == kLioWrite) {
       kind = Kind::kWrite;
+    } else if (cb.lio_opcode == 3 /*LIO_READV, iOS 27*/) {
+      kind = Kind::kReadv;
+    } else if (cb.lio_opcode == 4 /*LIO_WRITEV*/) {
+      kind = Kind::kWritev;
     } else {
       return Sys::fail(d::EINVAL_);
     }
@@ -473,6 +522,12 @@ bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
       return true;
     case B_aio_write:
       *out = do_aio_rw(a[0], Kind::kWrite, ops);
+      return true;
+    case B_aio_readv:
+      *out = do_aio_rw(a[0], Kind::kReadv, ops);
+      return true;
+    case B_aio_writev:
+      *out = do_aio_rw(a[0], Kind::kWritev, ops);
       return true;
     case B_lio_listio:
       *out = do_lio_listio(static_cast<int>(a[0]), a[1], static_cast<int>(a[2]), a[3], ops);

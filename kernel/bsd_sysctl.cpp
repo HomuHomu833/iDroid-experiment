@@ -208,6 +208,20 @@ Sys wq_limit_cooperative_threads(const uint64_t* a) {
   return Sys::ok();
 }
 
+// vm.self_region_footprint (XNU bsd/vm/vm_unix.c): this task's flag, read, then set from
+// the new value. shortcut: vm_region does not switch to footprint dispositions when it is
+// set; upgrade if footprint(1) or libmalloc's reports need them.
+int g_self_region_footprint;
+Sys self_region_footprint(const uint64_t* a) {
+  const Sys r = out_int(g_self_region_footprint, a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  int32_t v = 0;
+  if (a[5] < sizeof v) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
+  g_self_region_footprint = v != 0;
+  return Sys::ok();
+}
+
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
@@ -258,6 +272,25 @@ const Entry kEntries[] = {
     // starts with. shortcut: CS_CONFIG_REM_SUPPORTED comes from TXM's policy, unknown here.
     {"security.codesigning.monitor", {0}, [] { return i32(loader::is_macos() ? 1 : 2); }},
     {"security.codesigning.config", {0}, [] { return i32(static_cast<int32_t>(0xFC000000u)); }},
+    // XNU bsd/dev/arm64/sysctl.c: 64 - T0SZ_BOOT. An iPhone's 16K pages with a sub-page L1
+    // table have T0SZ 25; every Mac kernel is built ARM_LARGE_MEMORY, T0SZ 17.
+    {"machdep.virtual_address_size", {0}, [] { return i32(loader::is_macos() ? 47 : 39); }},
+    // XNU bsd/crypto/entropy/entropy_sysctl.c: the startup health tests are done. shortcut:
+    // no interrupt timing is sampled here, so every count is 0.
+    {"kern.entropy.health.startup_done", {0}, [] { return i32(1); }},
+    {"kern.entropy.health.repetition_count_test.reset_count", {0}, [] { return i32(0); }},
+    {"kern.entropy.health.repetition_count_test.failure_count", {0}, [] { return i32(0); }},
+    {"kern.entropy.health.repetition_count_test.max_observation_count", {0}, [] { return i32(0); }},
+    {"kern.entropy.health.adaptive_proportion_test.reset_count", {0}, [] { return i32(0); }},
+    {"kern.entropy.health.adaptive_proportion_test.failure_count", {0}, [] { return i32(0); }},
+    {"kern.entropy.health.adaptive_proportion_test.max_observation_count", {0}, [] { return i32(0); }},
+    {"kern.entropy.filter.total_sample_count", {0}, [] { return i64(0); }},
+    {"kern.entropy.filter.accepted_sample_count", {0}, [] { return i64(0); }},
+    {"kern.entropy.filter.rejected_sample_count", {0}, [] { return i64(0); }},
+    // CONFIG_COREDUMP: on macOS only (an iPhone has it on DEVELOPMENT and DEBUG kernels);
+    // entry_visible hides it from iOS. XNU bsd/kern/kern_proc.c corefilename.
+    {"kern.corefile", {1, 50}, [] { return str("/cores/core.%P"); }},
+    {"vm.self_region_footprint", {0}, [] { return i32(g_self_region_footprint); }, self_region_footprint},
     {"kern.uuid", {0}, [] { return str("2E2AB47B-9C29-3D5B-9F11-2F6E6C2C1A27"); }},
     {"kern.bootsessionuuid", {0}, [] { return str(boot_session_uuid()); }},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},
@@ -462,6 +495,7 @@ constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
 constexpr int kSyntheticBase = 0x1000;  // OIDs {kSyntheticBase + index}
 
 bool entry_visible(const Entry& e) {
+  if (!loader::is_macos() && strcmp(e.name, "kern.corefile") == 0) return false;
   return cpu_topo::info().heterogeneous || strncmp(e.name, "hw.perflevel1.", 14) != 0;
 }
 

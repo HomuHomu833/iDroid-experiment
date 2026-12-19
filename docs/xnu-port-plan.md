@@ -112,6 +112,31 @@ missing interface with the projects that name it. A name in a test or a table of
 
 ### Tier 2: tools users run (system_cmds, top, lsof, ps, netstat, ifconfig)
 
+**Done first: what iOS 27 itself added** (the census's holes, named by `kernel_census.py
+stubs` and confirmed against the iOS 27.2 SDK's `sys/syscall.h` with the `SDK lookup`
+workflow):
+
+| Number | Call | State |
+|---|---|---|
+| 214 | `fchflagsat(fd, path, flags, flag)` | **Done** (`tests/guest/ios27calls.c`). `AT_RESOLVE_BENEATH` is `ENOTSUP`, as for getattrlist. |
+| 215 | `getumask(void)` | **Done** (`ios27calls.c`), from `/proc/self/status`. |
+| 246, 247 | `aio_readv`, `aio_writev` (and `lio_listio` `LIO_READV` 3, `LIO_WRITEV` 4) | **Done** (`tests/host/aiotest.cpp`): `aio_iov`/`aio_iovcnt` in `aio_buf`/`aio_nbytes`'s places, at most 1024, total within `INT_MAX`. |
+| 249 | `fsctlat` | `ENOSYS`: no public prototype (private header). |
+| 352 | `guarded_ftruncate_np` | `ENOSYS`: no public prototype. |
+| 519 | `register_uexc_handler` | `ENOSYS` (`enosys` in 26.5 too). |
+| Mach 3, 4 | ARM clock traps | Already answered before the table. |
+| Mach 108 | `thread_set_x86_64_compat` | Kept as before (Rosetta only); other empty Mach slots now raise `SIGSYS` (EXC_SYSCALL). |
+
+**Done: sysctls the firmware reads** (startupsysctl.c): `machdep.virtual_address_size` (39
+on iOS, 47 on the Mac), `kern.entropy.health.*` and `kern.entropy.filter.*_sample_count`
+(startup done, counts 0), `vm.self_region_footprint` (the flag, not yet applied to
+vm_region), `kern.corefile` (macOS only: an iPhone kernel has no CONFIG_COREDUMP). Of the
+plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time`,
+`kern.useractive_abs_time`, `vm.darkwake_mode`, `kern.total_corpses_count` and
+`kern.msgbuf` do not appear in the shared cache's strings: lower priority.
+`vm.get_owned_vmobjects` is still to do.
+
+
 - **Process and memory tools:** `processor_set_tasks`, `processor_set_tasks_with_flavor`,
   `processor_set_info`, `host_processor_set_priv`, `host_processors`, `processor_info`
   (top, `system_cmds`); `host_kernel_version`; `mach_zone_info`, `mach_memory_info` and

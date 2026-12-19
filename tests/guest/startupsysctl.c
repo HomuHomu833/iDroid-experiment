@@ -81,6 +81,30 @@ int main(void) {
   check("TASK_SECURITY_CONFIG_INFO: no room is KERN_INVALID_ARGUMENT",
         task_info(mach_task_self(), 32, (task_info_t)config, &count) == KERN_INVALID_ARGUMENT);
 
+  // Tier 2: what the firmware's frameworks read.
+  int vas = 0;
+  len = sizeof vas;
+  check("machdep.virtual_address_size is 39 (T0SZ 25)",
+        sysctlbyname("machdep.virtual_address_size", &vas, &len, NULL, 0) == 0 && vas == 39);
+  int done_ = 0;
+  len = sizeof done_;
+  check("kern.entropy.health.startup_done is 1",
+        sysctlbyname("kern.entropy.health.startup_done", &done_, &len, NULL, 0) == 0 && done_ == 1);
+  uint64_t rejected = 1;
+  len = sizeof rejected;
+  check("kern.entropy.filter.rejected_sample_count is a quad",
+        sysctlbyname("kern.entropy.filter.rejected_sample_count", &rejected, &len, NULL, 0) == 0 &&
+            len == 8);
+  check("kern.corefile: none on a release iPhone", absent("kern.corefile"));
+  int fp = -1, one = 1;
+  len = sizeof fp;
+  check("vm.self_region_footprint starts 0",
+        sysctlbyname("vm.self_region_footprint", &fp, &len, NULL, 0) == 0 && fp == 0);
+  len = sizeof fp;
+  check("vm.self_region_footprint: set, then read back",
+        sysctlbyname("vm.self_region_footprint", &fp, &len, &one, sizeof one) == 0 && fp == 0 &&
+            sysctlbyname("vm.self_region_footprint", &fp, &len, NULL, 0) == 0 && fp == 1);
+
   puts(bad ? "FAILED" : "done");
   return bad != 0;
 }
