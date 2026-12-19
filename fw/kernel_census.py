@@ -8,6 +8,7 @@ iOS 27 has no published source, so this reads the cache itself:
             in 26.5 is a syscall iOS 27 added (as pipe2 148 and dup3 149 were); one with a
             name is checked for a `case B_<name>` in kernel/.
   sysctls   every C string that looks like a sysctl name, against the names kernel/ knows.
+  stubs N.. the libsystem_kernel functions whose stubs use BSD number N (Mach trap: -N).
 
 usage: python3 fw/kernel_census.py CACHE_DIR [syscalls|sysctls]...
 CACHE_DIR holds dyld_shared_cache_arm64e and its subcaches (work/fw/... or pulled from the
@@ -141,11 +142,106 @@ def report_sysctls(files):
     print()
 
 
+class Cache:
+    """The cache's files as one address space (dyld_cache_header: mappings at 0x10,
+    subcaches at 0x188 with 56-byte entries, images at 0x1c0)."""
+
+    def __init__(self, cache_dir: Path):
+        main = cache_dir / "dyld_shared_cache_arm64e"
+        self.bufs, self.maps = [], []
+        head = main.read_bytes()
+        names = [main] + [cache_dir / (main.name + self._suffix(head, i))
+                          for i in range(struct.unpack_from("<I", head, 0x18c)[0])]
+        for path in names:
+            if not path.exists():
+                continue
+            f = path.open("rb")
+            buf = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            off, count = struct.unpack_from("<II", buf, 0x10)
+            for i in range(count):
+                addr, size, foff, _m, initp = struct.unpack_from("<QQQII", buf, off + 32 * i)
+                self.maps.append((addr, size, foff, len(self.bufs), initp))
+            self.bufs.append(buf)
+
+    @staticmethod
+    def _suffix(head, i):
+        off = struct.unpack_from("<I", head, 0x188)[0] + 56 * i
+        return head[off + 24:off + 56].split(b"\0")[0].decode()
+
+    def read(self, addr, n):
+        for a, size, foff, b, _ in self.maps:
+            if a <= addr < a + size:
+                return self.bufs[b][foff + addr - a:foff + addr - a + n]
+        return None
+
+    def image(self, suffix):
+        buf = self.bufs[0]
+        io, ic = struct.unpack_from("<II", buf, 0x1c0)
+        for i in range(ic):
+            addr, _mt, _ino, po, _p = struct.unpack_from("<QQQII", buf, io + 32 * i)
+            if buf[po:buf.find(b"\0", po)].decode().endswith(suffix):
+                return addr
+        return None
+
+    def symbols(self, base):
+        """(address, name) of an image's LC_SYMTAB, through its __LINKEDIT segment."""
+        ncmds = struct.unpack_from("<I", self.read(base, 32), 16)[0]
+        cmds = self.read(base + 32, 0x8000)
+        at, linkedit, symtab = 0, None, None
+        for _ in range(ncmds):
+            cmd, size = struct.unpack_from("<II", cmds, at)
+            if cmd == 0x19 and cmds[at + 8:at + 18] == b"__LINKEDIT":
+                vmaddr, _vs, fileoff = struct.unpack_from("<QQQ", cmds, at + 24)
+                linkedit = (vmaddr, fileoff)
+            elif cmd == 0x2:
+                symtab = struct.unpack_from("<IIII", cmds, at + 8)
+            at += size
+        symoff, nsyms, stroff, strsize = symtab
+        at_le = lambda off: linkedit[0] + off - linkedit[1]
+        syms = self.read(at_le(symoff), 16 * nsyms)
+        strs = self.read(at_le(stroff), strsize)
+        out = []
+        for i in range(nsyms):
+            strx, ntype, _sect, _desc, value = struct.unpack_from("<IBBHQ", syms, 16 * i)
+            if ntype & 0xE0 == 0 and ntype & 0x0E == 0x0E and value:  # defined in a section
+                out.append((value, strs[strx:strs.find(b"\0", strx)].decode()))
+        return sorted(out)
+
+
+def report_stubs(cache_dir, wanted):
+    import bisect
+    cache = Cache(cache_dir)
+    syms = cache.symbols(cache.image("/libsystem_kernel.dylib"))
+    addrs = [a for a, _ in syms]
+    found = {n: set() for n in wanted}
+    for a, size, foff, b, initp in cache.maps:
+        if not initp & 4:
+            continue
+        buf = cache.bufs[b]
+        at = buf.find(SVC80, foff, foff + size)
+        while at != -1:
+            if at % 4 == 0:
+                for back in range(1, 5):
+                    v = x16_value(struct.unpack_from("<I", buf, at - 4 * back)[0])
+                    if v is not None:
+                        if v in found:
+                            pc = a + at - foff
+                            i = bisect.bisect_right(addrs, pc) - 1
+                            found[v].add(syms[i][1] if i >= 0 and pc - addrs[i] < 0x400 else f"{pc:#x} (outside libsystem_kernel)")
+                        break
+            at = buf.find(SVC80, at + 1, foff + size)
+    for n in wanted:
+        print(f"{n}: " + (", ".join(sorted(found[n])) or "no stub"))
+
+
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
     files = cache_files(Path(argv[1]))
     what = argv[2:] or ["syscalls", "sysctls"]
+    if what[0] == "stubs":
+        report_stubs(Path(argv[1]), [int(n) for n in what[1:]])
+        return
     if "syscalls" in what:
         report_syscalls(files)
     if "sysctls" in what:

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Looks up interface facts (syscall numbers, prototypes, struct fields) in the iOS and macOS
+# SDKs of the Xcode runner, for porting calls a newer firmware has and the published XNU
+# sources lack. Prints only the matching lines; nothing of the SDK is stored or committed.
+name: SDK lookup
+on:
+  workflow_dispatch:
+    inputs:
+      pattern:
+        description: Extended regular expression to look for in the SDKs' usr/include
+        required: true
+      context:
+        description: Lines of context around each match
+        default: "2"
+permissions: {}
+env:
+  XCODE_VERSION: "27.2"
+jobs:
+  lookup:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - name: Look up
+        env:
+          PATTERN: ${{ inputs.pattern }}
+          CONTEXT: ${{ inputs.context }}
+        run: |
+          export DEVELOPER_DIR=/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer
+          for sdk in iphoneos macosx; do
+            inc="$(xcrun --sdk $sdk --show-sdk-path)/usr/include"
+            echo "== $sdk: $inc"
+            grep -rnE -C "$CONTEXT" -- "$PATTERN" "$inc" | sed "s|$inc/||" | head -400 || true
+          done
