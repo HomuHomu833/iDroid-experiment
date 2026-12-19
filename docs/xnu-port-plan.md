@@ -4,7 +4,7 @@ Working plan for this fork. It is meant to be picked up by a new session that ha
 rooted device. This fork does not send pull requests upstream; upstream is only merged in.
 
 The full gap list, generated from the XNU tree, is [xnu-coverage.md](xnu-coverage.md)
-(`python3 tools/xnu_coverage.py work/src/xnu > docs/xnu-coverage.md`). Regenerate it after
+(`python3 tools/xnu_coverage.py work/src/xnu work/src > docs/xnu-coverage.md`). Regenerate it after
 each batch of work, and use it to pick what to do next.
 
 ## Scope
@@ -39,7 +39,15 @@ for p in xnu:xnu-12377.121.6 dyld:dyld-1378 libpthread:libpthread-539.100.4 \
          IOKitUser:IOKitUser-100231.120.3 Security:Security-61901.120.67 \
          objc4:objc4-951.7 libclosure:libclosure-96 configd:configd-1405.120.5 \
          system_cmds:system_cmds-1042.120.1 file_cmds:file_cmds-479 \
-         AvailabilityVersions:AvailabilityVersions-157.2; do
+         AvailabilityVersions:AvailabilityVersions-157.2 \
+         CommonCrypto:CommonCrypto-600035 DiskArbitration:DiskArbitration-535.120.1.0.1 \
+         IOHIDFamily:IOHIDFamily-2238.120.5 IOKitTools:IOKitTools-125 \
+         PowerManagement:PowerManagement-1846.120.8.0.1 adv_cmds:adv_cmds-237 \
+         basic_cmds:basic_cmds-70 bootstrap_cmds:bootstrap_cmds-138 copyfile:copyfile-240 \
+         doc_cmds:doc_cmds-69 libfs:libfs-35 libutil:libutil-73 lsof:lsof-76 \
+         mDNSResponder:mDNSResponder-2881.120.11 misc_cmds:misc_cmds-45 \
+         network_cmds:network_cmds-741.100.2 removefile:removefile-85.100.6 \
+         shell_cmds:shell_cmds-329 syslog:syslog-406 text_cmds:text_cmds-199 top:top-144; do
   git clone -q --depth 1 --branch "${p#*:}" "https://github.com/apple-oss-distributions/${p%%:*}.git" &
 done; wait
 ```
@@ -50,6 +58,8 @@ done; wait
   iOS/macOS 26.5. `kernel/gen/trap_names.inc` already has two iOS 27 syscalls that 26.5
   lacks: `pipe2` (148) and `dup3` (149). For anything 27-only, the firmware's
   `libsystem_kernel` stubs and the ABI tests are the reference.
+- **launchd and libxpc are closed source** (the last open launchd is from OS X 10.9). Their
+  kernel interface has to be read off the firmware: see "Firmware census" below.
 - **Seatbelt itself is closed source.** XNU has only the MAC framework (`security/`) and the
   hook points. Allow/deny decisions have to be matched by observation: the
   `tests/abi/` records from a real device or Mac, and the profiles the firmware ships
@@ -71,6 +81,125 @@ done; wait
 - `tools/xnu_coverage.py` compares an XNU tree with `kernel/`: syscalls, Mach traps, MIG
   routines, sysctl names, and the commands or flavors of fcntl, proc_info, kevent, csops,
   memorystatus_control, ulock and task/thread/host info. Output: `docs/xnu-coverage.md`.
+
+## Survey of the 26.5 sources (start here)
+
+A full read of xnu-12377.121.6 and the 39 user-space projects above. Two questions:
+what does XNU define that ikernel lacks (the supply side, `docs/xnu-coverage.md`), and
+which of those does Apple's own user space call (the demand side, new). The second
+ranks the work:
+
+```sh
+python3 tools/xnu_coverage.py work/src/xnu work/src > docs/xnu-coverage.md
+```
+
+The last section of that report, "Missing and used by open-source user space", lists each
+missing interface with the projects that name it. A name in a test or a table of names
+(`system_cmds`' `fs_usage` names every fcntl) is not a call, so read each use.
+
+### Tier 1: libraries every process loads, with no fallback or a bad one
+
+| Gap | Who needs it, and what breaks | XNU source |
+|---|---|---|
+| `hw.optional.arm.caps` sysctl, and 45 of the 69 `hw.optional.arm.FEAT_*` | dyld's `evaluateProcessorSpecificFunctionVariantFlags` reads `arm.caps`; on failure it returns 0, which clears even the "default is always true" bit, so function variants (iOS 26+ libsystem) resolve wrongly. Answer the 92-bit `CAP_BIT_*` bitmap from the host's HWCAPs. | `bsd/kern/kern_mib.c` (`sysctl_hw_caps`), `osfmk/arm/cpu_capabilities_public.h`, `osfmk/arm/arm_features.inc` |
+| `_kernelrpc_mach_task_is_self` (MIG 3455) | libmalloc's zone introspection (`magazine_malloc.c`, `nanov2_malloc.c`) asks it for any task port that is not `mach_task_self_`; leaks, heap, vmmap and malloc stack logging read other tasks. | `osfmk/kern/task.c`, `libsyscall/mach/task.c` |
+| `vm_region`, `vm_region_64`, `vm_read`, `vm_purgable_control` (the `vm_map` subsystem, 38xx) | Still called by IOKitUser, dyld, libpthread, lsof (`vm_region`), Libc (`vm_region_64`), CF and libmalloc (`vm_purgable_control`). On arm64 these are the 64-bit routines under the old ids: answer them like their `mach_vm_*` twins. | `osfmk/vm/vm_user.c` |
+| sysctls read at startup: `security.codesigning.config` (Libc, libpthread), `hw.optional.ptrauth` (objc4), `kern.grade_cputype` and `vm.footprint_suspend` (dyld), `vm.reclaim.enabled` and `sysctl.proc_translated` (libmalloc), `kern.wq_max_constrained_threads` (libpthread), `kern.wq_limit_cooperative_threads` (libdispatch) | Each caller has some fallback, but the fallback is not what the firmware does on XNU. Read each caller, then answer as XNU does on an arm64e iPhone. | `bsd/kern/kern_mib.c`, `kern_sysctl.c`, `osfmk/kern/cs_blobs`/`bsd/kern/kern_cs.c`, `bsd/pthread/workqueue_syscalls.h` |
+| `TASK_SECURITY_CONFIG_INFO` (task_info 32) | libplatform's `os_security_config_get_for_task` reads it, and answers "none" on failure (its `proc_pidinfo` twin, `PROC_PIDTBSDINFO` flags, is the reference for the same answer). | `osfmk/kern/task.c` |
+| `host_get_multiuser_config_flags` (MIG 229) | Libinfo and configd: is this a multi-user (shared iPad) device. Answer "not multi-user". | `osfmk/kern/host.c` |
+| `mach_port_names` (3200), `mach_vm_page_query`, `mach_vm_page_range_query` | configd; libmalloc's footprint and introspection. | `osfmk/ipc/mach_port.c`, `osfmk/vm/vm_user.c` |
+| Unknown syscall numbers | XNU's `nosys` posts `SIGSYS` and returns `ENOSYS` for a number its table leaves empty; ikernel returns `ENOSYS` only, for every number it lacks. Split them: XNU's `nosys` numbers get `SIGSYS` too; numbers XNU implements stay `ENOSYS` with a `kMissing` line until ported. | `bsd/kern/subr_xxx.c`, `syscalls.master` |
+
+### Tier 2: tools users run (system_cmds, top, lsof, ps, netstat, ifconfig)
+
+- **Process and memory tools:** `processor_set_tasks`, `processor_set_tasks_with_flavor`,
+  `processor_set_info`, `host_processor_set_priv`, `host_processors`, `processor_info`
+  (top, `system_cmds`); `host_kernel_version`; `mach_zone_info`, `mach_memory_info` and
+  `mach_zone_info_for_zone` (zprint); `task_generate_corpse`, `task_map_corpse_info_64`,
+  `task_get_exception_ports_info`, `thread_get_exception_ports_info`,
+  `thread_get_mach_voucher`, `mach_vm_page_info`, `task_purgable_info`; sysctls
+  `kern.msgbuf` (dmesg), `kern.corefile`, `vm.self_region_footprint`,
+  `vm.get_owned_vmobjects`, `kern.total_corpses_count`, `machdep.virtual_address_size`.
+- **Networking tools (network_cmds):** the `net.*.pcblist_n`, `*.stats`, `*.pcbcount` sysctls
+  (netstat), `net.systm.kctl.*` and `kevt.*`, and the BPF ioctls (`BIOC*`, tcpdump-like
+  tools). configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,
+  `SIOCSIFNAT64PREFIX`, `SIOCGCONNINFO`, ...) only after checking what configd does on
+  failure: the network setup is iDroid's own.
+- **Terminal ioctls (Libc):** `TIOCDRAIN`, `TIOCFLUSH`, `TIOCSBRK`/`TIOCCBRK`, `TIOCSTART`/
+  `TIOCSTOP`, `TIOCGSID`, `TIOCEXT`, `FIODTYPE`. Some may be handled by number without a
+  name in a comment (`TIOCSETA` is); add the name beside each number so the report sees it.
+- **Power (PowerManagement):** `kern.wake_abs_time`, `kern.useractive_abs_time`,
+  `vm.darkwake_mode`.
+- **Entropy (Security):** `kern.entropy.health.startup_done`,
+  `kern.entropy.filter.*_sample_count`; `kern.bootuuid`, `kern.apfsprebootuuid` (Security,
+  configd, libutil).
+
+### Tier 3: old or rare calls
+
+Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
+`revoke`, `chroot`, `acct`, `adjtime`, `vfork`, `swapon`, `nfssvc`, `quotactl`,
+`fs_snapshot`, SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done
+upstream, #3635). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
+`F_GETSIGSINFO` (dyld, check its use), `F_SETLEASE`/`F_GETLEASE`, `F_TRANSFEREXTENTS`.
+AIO completion by kevent: XNU's `aio_*` accept `SIGEV_KEVENT` (4) and post an
+`EVFILT_AIO` event to the given kqueue (`kern_aio.c`); a knote user space registers itself
+gets `EPERM`. `kernel/bsd_aio.cpp` rejects `SIGEV_KEVENT` with `EINVAL`.
+
+### dyld paths that fall back on their own
+
+`__map_with_linking_np` (dyld links in-process when it fails), `mremap_encrypted`
+(FairPlay, out of scope: answer XNU's errno), `shared_region_map_and_slide_2_np` (check
+whether the firmware's dyld reaches it, or `kernel/loader` covers the shared region),
+and the `task_register_dyld_*` / `task_dyld_process_info_notify_*` routines that dyld
+calls through its syscall table (they feed debuggers and `dyld_process_info`; read what
+dyld does on failure before deciding).
+
+### Behavior audits (handlers exist, answers to check)
+
+- **`posix_spawn`** against `bsd/kern/kern_exec.c`: `RESETIDS`, `SETSCHEDPARAM`/
+  `SETSCHEDULER`, `CLOEXEC_DEFAULT`, the jetsam and `PCONTROL` attributes, port actions,
+  `POSIX_SPAWN_POSIX_CRED_*`, `DISABLE_ASLR`/`RESLIDE`, process type and clamp. None of
+  these names appear in `kernel/`, so either they are handled by bit value (add the name
+  beside the bit) or not at all.
+- **`setgroups`** (from the upstream merge): upstream's ignores a non-root caller and keeps
+  the effective group apart from the list; XNU answers `EPERM` and makes the first entry the
+  effective group (`kern_prot.c`, `setgroups1`).
+- **`hw.optional.*`**: the coverage tool misses macro-made sysctls (`ARM_FEATURE_FLAG`), so
+  list them by hand from `arm_features.inc`.
+
+## Firmware census (iOS 27, closed code)
+
+There is no source for iOS 27, launchd, libxpc, Sandbox or AMFI, so read what the firmware
+itself asks for. A new `fw/kernel_census.py`, run on the prepared shared cache:
+
+1. Every quoted sysctl name in the cache's C strings, against `kernel/bsd_sysctl.cpp`.
+2. Every MIG `msgh_id` the client stubs in `libsystem_kernel` send (the routines user
+   space can reach), against the handled set.
+3. Per image, the `libsystem_kernel` exports it imports: which programs and frameworks
+   call which syscall wrappers. launchd, xpcproxy, SpringBoard, backboardd and
+   runningboardd first.
+4. The syscall numbers in `libsystem_kernel`'s `svc #0x80` stubs, to catch iOS 27 syscalls
+   26.5 lacks (as `pipe2` and `dup3` were).
+
+Then boot with `--log missing` and compare: the census says what can be asked, the log what
+is asked during boot.
+
+**launchd** in particular: its kernel interface is the bootstrap and special ports, posix_spawn
+attributes (above), `memorystatus_control`, coalitions, personas, `proc_info`,
+`kevent` `NOTE_EXIT_DETAIL`, audit sessions, `reboot` and `host_reboot` (MIG 401, missing;
+libdarwin includes its header), and `csops`. Check each against XNU with the census
+and the boot log.
+
+## XNU's own test suite
+
+`work/src/xnu/tests` has 868 C and Objective-C tests (ipc, vm, vfs, signals, workq,
+memorystatus, sched, kevent, ulock, spawn, ...), the best available statement of what XNU
+does. They use `<darwintest.h>`, which Apple does not publish. Plan: a clean-room
+`darwintest.h` (GPL, our own: `T_DECL`, `T_ASSERT_*`, `T_EXPECT_*`, `T_LOG`, `T_META_*`), build
+the tests for arm64e iOS on a Mac with the SDK, push them to `files/dev/`, and run them under
+ikernel. The tests stay in `work/` (APSL, never committed); a failing test becomes a
+guest or ABI test of our own that pins the behavior. Start with `tests/signals`,
+`tests/ipc`, `tests/vfs`, `tests/workq` and the ulock and kevent tests.
 
 ## Phase 0: finish the WIP commit `bf85241`
 
@@ -139,16 +268,17 @@ Totals against xnu-12377.121.6 (`docs/xnu-coverage.md`):
 
 | Interface | Handled | Missing |
 |---|---|---|
-| BSD syscalls | 374 of 455 | 81 |
+| BSD syscalls | 377 of 455 | 78 |
 | Mach traps | 62 of 62 | 0 |
 | MIG routines (served by the kernel) | 204 of 345 | 141 |
-| fcntl commands | 53 of 84 | 31 (a few are flags, not commands) |
+| fcntl commands | 62 of 84 | 22 (a few are flags, not commands) |
 | proc_info flavors (public, private) | 29 of 31, 32 of 43 | 2, 11 |
 | memorystatus_control commands | 23 of 39 | 16 |
 | ulock operations | 5 of 11 | 6 (most are debug-only) |
 | task_info, thread_info, host_info flavors | 24 of 30, 6 of 7, 9 of 10 | 6, 1, 1 |
 | kevent filters, csops operations | 11 of 13, 17 of 18 | 2, 1 |
 | sysctl names (x86 and `debug.*` left out) | 125 of 2471 | 2346, mostly `net.*` and `vm.*` internals |
+| ioctl requests (by name) | 56 of 640 | 584; many are served by number with no name beside it |
 
 Found while building the report, worth doing early:
 
@@ -175,7 +305,7 @@ Found while building the report, worth doing early:
   `mach_vm_write`, `mach_vm_read_list`, `mach_vm_page_info`, `mach_vm_page_range_query`,
   `task_get_state`/`task_set_state`, `thread_abort`, `thread_abort_safely` and
   `task_generate_corpse`. The 32-bit-era `vm_map` subsystem (`vm_read`, `vm_region`, and so on)
-  matters less: modern callers use `mach_vm_*`.
+  is still called (see Tier 1): answer it like the `mach_vm_*` twins.
 
 The 81 BSD syscalls, grouped, most likely blockers first:
 

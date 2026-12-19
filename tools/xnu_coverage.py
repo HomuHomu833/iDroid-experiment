@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare an XNU source tree's kernel interfaces with what kernel/*.cpp handles, as markdown.
 
-usage: python3 tools/xnu_coverage.py XNU_SRC_DIR > docs/xnu-coverage.md
+usage: python3 tools/xnu_coverage.py XNU_SRC_DIR [USER_SRC_DIR] > docs/xnu-coverage.md
+
+With USER_SRC_DIR, a directory of Apple's open-source user-space projects (one per
+subdirectory, as work/src holds them; xnu itself is skipped), the report ends with the
+missing interfaces those projects use, and which projects: the ones to port first.
 
 Sections: BSD syscalls, Mach traps, MIG routines, sysctl names, and the commands or flavors of
 the multiplexed calls (fcntl, proc_info, kevent filters, csops, memorystatus_control, ulock,
@@ -46,7 +50,12 @@ def has_case(value, text):
     return re.search(rf"\bcase\s+\(?{re.escape(str(value))}\)?\s*:", text) is not None
 
 
-def section(title, total, missing, note=""):
+MISSING = []  # (section title, display, key, how): key is an identifier, or a string literal
+
+
+def section(title, total, missing, note="", keys=None, how="ident"):
+    for i, m in enumerate(missing):
+        MISSING.append((title, m, keys[i] if keys else m, how))
     print(f"\n## {title}\n")
     print(f"{total - len(missing)} of {total} handled, {len(missing)} with no mention.{note}\n")
     if missing:
@@ -69,8 +78,9 @@ def traps(xnu):
     handled_m = set(re.findall(r"\bM_(\w+)", ALL))
     bsd = gen_trap_names.bsd(xnu)
     mach = gen_trap_names.mach(xnu)
-    section("BSD syscalls (bsd/kern/syscalls.master)", len(bsd),
-            [f"{n}:{name}" for n, (name, _) in sorted(bsd.items()) if name not in handled_b])
+    gone = [(n, name) for n, (name, _) in sorted(bsd.items()) if name not in handled_b]
+    section("BSD syscalls (bsd/kern/syscalls.master)", len(bsd), [f"{n}:{name}" for n, name in gone],
+            keys=[name for _, name in gone], how="syscall")
     section("Mach traps (osfmk/kern/syscall_sw.c)", len(mach),
             [f"{n}:{name}" for n, (name, _) in sorted(mach.items()) if name not in handled_m])
     gen = (ROOT / "kernel/gen/trap_names.inc").read_text()
@@ -103,10 +113,10 @@ def mig(xnu, handled_m):
         trap = {f"_kernelrpc_{base}_trap", f"{base}_trap", f"_kernelrpc_{base}"} & handled_m
         if n in names or base in names or trap or has_case(msg_id, ALL) or 2800 <= msg_id < 2900:
             continue
-        missing.append(f"{msg_id}:{sub}.{n}")
-    section("MIG routines (osfmk/mach/*.defs, device.defs)", len(set(rows)), missing,
+        missing.append((f"{msg_id}:{sub}.{n}", n))
+    section("MIG routines (osfmk/mach/*.defs, device.defs)", len(set(rows)), [m for m, _ in missing],
             " Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) "
-            "are left out.")
+            "are left out.", keys=[k for _, k in missing])
 
 
 def sysctls(xnu):
@@ -127,7 +137,7 @@ def sysctls(xnu):
                      if f'"{n}"' not in text and f'"{n.rsplit(".", 1)[1]}"' not in text)
     section("sysctl names (SYSCTL_* declarations, debug.* left out)", len(names), missing,
             " Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are "
-            "DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.")
+            "DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.", how="string")
 
 
 CONSTANTS = [
@@ -164,10 +174,61 @@ def constants(xnu):
         serve = code(*files)
         missing = [f"{n}={v}" for n, v in found.items()
                    if not mentioned(n) and not has_case(v, serve) and not has_case(int(v, 0), serve)]
-        section(f"{title} ({header})", len(found), missing)
+        section(f"{title} ({header})", len(found), missing, keys=[m.split("=")[0] for m in missing])
 
 
-def main(xnu_dir):
+def ioctls(xnu):
+    # Requests defined with _IO/_IOR/_IOW/_IOWR. The kernel names each one it serves in a
+    # comment beside its number, so a mention is what counts.
+    names = set()
+    for pattern in ("bsd/sys/*.h", "bsd/net/*.h", "bsd/netinet/*.h", "bsd/netinet6/*.h",
+                    "bsd/dev/*.h", "bsd/miscfs/*/*.h", "bsd/vfs/*.h"):
+        for p in xnu.glob(pattern):
+            names.update(re.findall(r"^\s*#\s*define\s+(\w+)\s+_IO[RW]*\(", p.read_text(errors="replace"), re.M))
+    missing = sorted(n for n in names if not mentioned(n))
+    section("ioctl requests (_IO* in bsd/sys, bsd/net, bsd/netinet*, bsd/dev)", len(names), missing)
+
+
+# C words a syscall shares its name with: only SYS_<name> or __<name> counts as a use.
+C_WORDS = {"delete", "audit", "access", "exit", "read", "write", "open", "close", "socket"}
+
+
+def users(src):
+    """For each missing interface, the user-space projects under src that use it."""
+    exts = {".c", ".h", ".m", ".mm", ".cpp", ".cc", ".cxx", ".hpp", ".s", ".defs", ".swift"}
+    idents, strings = {}, {}
+    for proj in sorted(p for p in src.iterdir() if p.is_dir()):
+        if proj.name == "xnu" or proj.name.startswith("distribution"):
+            continue
+        words, lits = set(), set()
+        for f in proj.rglob("*"):
+            if f.suffix not in exts or not f.is_file():
+                continue
+            t = f.read_text(errors="replace")
+            words.update(re.findall(r"\b\w+\b", t))
+            lits.update(re.findall(r'"([\w.]+)"', t))
+        idents[proj.name], strings[proj.name] = words, lits
+    print("\n## Missing and used by open-source user space\n")
+    print(f"Projects scanned: {', '.join(idents)}. A use is the name in code (a syscall: "
+          "its wrapper, `__name` or `SYS_name`; a sysctl: the quoted name). Tests and tools "
+          "of those projects count, so read each use before porting.\n")
+    by_title = {}
+    for title, shown, key, how in MISSING:
+        if how == "string":
+            hit = [p for p, lits in strings.items() if key in lits]
+        elif how == "syscall":
+            forms = {f"SYS_{key}", f"__{key}"} | (set() if key in C_WORDS else {key})
+            hit = [p for p, w in idents.items() if forms & w]
+        else:
+            hit = [p for p, w in idents.items() if key in w]
+        if hit:
+            by_title.setdefault(title, []).append(f"{shown}: {' '.join(hit)}")
+    for title, rows in by_title.items():
+        print(f"\n### {title}\n")
+        print("```\n" + "\n".join(rows) + "\n```")
+
+
+def main(xnu_dir, user_src=None):
     xnu = Path(xnu_dir)
     tag = (xnu / ".git").exists() and __import__("subprocess").run(
         ["git", "-C", str(xnu), "describe", "--tags", "--always"], capture_output=True,
@@ -178,10 +239,13 @@ def main(xnu_dir):
     handled_m = traps(xnu)
     mig(xnu, handled_m)
     constants(xnu)
+    ioctls(xnu)
     sysctls(xnu)
+    if user_src:
+        users(Path(user_src))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)
