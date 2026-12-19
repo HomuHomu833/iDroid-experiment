@@ -3,6 +3,16 @@
 Read this before reporting. Please don't open a new issue for what is listed here; if you have
 something new about one, add it with your logs to the issue named.
 
+## Camera closes on v0.10
+
+If `ikernel.previous.log` shows `cameracaptured` stopping on
+`-[RgfxRenderCommandEncoder setAlphaTestReferenceValue:]: unrecognized selector`
+([#3579](https://github.com/tiann/iDroid/issues/3579)), update to
+[v0.11.0](https://github.com/tiann/iDroid/releases/tag/v0.11.0) or later.
+The Metal driver now handles that call ([#2962](https://github.com/tiann/iDroid/pull/2962)).
+If the whole screen freezes, share logs before restarting iDroid and say whether it
+happened when opening Camera, switching lenses or changing modes.
+
 ## First boot stuck (v0.1)
 
 On v0.1, a boot that stays on the Apple logo or "Starting iOS for the first time" has three known

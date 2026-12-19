@@ -1414,25 +1414,15 @@ int apply(int kq, const Kev& c) {
   // after EV_CLEAR consumed the last edge. Re-poll only this filter's
   // duplicate and retire any event already in flight under the old token.
   bool recheck = (c.flags & EV_ENABLE) || (k.enabled && (c.flags & EV_ADD));
-  if (recheck && !(c.flags & EV_DISABLE) && k.edge_fd >= 0 && k.watch_key && !k.active &&
-      (!(c.flags & EV_ADD) || persistent_edge(c.flags))) {
+  if (recheck && !(c.flags & EV_DISABLE) && k.edge_fd >= 0 && k.watch_key && !k.active) {
     if (int err = arm_edge(i, k.edge_fd, EPOLL_CTL_MOD)) return err;
   }
   if (c.flags & EV_ADD) {
-    if ((c.filter == EVFILT_READ || c.filter == EVFILT_WRITE) &&
-        persistent_edge(c.flags) != persistent_edge(k.kev.flags)) {
-      if (persistent_edge(c.flags)) {
-        if (int err = watch_edge(i)) return err;
-        k.in_epoll = false;
-        update_epoll(static_cast<int>(c.ident));
-      } else {
-        unwatch_edge(k);
-        epoll_arm(i);
-      }
-    }
     k.kev.udata = c.udata;
-    // Re-adding EVFILT_USER with NOTE_TRIGGER keeps the original EV_CLEAR on XNU.
+    // XNU keeps the original delivery mode on a descriptor re-add (kqrearm).
+    // Keep its epoll registration too, including an EV_CLEAR private duplicate.
     uint16_t keep = c.filter == EVFILT_USER ? EV_CLEAR : 0;
+    if (c.filter == EVFILT_READ || c.filter == EVFILT_WRITE) keep = EV_CLEAR | EV_ONESHOT | EV_DISPATCH;
     k.kev.flags = static_cast<uint16_t>((k.kev.flags & (EV_EOF | keep)) | (c.flags & ~keep));
     if (c.filter == EVFILT_SOCK && k.kev.fflags != c.fflags) {
       // Re-enabling the same watch does not replay a FIN. Subscribing anew to
