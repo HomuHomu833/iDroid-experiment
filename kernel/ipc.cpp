@@ -3661,7 +3661,7 @@ void live_tasks(std::vector<std::pair<int, int32_t>>& out) {
   IpcHold h;
   for (int t = 0; t < kMaxTasks; ++t) {
     if (!g->tasks[t].used) continue;
-    const int32_t pid = pid_of_task(t);
+    const int32_t pid = g->tasks[t].pid;  // (pid_of_task would take the lock again)
     if (pid > 0) out.emplace_back(t, pid);
   }
 }
