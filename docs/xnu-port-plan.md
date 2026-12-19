@@ -142,8 +142,10 @@ plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time
   `processor_set_default`, `host_kernel_version`: top's and lsmp's task walk. The set has a
   name and a control port; only the control port lists tasks. Shortcut: AMFI's expose policy
   (closed) is not applied, as for task_for_pid.
-- **Process and memory tools, still to do:** `host_processors`, `processor_info` (a
-  processor kernel object); `mach_zone_info`, `mach_memory_info` and
+- **Done** (`tests/guest/psettasks.c`): `host_processors`, `processor_info` (basic, load,
+  stat and stat64), `processor_get_assignment`: a port per CPU. Shortcut: the stat
+  counters are 0, and `processor_start`/`exit`/`control`/`assign` are not answered.
+- **Process and memory tools, still to do:** `mach_zone_info`, `mach_memory_info` and
   `mach_zone_info_for_zone` (zprint); `task_generate_corpse`, `task_map_corpse_info_64`,
   `task_get_exception_ports_info`, `thread_get_exception_ports_info`,
   `thread_get_mach_voucher`, `mach_vm_page_info`, `task_purgable_info`; sysctls

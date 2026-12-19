@@ -719,7 +719,11 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
       (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics &&
        rq.id != gen::MIG_processor_set_info && rq.id != gen::MIG_processor_set_tasks &&
-       rq.id != gen::MIG_processor_set_tasks_with_flavor)) {
+       rq.id != gen::MIG_processor_set_tasks_with_flavor) ||
+      // shortcut: processor_start/exit/control/assign are not answered (they power CPUs
+      // up and down on a real kernel); answer them if a tool needs them.
+      (kind == Kobj::kProcessor && rq.id != gen::MIG_processor_info &&
+       rq.id != gen::MIG_processor_get_assignment)) {
     n = r.simple(MIG_BAD_ID);
     return 0;
   }
@@ -750,6 +754,65 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     // (kobject data 0) and a control port (data 1): processor_set_default and
     // host_processor_sets give the name, host_processor_set_priv the control port, and only
     // the control port lists tasks. info and statistics take either.
+    // XNU osfmk/kern/host.c, processor.c, arm/cpu_common.c: a port per processor
+    // (kobject data: the CPU number), what host_processors gives to host_priv.
+    case gen::MIG_host_processors: {
+      if (kind != Kobj::kHostPriv) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      static thread_local std::vector<uint32_t> cpus;
+      cpus.clear();
+      for (int i = 0; i < ncpu(); ++i) cpus.push_back(ipc::kobject_port(Kobj::kProcessor, i));
+      uint32_t count = static_cast<uint32_t>(cpus.size());
+      n = r.ool_ports(cpus.data(), count, MACH_MSG_TYPE_MOVE_SEND, &count, 4);
+      return 0;
+    }
+    case gen::MIG_processor_get_assignment: {  // -> the processor set's name port
+      uint32_t name = ipc::kobject_port(Kobj::kProcessorSet, 0), disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_processor_info: {
+      // (flavor, outCnt) -> host, info[outCnt]
+      if (rq.data_size < 8) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const int cpu = static_cast<int>(rq.kobj_data), cpus = ncpu();
+      const int32_t flavor = arg<int32_t>(rq, 0);
+      const uint32_t room = arg<uint32_t>(rq, 4);
+      uint32_t info[20] = {}, cnt = 0;
+      switch (flavor) {
+        case 1:  // PROCESSOR_BASIC_INFO: cpu_type, cpu_subtype, running, slot_num, is_master
+          info[0] = 0x0100000c; info[1] = 2; info[2] = 1; info[3] = cpu; info[4] = cpu == 0; cnt = 5;
+          break;
+        case 2: {  // PROCESSOR_CPU_LOAD_INFO: user, system, idle, nice ticks
+          static thread_local std::vector<uint32_t> ticks;
+          ticks.assign(cpus * 4, 0);
+          processor_load(ticks.data(), cpus);
+          if (cpu < cpus) memcpy(info, &ticks[cpu * 4], 16);
+          cnt = 4;
+          break;
+        }
+        // shortcut: the exception and interrupt counters are 0 (Linux keeps no per-CPU
+        // counts of these kinds that user space can read); fill them if a tool shows them.
+        case 3: cnt = 9; break;    // PROCESSOR_CPU_STAT
+        case 4: cnt = 20; break;   // PROCESSOR_CPU_STAT64 (ten packed uint64)
+        default: n = r.simple(5 /*KERN_FAILURE, as cpu_info answers*/); return 0;
+      }
+      if (room < cnt) {
+        n = r.simple(5 /*KERN_FAILURE*/);
+        return 0;
+      }
+      ReplySpec sp;
+      sp.ports.push_back(ipc::kHostName);
+      sp.port_disposition = MACH_MSG_TYPE_COPY_SEND;
+      sp.u32(cnt);
+      sp.append(info, cnt * 4);
+      n = r.spec(sp);
+      return 0;
+    }
     case gen::MIG_processor_set_default: {
       if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
         n = r.simple(KERN_INVALID_ARGUMENT);

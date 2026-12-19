@@ -933,6 +933,7 @@ bool handle_object(mig::Kobj k) {
     case mig::Kobj::kAuditSession:
     case mig::Kobj::kTaskInfo:
     case mig::Kobj::kProcessorSet:
+    case mig::Kobj::kProcessor:
       return true;
   }
   return false;

@@ -2,7 +2,8 @@
 
 // What top, lsmp and vm_purgeable_stat walk (XNU osfmk/kern/host.c, processor.c):
 // host_processor_sets -> host_processor_set_priv -> processor_set_tasks(_with_flavor), and
-// processor_set_default, processor_set_info, host_kernel_version.
+// processor_set_default, processor_set_info, host_kernel_version; host_processors and
+// processor_info, as top -l and hostinfo read the CPUs.
 #include <mach/mach.h>
 #include <stdio.h>
 #include <string.h>
@@ -83,6 +84,41 @@ int main(void) {
             has_self(tasks, ntasks, TASK_FLAVOR_NAME));
   check("processor_set_tasks_with_flavor: a bad flavor",
         processor_set_tasks_with_flavor(pset, 7, &tasks, &ntasks) == KERN_INVALID_ARGUMENT);
+
+
+  processor_array_t cpus = NULL;
+  mach_msg_type_number_t ncpus = 0;
+  check("host_processors: a port per CPU",
+        host_processors(priv, &cpus, &ncpus) == KERN_SUCCESS && ncpus == sysconf(_SC_NPROCESSORS_CONF));
+  int masters = 0, slots_ok = 1, loads_ok = 1;
+  for (mach_msg_type_number_t i = 0; i < ncpus; ++i) {
+    struct processor_basic_info pb = {};
+    count = PROCESSOR_BASIC_INFO_COUNT;
+    if (processor_info(cpus[i], PROCESSOR_BASIC_INFO, &host, (processor_info_t)&pb, &count) != KERN_SUCCESS ||
+        count != PROCESSOR_BASIC_INFO_COUNT || pb.slot_num != (int)i || pb.cpu_type != CPU_TYPE_ARM64 || !pb.running)
+      slots_ok = 0;
+    masters += pb.is_master;
+    struct processor_cpu_load_info load = {};
+    count = PROCESSOR_CPU_LOAD_INFO_COUNT;
+    if (processor_info(cpus[i], PROCESSOR_CPU_LOAD_INFO, &host, (processor_info_t)&load, &count) != KERN_SUCCESS ||
+        count != PROCESSOR_CPU_LOAD_INFO_COUNT)
+      loads_ok = 0;
+  }
+  check("processor_info BASIC_INFO: slots, arm64, one master", ncpus && slots_ok && masters == 1);
+  check("processor_info CPU_LOAD_INFO", ncpus && loads_ok);
+  if (ncpus) {
+    uint32_t stat64[20];
+    count = 20;
+    check("processor_info CPU_STAT64 (count 20)",
+          processor_info(cpus[0], 4 /*PROCESSOR_CPU_STAT64, xnu mach/arm/processor_info.h*/, &host,
+                         (processor_info_t)stat64, &count) == KERN_SUCCESS && count == 20);
+    count = 4;
+    check("processor_info: a bad flavor is KERN_FAILURE",
+          processor_info(cpus[0], 99, &host, (processor_info_t)stat64, &count) == KERN_FAILURE);
+    processor_set_name_t assigned = MACH_PORT_NULL;
+    check("processor_get_assignment gives the set",
+          processor_get_assignment(cpus[0], &assigned) == KERN_SUCCESS && assigned == name);
+  }
 
   puts(bad ? "FAILED" : "done");
   return bad != 0;

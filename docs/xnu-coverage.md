@@ -32,7 +32,7 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-218 of 345 handled, 127 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+221 of 345 handled, 124 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
 203:mach_host.mach_memory_object_memory_entry 209:mach_host.host_virtual_physical_table_info
@@ -45,20 +45,19 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 233:mach_host.mach_zone_get_zlog_zones 234:mach_host.mach_zone_get_btlog_records
 235:mach_host.mach_memory_info_redacted 400:host_priv.host_get_boot_info 401:host_priv.host_reboot
 402:host_priv.host_priv_statistics 403:host_priv.host_default_memory_manager 404:host_priv.vm_wire
-407:host_priv.host_processors 418:host_priv.mach_vm_wire 423:host_priv.host_set_UNDServer
-424:host_priv.host_get_UNDServer 600:host_security.host_security_create_task_token
-601:host_security.host_security_set_task_token 1001:clock.clock_get_attributes
-1200:clock_priv.clock_set_time 1201:clock_priv.clock_set_attributes
+418:host_priv.mach_vm_wire 423:host_priv.host_set_UNDServer 424:host_priv.host_get_UNDServer
+600:host_security.host_security_create_task_token 601:host_security.host_security_set_task_token
+1001:clock.clock_get_attributes 1200:clock_priv.clock_set_time 1201:clock_priv.clock_set_attributes
 3000:processor.processor_start_from_user 3001:processor.processor_exit_from_user
-3002:processor.processor_info 3003:processor.processor_control 3004:processor.processor_assign
-3005:processor.processor_get_assignment 3203:mach_port.mach_port_allocate_name
-3210:mach_port.mach_port_set_mscount 3211:mach_port.mach_port_get_set_status_from_user
-3216:mach_port.mach_port_set_seqno 3219:mach_port.mach_port_allocate_qos
-3220:mach_port.mach_port_allocate_full 3221:mach_port.task_set_port_space
-3222:mach_port.mach_port_get_srights 3223:mach_port.mach_port_space_info_from_user
-3224:mach_port.mach_port_dnrequest_info 3230:mach_port.mach_port_kobject_from_user
-3236:mach_port.mach_port_special_reply_port_reset_link 3237:mach_port.mach_port_guard_with_flags
-3238:mach_port.mach_port_swap_guard 3239:mach_port.mach_port_kobject_description_from_user
+3003:processor.processor_control 3004:processor.processor_assign
+3203:mach_port.mach_port_allocate_name 3210:mach_port.mach_port_set_mscount
+3211:mach_port.mach_port_get_set_status_from_user 3216:mach_port.mach_port_set_seqno
+3219:mach_port.mach_port_allocate_qos 3220:mach_port.mach_port_allocate_full
+3221:mach_port.task_set_port_space 3222:mach_port.mach_port_get_srights
+3223:mach_port.mach_port_space_info_from_user 3224:mach_port.mach_port_dnrequest_info
+3230:mach_port.mach_port_kobject_from_user 3236:mach_port.mach_port_special_reply_port_reset_link
+3237:mach_port.mach_port_guard_with_flags 3238:mach_port.mach_port_swap_guard
+3239:mach_port.mach_port_kobject_description_from_user
 3241:mach_port.mach_port_get_service_port_info 3401:task.task_terminate 3406:task.task_set_info
 3411:task.thread_create_from_user 3433:task.task_get_state 3434:task.task_set_state
 3435:task.task_set_phys_footprint_limit 3438:task.task_purgable_info 3439:task.task_get_mach_voucher
@@ -1151,8 +1150,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 233:mach_host.mach_zone_get_zlog_zones: system_cmds
 234:mach_host.mach_zone_get_btlog_records: system_cmds
 401:host_priv.host_reboot: Libc
-407:host_priv.host_processors: system_cmds
-3002:processor.processor_info: system_cmds
 3224:mach_port.mach_port_dnrequest_info: libdispatch
 3438:task.task_purgable_info: system_cmds
 3442:task.task_generate_corpse: system_cmds
