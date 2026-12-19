@@ -3062,12 +3062,13 @@ static bool cancel_point(int n) {
 // XNU bsd/kern/syscalls.master: a number with no call is nosys (SIGSYS, then ENOSYS), or
 // enosys (ENOSYS alone) where some configuration has a call there; a number past the
 // table is nosys too. The holes iOS 27's libsystem_kernel stubs reach (fw/kernel_census.py
-// on 24B156) are calls 26.5 lacks: they get ENOSYS alone, as a call ikernel misses.
+// on 24B156) are calls 26.5 lacks: they get ENOSYS alone, as a call ikernel misses. Those
+// whose prototype is known are named in gen/trap_names.inc (tools/gen_trap_names.py LATER).
 static bool is_nosys(int n) {
   static constexpr int kEnosys[] = {8,   11,  17,  19,  21,  22,  275, 276, 299, 300, 381, 391, 392, 393,
                                     458, 459, 483, 489, 492, 493, 494, 495, 501, 502, 503, 504, 505, 506,
                                     507, 508, 509, 510, 511, 512, 513, 514, 519, 522, 523, 532, 556, 557};
-  static constexpr int kIos27[] = {0, 214, 215, 246, 247, 249, 352, 519};
+  static constexpr int kIos27[] = {0, 249, 352, 519};  // (the others are named in gen/)
   constexpr int kTable = static_cast<int>(sizeof gen::kBsd / sizeof gen::kBsd[0]);
   if (n < 0) return false;
   if (n < kTable && gen::kBsd[n].name) return false;

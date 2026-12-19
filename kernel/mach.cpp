@@ -475,9 +475,20 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
     case M__exclaves_ctl_trap: return KERN_NOT_SUPPORTED;  // XNU without CONFIG_EXCLAVES
     case M_macx_triggers: return KERN_SUCCESS;
     case M_iokit_user_client_trap: return iokit::user_client_trap(a);
-    default:
+    default: {
       ILOG(kMissing, "mach %s (%d)", mach_name(n), n);
+      // XNU osfmk/arm64/bsd_arm64.c mach_syscall: a kern_invalid slot, or a number past the
+      // 128 of the table, raises EXC_SYSCALL, which ends as SIGSYS (ux_exception). 108
+      // (thread_set_x86_64_compat) has a stub in iOS 27 (fw/kernel_census.py): a call
+      // ikernel lacks, not an empty slot. shortcut: no EXC_SYSCALL message goes to the
+      // task's exception ports first; upgrade if a crash reporter needs to see one.
+      constexpr int kTable = static_cast<int>(sizeof gen::kMach / sizeof gen::kMach[0]);
+      if (n != 108 && (n >= kTable || !gen::kMach[n].name)) {
+        post_sigsys_to_caller();
+        return KERN_INVALID_ARGUMENT;
+      }
       return KERN_NOT_SUPPORTED;
+    }
   }
 }
 

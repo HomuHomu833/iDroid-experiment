@@ -2,7 +2,7 @@
 
 // XNU's nosys (bsd/kern/subr_xxx.c): a syscall number with no call posts SIGSYS to the
 // caller and returns ENOSYS. enosys numbers, and the holes iOS 27's own stubs use, return
-// ENOSYS alone.
+// ENOSYS alone. An empty Mach trap slot raises EXC_SYSCALL, which ends as SIGSYS.
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
 #include <signal.h>
@@ -18,6 +18,14 @@ static void check(const char* what, int ok) {
 }
 static void on_sys(int sig) { caught += sig == SIGSYS; }
 
+// A Mach trap by number: x16 = -n, the result in x0.
+static long mach_trap(long n) {
+  register long x16 __asm__("x16") = -n;
+  register long x0 __asm__("x0") = 0;
+  __asm__ volatile("svc #0x80" : "+r"(x0) : "r"(x16) : "memory", "x1", "x2", "x3", "cc");
+  return x0;
+}
+
 static int enosys(int n) {
   errno = 0;
   return syscall(n) == -1 && errno == ENOSYS;
@@ -31,7 +39,14 @@ int main(void) {
   check("past the table (600): ENOSYS and SIGSYS", enosys(600) && caught == 1);
   caught = 0;
   check("enosys (8, old creat): ENOSYS, no signal", enosys(8) && caught == 0);
-  check("a hole iOS 27 uses (214): ENOSYS, no signal", enosys(214) && caught == 0);
+  check("a hole iOS 27 uses (249, fsctlat): ENOSYS, no signal", enosys(249) && caught == 0);
+
+  caught = 0;
+  check("empty Mach trap slot (9): SIGSYS", mach_trap(9) == 4 /*KERN_INVALID_ARGUMENT*/ && caught == 1);
+  caught = 0;
+  check("Mach trap past the table (120): SIGSYS", mach_trap(120) == 4 && caught == 1);
+  caught = 0;
+  check("Mach trap iOS 27 has a stub for (108): no signal", mach_trap(108) != 0 && caught == 0);
 
   signal(SIGSYS, SIG_IGN);
   check("ignored SIGSYS: ENOSYS alone", enosys(63));

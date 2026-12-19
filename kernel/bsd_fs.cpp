@@ -2567,6 +2567,25 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = err_own ? Sys::fail(err_own) : Sys::ok();
       return true;
     }
+    case B_fchflagsat: {
+      // iOS 27 (fd, path, flags, flag): chflags relative to a directory. flag takes
+      // AT_SYMLINK_NOFOLLOW, AT_SYMLINK_NOFOLLOW_ANY and AT_RESOLVE_BENEATH (chflags(2)).
+      const uint32_t flag = static_cast<uint32_t>(a[3]);
+      if (flag & ~0x2820u) { *out = Sys::fail(d::EINVAL_); return true; }
+      // As for getattrlist: a beneath-only lookup is not one ikernel can hold.
+      if (flag & 0x2000u) { *out = Sys::fail(d::ENOTSUP_); return true; }
+      const bool no_links = flag & 0x800u;
+      if ((e = at(static_cast<int64_t>(a[0]), a[1], !(flag & 0x820u), hp, nullptr, no_links))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+      if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
+      const int held = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW);
+      if (held < 0) { *out = Sys::fail(d::err(errno)); return true; }
+      *out = change_flags(held, a[2], false);
+      close(held);
+      return true;
+    }
     case B_chflags: case B_fchflags: case B_fsctl: case B_ffsctl: {
       const bool ctl = n == B_fsctl || n == B_ffsctl;
       const uint32_t req = static_cast<uint32_t>(a[1]);
@@ -2837,6 +2856,23 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_umask: case B_umask_extended:
       *out = Sys::ok(umask(static_cast<mode_t>(a[0])));
       return true;
+    case B_getumask: {  // iOS 27: the mask, unchanged. Linux shows it in /proc (4.7 and later).
+      int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+      char buf[2048];
+      const ssize_t got = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+      if (fd >= 0) close(fd);
+      const char* at = got > 0 ? (buf[got] = 0, strstr(buf, "\nUmask:")) : nullptr;
+      if (at) {
+        *out = Sys::ok(strtoul(at + 7, nullptr, 8));
+      } else {
+        // shortcut: an older host kernel has no Umask line; reading the mask by setting it
+        // leaves another thread's files a moment's 0 mask. Upgrade by keeping the mask here.
+        const mode_t m = umask(0);
+        umask(m);
+        *out = Sys::ok(m);
+      }
+      return true;
+    }
     case B_mknod: case B_mknodat:
     case B_mkfifo: case B_mkfifoat: case B_mkfifo_extended: {
       const bool relative = n == B_mkfifoat || n == B_mknodat;
