@@ -197,6 +197,8 @@ struct SocketMeta {
   std::atomic<bool> multipath{false};
   // A PF_SYSTEM control socket the guest opened as SOCK_STREAM (its host end is a datagram pair).
   std::atomic<bool> ctl_stream{false};
+  // A PF_SYSTEM event socket (SYSPROTO_EVENT), which XNU's event protocol never binds or connects.
+  std::atomic<bool> kev{false};
   // SO_SNDBUF, SO_RCVBUF as the guest set them (0: never set; socket_buffer).
   std::atomic<int32_t> buf_size[2]{};
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
@@ -2564,7 +2566,7 @@ Sys open_socket(int domain, int type, int protocol) {
       if (fd >= 0) {
         set_inert_ctl(fd, false);
         set_local_dgram(fd, true);
-        meta_install_fresh(fd, false);
+        if (auto m = meta_install_fresh(fd, true)) m->kev.store(true, std::memory_order_release);
         systm::event_opened(fd);
         return Sys::ok(fd);
       }
@@ -2578,7 +2580,7 @@ Sys open_socket(int domain, int type, int protocol) {
     if (keep < 0) { close(pair[0]); return Sys::fail(d::EMFILE_); }
     set_inert_ctl(pair[0], false);
     set_local_dgram(pair[0], true);
-    meta_install_fresh(pair[0], false);
+    if (auto m = meta_install_fresh(pair[0], true)) m->kev.store(true, std::memory_order_release);
     ctl_register(pair[0], keep);
     systm::event_opened(pair[0]);
     return Sys::ok(pair[0]);
@@ -4553,6 +4555,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_bind: case B_connect: case B_connect_nocancel: {
+      // XNU kern_event.c event_usrreqs: no pru_bind or pru_connect, so pru_*_notsupp.
+      if (auto m = socket_meta(fd, false); m && m->kev.load(std::memory_order_acquire)) {
+        *out = Sys::fail(d::EOPNOTSUPP_);
+        return true;
+      }
       Address addr;
       int e = addr.read(a[1], a[2], n == B_bind);
       if (e == d::EAFNOSUPPORT_ && n != B_bind && gp<uint8_t>(a[1])[1] == 32) {

@@ -224,6 +224,11 @@ int main(void) {
         connect(k3, (struct sockaddr*)&ccdebug, sizeof ccdebug) == -1 && errno == EPROTOTYPE);
   check("connect: a stream control from a stream socket", connect(ks, (struct sockaddr*)&ccdebug, sizeof ccdebug) == 0);
   close(ks);
+  // The event protocol neither binds nor connects (no pru_bind, pru_connect).
+  errno = 0;
+  check("connect: an event socket is EOPNOTSUPP", connect(e, (struct sockaddr*)&sc, sizeof sc) == -1 && errno == EOPNOTSUPP);
+  errno = 0;
+  check("bind: an event socket is EOPNOTSUPP", bind(e, (struct sockaddr*)&sc, sizeof sc) == -1 && errno == EOPNOTSUPP);
   close(k3);
 
   uint64_t stats[14] = {0};

@@ -203,7 +203,8 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
   that is not root (`EPERM`), as `ctl_setup_kctl` does. `socket(PF_SYSTEM, ...)` takes
   `SOCK_RAW` alone for events and `SOCK_DGRAM` or `SOCK_STREAM` for controls (`EPROTOTYPE`
   otherwise, `EPROTONOSUPPORT` for another protocol, as `socreate` does), and `SO_TYPE` answers
-  the type asked for. Test: `systmlist`, `socktest`. Shortcut: the controls kexts register are
+  the type asked for; an event socket refuses `bind` and `connect` (`EOPNOTSUPP`, as the event
+  protocol has neither). Test: `systmlist`, `socktest`. Shortcut: the controls kexts register are
   not known (none of the shared cache's strings names one).
 - **Networking tools, still open:** `*.stats` (netstat -s: counters Linux keeps from apps;
   made-up zeros would mislead). BPF (`/dev/bpf*`: bootpd,
