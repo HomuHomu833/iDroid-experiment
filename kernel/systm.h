@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 #include "shm.h"
 
@@ -35,10 +36,32 @@ struct Table {
 };
 inline Table* table;
 
-// The statistics control, registered first: XNU bsd/net/ntstat.c (flags
-// CTL_FLAG_REG_EXTENDED | CTL_FLAG_REG_CRIT, 2048 and 8192 byte buffers).
-inline constexpr uint32_t kNstatId = 1;
-inline constexpr char kNstatName[] = "com.apple.network.statistics";
+// The controls an iOS RELEASE kernel registers as it boots (XNU config/MASTER.arm64.iPhoneOS's
+// RELEASE options), in the order bsd_init reaches them, so each has the id ctl_register gives
+// it, one past the last. Flags: CTL_FLAG_PRIVILEGED 0x1, _REG_SOCK_STREAM 0x4, _REG_EXTENDED
+// 0x8, _REG_CRIT 0x10, _REG_SETUP 0x20 (sys/kern_control.h); a size of 0 is kern_control.c's
+// default (CTL_SENDSIZE 2048, CTL_RECVSIZE 8192).
+// shortcut: the controls the kernelcache's kexts register are not known here, so they answer
+// ENOENT as an unknown one does; add each from the firmware kernel when a daemon asks for it.
+struct KernelControl {
+  const char* name;
+  uint32_t flags, sendsize, recvsize;
+};
+inline constexpr KernelControl kKernelControls[] = {
+    {"com.apple.network.tcp_ccdebug", 0x05, 32 << 10, 0},        // netinet/tcp_ccdbg.c (domaininit)
+    {"com.apple.flow-divert", 0x28, 128 << 10, 0},               // netinet/flow_divert.c
+    {"com.apple.net.netagent", 0x01, 64 << 10, 64 << 10},        // net/network_agent.c
+    {"com.apple.content-filter", 0x09, 512 << 10, 512 << 10},    // net/content_filter.c
+    {"com.apple.net.utun_control", 0x29, 512 << 10, 512 << 10},  // net/if_utun.c
+    {"com.apple.net.ipsec_control", 0x21, 64 << 10, 64 << 10},   // net/if_ipsec.c
+    {"com.apple.netsrc", 0, 0, 0},                               // net/netsrc.c
+    {"com.apple.network.statistics", 0x18, 2048, 8192},          // net/ntstat.c
+    {"com.apple.network.advisory", 0x01, 0, 0},                  // netinet/mptcp_subr.c
+};
+inline constexpr uint32_t kNumKernelControls = sizeof kKernelControls / sizeof kKernelControls[0];
+// The statistics control (ntstat), which this kernel answers.
+inline constexpr uint32_t kNstatId = 8;
+static_assert(std::string_view(kKernelControls[kNstatId - 1].name) == "com.apple.network.statistics");
 
 // Defined in bsd_proc.cpp: frees the entries no guest process has open any more.
 void sweep();
@@ -51,7 +74,7 @@ inline uint64_t inode(int fd) {
 inline uint32_t register_locked(const char* name, uint32_t flags, uint32_t sendsize, uint32_t recvsize) {
   if (table->ncontrols == kMaxControls) return 0;
   Control& c = table->controls[table->ncontrols++];
-  c = Control{table->ncontrols, flags, sendsize, recvsize, {}};  // XNU: the next free id
+  c = Control{table->ncontrols, flags, sendsize ? sendsize : 2048, recvsize ? recvsize : 8192, {}};
   strncpy(c.name, name, sizeof c.name - 1);
   ++table->kctl_gen;
   return c.id;
@@ -59,19 +82,33 @@ inline uint32_t register_locked(const char* name, uint32_t flags, uint32_t sends
 
 inline void init() {
   table = shm::make<Table>();
-  register_locked(kNstatName, 0x18, 2048, 8192);
+  for (const KernelControl& k : kKernelControls) register_locked(k.name, k.flags, k.sendsize, k.recvsize);
 }
 
-// CTLIOCGINFO: the control's id, or 0 if there is no room for another.
-// shortcut: every name looked up is registered as an inert control (CTL_SENDSIZE 2048,
-// CTL_RECVSIZE 8192), where XNU answers ENOENT for a control no kext registered; a list
-// of the firmware kernel's controls would let the others fail as they do there.
+// CTLIOCGINFO: the control's id, or 0 for a name no control has (XNU: ENOENT).
 inline uint32_t control_id(const char* name) {
-  if (!table) return !strncmp(name, kNstatName, 96) ? kNstatId : kNstatId + 1;
+  if (!table) {
+    for (uint32_t i = 0; i < kNumKernelControls; ++i)
+      if (!strncmp(kKernelControls[i].name, name, 96)) return i + 1;
+    return 0;
+  }
   shm::Hold hold(table->lock);
   for (uint32_t i = 0; i < table->ncontrols; ++i)
     if (!strncmp(table->controls[i].name, name, 96)) return table->controls[i].id;
-  return register_locked(name, 0, 2048, 8192);
+  return 0;
+}
+
+// The registration flags of control `id`, or false if there is no such control.
+inline bool control_flags(uint32_t id, uint32_t* flags) {
+  if (!table) {
+    if (!id || id > kNumKernelControls) return false;
+    *flags = kKernelControls[id - 1].flags;
+    return true;
+  }
+  shm::Hold hold(table->lock);
+  for (uint32_t i = 0; i < table->ncontrols; ++i)
+    if (table->controls[i].id == id) return *flags = table->controls[i].flags, true;
+  return false;
 }
 
 inline Pcb* find_locked(uint64_t ino) {

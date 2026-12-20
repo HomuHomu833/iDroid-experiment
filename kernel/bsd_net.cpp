@@ -4539,13 +4539,31 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       Address addr;
       int e = addr.read(a[1], a[2], n == B_bind);
       if (e == d::EAFNOSUPPORT_ && n != B_bind && gp<uint8_t>(a[1])[1] == 32) {
-        if (a[2] >= 8 && vm::range_in_guest(a[1], 8)) {
-          uint32_t ctl_id = 0, unit = 0;
-          memcpy(&ctl_id, gp<uint8_t>(a[1]) + 4, 4);  // struct sockaddr_ctl: sc_id, sc_unit
-          if (a[2] >= 12 && vm::range_in_guest(a[1], 12)) memcpy(&unit, gp<uint8_t>(a[1]) + 8, 4);
-          ctl_connect(fd, ctl_id);
-          systm::control_connected(fd, ctl_id, unit);
+        // XNU kern_control.c ctl_setup_kctl: a struct sockaddr_ctl (32 bytes), a control that
+        // exists, and root for a privileged one.
+        // shortcut: the socket type is not checked against CTL_FLAG_REG_SOCK_STREAM (EPROTOTYPE);
+        // check it when a control here answers on a stream.
+        uint32_t ctl_id = 0, unit = 0, flags = 0;
+        if (a[2] != 32) {
+          *out = Sys::fail(d::EINVAL_);
+          return true;
         }
+        if (!vm::range_in_guest(a[1], 32)) {
+          *out = Sys::fail(d::EFAULT_);
+          return true;
+        }
+        memcpy(&ctl_id, gp<uint8_t>(a[1]) + 4, 4);  // struct sockaddr_ctl: sc_id, sc_unit
+        memcpy(&unit, gp<uint8_t>(a[1]) + 8, 4);
+        if (!systm::control_flags(ctl_id, &flags)) {
+          *out = Sys::fail(d::ENOENT_);
+          return true;
+        }
+        if ((flags & 0x1) && proc::cred().euid != 0) {  // CTL_FLAG_PRIVILEGED
+          *out = Sys::fail(d::EPERM_);
+          return true;
+        }
+        ctl_connect(fd, ctl_id);
+        systm::control_connected(fd, ctl_id, unit);
         kevent::socket_connecting(fd);
         *out = Sys::ok();  // PF_SYSTEM control socket
       } else if (e) *out = Sys::fail(e);

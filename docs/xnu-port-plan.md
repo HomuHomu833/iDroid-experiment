@@ -179,13 +179,21 @@ if Security or configd need them.
   on a phone as an app): `net.systm.kctl.{reg_list,pcblist,stats,pcbcount}`,
   `net.systm.kevt.{pcblist,stats,pcbcount}` and `SIOCGKEVFILT`. `kernel/systm.h` keeps the
   controls and which sockets are control or event sockets (by inode) in the shared arena;
-  the lists find the live ones in every guest process's descriptors. Each control name
-  looked up now has its own id (the statistics control is 1, registered first; it was 2), and
-  `connect` with unit 0 takes the lowest free unit, as `ctl_setup_kctl` does. The event socket
+  the lists find the live ones in every guest process's descriptors. Each control has its
+  own id (see below), and `connect` with unit 0 takes the lowest free unit, as `ctl_setup_kctl` does. The event socket
   without Wi-Fi is now a socket, not an eventfd. Left out: `kes_posted` and the failure
   counters (0), `autorcvbufmax`/`autorcvbufhigh`/`debug`. Known differences, marked
-  `shortcut:` in `systm.h`: an unknown control name is registered rather than `ENOENT`, and
-  the size estimate leaves room for the headers that XNU's does not.
+  `shortcut:` in `systm.h`: the size estimate leaves room for the headers that XNU's does not.
+- **Done: the kernel controls an iOS kernel has.** The nine an iOS RELEASE kernel registers as
+  it boots (`config/MASTER.arm64.iPhoneOS`: `tcp_ccdebug`, `flow-divert`, `netagent`,
+  `content-filter`, `utun_control`, `ipsec_control`, `netsrc`, `network.statistics`,
+  `network.advisory`) are registered at startup in `bsd_init`'s order, so each has XNU's id
+  (statistics is 8) and its own flags and buffer sizes. `CTLIOCGINFO` answers `ENOENT` for any
+  other name, and `connect` refuses a `sockaddr_ctl` of another size (`EINVAL`), an unknown id
+  (`ENOENT`) and a privileged control for a caller that is not root (`EPERM`), as
+  `ctl_setup_kctl` does. Test: `systmlist`, `socktest`. Shortcuts: the controls kexts register
+  are not known (none of the shared cache's strings names one), and the socket type is not
+  checked against `CTL_FLAG_REG_SOCK_STREAM`.
 - **Networking tools, still open:** `*.stats` (netstat -s: counters Linux keeps from apps;
   made-up zeros would mislead). BPF (`/dev/bpf*`: bootpd,
   pcapd, mDNSResponderHelper, threadradiod) needs packet sockets, which Android never gives an

@@ -158,6 +158,49 @@ int main(void) {
   check("kctl.reg_list: the statistics control", reg && !strcmp(reg->name, info.ctl_name));
   check("kctl.reg_list: its flags and sockets", reg && reg->a == 0x18 && reg->b >= 2);
 
+  // The controls an iOS kernel registers as it boots, in bsd_init's order (ids 1 to 9), and
+  // nothing for a name none of them has (XNU ctl_ioctl, ctl_setup_kctl).
+  static const char* const boot[] = {"com.apple.network.tcp_ccdebug", "com.apple.flow-divert",
+                                     "com.apple.net.netagent", "com.apple.content-filter",
+                                     "com.apple.net.utun_control", "com.apple.net.ipsec_control",
+                                     "com.apple.netsrc", "com.apple.network.statistics",
+                                     "com.apple.network.advisory"};
+  int in_order = 1;
+  for (int i = 0; i < 9; ++i) {
+    struct ctl_info ci;
+    memset(&ci, 0, sizeof ci);
+    strcpy(ci.ctl_name, boot[i]);
+    in_order &= ioctl(k1, CTLIOCGINFO, &ci) == 0 && ci.ctl_id == (uint32_t)i + 1;
+  }
+  check("CTLIOCGINFO: the boot controls, in bsd_init's order", in_order);
+  struct ctl_info none;
+  memset(&none, 0, sizeof none);
+  strcpy(none.ctl_name, "com.example.no-such-control");
+  errno = 0;
+  check("CTLIOCGINFO: an unknown name is ENOENT", ioctl(k1, CTLIOCGINFO, &none) == -1 && errno == ENOENT);
+  n = walk("net.systm.kctl.reg_list", recs, 512, 0x40);
+  check("kctl.reg_list: no unknown name registered", n == 9);
+  int k3 = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
+  struct sockaddr_ctl bad_id = {sizeof bad_id, AF_SYSTEM, AF_SYS_CONTROL, 1000, 0, {0}};
+  errno = 0;
+  check("connect: an unknown id is ENOENT", connect(k3, (struct sockaddr*)&bad_id, sizeof bad_id) == -1 && errno == ENOENT);
+  errno = 0;
+  check("connect: a short sockaddr_ctl is EINVAL", connect(k3, (struct sockaddr*)&sc, 16) == -1 && errno == EINVAL);
+  pid_t unpriv = fork();
+  if (unpriv == 0) {
+    if (setuid(501)) _exit(2);
+    struct sockaddr_ctl utun = {sizeof utun, AF_SYSTEM, AF_SYS_CONTROL, 5, 0, {0}};
+    int s1 = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
+    int s2 = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
+    errno = 0;
+    if (connect(s1, (struct sockaddr*)&utun, sizeof utun) != -1 || errno != EPERM) _exit(3);
+    _exit(connect(s2, (struct sockaddr*)&sc, sizeof sc) == 0 ? 0 : 4);
+  }
+  int ust = -1;
+  waitpid(unpriv, &ust, 0);
+  check("connect: a privileged control is EPERM unless root", WIFEXITED(ust) && WEXITSTATUS(ust) == 0);
+  close(k3);
+
   uint64_t stats[14] = {0};
   len = sizeof stats;
   check("kctl.stats: struct kctlstat",

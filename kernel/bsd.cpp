@@ -3773,7 +3773,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           const size_t len = strnlen(name, 96);
           if (!len || len == 96) return Sys::fail(d::EINVAL_);  // XNU ctl_ioctl
           uint32_t id = systm::control_id(std::string(name, len).c_str());
-          if (!id) return Sys::fail(d::err(ENOBUFS));
+          if (!id) {
+            ILOG(kMissing, "CTLIOCGINFO %.*s: no such control", static_cast<int>(len), name);
+            return Sys::fail(d::ENOENT_);
+          }
           memcpy(gp<void>(a[2]), &id, 4);
           return Sys::ok();
         }

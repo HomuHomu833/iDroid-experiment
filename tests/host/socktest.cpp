@@ -43,6 +43,7 @@
 #include "../../kernel/network_route.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/shm.h"
+#include "../../kernel/systm.h"
 #include "../../kernel/threads.h"
 #include "../../kernel/tcp_endpoints.h"
 #include "../../kernel/trap.h"
@@ -1046,12 +1047,12 @@ int main() {
     r = call(B_socket, {32 /*PF_SYSTEM*/, SOCK_DGRAM, 2 /*SYSPROTO_CONTROL*/});
     int ctl = static_cast<int>(r.v0);
     check("socket(PF_SYSTEM, SYSPROTO_CONTROL)", r.err == 0 && ctl >= 0);
-    // sockaddr_ctl: len=32, family=32, ss_sysaddr=2, sc_id=1 (com.apple.network.statistics, systm.h)
+    // sockaddr_ctl: len=32, family=32, ss_sysaddr=2, sc_id (com.apple.network.statistics, systm.h)
     uint8_t sctl[32] = {};
     sctl[0] = 32;
     sctl[1] = 32;
     uint16_t sysaddr = 2;
-    uint32_t sc_id = 1;
+    uint32_t sc_id = systm::kNstatId;
     memcpy(sctl + 2, &sysaddr, 2);
     memcpy(sctl + 4, &sc_id, 4);
     memcpy(gmem + kAddr, sctl, sizeof sctl);
