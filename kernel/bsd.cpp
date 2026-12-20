@@ -3271,6 +3271,40 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_setsgroups: case B_getsgroups: case B_setwgroups: case B_getwgroups:
     case B_undelete: case B_swapon:
       return Sys::fail(d::ENOTSUP_);
+    // kern_time.c: mach_bridge_remote_time, which answers 0 until bridge timestamps arrive,
+    // and only a Mac's bridge coprocessor sends them (CONFIG_MACH_BRIDGE_RECV_TIME).
+    case B___mach_bridge_remote_time: return Sys::ok(0);
+    // uipc_syscalls.c: an unofficial cancellation point that does nothing else.
+    case B_peeloff:
+      if (syscall_cancel_check(c.th, true)) return Sys::fail(d::EINTR_);
+      return Sys::ok(0);
+    case B_net_qos_guideline: {
+      // in_tclass.c: a struct net_qos_param (16 bytes), then RETURN_USE_BK (1) only when a
+      // primary interface is in low-internet mode, which no interface here ever is.
+      if (!a[0] || a[1] != 16) return Sys::fail(d::EINVAL_);
+      uint8_t param[16];
+      if (!copy_in(param, a[0], sizeof param)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(0);  // RETURN_USE_DEFAULT
+    }
+    case B_panic_with_data: {
+      // kern_xxx.c: only with EXTPANICLOG_ENTITLEMENT.
+      // shortcut: an entitled caller's panic is logged, not taken (the guest system keeps
+      // running); end the system when a guest-requested panic should.
+      char value[8];
+      if (!entitlement(g_exe_path, "com.apple.private.allow-ext_paniclog", value, sizeof value))
+        return Sys::fail(d::EPERM_);
+      ILOG(kMissing, "panic_with_data by pid %d (not taken)", proc::self_pid());
+      return Sys::ok(0);
+    }
+    case B_oslog_coproc_reg: case B_oslog_coproc: {
+      // sys_generic.c: a DriverKit process with com.apple.private.coprocessor-logging.
+      // shortcut: an entitled caller's coprocessor log is dropped, and whether it is a driver
+      // is not checked; keep the logs when a coprocessor's logging reaches here.
+      char value[8];
+      if (!entitlement(g_exe_path, "com.apple.private.coprocessor-logging", value, sizeof value))
+        return Sys::fail(d::EPERM_);
+      return Sys::ok(0);
+    }
     case B_proc_trace_log: {
       // kern_proc.c: root (PRIV_PROC_TRACE_INSPECT), a process of that pid and unique id
       // (here its pid), and then task_send_trace_memory, which always fails.

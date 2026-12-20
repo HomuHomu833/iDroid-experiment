@@ -236,8 +236,11 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
 **Done: calls with a fixed answer** (`tests/guest/fixedcalls.c`): `mlockall`/`munlockall`
 (`ENOSYS`), `setsgroups`/`getsgroups`/`setwgroups`/`getwgroups`, `undelete` and `swapon`
 (`ENOTSUP`), `proc_trace_log` (`EPERM` unless root, `ENOENT` for no such pid and unique id,
-else `EINVAL`), and `delete` (the Carbon unlink; shortcut: a file open elsewhere is removed
-where XNU says `EBUSY`).
+else `EINVAL`), `delete` (the Carbon unlink; shortcut: a file open elsewhere is removed
+where XNU says `EBUSY`), `__mach_bridge_remote_time` (0: no bridge coprocessor), `peeloff`
+(a cancellation point, 0), `net_qos_guideline` (the default: no interface is in low-internet
+mode), and `panic_with_data`, `oslog_coproc_reg`, `oslog_coproc` (`EPERM` without their
+entitlements; shortcut: an entitled caller's panic or coprocessor log is not taken).
 
 Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
 `revoke`, `chroot`, `acct`, `adjtime`, `quotactl`, `fs_snapshot`; in macOS mode

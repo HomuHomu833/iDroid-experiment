@@ -4,7 +4,10 @@
 // bsd/kern/kern_mman.c), the supplementary and whiteout group sets (ENOTSUP, kern_prot.c),
 // undelete (ENOTSUP, vfs_syscalls.c), swapon (ENOTSUP, bsd/vm/vm_unix.c), proc_trace_log
 // (kern_proc.c: EPERM unless root, ENOENT for a pid and unique id that are not a process,
-// else EINVAL from task_send_trace_memory), and delete, the Carbon unlink.
+// else EINVAL from task_send_trace_memory), delete (the Carbon unlink),
+// __mach_bridge_remote_time (0 with no bridge coprocessor), peeloff (0),
+// net_qos_guideline (default, 0, for a 16-byte net_qos_param), and panic_with_data and
+// oslog_coproc{,_reg} (EPERM without their entitlements).
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
 #include <fcntl.h>
@@ -43,6 +46,21 @@ int main(void) {
     errno = 0;
     check(what, fails(syscall(notsup[i], 0, 0), ENOTSUP));
   }
+
+  check("__mach_bridge_remote_time: 0", syscall(531, (uint64_t)12345) == 0);
+  check("peeloff: 0", syscall(449, 0, 0) == 0);
+  uint64_t qos[2] = {1 << 20, 0};
+  check("net_qos_guideline: the default", syscall(525, qos, sizeof qos) == 0);
+  errno = 0;
+  check("net_qos_guideline: another size EINVAL", fails(syscall(525, qos, 8), EINVAL));
+  errno = 0;
+  check("net_qos_guideline: no param EINVAL", fails(syscall(525, 0, sizeof qos), EINVAL));
+  errno = 0;
+  check("panic_with_data: EPERM unentitled", fails(syscall(185, 0, 0, 0, 0, 0), EPERM));
+  errno = 0;
+  check("oslog_coproc_reg: EPERM unentitled", fails(syscall(67, 0, 0, 0), EPERM));
+  errno = 0;
+  check("oslog_coproc: EPERM unentitled", fails(syscall(68, 0, 0, 0, 0, 0, 0, 0), EPERM));
 
   if (geteuid() == 0) {
     const int self = getpid();
