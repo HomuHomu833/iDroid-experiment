@@ -3265,6 +3265,22 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     return Sys::fail(d::EPERM_);
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
+    // Calls XNU answers the same way every time (kern_mman.c, kern_prot.c, vfs_syscalls.c,
+    // vm_unix.c).
+    case B_mlockall: case B_munlockall: return Sys::fail(d::ENOSYS_);
+    case B_setsgroups: case B_getsgroups: case B_setwgroups: case B_getwgroups:
+    case B_undelete: case B_swapon:
+      return Sys::fail(d::ENOTSUP_);
+    case B_proc_trace_log: {
+      // kern_proc.c: root (PRIV_PROC_TRACE_INSPECT), a process of that pid and unique id
+      // (here its pid), and then task_send_trace_memory, which always fails.
+      // shortcut: privileges a MAC policy grants to a non-root caller are not known.
+      if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+      const int32_t pid = static_cast<int32_t>(a[0]);
+      proc::Info info;
+      if (!proc::info_of_pid(pid, &info) || a[1] != static_cast<uint64_t>(pid)) return Sys::fail(d::ENOENT_);
+      return Sys::fail(d::EINVAL_);
+    }
     case B_read: case B_read_nocancel: {
       const int fd = static_cast<int>(a[0]);
       threads::BlockingGuard bg(threads::fd_may_block(fd));

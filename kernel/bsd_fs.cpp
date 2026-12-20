@@ -2525,7 +2525,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       *out = host(rmdir(hp));
       return true;
-    case B_unlink: case B_unlinkat: {
+    // delete: XNU's unlink with VNODE_REMOVE_NODELETEBUSY (Carbon semantics).
+    // shortcut: a file open elsewhere is removed, where XNU's EBUSY keeps it; refuse it when
+    // open files are known across processes.
+    case B_unlink: case B_unlinkat: case B_delete: {
       bool isat = n == B_unlinkat;
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true, "file-write-unlink")) { *out = Sys::fail(d::EPERM_); return true; }

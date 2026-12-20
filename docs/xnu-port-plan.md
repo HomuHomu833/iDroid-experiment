@@ -233,8 +233,14 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
 
 ### Tier 3: old or rare calls
 
+**Done: calls with a fixed answer** (`tests/guest/fixedcalls.c`): `mlockall`/`munlockall`
+(`ENOSYS`), `setsgroups`/`getsgroups`/`setwgroups`/`getwgroups`, `undelete` and `swapon`
+(`ENOTSUP`), `proc_trace_log` (`EPERM` unless root, `ENOENT` for no such pid and unique id,
+else `EINVAL`), and `delete` (the Carbon unlink; shortcut: a file open elsewhere is removed
+where XNU says `EBUSY`).
+
 Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
-`revoke`, `chroot`, `acct`, `adjtime`, `swapon`, `quotactl`, `fs_snapshot`; in macOS mode
+`revoke`, `chroot`, `acct`, `adjtime`, `quotactl`, `fs_snapshot`; in macOS mode
 SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done upstream, #3635;
 on iOS all of SysV IPC, `vfork` and `nfssvc` are `nosys`, done). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
 `F_GETSIGSINFO` (dyld, check its use), `F_SETLEASE`/`F_GETLEASE`, `F_TRANSFEREXTENTS`.
