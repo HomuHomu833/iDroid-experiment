@@ -51,9 +51,7 @@ permissions:
 # paths and times differ from runner to runner (gpu/README.md).
 env:
   RVG_COMMITTED_METALLIBS: 1
-  NDK_VERSION: 29.0.14206865
-  # RADV's PGO profile (radv-xclipse pgo/) is read by the clang of the NDK it was recorded with.
-  RADV_NDK_VERSION: 30.0.16248370
+  NDK_VERSION: 30.0.16248370
   XCODE_VERSION: "27.2"
 
 jobs:
@@ -217,7 +215,7 @@ jobs:
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ env.NDK_VERSION }}-${{ env.RADV_NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'gpu/patches/panvk/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+          key: driver-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'gpu/patches/panvk/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
 
       - name: GPU sources
         if: steps.gpu-dist.outputs.cache-hit != 'true'
@@ -318,8 +316,7 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           # RADV for the Xclipse: its own build.sh (arm64, API 34) packs vulkan.radeon.so in a zip.
           R=work/src/radv-xclipse
-          RN="$ANDROID_HOME/ndk/$RADV_NDK_VERSION"
-          [ -d "$RN" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$RADV_NDK_VERSION" >/dev/null
+          RN="$ANDROID_HOME/ndk/$NDK_VERSION"
           (cd "$R" && ./build.sh "$RN")
           mkdir -p build
           unzip -p "$R"/dist/radv-xclipse-*.zip vulkan.radeon.so > build/radv.so
