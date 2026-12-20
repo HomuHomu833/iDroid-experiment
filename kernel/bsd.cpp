@@ -3274,11 +3274,25 @@ constexpr int kTimeError = 5, kStaUnsync = 0x40;
 constexpr int64_t kNtpEstError = 500000;
 static int64_t ntp_maxerror(int64_t now_sec) { return 500000 + 500 * now_sec; }
 
+// The audit calls of a kernel built without CONFIG_AUDIT (bsd/security/audit/
+// audit_syscalls.c and audit_session.c stubs): ENOSYS, no signal. config_audit is in macOS's
+// configuration and not in iOS's (MASTER.arm64.iPhoneOS): audit, auditon, getauid, setauid,
+// getaudit_addr, setaudit_addr, auditctl, audit_session_self, _join and _port.
+static bool audit_stub(int n) {
+  if (loader::is_macos()) return false;
+  switch (n) {
+    case 350: case 351: case 353: case 354: case 357: case 358: case 359: case 428: case 429: case 432:
+      return true;
+  }
+  return false;
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   if (compiled_out(n)) {
     post_sigsys_to_caller();
     return Sys::fail(d::ENOSYS_);
   }
+  if (audit_stub(n)) return Sys::fail(d::ENOSYS_);
   if (syscall_cancel_check(c.th, cancel_point(n))) return Sys::fail(d::EINTR_);
   if (static_cast<int>(a[0]) >= fileport::kPrivate && takes_fd(n) &&
       (is_open_receiver(a[0]) || gpu::is_host_pidfd(static_cast<int>(a[0]))))

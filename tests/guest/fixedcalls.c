@@ -10,7 +10,8 @@
 // oslog_coproc{,_reg}, pivot_root, graftdmg, ungraftdmg, fs_snapshot and tracker_action
 // (EPERM without their entitlements; pivot_root also for any process but launchd), and the
 // NTP calls of a clock nothing disciplines (kern_ntptime.c: STA_UNSYNC, so TIME_ERROR), and
-// socket_delegate (root, else EACCES; ESRCH for an effective pid that is no process).
+// socket_delegate (root, else EACCES; ESRCH for an effective pid that is no process), and
+// the audit calls, ENOSYS stubs in an iOS kernel (no CONFIG_AUDIT).
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
 #include <fcntl.h>
@@ -84,6 +85,15 @@ int main(void) {
   state = syscall(527, tx);
   check("ntp_adjtime: reads STA_UNSYNC, the tolerance", state == 5 && tx[0] == 0 && tx[5] == 0x40 &&
             tx[4] == 500000 && tx[8] == 500000 * 65 && tx[1] == 0 && tx[2] == 0);
+
+  static const int audit_calls[] = {350, 351, 353, 354, 357, 358, 359, 428, 429, 432};
+  for (unsigned i = 0; i < sizeof audit_calls / sizeof audit_calls[0]; ++i) {
+    char what[64];
+    snprintf(what, sizeof what, "audit call %d: ENOSYS (no CONFIG_AUDIT)", audit_calls[i]);
+    uint64_t scratch[16] = {0};
+    errno = 0;
+    check(what, fails(syscall(audit_calls[i], scratch, sizeof scratch, 0), ENOSYS));
+  }
 
   if (geteuid() == 0) {
     int64_t delta[2] = {0, 0}, old[2] = {-1, -1};

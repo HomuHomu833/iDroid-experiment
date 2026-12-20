@@ -105,6 +105,8 @@ int main(int argc, char** argv) {
   check("port actions: past a page EINVAL", spawn_actions(683, NULL, 0, 0) == EINVAL);
   types[0] = 6;
   check("port actions: an unknown type EINVAL", spawn_actions(1, types, 1, 0) == EINVAL);
+  types[0] = 2;  // PSPA_AU_SESSION: a case only with CONFIG_AUDIT, which iOS is built without
+  check("port actions: PSPA_AU_SESSION EINVAL on iOS", spawn_actions(1, types, 1, 0) == EINVAL);
   for (int i = 0; i < 4; ++i) types[i] = 4;
   check("port actions: four registered ports EINVAL", spawn_actions(4, types, 4, 0) == EINVAL);
   check("port actions: three registered ports", spawn_actions(3, types, 3, 0) == 0);

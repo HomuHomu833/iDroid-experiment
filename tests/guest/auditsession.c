@@ -73,7 +73,36 @@ static void concurrent_readers(auditinfo_addr_t* current) {
   assert(pthread_join(reader, NULL) == 0);
 }
 
+// An iOS kernel is built without CONFIG_AUDIT: every audit call is its ENOSYS stub, and a
+// spawn's PSPA_AU_SESSION port action is EINVAL. macOS's has the sessions checked below.
+static int ios_stubs(void) {
+  auditinfo_addr_t info = {0};
+  au_id_t auid = 0;
+  errno = 0;
+  if (getaudit_addr(&info, sizeof info) == 0) return 0;
+  assert(errno == ENOSYS);
+  errno = 0;
+  assert(setaudit_addr(&info, sizeof info) == -1 && errno == ENOSYS);
+  errno = 0;
+  assert(getauid(&auid) == -1 && errno == ENOSYS);
+  errno = 0;
+  assert(setauid(&auid) == -1 && errno == ENOSYS);
+  errno = 0;
+  assert(auditon(A_GETSINFO_ADDR, &info, sizeof info) == -1 && errno == ENOSYS);
+  errno = 0;
+  assert(audit(NULL, 0) == -1 && errno == ENOSYS);
+  errno = 0;
+  assert(auditctl(NULL) == -1 && errno == ENOSYS);
+  errno = 0;
+  assert(audit_session_self() == (mach_port_name_t)-1 && errno == ENOSYS);
+  errno = 0;
+  assert(audit_session_join(MACH_PORT_NULL) == -1 && errno == ENOSYS);
+  puts("done (iOS: no CONFIG_AUDIT)");
+  return 1;
+}
+
 int main(void) {
+  if (ios_stubs()) return 0;
   auditinfo_addr_t initial, current;
   assert(getaudit_addr(&initial, sizeof initial) == 0);
   auditinfo_addr_t first = {.ai_auid = 501, .ai_asid = AU_ASSIGN_ASID,

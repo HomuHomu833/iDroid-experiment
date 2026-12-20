@@ -250,12 +250,13 @@ take `settimeofday`'s check. Shortcuts: what the modes set is not kept, and `adj
 the delta at once instead of slewing it. `socket_delegate` is root's (`EACCES` otherwise,
 `ESRCH` for an effective pid that is no process); shortcut: the effective pid is not kept.
 
-**Open, needs a boot to check: audit on iOS.** An iOS kernel is built without
-`CONFIG_AUDIT` (`config_audit` is in `MASTER.arm64.MacOSX` and `MASTER.x86_64` alone), so
-XNU answers `ENOSYS` for `audit`, `auditon`, `getauid`, `setauid`, `getaudit_addr`,
-`setaudit_addr`, `auditctl` and `audit_session_self`/`join`/`port`. ikernel has answered them
-as macOS does since the first iOS boot; switching iOS to `ENOSYS` changes what launchd and
-securityd see at boot, so it waits for a boot test. `disconnectx` is open too: its answer
+**Done: audit on iOS.** An iOS kernel is built without `CONFIG_AUDIT` (`config_audit` is in
+`MASTER.arm64.MacOSX` and `MASTER.x86_64` alone), so in iOS mode `audit`, `auditon`,
+`getauid`, `setauid`, `getaudit_addr`, `setaudit_addr`, `auditctl` and
+`audit_session_self`/`join`/`port` are its `ENOSYS` stubs (no signal), and a spawn's
+`PSPA_AU_SESSION` port action is `EINVAL`; macOS mode keeps the sessions. iOS mode and macOS
+mode each follow their own kernel's configuration, never the other's. Tests: `fixedcalls`,
+`spawnpolicy`, `auditsession` (its sessions in macOS mode). Not boot-tested. `disconnectx` is open too: its answer
 depends on the socket's guest domain, which a private loopback socket's host end does not
 show.
 

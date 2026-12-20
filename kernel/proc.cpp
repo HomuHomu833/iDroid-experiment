@@ -2520,7 +2520,7 @@ void apply_spawn_policy(Proc& p, const SpawnPolicy& sp, uint32_t proc_type);
 // 24-byte _ps_port_action entries, at least one and within a 16 KB page, its pspa_count
 // agreeing with the size; at most EXC_TYPES_COUNT (14) exception ports,
 // TASK_MAX_WATCHPORT_COUNT (128) watch ports, TASK_PORT_REGISTER_MAX (3) registered ports and
-// one PAC task port, no type past PSPA_PTRAUTH_TASK_PORT (5), and a send right (or a dead
+// one PAC task port, no type past PSPA_PTRAUTH_TASK_PORT (5) (nor PSPA_AU_SESSION on iOS), and a send right (or a dead
 // name) for each valid name, as ipc_typed_port_copyin_send takes it. EINVAL otherwise.
 int copy_port_actions(uint64_t size, uint64_t addr, std::vector<uint8_t>* out) {
   if (size < 8 + 24 || size > 16384) return d::EINVAL_;
@@ -2535,6 +2535,9 @@ int copy_port_actions(uint64_t size, uint64_t addr, std::vector<uint8_t>* out) {
     uint32_t type;
     memcpy(&type, out->data() + 8 + i * 24, 4);
     if (type > 5 || ++seen[type] > kMax[type]) return out->clear(), d::EINVAL_;
+    // PSPA_AU_SESSION is a case of exec_handle_port_actions only with CONFIG_AUDIT, which
+    // an iOS kernel is built without: there it falls to the default, EINVAL.
+    if (type == 2 && !loader::is_macos()) return out->clear(), d::EINVAL_;
   }
   for (int32_t i = 0; i < count; ++i) {
     uint32_t name, rights = 0;
