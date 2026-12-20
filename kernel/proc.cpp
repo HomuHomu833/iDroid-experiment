@@ -2514,6 +2514,31 @@ int await_suspended_image(Proc& child, pid_t host, std::chrono::nanoseconds time
 }
 void apply_spawn_policy(Proc& p, const SpawnPolicy& sp, uint32_t proc_type);
 
+// posix_spawn's port actions, copied in and checked as XNU does (bsd/kern/kern_exec.c
+// posix_spawn and exec_handle_port_actions): a _posix_spawn_port_actions of 8 bytes, then
+// 24-byte _ps_port_action entries, at least one and within a 16 KB page, its pspa_count
+// agreeing with the size; at most EXC_TYPES_COUNT (14) exception ports,
+// TASK_MAX_WATCHPORT_COUNT (128) watch ports, TASK_PORT_REGISTER_MAX (3) registered ports and
+// one PAC task port, and no type past PSPA_PTRAUTH_TASK_PORT (5). EINVAL otherwise.
+// shortcut: a port name the caller holds no send right for is not refused (XNU: EINVAL);
+// check it when the port space can say so without taking a right.
+int copy_port_actions(uint64_t size, uint64_t addr, std::vector<uint8_t>* out) {
+  if (size < 8 + 24 || size > 16384) return d::EINVAL_;
+  out->resize(size);
+  if (!trap::copy_in(out->data(), addr, size)) return out->clear(), d::EFAULT_;
+  int32_t count;
+  memcpy(&count, out->data() + 4, 4);
+  if (count < 0 || 8 + 24 * static_cast<uint64_t>(count) != size) return out->clear(), d::EINVAL_;
+  uint32_t seen[6] = {};
+  constexpr uint32_t kMax[6] = {~0u, 14, ~0u, 128, 3, 1};
+  for (int32_t i = 0; i < count; ++i) {
+    uint32_t type;
+    memcpy(&type, out->data() + 8 + i * 24, 4);
+    if (type > 5 || ++seen[type] > kMax[type]) return out->clear(), d::EINVAL_;
+  }
+  return 0;
+}
+
 }  // namespace
 
 // posix_spawn(pid_t* pid, const char* path, struct _posix_spawn_args_desc* adesc,
@@ -2533,6 +2558,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   uint32_t spawn_proc_type = 0;
   SpawnPolicy policy{};
   bool have_attr = false;
+  std::vector<uint8_t> port_actions;
   if (a[2]) {
     if (!trap::copy_in(desc, a[2], sizeof desc)) return trap::Sys::fail(d::EFAULT_);
     const uint64_t attr_size = desc[0];
@@ -2549,6 +2575,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       memcpy(&sigdefault, attr_buf + 4, 4);
       memcpy(&sigmask, attr_buf + 8, 4);
       memcpy(&spawn_pgroup, attr_buf + 12, 4);
+    }
+    // Port actions are copied in before the credentials, as XNU does.
+    if (desc[4]) {
+      if (int e = copy_port_actions(desc[4], pa, &port_actions)) return trap::Sys::fail(e);
     }
     // posix_spawnattr_set_{uid,gid,groups,login}_np: copied in and checked as XNU does, before
     // the program is looked for.
@@ -2801,12 +2831,12 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   fork_wakes.send();
   if (!setexec) ipc::set_task_comm(slot, spawn_path);
 
-  // Port actions: special ports for the child (TASK_BOOTSTRAP_PORT, ...).
-  if (pa) {
-    int count;
-    memcpy(&count, reinterpret_cast<uint8_t*>(pa) + 4, 4);
-    for (int i = 0; i < count && i < 4096; ++i) {  // a job with many services has hundreds (watch ports)
-      const uint8_t* act = reinterpret_cast<const uint8_t*>(pa) + 8 + i * 24;
+  // Port actions (copied in and checked above): special ports for the child
+  // (TASK_BOOTSTRAP_PORT, ...).
+  if (!port_actions.empty()) {
+    const size_t count = (port_actions.size() - 8) / 24;
+    for (size_t i = 0; i < count; ++i) {
+      const uint8_t* act = port_actions.data() + 8 + i * 24;
       int type, which;
       uint32_t port;
       memcpy(&type, act, 4);
@@ -2831,7 +2861,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         if (ipc::kobject_of(port, &asid) == mig::Kobj::kAuditSession && asid)
           g->procs[pslot].asid = static_cast<int32_t>(asid);
       } else if (type == 4) ipc::registered_set(slot, which, port);     // PSPA_REGISTERED_PORTS
-      else ILOG(kMissing, "posix_spawn port action type %d", type);
     }
   }
 

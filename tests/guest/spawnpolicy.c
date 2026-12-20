@@ -4,7 +4,8 @@
 // (bsd/kern/kern_exec.c posix_spawn, exec_handle_spawnattr_policy) and the calls that read
 // them back: proc_info's pbi_flags (PROC_FLAG_PC_*), PROC_SELFSET_PCONTROL,
 // memorystatus_control's GET_PRIORITY_LIST and GET_MEMLIMIT_PROPERTIES
-// (bsd/kern/kern_memorystatus.c) and getpriority(PRIO_DARWIN_ROLE).
+// (bsd/kern/kern_memorystatus.c) and getpriority(PRIO_DARWIN_ROLE); and the checks on the
+// port actions (posix_spawn, exec_handle_port_actions).
 #include <errno.h>
 #include <signal.h>
 #include <spawn.h>
@@ -22,6 +23,9 @@ int proc_setpcontrol(const int);
 int getpriority(int, unsigned int);
 extern int __proc_info(int callnum, int pid, uint32_t flavor, uint64_t arg, void* buffer, int buffersize);
 int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void* buffer, size_t buffersize);
+// The system call under posix_spawn: struct _posix_spawn_args_desc is 9 size/pointer pairs,
+// port actions the third.
+extern int __posix_spawn(pid_t*, const char*, const uint64_t* desc, char* const*, char* const*);
 
 #define POSIX_SPAWN_START_SUSPENDED 0x0080
 #define JETSAM_ACTIVE_FATAL 0x04
@@ -62,8 +66,48 @@ static void reap(pid_t pid) {
   waitpid(pid, &status, 0);
 }
 
-int main(void) {
+// Spawns this program to exit at once with `count` port actions of the types given (others
+// PSPA_SPECIAL with no port) in a buffer of `size` bytes (0: what they take). Returns 0 or errno.
+static int spawn_actions(int count, const uint32_t* types, int ntypes, size_t size) {
+  static uint8_t buf[20000];
+  memset(buf, 0, sizeof buf);
+  memcpy(buf, &count, 4);  // pspa_alloc
+  memcpy(buf + 4, &count, 4);
+  for (int i = 0; i < count && 8 + (i + 1) * 24 <= (int)sizeof buf; ++i) {
+    uint32_t type = i < ntypes ? types[i] : 0, which = 4 /*TASK_BOOTSTRAP_PORT*/;
+    memcpy(buf + 8 + i * 24, &type, 4);
+    if (type == 0) memcpy(buf + 8 + i * 24 + 20, &which, 4);
+  }
+  uint64_t desc[18] = {0};
+  desc[4] = size ? size : 8 + 24 * (uint64_t)count;
+  desc[5] = (uint64_t)buf;
+  char* argv[] = {"/usr/local/bin/spawnpolicy", "exit", NULL};
+  pid_t pid = 0;
+  errno = 0;
+  if (__posix_spawn(&pid, argv[0], desc, argv, NULL) != 0) return errno ? errno : -1;
+  int status;
+  waitpid(pid, &status, 0);
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  if (argc > 1 && !strcmp(argv[1], "exit")) return 0;
   if (geteuid() != 0) { puts("spawnpolicy: not root, skipped"); return 0; }
+
+  uint32_t types[16];
+  check("port actions: one special port", spawn_actions(1, NULL, 0, 0) == 0);
+  check("port actions: fewer bytes than one action EINVAL", spawn_actions(1, NULL, 0, 16) == EINVAL);
+  check("port actions: count not the size EINVAL", spawn_actions(2, NULL, 0, 32) == EINVAL);
+  check("port actions: past a page EINVAL", spawn_actions(683, NULL, 0, 0) == EINVAL);
+  types[0] = 6;
+  check("port actions: an unknown type EINVAL", spawn_actions(1, types, 1, 0) == EINVAL);
+  for (int i = 0; i < 4; ++i) types[i] = 4;
+  check("port actions: four registered ports EINVAL", spawn_actions(4, types, 4, 0) == EINVAL);
+  check("port actions: three registered ports", spawn_actions(3, types, 3, 0) == 0);
+  types[0] = types[1] = 5;
+  check("port actions: two PAC task ports EINVAL", spawn_actions(2, types, 2, 0) == EINVAL);
+  for (int i = 0; i < 15; ++i) types[i] = 1;
+  check("port actions: 15 exception ports EINVAL", spawn_actions(15, types, 15, 0) == EINVAL);
 
   posix_spawnattr_t attr;
   posix_spawnattr_init(&attr);

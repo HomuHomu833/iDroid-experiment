@@ -142,9 +142,15 @@ plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time
 `kern.waketime` already said), `vm.get_owned_vmobjects` (always empty: no task owns
 purgeable or tagged memory here). `kern.total_corpses_count` exists only on DEVELOPMENT
 kernels, so `ENOENT` is right. Shortcut: msgbuf and darkwake values are per process.
-`kern.bootuuid` and `kern.apfsprebootuuid` stay `ENOENT`: XNU reads them from the device
-tree's `chosen` node, which iBoot fills and fwprep's registry does not have; add them there
-if Security or configd need them.
+`kern.bootuuid` and `kern.apfsprebootuuid` stay `ENOENT` on iOS, as XNU answers there: it
+reads them from `/chosen`'s `boot-uuid` and `apfs-preboot-uuid`, which an iPhone's iBoot does
+not set (it roots through `root-matching`, which the phone's tree has), and no iOS 27 code in
+the shared cache names either sysctl. Still open: an Apple Silicon Mac's iBoot does set them
+(with `boot-objects-path`), so the macOS registry (`tools/fwprep/macos.go`) needs them, with
+a Preboot `<volume group>/boot/<hash>` directory to match. Also open: XNU's
+`kern.bootobjectspath` on a phone is `/chosen`'s `boot-manifest-hash` in hex (here 48 zero
+bytes, a template placeholder) where ikernel answers `""`; the firmware reads it, and
+fwprep makes no `/private/preboot/<hash>` directory, so change both together.
 
 
 - **Done** (`tests/guest/psettasks.c`): `host_processor_set_priv`, `processor_set_tasks`,
@@ -258,10 +264,14 @@ dyld does on failure before deciding).
   for one pid or all, and `GET_MEMLIMIT_PROPERTIES`; `SET_PRIORITY_PROPERTIES` keeps the user
   data and refuses bands XNU refuses. Limits are reported, not enforced (footprint here is
   RSS). Test: `spawnpolicy`, `procpathtest`.
+- Done: **`posix_spawn` port actions** are copied in and checked before anything else, as
+  XNU does: `EINVAL` for fewer bytes than one action, more than a 16 KB page, a `pspa_count`
+  that disagrees with the size, a type past `PSPA_PTRAUTH_TASK_PORT`, and more than 14
+  exception, 128 watch, 3 registered or 1 PAC task port actions. Test: `spawnpolicy`.
 - **`posix_spawn`**, still open: QoS clamp and thread limit (not kept), a process with no
   `JETSAM_SET` stays in band 0 where XNU gives `JETSAM_PRIORITY_DEFAULT` (180), dirty tracking
-  and RunningBoard assertions for the active state, `POSIX_CRED_LOGIN` (no login name is kept), port-action count limits (`EINVAL`), and
-  unknown port-action types (logged, XNU: `EINVAL`). `SETSCHEDPARAM`/`SETSCHEDULER` are
+  and RunningBoard assertions for the active state, `POSIX_CRED_LOGIN` (no login name is kept), and a port action naming a port the caller has
+  no send right for (XNU: `EINVAL`). `SETSCHEDPARAM`/`SETSCHEDULER` are
   ignored as XNU ignores them; `DISABLE_ASLR`/`RESLIDE`/`HIGH_BITS_ASLR` cannot be honored on
   the host's mappings.
 - Done: **`hw.optional.*`** checked by hand against `kern_mib.c` and `arm_features.inc`: every
