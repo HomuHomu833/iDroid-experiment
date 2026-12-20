@@ -84,7 +84,7 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 		// buffer-compression unsupported and QuartzCore composites into 8-bit BGRA instead of
 		// 2-plane 10-bit 'b3a8'.
 		"arm-io": {{"soc-generation", vData("H10\x00")}},
-		"chosen": {
+		"chosen": append([]kv{
 			{"display-scale", vData(u32(2))},
 			// 16-byte housing-color structure populated by iBoot from syscfg on Apple Silicon
 			// Macs (version 1, enclosure color 2 = silver).
@@ -100,7 +100,7 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 				0, 0, 0, 0,
 				0, 0, 0, 0,
 			})},
-		},
+		}, macChosenBoot()...),
 	}
 
 	var dtWalk func(n *dtNode) *regNode

@@ -5017,6 +5017,17 @@ void init_input() {
   std::copy_n(hostlink::boot_keyboards, hostlink::kKeyboards, g_inputs->keyboards);
 }
 
+bool chosen_data(const char* key, std::string* out) {
+  for (const Node& n : g_nodes) {
+    if (n.name != "chosen") continue;
+    const Value* v = n.props.get(key);
+    if (!v || v->t != Value::kData) return false;
+    *out = v->s;
+    return true;
+  }
+  return false;
+}
+
 bool disk_node(const char* name, bool* raw, uint32_t* rdev) {
   *raw = name[0] == 'r';
   if (*raw) ++name;

@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <map>
+#include <string>
 
 #include "../../kernel/bsd_sysctl.cpp"
 
@@ -53,6 +55,14 @@ idroid::trap::Sys idroid::trap::kctl_reg_list(const uint64_t*) { return Sys::ok(
 idroid::trap::Sys idroid::trap::systm_pcblist(bool, const uint64_t*) { return Sys::ok(); }
 idroid::trap::Sys idroid::trap::systm_stats(bool, const uint64_t*) { return Sys::ok(); }
 int idroid::trap::systm_pcbcount(bool) { return 0; }
+// IODeviceTree:/chosen, as each check sets it.
+static std::map<std::string, std::string> g_chosen;
+bool idroid::iokit::chosen_data(const char* key, std::string* out) {
+  auto it = g_chosen.find(key);
+  if (it == g_chosen.end()) return false;
+  *out = it->second;
+  return true;
+}
 idroid::mig::Kobj idroid::ipc::kobject_of(uint32_t name, uint64_t* data) {
   if (data) *data = 0;
   return name == 5 ? mig::Kobj::kTask : mig::Kobj::kNone;  // 5: a task port in these checks
@@ -72,6 +82,48 @@ void check(bool ok, const char* what) {
   } else {
     printf("ok %s\n", what);
   }
+}
+
+// The sysctls XNU answers from /chosen: ENOENT without it, an iPhone's boot manifest hash in
+// upper-case hex, a Mac's boot objects path and UUIDs, read only.
+void check_chosen() {
+  using namespace idroid;
+  using namespace idroid::trap;
+  const uint64_t old_hi = vm::g_guest_hi;
+  vm::g_guest_hi = UINT64_MAX;
+  auto read = [&](const char* name, std::string* out, const void* newp = nullptr) {
+    const Entry* e = by_name(name, strlen(name));
+    if (!e || !e->rw) return -1;
+    char buf[1100] = {};
+    size_t len = sizeof buf;
+    uint64_t a[6] = {0, 0, reinterpret_cast<uint64_t>(buf), reinterpret_cast<uint64_t>(&len),
+                     reinterpret_cast<uint64_t>(newp), newp ? 4u : 0u};
+    const Sys r = e->rw(a);
+    if (!r.err) *out = std::string(buf, len ? len - 1 : 0);
+    return static_cast<int>(r.err);
+  };
+  std::string v;
+  g_chosen.clear();
+  for (const char* n : {"kern.bootuuid", "kern.apfsprebootuuid", "kern.targetsystemvolgroupuuid", "kern.bootobjectspath"})
+    check(read(n, &v) == d::ENOENT_, n);
+  g_chosen["boot-manifest-hash"] = std::string("\x01\xab\x00\xff", 4);
+  check(!read("kern.bootobjectspath", &v) && v == "01AB00FF", "kern.bootobjectspath: the manifest hash in hex");
+  g_chosen["boot-manifest-hash"] = std::string(49, 'x');
+  check(read("kern.bootobjectspath", &v) == d::ENOENT_, "kern.bootobjectspath: a hash past 48 bytes");
+  g_chosen["boot-objects-path"] = std::string("VG/boot/HASH\0", 13);
+  check(!read("kern.bootobjectspath", &v) && v == "VG/boot/HASH", "kern.bootobjectspath: boot-objects-path first");
+  const std::string uuid = "0123ABCD-0000-4000-8000-000000000001";
+  g_chosen["boot-uuid"] = uuid + '\0';
+  check(!read("kern.bootuuid", &v) && v == uuid, "kern.bootuuid");
+  check(read("kern.apfsprebootuuid", &v) == d::ENOENT_, "kern.apfsprebootuuid: none");
+  g_chosen["associated-volume-group"] = uuid + '\0';
+  check(!read("kern.targetsystemvolgroupuuid", &v) && v == uuid, "kern.targetsystemvolgroupuuid: associated group");
+  g_chosen["apfs-preboot-uuid"] = "not-a-uuid";
+  check(read("kern.apfsprebootuuid", &v) == d::ENOENT_, "kern.apfsprebootuuid: not a UUID");
+  int32_t nv = 1;
+  check(read("kern.bootuuid", &v, &nv) == d::EPERM_, "kern.bootuuid: read only");
+  g_chosen.clear();
+  vm::g_guest_hi = old_hi;
 }
 
 // Tier 2 sysctls, through their entries and handlers: kern.msgbuf, vm.darkwake_mode
@@ -361,6 +413,7 @@ int main() {
 
   check_procargs();
   check_tier2();
+  check_chosen();
   check_name_and_format();
   if (failures) return 1;
   printf("all sysctltest checks passed\n");

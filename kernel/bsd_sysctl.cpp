@@ -13,9 +13,11 @@
 
 #include <pthread.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <vector>
 
 #include "bluetooth.h"
@@ -23,6 +25,7 @@
 #include "cpu_topo.h"
 #include "darwin.h"
 #include "identity.h"
+#include "iokit.h"
 #include "ipc.h"
 #include "mig.h"
 #include "panel_clients.h"
@@ -155,6 +158,62 @@ const ArmCaps& arm_caps() {
 int arm_cap(int bit) { return (arm_caps().bytes[bit >> 3] >> (bit & 7)) & 1; }
 
 Value str(const char* s) { return {T::kStr, s}; }
+
+Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp);
+
+// The sysctls XNU answers from IODeviceTree:/chosen (bsd/kern/kern_sysctl.c, with
+// IOGetBootUUID, IOGetApfsPrebootUUID, IOGetAssociatedApfsVolgroupUUID, IOGetBootObjectsPath and
+// IOGetBootManifestHash of iokit/bsddev/IOKitBSDInit.cpp).
+enum class Chosen { kBootUuid, kPrebootUuid, kVolGroupUuid, kBootObjects };
+
+// A UUID string property: at most a uuid_string_t (37 bytes), read up to its NUL, and a UUID.
+bool chosen_uuid(const char* key, std::string* out) {
+  std::string v;
+  if (!iokit::chosen_data(key, &v) || v.size() > 37) return false;
+  v = v.c_str();
+  if (v.size() != 36) return false;
+  for (size_t i = 0; i < 36; ++i)
+    if ((i == 8 || i == 13 || i == 18 || i == 23) ? v[i] != '-' : !isxdigit(static_cast<unsigned char>(v[i])))
+      return false;
+  *out = v;
+  return true;
+}
+
+bool chosen_value(Chosen which, std::string* out) {
+  switch (which) {
+    case Chosen::kBootUuid: return chosen_uuid("boot-uuid", out);
+    case Chosen::kPrebootUuid: return chosen_uuid("apfs-preboot-uuid", out);
+    case Chosen::kVolGroupUuid:  // the preboot volume group, or the one a special boot names
+      return chosen_uuid("apfs-preboot-uuid", out) || chosen_uuid("associated-volume-group", out);
+    case Chosen::kBootObjects: {
+      // An Apple Silicon Mac's boot-objects-path, else an iPhone's boot manifest hash in
+      // upper-case hex (the boot objects are in the Preboot volume under that name).
+      std::string v;
+      if (iokit::chosen_data("boot-objects-path", &v) && v.size() <= 1024) {
+        *out = v.c_str();
+        return true;
+      }
+      if (!iokit::chosen_data("boot-manifest-hash", &v) || v.size() > 48) return false;
+      static const char kHex[] = "0123456789ABCDEF";
+      out->clear();
+      for (unsigned char c : v) *out += kHex[c >> 4], *out += kHex[c & 15];
+      return true;
+    }
+  }
+  return false;
+}
+
+thread_local std::string g_chosen_reply;
+
+Sys chosen_sysctl(const uint64_t* a, Chosen which) {
+  std::string v;
+  if (!chosen_value(which, &v)) return Sys::fail(d::ENOENT_);
+  if (a[4]) return Sys::fail(d::EPERM_);  // CTLFLAG_RD
+  g_chosen_reply = v;
+  const Entry reply{"", {0}, [] { return str(g_chosen_reply.c_str()); }};
+  return read_value(reply, a[2], a[3]);
+}
+
 Value i32(int64_t v) { return {T::kI32, nullptr, v}; }
 Value i64(int64_t v) { return {T::kI64, nullptr, v}; }
 
@@ -410,7 +469,14 @@ const Entry kEntries[] = {
     {"security.mac.lockdown_mode_state_public", {0}, [] { return i32(0); }},
     {"kern.prng.user_reseed_count", {0}, [] { return i64(0); }},
     {"vm.ecc.enabled", {0}, [] { return i32(0); }},
-    {"kern.bootobjectspath", {0}, [] { return str(""); }},
+    // XNU kern_sysctl.c: what iBoot left in IODeviceTree:/chosen, ENOENT where it left nothing.
+    {"kern.bootuuid", {0}, [] { return str(""); }, [](const uint64_t* a) { return chosen_sysctl(a, Chosen::kBootUuid); }},
+    {"kern.apfsprebootuuid", {0}, [] { return str(""); },
+     [](const uint64_t* a) { return chosen_sysctl(a, Chosen::kPrebootUuid); }},
+    {"kern.targetsystemvolgroupuuid", {0}, [] { return str(""); },
+     [](const uint64_t* a) { return chosen_sysctl(a, Chosen::kVolGroupUuid); }},
+    {"kern.bootobjectspath", {0}, [] { return str(""); },
+     [](const uint64_t* a) { return chosen_sysctl(a, Chosen::kBootObjects); }},
     {"kern.memorystatus_level", {0}, [] { return i32(proc::memorystatus_level()); }},
     {"hw.machine", {6, 1}, [] { return str(loader::is_macos() ? "arm64" : identity::get().machine); }},
     {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().board); }},

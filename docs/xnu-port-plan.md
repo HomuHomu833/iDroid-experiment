@@ -142,15 +142,17 @@ plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time
 `kern.waketime` already said), `vm.get_owned_vmobjects` (always empty: no task owns
 purgeable or tagged memory here). `kern.total_corpses_count` exists only on DEVELOPMENT
 kernels, so `ENOENT` is right. Shortcut: msgbuf and darkwake values are per process.
-`kern.bootuuid` and `kern.apfsprebootuuid` stay `ENOENT` on iOS, as XNU answers there: it
-reads them from `/chosen`'s `boot-uuid` and `apfs-preboot-uuid`, which an iPhone's iBoot does
-not set (it roots through `root-matching`, which the phone's tree has), and no iOS 27 code in
-the shared cache names either sysctl. Still open: an Apple Silicon Mac's iBoot does set them
-(with `boot-objects-path`), so the macOS registry (`tools/fwprep/macos.go`) needs them, with
-a Preboot `<volume group>/boot/<hash>` directory to match. Also open: XNU's
-`kern.bootobjectspath` on a phone is `/chosen`'s `boot-manifest-hash` in hex (here 48 zero
-bytes, a template placeholder) where ikernel answers `""`; the firmware reads it, and
-fwprep makes no `/private/preboot/<hash>` directory, so change both together.
+**Done: the boot objects in `/chosen`** (host tests `sysctltest`, fwprep `bootobjects_test.go`):
+`kern.bootuuid`, `kern.apfsprebootuuid`, `kern.targetsystemvolgroupuuid` and
+`kern.bootobjectspath` are read from the registry's `/chosen` as XNU reads them (UUIDs checked,
+`ENOENT` where iBoot left nothing, read only). On the phone that is `boot-manifest-hash` in
+upper-case hex (fwprep's own SHA-384, as there is no personalized manifest), with
+`/private/preboot/<hash>` and `/private/preboot/active` made beside the registry; `boot-uuid`
+and `apfs-preboot-uuid` stay absent, as an iPhone's iBoot roots through `root-matching`, so
+`kern.bootuuid` answers `ENOENT` there as on a real phone. In macOS mode `/chosen` also has
+`boot-uuid` (the System volume), `apfs-preboot-uuid` (the volume group) and
+`boot-objects-path` (`<volume group>/boot/<hash>`, made in the Preboot volume). A root
+prepared before this has the zero placeholder until fwprep rebuilds its registry.
 
 
 - **Done** (`tests/guest/psettasks.c`): `host_processor_set_priv`, `processor_set_tasks`,

@@ -39,6 +39,9 @@ bool is_kext_load_history_request(const std::string& request);
 // devfs: is `name` ("disk0s1", or "rdisk0s1" for the raw device) the node of a disk in
 // the registry (an IOMedia with that BSD name)? Gives its device number.
 bool disk_node(const char* name, bool* raw, uint32_t* rdev);
+// A property of IODeviceTree:/chosen, where iBoot leaves what it booted (boot-uuid,
+// boot-manifest-hash, ...). False if the node has no such property.
+bool chosen_data(const char* key, std::string* out);
 
 // iokit_user_client_trap(connect, index, p1..p6): a[0] is the connection's name.
 uint64_t user_client_trap(const uint64_t* a);

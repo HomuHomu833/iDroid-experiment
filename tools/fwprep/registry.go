@@ -219,6 +219,8 @@ var added = map[string][]kv{
 		// iBoot writes the panel's UI scale here (3: @3x, 390 x 844 points on this panel);
 		// MobileGestalt's main-screen-scale and with it every UIKit size come from it.
 		{"display-scale", vData(u32(3))},
+		// Where the boot objects are (bootobjects.go); the tree's own is a zero placeholder.
+		{"boot-manifest-hash", vData(bootManifestHash[:])},
 	},
 }
 
@@ -989,6 +991,9 @@ func writeRegistry(root, dir string, dt *dtNode, keepTree []byte) error {
 		reg = buildMacRegistryWithIdentity(dt, devID)
 	} else {
 		reg = buildRegistryWithIdentity(dt, false, devID)
+	}
+	if err := ensureBootObjects(root, isMacTree(dt)); err != nil {
+		return fmt.Errorf("boot objects: %w", err)
 	}
 	return writeRegistryAndStamp(dir, nodeValue(reg), stampFor(dt))
 }
