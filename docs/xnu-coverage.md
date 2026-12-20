@@ -188,7 +188,7 @@ HOST_EXPIRED_TASK_INFO=6
 
 ## ioctl requests (_IO* in bsd/sys, bsd/net, bsd/netinet*, bsd/dev)
 
-56 of 640 handled, 584 with no mention.
+77 of 640 handled, 563 with no mention.
 
 ```
 BIOCFLUSH BIOCGBATCHWRITE BIOCGBLEN BIOCGDIRECTION BIOCGDLT BIOCGDLTLIST BIOCGDVRTIN BIOCGETIF
@@ -221,7 +221,7 @@ DKIOCGETMAXSWAPWRITE DKIOCGETMEMDEVINFO DKIOCGETMINSEGMENTALIGNMENTBYTECOUNT DKI
 DKIOCGETPROVISIONSTATUS DKIOCGETTHROTTLEMASK DKIOCISFORMATTED DKIOCISLOWPOWERMODE DKIOCISVIRTUAL
 DKIOCISWRITABLE DKIOCLOCKPHYSICALEXTENTS DKIOCREQUESTIDLE DKIOCSETBLOCKSIZE DKIOCSETTIER
 DKIOCSYNCHRONIZE DKIOCUNLOCKPHYSICALEXTENTS DTRACEHIOC_ADDDOF DTRACEHIOC_REMOVE DTRACEIOC
-FASTTRAPIOC FIOASYNC FIODEVICECXSTATE FIODEVICEEPSTATE FIODEVICELOCKED FIODTYPE FIOGETOWN FIOPINSWAP
+FASTTRAPIOC FIOASYNC FIODEVICECXSTATE FIODEVICEEPSTATE FIODEVICELOCKED FIOGETOWN FIOPINSWAP
 FIOSETOWN FSEVENTS_DEVICE_FILTER FSEVENTS_UNMOUNT_PENDING_ACK FSEVENTS_WANT_COMPACT_EVENTS
 FSEVENTS_WANT_EXTENDED_INFO FSIOC_AUTH_FS FSIOC_DIRLSEEK FSIOC_EVAL_ROOTAUTH
 FSIOC_EXCLAVE_FS_GET_BASE_DIRS FSIOC_EXCLAVE_FS_REGISTER FSIOC_EXCLAVE_FS_UNREGISTER
@@ -281,23 +281,20 @@ SIOCSIFPHYADDR_IN6_64 SIOCSIFPHYS SIOCSIFPREFIX_IN6 SIOCSIFPROBECONNECTIVITY SIO
 SIOCSIFSUBFAMILY SIOCSIFTHROTTLE SIOCSIFTIMESTAMPDISABLE SIOCSIFTIMESTAMPENABLE
 SIOCSIFULTRACONSTRAINED SIOCSIFVLAN SIOCSINBANDWAKEPKT SIOCSLOWAT SIOCSLOWPOWERWAKE SIOCSNDFLUSH_IN6
 SIOCSPFXFLUSH_IN6 SIOCSPGRP SIOCSPOINTOPOINTMDNS SIOCSQOSMARKINGENABLED SIOCSQOSMARKINGMODE
-SIOCSRTRFLUSH_IN6 SIOCSSCOPE6 SPOTLIGHT_IOC_GET_LAST_MTIME SPOTLIGHT_IOC_GET_MOUNT_TIME TIOCCBRK
-TIOCCDTR TIOCCONS TIOCDCDTIMESTAMP TIOCDCDTIMESTAMP_32 TIOCDCDTIMESTAMP_64 TIOCDRAIN
-TIOCDSIMICROCODE TIOCEXCL TIOCEXT TIOCFLUSH TIOCGDRAINWAIT TIOCGETA_32 TIOCGETA_64 TIOCGETC TIOCGETP
-TIOCGLTC TIOCGSID TIOCHPCL TIOCIXOFF TIOCIXON TIOCLBIC TIOCLBIS TIOCLGET TIOCLSET TIOCMBIC TIOCMBIS
-TIOCMGDTRWAIT TIOCMGET TIOCMODG TIOCMODS TIOCMSDTRWAIT TIOCMSET TIOCNOTTY TIOCNXCL TIOCPKT
-TIOCREVOKE TIOCREVOKECLEAR TIOCSBRK TIOCSCONS TIOCSDRAINWAIT TIOCSDTR TIOCSETA TIOCSETAF
-TIOCSETAF_32 TIOCSETAF_64 TIOCSETAW TIOCSETAW_32 TIOCSETAW_64 TIOCSETA_32 TIOCSETA_64 TIOCSETC
-TIOCSETN TIOCSETP TIOCSIG TIOCSLTC TIOCSTART TIOCSTAT TIOCSTI TIOCSTOP TIOCTIMESTAMP
-TIOCTIMESTAMP_32 TIOCTIMESTAMP_64 TIOCUCNTL TUNGDEBUG TUNSDEBUG VFSIOC_MOUNT_BYROLE
-VFSIOC_MOUNT_SNAPSHOT VFSIOC_REVERT_SNAPSHOT VFSIOC_ROOT_SNAPSHOT VGETSTATE VSETSTATE _DKIOCCSMAP
-_DKIOCCSPINEXTENT _DKIOCCSSETLVNAME _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESIZE
-_DKIOCSETSTATIC
+SIOCSRTRFLUSH_IN6 SIOCSSCOPE6 SPOTLIGHT_IOC_GET_LAST_MTIME SPOTLIGHT_IOC_GET_MOUNT_TIME TIOCCONS
+TIOCDCDTIMESTAMP TIOCDCDTIMESTAMP_32 TIOCDCDTIMESTAMP_64 TIOCDSIMICROCODE TIOCGDRAINWAIT TIOCGETA_32
+TIOCGETA_64 TIOCGETC TIOCGETP TIOCGLTC TIOCHPCL TIOCIXOFF TIOCIXON TIOCLBIC TIOCLBIS TIOCLGET
+TIOCLSET TIOCMGDTRWAIT TIOCMODG TIOCMODS TIOCMSDTRWAIT TIOCREVOKE TIOCREVOKECLEAR TIOCSCONS
+TIOCSDRAINWAIT TIOCSETA TIOCSETAF TIOCSETAF_32 TIOCSETAF_64 TIOCSETAW TIOCSETAW_32 TIOCSETAW_64
+TIOCSETA_32 TIOCSETA_64 TIOCSETC TIOCSETN TIOCSETP TIOCSLTC TIOCSTAT TIOCTIMESTAMP TIOCTIMESTAMP_32
+TIOCTIMESTAMP_64 TIOCUCNTL TUNGDEBUG TUNSDEBUG VFSIOC_MOUNT_BYROLE VFSIOC_MOUNT_SNAPSHOT
+VFSIOC_REVERT_SNAPSHOT VFSIOC_ROOT_SNAPSHOT VGETSTATE VSETSTATE _DKIOCCSMAP _DKIOCCSPINEXTENT
+_DKIOCCSSETLVNAME _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESIZE _DKIOCSETSTATIC
 ```
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-152 of 2603 handled, 2451 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+158 of 2603 handled, 2445 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -667,13 +664,12 @@ net.inet.mptcp.expected_progress_headstart net.inet.mptcp.fail net.inet.mptcp.ke
 net.inet.mptcp.mptcp_cap_retr net.inet.mptcp.no_first_party net.inet.mptcp.nrto
 net.inet.mptcp.pcbcount net.inet.mptcp.pcblist net.inet.mptcp.probecnt net.inet.mptcp.probeto
 net.inet.mptcp.reass_qlen net.inet.mptcp.rto net.inet.mptcp.rto_thresh net.inet.mptcp.rtthist_thresh
-net.inet.mptcp.tw net.inet.raw net.inet.raw.maxdgram net.inet.raw.pcbcount net.inet.raw.pcblist
-net.inet.raw.pcblist64 net.inet.raw.pcblist_n net.inet.raw.recvspace net.inet.tcp
-net.inet.tcp.background_sockets net.inet.tcp.backoff_maximum net.inet.tcp.blackhole
-net.inet.tcp.cache_list net.inet.tcp.cc_debug net.inet.tcp.change_mss_recommended
-net.inet.tcp.clear_tfocache net.inet.tcp.cubic_sockets net.inet.tcp.disable_access_to_stats
-net.inet.tcp.disable_tcp_heuristics net.inet.tcp.do_timestamps net.inet.tcp.ecn
-net.inet.tcp.ecn_initiate_out net.inet.tcp.ecn_timeout net.inet.tcp.fastopen_key
+net.inet.mptcp.tw net.inet.raw net.inet.raw.maxdgram net.inet.raw.pcblist net.inet.raw.pcblist64
+net.inet.raw.recvspace net.inet.tcp net.inet.tcp.background_sockets net.inet.tcp.backoff_maximum
+net.inet.tcp.blackhole net.inet.tcp.cache_list net.inet.tcp.cc_debug
+net.inet.tcp.change_mss_recommended net.inet.tcp.clear_tfocache net.inet.tcp.cubic_sockets
+net.inet.tcp.disable_access_to_stats net.inet.tcp.disable_tcp_heuristics net.inet.tcp.do_timestamps
+net.inet.tcp.ecn net.inet.tcp.ecn_initiate_out net.inet.tcp.ecn_timeout net.inet.tcp.fastopen_key
 net.inet.tcp.fin_timeout net.inet.tcp.heuristics_list net.inet.tcp.keepcnt net.inet.tcp.keepidle
 net.inet.tcp.keepinit net.inet.tcp.keepintvl net.inet.tcp.l4s_developer net.inet.tcp.log
 net.inet.tcp.log.bind_anon_port net.inet.tcp.log.enable net.inet.tcp.log.enable_usage
@@ -683,20 +679,19 @@ net.inet.tcp.log.rate_limit net.inet.tcp.log.rate_max net.inet.tcp.log.remote_po
 net.inet.tcp.log.remote_port_included net.inet.tcp.log.rtt_port net.inet.tcp.log.thflags_if_family
 net.inet.tcp.log_in_vain net.inet.tcp.max_persist_timeout net.inet.tcp.mptcp_preferred_version
 net.inet.tcp.mptcp_version_timeout net.inet.tcp.msl net.inet.tcp.mss_rec_low
-net.inet.tcp.mss_rec_medium net.inet.tcp.newreno_sockets net.inet.tcp.now net.inet.tcp.pcbcount
-net.inet.tcp.pcblist net.inet.tcp.pcblist64 net.inet.tcp.pcblist_n net.inet.tcp.probe_if_fix_port
-net.inet.tcp.progress_enable net.inet.tcp.reass net.inet.tcp.reass.overflows net.inet.tcp.reass.qlen
-net.inet.tcp.recvspace net.inet.tcp.report_stats_interval net.inet.tcp.rexmt_thresh
-net.inet.tcp.rxt_seg_drop net.inet.tcp.rxt_seg_max net.inet.tcp.sendspace net.inet.tcp.stats
-net.inet.tcp.syncookie net.inet.tcp.syncookie_hmac_sha256 net.inet.tcp.tcbhashsize
-net.inet.tcp.tcp_resched_timerlist net.inet.tcp.tcp_timer_advanced net.inet.tcp.test_cache
-net.inet.tcp.tso_debug net.inet.udp net.inet.udp.blackhole net.inet.udp.checksum net.inet.udp.log
-net.inet.udp.log.bind_anon_port net.inet.udp.log.enable net.inet.udp.log.enable_usage
-net.inet.udp.log.local_port_excluded net.inet.udp.log.local_port_included
-net.inet.udp.log.rate_current net.inet.udp.log.rate_duration net.inet.udp.log.rate_exceeded_total
-net.inet.udp.log.rate_limit net.inet.udp.log.rate_max net.inet.udp.log.remote_port_excluded
-net.inet.udp.log.remote_port_included net.inet.udp.log_in_vain net.inet.udp.maxdgram
-net.inet.udp.pcbcount net.inet.udp.pcblist net.inet.udp.pcblist64 net.inet.udp.pcblist_n
+net.inet.tcp.mss_rec_medium net.inet.tcp.newreno_sockets net.inet.tcp.now net.inet.tcp.pcblist
+net.inet.tcp.pcblist64 net.inet.tcp.probe_if_fix_port net.inet.tcp.progress_enable
+net.inet.tcp.reass net.inet.tcp.reass.overflows net.inet.tcp.reass.qlen net.inet.tcp.recvspace
+net.inet.tcp.report_stats_interval net.inet.tcp.rexmt_thresh net.inet.tcp.rxt_seg_drop
+net.inet.tcp.rxt_seg_max net.inet.tcp.sendspace net.inet.tcp.stats net.inet.tcp.syncookie
+net.inet.tcp.syncookie_hmac_sha256 net.inet.tcp.tcbhashsize net.inet.tcp.tcp_resched_timerlist
+net.inet.tcp.tcp_timer_advanced net.inet.tcp.test_cache net.inet.tcp.tso_debug net.inet.udp
+net.inet.udp.blackhole net.inet.udp.checksum net.inet.udp.log net.inet.udp.log.bind_anon_port
+net.inet.udp.log.enable net.inet.udp.log.enable_usage net.inet.udp.log.local_port_excluded
+net.inet.udp.log.local_port_included net.inet.udp.log.rate_current net.inet.udp.log.rate_duration
+net.inet.udp.log.rate_exceeded_total net.inet.udp.log.rate_limit net.inet.udp.log.rate_max
+net.inet.udp.log.remote_port_excluded net.inet.udp.log.remote_port_included net.inet.udp.log_in_vain
+net.inet.udp.maxdgram net.inet.udp.pcblist net.inet.udp.pcblist64
 net.inet.udp.port_unreach_rlc_bucket_ms net.inet.udp.port_unreach_rlc_enable
 net.inet.udp.port_unreach_rlc_use_ts net.inet.udp.port_unreach_rlc_verbose
 net.inet.udp.randomize_ports net.inet.udp.recvspace net.inet.udp.stats net.inet6 net.inet6.icmp6
@@ -1199,7 +1194,6 @@ DKIOCSYNCHRONIZE: system_cmds
 DTRACEHIOC_ADDDOF: dyld
 DTRACEHIOC_REMOVE: dyld
 FIOASYNC: system_cmds
-FIODTYPE: file_cmds Libc shell_cmds
 FSIOC_SYNC_VOLUME: Libc
 SIOCATMARK: Libc
 SIOCDIFADDR: network_cmds
@@ -1302,22 +1296,13 @@ SIOCSPFXFLUSH_IN6: network_cmds
 SIOCSQOSMARKINGENABLED: configd network_cmds
 SIOCSQOSMARKINGMODE: network_cmds
 SIOCSRTRFLUSH_IN6: network_cmds
-TIOCCBRK: Libc
-TIOCDRAIN: Libc
-TIOCEXT: adv_cmds
-TIOCFLUSH: Libc
 TIOCGETP: Libc
-TIOCGSID: Libc
 TIOCIXOFF: Libc
 TIOCIXON: Libc
-TIOCNOTTY: DiskArbitration lsof network_cmds
-TIOCSBRK: Libc
 TIOCSETA: Libc
 TIOCSETAF: Libc
 TIOCSETAW: Libc
 TIOCSETP: Libc
-TIOCSTART: Libc
-TIOCSTOP: Libc
 ```
 
 ### sysctl names (SYSCTL_* declarations, debug.* left out)
@@ -1353,13 +1338,7 @@ net.inet.ip.stats: network_cmds
 net.inet.ipsec.stats: network_cmds
 net.inet.mptcp.allow_aggregate: configd
 net.inet.mptcp.pcblist: network_cmds
-net.inet.raw.pcbcount: network_cmds
-net.inet.raw.pcblist_n: network_cmds
-net.inet.tcp.pcbcount: network_cmds
-net.inet.tcp.pcblist_n: network_cmds
 net.inet.tcp.stats: network_cmds
-net.inet.udp.pcbcount: network_cmds
-net.inet.udp.pcblist_n: network_cmds
 net.inet.udp.stats: network_cmds
 net.inet6.ip6.mcast.filters: network_cmds
 net.inet6.ipsec6.stats: network_cmds

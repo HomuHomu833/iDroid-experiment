@@ -60,6 +60,10 @@ void necp_duplicated(int from, int to, bool clofork = false, bool fileport = fal
 int necp_clofork(int fd, int flags = -1);
 void net_fd_closed(int fd);
 bool net_is_internal_fd(int fd);
+// net.inet.{tcp,udp,raw}.pcblist_n (a sysctl's arguments) and .pcbcount, by IPPROTO_TCP,
+// IPPROTO_UDP or IPPROTO_RAW (bsd_proc.cpp).
+Sys pcblist_n(int proto, const uint64_t* a);
+int pcbcount(int proto);
 bool icmp_poll_err_is_readable(int fd);
 ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, uint32_t offender_ip,
                                     uint32_t orig_dst_ip, const uint8_t* err_payload,

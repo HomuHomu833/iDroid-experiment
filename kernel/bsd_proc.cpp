@@ -3,8 +3,10 @@
 // proc_info: the queries about this process that libSystem, libdispatch and Foundation
 // make about themselves.
 #include <dirent.h>
-#include <fcntl.h>
+#include <linux/tcp.h>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -12,6 +14,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <ctime>
 #include <vector>
@@ -26,6 +30,7 @@
 #include "log.h"
 #include "maps_reader.h"
 #include "path.h"
+#include "pidfd.h"
 #include "trap.h"
 #include "tcp_endpoints.h"
 #include "proc.h"
@@ -261,6 +266,286 @@ uint32_t visible_fd_count(int32_t target, int32_t caller) {
 }
 
 }  // namespace
+
+// net.inet.{tcp,udp,raw}.pcblist_n and .pcbcount (XNU bsd/netinet/in_pcblist.c, tcp_subr.c,
+// udp_usrreq.c, raw_ip.c), which netstat lists sockets with. Linux keeps its socket tables
+// from apps (/proc/net and sock_diag are refused), so the list is of the guest's own
+// sockets: every guest process's descriptors, borrowed with pidfd_getfd and asked about.
+// shortcut: Android's own sockets, closed TIME_WAIT connections and processes that cannot be
+// borrowed from (Android before 12) are missing; list them if a host source ever opens up.
+namespace {
+#pragma pack(push, 4)
+// Layouts: XNU bsd/netinet/in_pcb.h (xinpgen, xinpcb_n), bsd/sys/socketvar.h (xsocket_n,
+// xsockbuf_n, xsockstat_n, XSO_*), bsd/netinet/tcp_var.h (xtcpcb_n), all under pack(4).
+struct XInpGen {
+  uint32_t len, count;
+  uint64_t gen, sogen;
+};
+struct XInpcbN {
+  uint32_t len, kind;
+  uint64_t inpp;
+  uint16_t fport, lport;
+  uint64_t ppcb, gencnt;
+  int32_t flags;
+  uint32_t flow;
+  uint8_t vflag, ttl, proto;
+  uint32_t faddr[4], laddr[4];  // in6_addr, or IPv4 in the last word (in_addr_4in6)
+  uint8_t tos;
+  struct {
+    uint8_t hlim;
+    int32_t cksum;
+    uint16_t ifindex;
+    int16_t hops;
+  } v6;
+  uint32_t flowhash, flags2;
+};
+struct XSocketN {
+  uint32_t len, kind;
+  uint64_t so;
+  int16_t type;
+  uint32_t options;
+  int16_t linger, state;
+  uint64_t pcb;
+  int32_t protocol, family;
+  int16_t qlen, incqlen, qlimit, timeo;
+  uint16_t error;
+  int32_t pgid;
+  uint32_t oobmark, uid;
+  int32_t last_pid, e_pid;
+  uint64_t gencnt;
+  uint32_t flags, flags1;
+  int32_t usecount, retaincnt;
+  uint32_t filter_flags;
+};
+struct XSockbufN {
+  uint32_t len, kind, cc, hiwat, mbcnt, mbmax;
+  int32_t lowat;
+  int16_t flags, timeo;
+};
+struct XSockstatN {
+  uint32_t len, kind;
+  uint64_t tc[4][4];  // per traffic class: rx packets, rx bytes, tx packets, tx bytes
+};
+struct XTcpcbN {
+  uint32_t len, kind;
+  uint64_t segq;
+  int32_t dupacks, timer[4], state;
+  uint32_t flags;
+  int32_t force;
+  uint32_t seqs[8], rcv_nxt, rcv_adv, rcv_wnd, rcv_up, snd_wnd, snd_cwnd, snd_ssthresh, maxopd;
+  uint32_t rest1[5], maxseg, rest2[6];
+  int32_t softerror;
+  uint8_t oob[6];
+  uint32_t rest3[8];
+};
+#pragma pack(pop)
+static_assert(sizeof(XInpGen) == 24 && sizeof(XInpcbN) == 104 && offsetof(XInpcbN, faddr) == 48);
+static_assert(sizeof(XSocketN) == 104 && offsetof(XSocketN, pgid) == 56 && offsetof(XSocketN, gencnt) == 76);
+static_assert(sizeof(XSockbufN) == 32 && sizeof(XSockstatN) == 136);
+static_assert(sizeof(XTcpcbN) == 204 && offsetof(XTcpcbN, state) == 36 && offsetof(XTcpcbN, maxseg) == 132);
+
+constexpr uint32_t kXsoSocket = 0x1, kXsoRcvbuf = 0x2, kXsoSndbuf = 0x4, kXsoStats = 0x8,
+                   kXsoInpcb = 0x10, kXsoTcpcb = 0x20;
+constexpr size_t round64(size_t n) { return (n + 7) & ~size_t{7}; }
+constexpr size_t kInpItem = round64(sizeof(XInpcbN)) + round64(sizeof(XSocketN)) +
+                            2 * round64(sizeof(XSockbufN)) + round64(sizeof(XSockstatN));
+
+// Appends the records of host socket `fd` if it is one of `proto`'s (IPPROTO_TCP,
+// IPPROTO_UDP, or IPPROTO_RAW for the raw and ICMP sockets XNU keeps with them).
+bool pcb_records(int fd, int proto, uint64_t handle, uint64_t gen, int32_t pid, uint32_t uid,
+                 std::vector<uint8_t>& out) {
+  int dom = 0, type = 0, p = 0;
+  socklen_t n = sizeof dom;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &dom, &n) || (dom != AF_INET && dom != AF_INET6)) return false;
+  n = sizeof type;
+  getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n);
+  n = sizeof p;
+  getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &p, &n);
+  const bool raw = type == SOCK_RAW || p == IPPROTO_ICMP || p == IPPROTO_ICMPV6;
+  if (proto == IPPROTO_RAW ? !raw : (raw || p != proto)) return false;
+
+  sockaddr_storage local{}, remote{};
+  socklen_t ll = sizeof local, rl = sizeof remote;
+  getsockname(fd, reinterpret_cast<sockaddr*>(&local), &ll);
+  const bool connected = getpeername(fd, reinterpret_cast<sockaddr*>(&remote), &rl) == 0;
+
+  XInpcbN inp{};
+  inp.len = sizeof inp;
+  inp.kind = kXsoInpcb;
+  inp.inpp = inp.ppcb = handle;
+  inp.gencnt = gen;
+  inp.proto = static_cast<uint8_t>(raw ? p : 0);
+  auto put = [&](const sockaddr_storage& a, uint16_t& port, uint32_t (&addr)[4]) {
+    if (a.ss_family == AF_INET) {
+      auto& in = reinterpret_cast<const sockaddr_in&>(a);
+      port = in.sin_port;
+      memcpy(&addr[3], &in.sin_addr, 4);
+    } else if (a.ss_family == AF_INET6) {
+      auto& in6 = reinterpret_cast<const sockaddr_in6&>(a);
+      port = in6.sin6_port;
+      memcpy(addr, &in6.sin6_addr, 16);
+    }
+  };
+  put(local, inp.lport, inp.laddr);
+  if (connected) put(remote, inp.fport, inp.faddr);
+  if (dom == AF_INET) {
+    inp.vflag = 0x1;  // INP_IPV4
+    int ttl = 0;
+    n = sizeof ttl;
+    if (!getsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, &n)) inp.ttl = static_cast<uint8_t>(ttl);
+  } else {  // XNU tcp_usrreq.c, in6_pcb.c: a v4-mapped peer or address makes it IPv4's
+    auto& l6 = reinterpret_cast<const sockaddr_in6&>(local).sin6_addr;
+    auto& r6 = reinterpret_cast<const sockaddr_in6&>(remote).sin6_addr;
+    int v6only = 0;
+    n = sizeof v6only;
+    getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &n);
+    if (connected) inp.vflag = IN6_IS_ADDR_V4MAPPED(&r6) ? 0x1 : 0x2;
+    else if (IN6_IS_ADDR_V4MAPPED(&l6)) inp.vflag = 0x1;
+    else inp.vflag = 0x2 | (IN6_IS_ADDR_UNSPECIFIED(&l6) && !v6only ? 0x1 : 0);
+  }
+
+  XSocketN so{};
+  so.len = sizeof so;
+  so.kind = kXsoSocket;
+  so.so = so.pcb = handle;
+  so.type = static_cast<int16_t>(type);
+  so.protocol = raw ? p : proto;
+  so.family = dom == AF_INET ? 2 : 30;
+  so.uid = uid;
+  so.last_pid = so.e_pid = pid;
+  so.gencnt = gen;
+  so.usecount = 1;
+  if (connected) so.state |= 0x2;  // SS_ISCONNECTED
+
+  XSockbufN rcv{}, snd{};
+  rcv.len = snd.len = sizeof rcv;
+  rcv.kind = kXsoRcvbuf;
+  snd.kind = kXsoSndbuf;
+  int v = 0;
+  n = sizeof v;
+  // Linux reports double the size asked for (its bookkeeping); XNU the size itself.
+  if (!getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &v, &n)) rcv.hiwat = static_cast<uint32_t>(v / 2);
+  n = sizeof v;
+  if (!getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &v, &n)) snd.hiwat = static_cast<uint32_t>(v / 2);
+  rcv.lowat = snd.lowat = 1;
+
+  XSockstatN st{};
+  st.len = sizeof st;
+  st.kind = kXsoStats;
+
+  XTcpcbN tcb{};
+  if (proto == IPPROTO_TCP) {
+    tcb.len = sizeof tcb;
+    tcb.kind = kXsoTcpcb;
+    tcp_info ti{};
+    n = sizeof ti;
+    if (!getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &n) && ti.tcpi_state < sizeof tcp_endpoints::kDarwinStates) {
+      tcb.state = tcp_endpoints::kDarwinStates[ti.tcpi_state];
+      tcb.maxseg = ti.tcpi_snd_mss;
+      tcb.snd_cwnd = ti.tcpi_snd_cwnd * ti.tcpi_snd_mss;
+      tcb.snd_ssthresh = ti.tcpi_snd_ssthresh * ti.tcpi_snd_mss;
+      tcb.rcv_wnd = ti.tcpi_rcv_space;
+      if (tcb.state == 1) {  // a listener: its accept queue and backlog (Linux's TCP_INFO)
+        so.options |= 0x2;   // SO_ACCEPTCONN
+        so.qlen = static_cast<int16_t>(ti.tcpi_unacked);
+        so.qlimit = static_cast<int16_t>(ti.tcpi_sacked);
+      }
+      // Best effort's traffic class: what Linux counts (from 4.1 and 4.2).
+      if (n >= offsetof(tcp_info, tcpi_segs_in) + sizeof ti.tcpi_segs_in) {
+        st.tc[0][0] = ti.tcpi_segs_in;
+        st.tc[0][1] = ti.tcpi_bytes_received;
+        st.tc[0][2] = ti.tcpi_segs_out;
+        st.tc[0][3] = ti.tcpi_bytes_acked;
+      }
+    }
+    if (tcb.state != 1) {
+      if (ioctl(fd, FIONREAD, &v) == 0) rcv.cc = static_cast<uint32_t>(v);
+      if (ioctl(fd, TIOCOUTQ, &v) == 0) snd.cc = static_cast<uint32_t>(v);
+    }
+  } else {
+    if (ioctl(fd, FIONREAD, &v) == 0) rcv.cc = static_cast<uint32_t>(v);
+    if (ioctl(fd, TIOCOUTQ, &v) == 0) snd.cc = static_cast<uint32_t>(v);
+  }
+
+  auto add = [&](const void* rec, size_t len) {
+    const size_t at = out.size();
+    out.resize(at + round64(len));
+    memcpy(out.data() + at, rec, len);
+  };
+  add(&inp, sizeof inp);
+  add(&so, sizeof so);
+  add(&rcv, sizeof rcv);
+  add(&snd, sizeof snd);
+  add(&st, sizeof st);
+  if (proto == IPPROTO_TCP) add(&tcb, sizeof tcb);
+  return true;
+}
+
+// The records of every guest socket of `proto`, each socket once; returns how many.
+int pcb_list(int proto, std::vector<uint8_t>& out) {
+  int32_t hosts[proc::kMaxProcs];
+  const int nh = proc::host_pids(hosts, proc::kMaxProcs);
+  const int32_t self = getpid(), caller = proc::self_pid();
+  std::vector<uint64_t> seen;
+  int count = 0;
+  for (int i = 0; i < nh; ++i) {
+    const int32_t pid = proc::guest_pid_of(hosts[i]);
+    proc::Cred cred{};
+    if (pid < 0 || !proc::cred_of_pid(pid, &cred)) continue;
+    char dirpath[64];
+    path::format_proc_pid(dirpath, sizeof dirpath, hosts[i], "/fd");
+    DIR* dir = opendir(dirpath);
+    if (!dir) continue;
+    const int skip = hosts[i] == self ? dirfd(dir) : -1;
+    while (dirent* ent = readdir(dir)) {
+      if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+      const int fd = atoi(ent->d_name);
+      if (is_hidden_fd(hosts[i] == self ? caller : pid, caller, fd, skip)) continue;
+      char fpath[96];
+      path::format_proc_pid_fd(fpath, sizeof fpath, hosts[i], fd);
+      struct stat st{};
+      if (stat(fpath, &st) || !S_ISSOCK(st.st_mode)) continue;
+      if (std::find(seen.begin(), seen.end(), st.st_ino) != seen.end()) continue;
+      seen.push_back(st.st_ino);
+      const int borrowed = hosts[i] == self ? fd : pidfd::duplicate(hosts[i], fd);
+      if (borrowed < 0) continue;
+      if (pcb_records(borrowed, proto, st.st_ino, count + 1, pid, cred.euid, out)) ++count;
+      if (borrowed != fd) close(borrowed);
+    }
+    closedir(dir);
+  }
+  return count;
+}
+}  // namespace
+
+Sys pcblist_n(int proto, const uint64_t* a) {
+  std::vector<uint8_t> items;
+  const int n = pcb_list(proto, items);
+  XInpGen head{sizeof(XInpGen), static_cast<uint32_t>(n), static_cast<uint64_t>(n), static_cast<uint64_t>(n)};
+  const size_t item = kInpItem + (proto == IPPROTO_TCP ? round64(sizeof(XTcpcbN)) : 0);
+  uint64_t oldlen = 0;
+  if (a[3] && !copy_in(&oldlen, a[3], sizeof oldlen)) return Sys::fail(d::EFAULT_);
+  if (!a[2]) {  // a size query: room for an eighth more, as XNU estimates
+    const uint64_t want = 2 * sizeof head + (n + n / 8 + 1) * item;
+    if (a[3] && !copy_out(a[3], &want, sizeof want)) return Sys::fail(d::EFAULT_);
+    return Sys::ok();
+  }
+  if (a[4]) return Sys::fail(d::EPERM_);
+  std::vector<uint8_t> all(sizeof head);
+  memcpy(all.data(), &head, sizeof head);
+  if (n) {  // XNU ends a list with the header again, for a reader to check it was stable
+    all.insert(all.end(), items.begin(), items.end());
+    all.insert(all.end(), all.begin(), all.begin() + sizeof head);
+  }
+  const uint64_t len = std::min<uint64_t>(oldlen, all.size());
+  if (!copy_out(a[2], all.data(), len) || !copy_out(a[3], &len, sizeof len)) return Sys::fail(d::EFAULT_);
+  return len < all.size() ? Sys::fail(d::ENOMEM_) : Sys::ok();
+}
+
+int pcbcount(int proto) {
+  std::vector<uint8_t> items;
+  return pcb_list(proto, items);
+}
 
 // proc_info_extended_id(callnum, pid, flavor, flags, ext_id, arg, buffer, buffersize): the
 // same queries, answered only if the pid still names the process the caller means

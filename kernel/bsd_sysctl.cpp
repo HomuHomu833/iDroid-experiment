@@ -2,6 +2,7 @@
 
 // sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 27.2.1 (24B156) reports,
 // with host counts for CPUs and memory, and the device and system of the root (identity.h).
+#include <netinet/in.h>
 #include <sys/sysinfo.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -366,6 +367,13 @@ const Entry kEntries[] = {
     {"vm.self_region_footprint", {0}, [] { return i32(g_self_region_footprint); }, self_region_footprint},
     {"vm.darkwake_mode", {0}, [] { return i32(g_darkwake_mode); }, darkwake_mode},
     {"vm.get_owned_vmobjects", {0}, [] { return i32(0); }, owned_vmobjects},
+    // netstat's socket lists (XNU bsd/netinet/{tcp_subr,udp_usrreq,raw_ip}.c; bsd_proc.cpp).
+    {"net.inet.tcp.pcblist_n", {0}, [] { return i32(0); }, [](const uint64_t* a) { return pcblist_n(IPPROTO_TCP, a); }},
+    {"net.inet.udp.pcblist_n", {0}, [] { return i32(0); }, [](const uint64_t* a) { return pcblist_n(IPPROTO_UDP, a); }},
+    {"net.inet.raw.pcblist_n", {0}, [] { return i32(0); }, [](const uint64_t* a) { return pcblist_n(IPPROTO_RAW, a); }},
+    {"net.inet.tcp.pcbcount", {0}, [] { return i32(pcbcount(IPPROTO_TCP)); }},
+    {"net.inet.udp.pcbcount", {0}, [] { return i32(pcbcount(IPPROTO_UDP)); }},
+    {"net.inet.raw.pcbcount", {0}, [] { return i32(pcbcount(IPPROTO_RAW)); }},
     {"kern.uuid", {0}, [] { return str("2E2AB47B-9C29-3D5B-9F11-2F6E6C2C1A27"); }},
     {"kern.bootsessionuuid", {0}, [] { return str(boot_session_uuid()); }},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},

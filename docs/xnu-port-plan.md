@@ -167,9 +167,18 @@ if Security or configd need them.
 - **Process and memory tools, still to do:** `mach_zone_info`, `mach_memory_info` and
   `mach_zone_info_for_zone` (zprint): left unanswered, since ikernel has no kernel zones
   to report and made-up counts would mislead.
-- **Networking tools (network_cmds):** the `net.*.pcblist_n`, `*.stats`, `*.pcbcount` sysctls
-  (netstat), `net.systm.kctl.*` and `kevt.*`, and the BPF ioctls (`BIOC*`, tcpdump-like
-  tools). configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,
+- **Done: netstat's socket lists** (`tests/guest/pcblist.c`, and the firmware's own
+  `/usr/sbin/netstat -an` reading them, on a phone as an app): `net.inet.{tcp,udp,raw}.pcblist_n`
+  and `.pcbcount`, in XNU's records (`xinpgen`, `xinpcb_n`, `xsocket_n`, `xsockbuf_n`,
+  `xsockstat_n`, `xtcpcb_n`) with `tcp4`/`tcp6`/`tcp46` as XNU sets `inp_vflag`. Android keeps
+  Linux's socket tables from apps (`/proc/net/*` and `sock_diag` are refused), so the lists
+  are of the guest's sockets: each guest process's descriptors, borrowed with `pidfd_getfd`.
+  Shortcuts: Android's own sockets, closed `TIME_WAIT` connections and (before Android 12)
+  other processes' sockets are missing.
+- **Networking tools, still open:** `*.stats` (netstat -s: counters Linux keeps from apps;
+  made-up zeros would mislead), `net.systm.kctl.*` and `kevt.*`. BPF (`/dev/bpf*`: bootpd,
+  pcapd, mDNSResponderHelper, threadradiod) needs packet sockets, which Android never gives an
+  app. configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,
   `SIOCSIFNAT64PREFIX`, `SIOCGCONNINFO`, ...) only after checking what configd does on
   failure: the network setup is iDroid's own.
 - **The processor set and each processor have one port** (`psettasks` found a second name

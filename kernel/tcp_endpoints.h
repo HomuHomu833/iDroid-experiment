@@ -30,6 +30,10 @@ struct Bucket {
   uint32_t next;
   Entry entries[4];
 };
+// Linux's TCP_INFO states (tcpi_state) as Darwin's TCPS_* / TSI_S_* (XNU bsd/netinet/tcp_fsm.h,
+// bsd/sys/proc_info.h).
+inline constexpr uint8_t kDarwinStates[] = {0, 4, 2, 3, 6, 9, 10, 0, 5, 8, 1, 7, 3};
+
 inline Bucket* buckets;
 inline constexpr int kBuckets = 1024;
 
@@ -81,13 +85,11 @@ inline void connected(int fd) {
   }
   if (local.ss_family != remote.ss_family) return;
   Tuple t{};
-  // Linux TCP_INFO states to Darwin's TSI_S_* (bsd/sys/proc_info.h).
   tcp_info info{};
   n = sizeof info;
   if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &n)) return;
-  constexpr uint8_t states[] = {0, 4, 2, 3, 6, 9, 10, 0, 5, 8, 1, 7, 3};
-  if (info.tcpi_state >= sizeof states) return;
-  t.state = states[info.tcpi_state];
+  if (info.tcpi_state >= sizeof kDarwinStates) return;
+  t.state = kDarwinStates[info.tcpi_state];
   t.family = local.ss_family;
   if (local.ss_family == AF_INET) {
     auto& l = reinterpret_cast<const sockaddr_in&>(local);
