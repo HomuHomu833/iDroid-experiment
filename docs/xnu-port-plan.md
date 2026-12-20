@@ -296,6 +296,16 @@ root's, with `vn_open`'s and `change_dir`'s checks. Shortcuts: `revoke` cuts off
 descriptor, `acct` writes no records, and `chroot` refuses (`EPERM`) any root but the one
 there is, as ikernel has one root for every process.
 
+**Done: the MAC label calls** (`tests/guest/maclabels.c`): `__mac_get_proc`, `_pid`,
+`_fd`, `_file`, `_link`, `_mount`, `__mac_set_proc`, `_fd`, `_file`, `_link`, `__mac_execve`,
+`__mac_mount` and `__mac_getfsstat` follow `security/mac_base.c`: struct mac's checks
+(`m_buflen` 1 to 8192, the string within it), the target's lookup, ENOSYS for a descriptor
+that is no vnode, `*` and `?name` read as `""`, a set element `EINVAL` without `/`, vnode
+labels `ENOSYS` on iOS (macOS's `CONFIG_MACF_LAZY_VNODE_LABELS` turns them on), and
+`__mac_getfsstat`'s one `struct mac` a `statfs`. Shortcut: the label policies are closed,
+so none is taken to externalize or internalize an element (a named one is `ENOENT` to read,
+`ENOPOLICY` to set); a label on a mount that succeeds is not checked.
+
 **Open: `openlock` is intermittent on a loaded phone.** While a macOS session ran beside
 it, it failed at `redirect_last_slot` (line 606, before this work too: `68ce777`) or died of
 SIGPIPE in `independent_close`; with the same build it later passed every run. The SIGPIPE

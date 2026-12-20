@@ -4216,6 +4216,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_getppid: return proc::getppid();
     case B_posix_spawn: return proc::posix_spawn(c, a);
+    case B___mac_execve:
+      if (int e = mac_execve_label(a[3])) return Sys::fail(e);
+      return proc::execve(c, a);
     case B_execve: return proc::execve(c, a);
     case B_fork: return proc::fork();
     case B_waitid: case B_waitid_nocancel: return proc::wait_id(c, a);

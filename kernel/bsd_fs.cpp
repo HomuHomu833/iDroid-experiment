@@ -2733,6 +2733,87 @@ static Sys search_fs(const uint64_t* a) {
   return finish(result, matches);
 }
 
+// MAC labels (security/mac_base.c). A struct mac (m_buflen, m_string) carries a list of
+// label elements: a getter names elements ("*" all, "?name" if present), a setter gives
+// "name/value". Each element goes to the policies that registered its name.
+// shortcut: the registered policies (Sandbox, AMFI, and Quarantine on macOS) are closed;
+// they are taken to externalize and internalize no element, so a named element is ENOENT
+// to read and ENOPOLICY to set, and all that is read is "". Check against a device once an
+// ABI record exists.
+namespace {
+constexpr int kEnoPolicy = 103;  // ENOPOLICY, <sys/errno.h>
+
+// user_mac_copyin, mac_check_structmac_consistent and copyinstr: 0 or an errno.
+int mac_copyin(uint64_t mac_p, uint64_t* str, std::string* text, size_t min_len = 1) {
+  struct { uint64_t buflen, string; } m;
+  if (!copy_in(&m, mac_p, sizeof m)) return d::EFAULT_;
+  if (m.buflen < min_len || m.buflen > 8192 /*MAC_MAX_LABEL_BUF_LEN*/) return d::EINVAL_;
+  text->clear();
+  for (uint64_t i = 0;; ++i) {
+    if (i == m.buflen) return d::ENAMETOOLONG_;
+    char ch;
+    if (!copy_in(&ch, m.string + i, 1)) return d::EFAULT_;
+    if (!ch) break;
+    text->push_back(ch);
+  }
+  *str = m.string;
+  return 0;
+}
+
+// mac_externalize over policies that externalize nothing: ENOENT for a named element.
+int mac_externalize_none(const std::string& list) {
+  size_t at = 0;
+  while (true) {
+    const size_t end = list.find(',', at);
+    const std::string_view element = std::string_view(list).substr(at, end == std::string::npos ? std::string::npos : end - at);
+    if (element != "*" && (element.empty() || element[0] != '?')) return d::ENOENT_;
+    if (end == std::string::npos) return 0;
+    at = end + 1;
+  }
+}
+
+// mac_internalize over policies that internalize nothing.
+int mac_internalize_none(const std::string& list) {
+  // The first element decides: without a "/" EINVAL, else no policy takes it.
+  return list.substr(0, list.find(',')).find('/') == std::string::npos ? d::EINVAL_ : kEnoPolicy;
+}
+
+// mac_do_get: the list read, the target looked up (lookup returns 0 or its errno), the
+// labels externalized, and the (empty) result copied out.
+template <typename Lookup>
+int mac_do_get(uint64_t mac_p, Lookup lookup) {
+  uint64_t str;
+  std::string list;
+  if (int e = mac_copyin(mac_p, &str, &list)) return e;
+  if (int e = lookup()) return e;
+  if (int e = mac_externalize_none(list)) return e;
+  return copy_out(str, "", 1) ? 0 : d::EFAULT_;
+}
+
+// A descriptor's file type as fp_lookup sees it: 0 for a vnode (files, directories,
+// devices, named pipes), ENOSYS for the rest (sockets, pipes, kqueues, POSIX shm and
+// semaphores), EBADF for none.
+int mac_fd_kind(int fd) {
+  struct stat st;
+  if (fcntl(fd, F_GETFD) < 0 || fstat(fd, &st)) return d::EBADF_;
+  if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && is_anonymous_pipe(fd))) return d::ENOSYS_;
+  if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
+      S_ISFIFO(st.st_mode) || S_ISLNK(st.st_mode))
+    return 0;
+  return d::ENOSYS_;
+}
+}  // namespace
+
+// kern_exec.c __mac_execve: mac_execve_enter internalizes a label before the image is looked
+// at. 0 (no label) or the errno.
+int mac_execve_label(uint64_t mac_p) {
+  if (!mac_p) return 0;
+  uint64_t str;
+  std::string list;
+  if (int e = mac_copyin(mac_p, &str, &list)) return e;
+  return mac_internalize_none(list);
+}
+
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   char hp[path::kMax], hp2[path::kMax], gpath[path::kMax];
   int e;
@@ -3075,6 +3156,77 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_sync: *out = Sys::ok(); return true;
+    // MAC label calls (security/mac_base.c), above mac_externalize_none's shortcut.
+    case B___mac_get_proc:
+      *out = (e = mac_do_get(a[0], [] { return 0; })) ? Sys::fail(e) : Sys::ok();
+      return true;
+    case B___mac_get_pid: {
+      const int32_t pid = static_cast<int32_t>(a[0]);
+      char scratch[path::kMax];
+      e = mac_do_get(a[1], [&] { return pid == 0 || proc::path_of(pid, scratch, sizeof scratch) ? 0 : d::ESRCH_; });
+      *out = e ? Sys::fail(e) : Sys::ok();
+      return true;
+    }
+    case B___mac_get_fd:
+      e = mac_do_get(a[1], [&] { return mac_fd_kind(static_cast<int>(a[0])); });
+      *out = e ? Sys::fail(e) : Sys::ok();
+      return true;
+    case B___mac_get_file: case B___mac_get_link: case B___mac_get_mount: {
+      const bool follow = n != B___mac_get_link;
+      e = mac_do_get(a[1], [&] {
+        if (int r = path::resolve(gstr(a[0]), follow, hp)) return r;
+        struct stat st;
+        return (follow ? stat(hp, &st) : lstat(hp, &st)) ? d::err(errno) : 0;
+      });
+      *out = e ? Sys::fail(e) : Sys::ok();
+      return true;
+    }
+    case B___mac_set_proc: case B___mac_set_fd: case B___mac_set_file: case B___mac_set_link: {
+      // mac_do_set: the list read, then the setter. Vnode labels are set only with
+      // mac_label_vnodes, which CONFIG_MACF_LAZY_VNODE_LABELS turns on (macOS's
+      // configuration alone): ENOSYS on iOS, before the label is read or the path looked up.
+      uint64_t str;
+      std::string list;
+      if ((e = mac_copyin(n == B___mac_set_proc ? a[0] : a[1], &str, &list))) { *out = Sys::fail(e); return true; }
+      if (n == B___mac_set_fd && (e = mac_fd_kind(static_cast<int>(a[0])))) { *out = Sys::fail(e); return true; }
+      if (n != B___mac_set_proc && !loader::is_macos()) { *out = Sys::fail(d::ENOSYS_); return true; }
+      *out = Sys::fail(mac_internalize_none(list));
+      return true;
+    }
+    case B___mac_mount: {
+      // vfs_syscalls.c __mac_mount: the label (2 to MAC_MAX_LABEL_BUF_LEN bytes) read, then
+      // mount's work; mount_common internalizes the label on the new mount.
+      // shortcut: a label on a mount that succeeds is not checked (mount here answers its
+      // gates and attaches disk images only); do it if a caller ever labels one.
+      if (a[4]) {
+        uint64_t str;
+        std::string list;
+        if ((e = mac_copyin(a[4], &str, &list, 2))) { *out = Sys::fail(e); return true; }
+      }
+      return fs_call(c, B_mount, a, out);
+    }
+    case B___mac_getfsstat: {
+      // vfs_syscalls.c __mac_getfsstat(buf, bufsize, mac, macsize, flags): sizes past
+      // INT_MAX EINVAL; with labels asked for, one struct mac pointer per struct statfs
+      // (EINVAL otherwise), then getfsstat with each mount's label read into its struct mac.
+      if (static_cast<uint32_t>(a[1]) > INT_MAX || static_cast<uint32_t>(a[3]) > INT_MAX) {
+        *out = Sys::fail(d::EINVAL_);
+        return true;
+      }
+      std::vector<uint64_t> macs;
+      if (a[2]) {
+        const size_t count = static_cast<uint32_t>(a[3]) / 8;
+        if (count != static_cast<uint32_t>(a[1]) / sizeof(OldStatfs)) { *out = Sys::fail(d::EINVAL_); return true; }
+        macs.resize(count);
+        if (count && !copy_in(macs.data(), a[2], count * 8)) { *out = Sys::fail(d::EFAULT_); return true; }
+      }
+      const uint64_t args[3] = {a[0], static_cast<uint32_t>(a[1]), a[4]};
+      fs_call(c, B_getfsstat, args, out);
+      if (out->err || !a[0]) return true;
+      for (uint64_t i = 0; i < out->v0 && i < macs.size(); ++i)
+        if ((e = mac_do_get(macs[i], [] { return 0; }))) { *out = Sys::fail(e); return true; }
+      return true;
+    }
     case B_chroot: {
       // XNU vfs_syscalls.c chroot: root alone (EPERM), then change_dir's checks: the path
       // followed, a directory (ENOTDIR) the caller may search (EACCES).

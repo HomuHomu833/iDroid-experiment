@@ -260,6 +260,8 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
 Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_t size, uint64_t options);
 // access(2)'s answer for a host path under the guest's credentials (bsd.cpp): 0 or an errno.
 int guest_access(const char* host_path, int mode, bool use_effective);
+// __mac_execve's label (bsd_fs.cpp): 0 for none, else the errno that ends the call.
+int mac_execve_label(uint64_t mac_p);
 
 const char* bsd_name(int num);
 const char* mach_name(int num);
