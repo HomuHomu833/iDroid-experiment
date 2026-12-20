@@ -11,12 +11,15 @@
 // (EPERM without their entitlements; pivot_root also for any process but launchd), and the
 // NTP calls of a clock nothing disciplines (kern_ntptime.c: STA_UNSYNC, so TIME_ERROR), and
 // socket_delegate (root, else EACCES; ESRCH for an effective pid that is no process), and
-// the audit calls, ENOSYS stubs in an iOS kernel (no CONFIG_AUDIT).
+// the audit calls, ENOSYS stubs in an iOS kernel (no CONFIG_AUDIT); and a local stream
+// socket whose peer closed with data unread reads the end of the stream, not ECONNRESET
+// (uipc_usrreq.c; Linux resets it, and sudo took that for a failed exec).
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -93,6 +96,17 @@ int main(void) {
   check("searchfs: ENOTSUP (no CONFIG_SEARCHFS)", fails(syscall(225, "/", 0, 0, 0, 0, 0), ENOTSUP));
   errno = 0;
   check("quotactl: EOPNOTSUPP (no QUOTA)", fails(syscall(165, "/", 0x300, 0, &kas), EOPNOTSUPP));
+  int sp[2];
+  if (socketpair(1 /*AF_UNIX*/, 1 /*SOCK_STREAM*/, 0, sp) == 0) {
+    char c = 'x', got = 0;
+    // sp[0] holds a byte it never reads when it closes.
+    check("local stream: the closing end has data unread", write(sp[1], &c, 1) == 1 && close(sp[0]) == 0);
+    errno = 0;
+    check("local stream: peer closed with data unread, recv(MSG_PEEK) is EOF", recv(sp[1], &got, 1, 2) == 0);
+    errno = 0;
+    check("local stream: peer closed with data unread, read is EOF", read(sp[1], &got, 1) == 0);
+    close(sp[1]);
+  }
   static const int audit_calls[] = {350, 351, 353, 354, 357, 358, 359, 428, 429, 432};
   for (unsigned i = 0; i < sizeof audit_calls / sizeof audit_calls[0]; ++i) {
     char what[64];

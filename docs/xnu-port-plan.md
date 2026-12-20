@@ -265,7 +265,17 @@ mode each follow their own kernel's configuration, never the other's.
 `CONFIG_SETUID`), which still taints the process. In macOS mode `kas_info` is the
 superuser's (`EPERM` otherwise) and `quotactl` looks the path up and then answers `ENOTSUP`
 as a file system without `vfs_quotactl` does (shortcuts, marked: APFS's vfsops are closed).
-Open in macOS mode: `sendfile` and `searchfs` themselves. Tests: `fixedcalls`,
+Open in macOS mode: `sendfile` and `searchfs` themselves.
+
+**Done: a local stream's peer that closes with data unread.** Linux gives the other end
+`ECONNRESET` (`unix_release_sock`); XNU gives it the end of the stream. Reads of a local
+stream or seqpacket socket (`read`, `readv`, `recvfrom`, `recvmsg`, peeks included) now turn
+that reset into EOF. sudo reads its child's exec status this way and reported
+`unable to execute ...: Connection reset by peer` after `installer` had succeeded (Homebrew's
+XQuartz cask in macOS mode). Test: `fixedcalls`.
+
+**Open: `openlock` fails** at `redirect_last_slot` (line 606) on this phone, before this
+work too (checked on `68ce777`). Tests: `fixedcalls`,
 `spawnpolicy`, `auditsession` (its sessions in macOS mode). Not boot-tested. `disconnectx` is open too: its answer
 depends on the socket's guest domain, which a private loopback socket's host end does not
 show.

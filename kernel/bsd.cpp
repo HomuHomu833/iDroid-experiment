@@ -3130,7 +3130,22 @@ static bool is_loopback_darwin_addr(uint64_t addr, uint64_t len) {
 // excluding pipes, Mach traffic and host-side bookkeeping. TCP packet counts are
 // estimated from byte lengths using a 1460-byte MSS; loopback transfers are charged
 // to lo0 rather than en0.
+// Linux gives a local stream socket's peer ECONNRESET when it closes with data it has not
+// read (unix_release_sock); XNU's peer reads the end of the stream (uipc_usrreq.c
+// unp_disconnect: socantrcvmore). sudo reads its exec status that way, and took the reset
+// for a failed exec.
+static Sys local_reset_is_eof(int fd, Sys result) {
+  if (result.err != 54 /*ECONNRESET*/) return result;
+  int domain = 0, type = 0;
+  socklen_t len = sizeof domain;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) || domain != AF_UNIX) return result;
+  len = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) || type == SOCK_DGRAM) return result;
+  return Sys::ok(0);
+}
+
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
+  if (!write) result = local_reset_is_eof(fd, result);
   if (result.err || !result.v0 || !identity::mac()) return result;
   struct stat st{};
   if (fstat(fd, &st)) return result;
@@ -4951,12 +4966,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           case B_sendmsg: case B_sendmsg_nocancel:
             return transfer(a[0], true, r);
           case B_recvfrom: case B_recvfrom_nocancel: {
-            if (a[3] & 2) return r;  // MSG_PEEK
+            if (a[3] & 2) return local_reset_is_eof(static_cast<int>(a[0]), r);  // MSG_PEEK
             uint64_t plen = (a[4] && a[5] && vm::range_in_guest(a[5], 4)) ? *gp<uint32_t>(a[5]) : 0;
             return transfer(a[0], false, r, a[4], plen);
           }
           case B_recvmsg: case B_recvmsg_nocancel:
-            return (a[2] & 2) ? r : transfer(a[0], false, r);
+            return (a[2] & 2) ? local_reset_is_eof(static_cast<int>(a[0]), r) : transfer(a[0], false, r);
           default: return r;
         }
       }
