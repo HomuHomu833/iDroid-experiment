@@ -834,7 +834,10 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = Sys::ok();
       return true;
     case B_kas_info:
-      *out = Sys::fail(d::ENOTSUP_);
+      // XNU vm_unix.c: ENOTSUP without CONFIG_KAS_INFO (iOS); with it (macOS) the superuser's.
+      // shortcut: past the root check there is no kernel here to describe, so ENOTSUP; give
+      // a text slide of 0 if a Mac tool needs one.
+      *out = Sys::fail(loader::is_macos() && proc::cred().euid ? d::EPERM_ : d::ENOTSUP_);
       return true;
     case B_stack_snapshot_with_config:
     case B_microstackshot:

@@ -2989,6 +2989,23 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = host(mkfifo(hp, mode & 07777));
       return true;
     }
+    case B_searchfs:
+      if (!loader::is_macos()) { *out = Sys::fail(d::ENOTSUP_); return true; }  // no CONFIG_SEARCHFS
+      return false;
+    case B_quotactl: {
+      // XNU vfs_syscalls.c: EOPNOTSUPP without QUOTA (iOS). With it (macOS): the path's
+      // lookup, then the file system's vfs_quotactl.
+      // shortcut: APFS's vfsops are closed; it is taken to have no vfs_quotactl, so
+      // VFS_QUOTACTL's ENOTSUP. Check against a Mac once an ABI record exists.
+      if (!loader::is_macos()) { *out = Sys::fail(d::EOPNOTSUPP_); return true; }
+      struct stat st;
+      if ((e = copy_in_path(a[0], gpath)) || (e = path::resolve(gpath, true, hp))) { *out = Sys::fail(e); return true; }
+      if (stat(hp, &st)) { *out = Sys::fail(d::err(errno)); return true; }
+      // quotactl compares cmd >> SUBCMDSHIFT with the unshifted Q_* values, so no command's
+      // data is copied in before the file system answers.
+      *out = Sys::fail(d::ENOTSUP_);
+      return true;
+    }
     case B_pathconf: case B_fpathconf: {
       struct stat st;
       if (n == B_pathconf) {

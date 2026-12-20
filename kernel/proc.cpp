@@ -1401,8 +1401,11 @@ static void prepare_exec_replace();
         // again where it changes the effective id (a process here belongs to no group but
         // its effective one). zsh, exec'd by the setuid login, is not tainted.
         const bool taints = (setuid_exec && cr.euid != file_uid) || (setgid_exec && cr.egid != st.st_gid);
-        cred::exec_setid(uid, file_uid, setuid_exec);
-        cred::exec_setid(gid, st.st_gid, setgid_exec);
+        // The ids change only with CONFIG_SETUID, which an iOS kernel is built without; the
+        // taint above is outside it, so a set-ID image still taints there.
+        const bool setid = loader::is_macos();
+        cred::exec_setid(uid, file_uid, setuid_exec && setid);
+        cred::exec_setid(gid, st.st_gid, setgid_exec && setid);
         cr.ruid = uid.real;
         cr.euid = uid.eff;
         cr.svuid = uid.saved;

@@ -255,7 +255,17 @@ the delta at once instead of slewing it. `socket_delegate` is root's (`EACCES` o
 `getauid`, `setauid`, `getaudit_addr`, `setaudit_addr`, `auditctl` and
 `audit_session_self`/`join`/`port` are its `ENOSYS` stubs (no signal), and a spawn's
 `PSPA_AU_SESSION` port action is `EINVAL`; macOS mode keeps the sessions. iOS mode and macOS
-mode each follow their own kernel's configuration, never the other's. Tests: `fixedcalls`,
+mode each follow their own kernel's configuration, never the other's.
+
+**Done: the other options iOS is built without.** Comparing the release option sets of
+`MASTER.arm64.iPhoneOS` and `MASTER.arm64.MacOSX`: in iOS mode `identitysvc`
+(`CONFIG_EXT_RESOLVER`) and `sendfile` (`SENDFILE`) are `nosys`; `csrctl` (`CONFIG_CSR`) and
+`grab_pgo_data` (`PGO`) are `enosys`; `kas_info` and `searchfs` answer `ENOTSUP` and
+`quotactl` `EOPNOTSUPP`; and exec leaves the ids alone for a set-ID image (no
+`CONFIG_SETUID`), which still taints the process. In macOS mode `kas_info` is the
+superuser's (`EPERM` otherwise) and `quotactl` looks the path up and then answers `ENOTSUP`
+as a file system without `vfs_quotactl` does (shortcuts, marked: APFS's vfsops are closed).
+Open in macOS mode: `sendfile` and `searchfs` themselves. Tests: `fixedcalls`,
 `spawnpolicy`, `auditsession` (its sessions in macOS mode). Not boot-tested. `disconnectx` is open too: its answer
 depends on the socket's guest domain, which a private loopback socket's host end does not
 show.

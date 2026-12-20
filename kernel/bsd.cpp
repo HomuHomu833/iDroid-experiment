@@ -3245,8 +3245,10 @@ static bool is_nosys(int n) {
 // IPC (SYSV_SEM, SYSV_MSG, SYSV_SHM: semsys, msgsys, shmsys, sem*, msg*, shm*,
 // msgsnd/msgrcv_nocancel), which macOS has. On macOS: pid_hibernate (embedded only).
 static bool compiled_out(int n) {
-  static constexpr int kIosOut[] = {155, 161, 248, 251, 252, 253, 254, 255, 256, 258,
-                                    259, 260, 261, 262, 263, 264, 265, 418, 419};
+  // NFSSERVER, SYSV_SEM/MSG/SHM, CONFIG_EXT_RESOLVER (identitysvc) and SENDFILE are in
+  // macOS's configuration alone.
+  static constexpr int kIosOut[] = {155, 161, 248, 251, 252, 253, 254, 255, 256, 258, 259,
+                                    260, 261, 262, 263, 264, 265, 293, 337, 418, 419};
   if (n == 66) return true;
   if (loader::is_macos()) return n == 435;
   return std::find(std::begin(kIosOut), std::end(kIosOut), n) != std::end(kIosOut);
@@ -3274,14 +3276,16 @@ constexpr int kTimeError = 5, kStaUnsync = 0x40;
 constexpr int64_t kNtpEstError = 500000;
 static int64_t ntp_maxerror(int64_t now_sec) { return 500000 + 500 * now_sec; }
 
-// The audit calls of a kernel built without CONFIG_AUDIT (bsd/security/audit/
-// audit_syscalls.c and audit_session.c stubs): ENOSYS, no signal. config_audit is in macOS's
-// configuration and not in iOS's (MASTER.arm64.iPhoneOS): audit, auditon, getauid, setauid,
-// getaudit_addr, setaudit_addr, auditctl, audit_session_self, _join and _port.
-static bool audit_stub(int n) {
+// Calls an iOS kernel answers with ENOSYS and no signal, for options in macOS's
+// configuration alone (MASTER.arm64.iPhoneOS against MASTER.arm64.MacOSX): CONFIG_AUDIT's
+// stubs in bsd/security/audit (audit, auditon, getauid, setauid, getaudit_addr,
+// setaudit_addr, auditctl, audit_session_self, _join, _port), and syscalls.master's enosys
+// for csrctl (CONFIG_CSR) and grab_pgo_data (PGO).
+static bool ios_enosys(int n) {
   if (loader::is_macos()) return false;
   switch (n) {
     case 350: case 351: case 353: case 354: case 357: case 358: case 359: case 428: case 429: case 432:
+    case 483: case 493:
       return true;
   }
   return false;
@@ -3292,7 +3296,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     post_sigsys_to_caller();
     return Sys::fail(d::ENOSYS_);
   }
-  if (audit_stub(n)) return Sys::fail(d::ENOSYS_);
+  if (ios_enosys(n)) return Sys::fail(d::ENOSYS_);
   if (syscall_cancel_check(c.th, cancel_point(n))) return Sys::fail(d::EINTR_);
   if (static_cast<int>(a[0]) >= fileport::kPrivate && takes_fd(n) &&
       (is_open_receiver(a[0]) || gpu::is_host_pidfd(static_cast<int>(a[0]))))

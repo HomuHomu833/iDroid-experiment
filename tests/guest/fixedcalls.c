@@ -86,6 +86,13 @@ int main(void) {
   check("ntp_adjtime: reads STA_UNSYNC, the tolerance", state == 5 && tx[0] == 0 && tx[5] == 0x40 &&
             tx[4] == 500000 && tx[8] == 500000 * 65 && tx[1] == 0 && tx[2] == 0);
 
+  uint64_t kas = 8;
+  errno = 0;
+  check("kas_info: ENOTSUP (no CONFIG_KAS_INFO)", fails(syscall(439, 0, &kas, &kas), ENOTSUP));
+  errno = 0;
+  check("searchfs: ENOTSUP (no CONFIG_SEARCHFS)", fails(syscall(225, "/", 0, 0, 0, 0, 0), ENOTSUP));
+  errno = 0;
+  check("quotactl: EOPNOTSUPP (no QUOTA)", fails(syscall(165, "/", 0x300, 0, &kas), EOPNOTSUPP));
   static const int audit_calls[] = {350, 351, 353, 354, 357, 358, 359, 428, 429, 432};
   for (unsigned i = 0; i < sizeof audit_calls / sizeof audit_calls[0]; ++i) {
     char what[64];

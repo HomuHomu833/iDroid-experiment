@@ -40,11 +40,16 @@ int main(void) {
   caught = 0;
   check("enosys (8, old creat): ENOSYS, no signal", enosys(8) && caught == 0);
   check("a hole iOS 27 uses (249, fsctlat): ENOSYS, no signal", enosys(249) && caught == 0);
+  // syscalls.master's enosys for options iOS is built without: CONFIG_CSR, PGO.
+  check("csrctl (483): ENOSYS, no signal", enosys(483) && caught == 0);
+  check("grab_pgo_data (493): ENOSYS, no signal", enosys(493) && caught == 0);
   // Calls an iOS kernel is built without: vfork (no configuration has CONFIG_VFORK), and
-  // System V IPC (SYSV_SEM, SYSV_MSG, SYSV_SHM are macOS's) and the NFS server.
+  // System V IPC (SYSV_SEM, SYSV_MSG, SYSV_SHM are macOS's), the NFS server, identitysvc
+  // (CONFIG_EXT_RESOLVER) and sendfile (SENDFILE).
   static const struct { int n; const char* what; } out[] = {
       {66, "vfork (66)"}, {255, "semget (255)"}, {259, "msgget (259)"},
-      {265, "shmget (265)"}, {155, "nfssvc (155)"}};
+      {265, "shmget (265)"}, {155, "nfssvc (155)"}, {293, "identitysvc (293)"},
+      {337, "sendfile (337)"}};
   for (unsigned i = 0; i < sizeof out / sizeof out[0]; ++i) {
     char what[80];
     snprintf(what, sizeof what, "%s: built without, ENOSYS and SIGSYS", out[i].what);

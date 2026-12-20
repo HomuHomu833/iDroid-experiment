@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // issetugid() as XNU keeps it: every exec clears the taint, and a set-ID image sets it again
-// only where it changes the effective id (exec_handle_sugid); a set-ID call that changes the
-// credential sets it too, until the next exec.
+// only where it would change the effective id (exec_handle_sugid; iOS has no CONFIG_SETUID, so
+// the ids themselves stay); a set-ID call that changes the credential sets it too, until the
+// next exec.
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,6 +50,8 @@ int main(int argc, char** argv) {
 	if (argc > 1 && strcmp(argv[1], "plain") == 0) return expect("plain image after a tainted one", 0);
 	if (argc > 1 && strcmp(argv[1], "setid") == 0) {
 		expect("setuid image of another owner", 1);
+		// An iOS kernel has no CONFIG_SETUID: the image taints, but the ids stay.
+		assert(geteuid() == 0 && getuid() == 0);
 		// This process's euid owns the image now: it takes its bit off, and the exec of a
 		// plain image clears the taint.
 		if (chmod(self, 0755) != 0) {
