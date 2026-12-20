@@ -199,6 +199,31 @@ int main(void) {
   int ust = -1;
   waitpid(unpriv, &ust, 0);
   check("connect: a privileged control is EPERM unless root", WIFEXITED(ust) && WEXITSTATUS(ust) == 0);
+  // The socket type each PF_SYSTEM protocol takes (XNU uipc_socket.c socreate), and each
+  // control's: a stream socket for CTL_FLAG_REG_SOCK_STREAM, else a datagram one.
+  errno = 0;
+  check("socket: a control socket is SOCK_DGRAM or SOCK_STREAM",
+        socket(PF_SYSTEM, SOCK_SEQPACKET, SYSPROTO_CONTROL) == -1 && errno == EPROTOTYPE);
+  errno = 0;
+  check("socket: an event socket is SOCK_RAW",
+        socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_EVENT) == -1 && errno == EPROTOTYPE);
+  errno = 0;
+  check("socket: an unknown PF_SYSTEM protocol is EPROTONOSUPPORT",
+        socket(PF_SYSTEM, SOCK_DGRAM, 7) == -1 && errno == EPROTONOSUPPORT);
+  int ks = socket(PF_SYSTEM, SOCK_STREAM, SYSPROTO_CONTROL);
+  int type = 0;
+  socklen_t tlen = sizeof type;
+  check("SO_TYPE of a stream control socket",
+        ks >= 0 && getsockopt(ks, SOL_SOCKET, SO_TYPE, &type, &tlen) == 0 && type == SOCK_STREAM);
+  errno = 0;
+  check("connect: a datagram control from a stream socket is EPROTOTYPE",
+        connect(ks, (struct sockaddr*)&sc, sizeof sc) == -1 && errno == EPROTOTYPE);
+  struct sockaddr_ctl ccdebug = {sizeof ccdebug, AF_SYSTEM, AF_SYS_CONTROL, 1, 0, {0}};  // tcp_ccdebug
+  errno = 0;
+  check("connect: a stream control from a datagram socket is EPROTOTYPE",
+        connect(k3, (struct sockaddr*)&ccdebug, sizeof ccdebug) == -1 && errno == EPROTOTYPE);
+  check("connect: a stream control from a stream socket", connect(ks, (struct sockaddr*)&ccdebug, sizeof ccdebug) == 0);
+  close(ks);
   close(k3);
 
   uint64_t stats[14] = {0};

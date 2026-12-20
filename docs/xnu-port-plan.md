@@ -198,10 +198,13 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
   `network.advisory`) are registered at startup in `bsd_init`'s order, so each has XNU's id
   (statistics is 8) and its own flags and buffer sizes. `CTLIOCGINFO` answers `ENOENT` for any
   other name, and `connect` refuses a `sockaddr_ctl` of another size (`EINVAL`), an unknown id
-  (`ENOENT`) and a privileged control for a caller that is not root (`EPERM`), as
-  `ctl_setup_kctl` does. Test: `systmlist`, `socktest`. Shortcuts: the controls kexts register
-  are not known (none of the shared cache's strings names one), and the socket type is not
-  checked against `CTL_FLAG_REG_SOCK_STREAM`.
+  (`ENOENT`), a socket of the wrong type for the control (`EPROTOTYPE`: stream for
+  `CTL_FLAG_REG_SOCK_STREAM`, datagram for any other) and a privileged control for a caller
+  that is not root (`EPERM`), as `ctl_setup_kctl` does. `socket(PF_SYSTEM, ...)` takes
+  `SOCK_RAW` alone for events and `SOCK_DGRAM` or `SOCK_STREAM` for controls (`EPROTOTYPE`
+  otherwise, `EPROTONOSUPPORT` for another protocol, as `socreate` does), and `SO_TYPE` answers
+  the type asked for. Test: `systmlist`, `socktest`. Shortcut: the controls kexts register are
+  not known (none of the shared cache's strings names one).
 - **Networking tools, still open:** `*.stats` (netstat -s: counters Linux keeps from apps;
   made-up zeros would mislead). BPF (`/dev/bpf*`: bootpd,
   pcapd, mDNSResponderHelper, threadradiod) needs packet sockets, which Android never gives an

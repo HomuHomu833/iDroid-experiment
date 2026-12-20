@@ -195,6 +195,8 @@ struct SocketMeta {
   std::atomic<bool> hdrincl{false};
   // A Darwin AF_MULTIPATH socket, carried by a dual-stack TCP socket (open_socket).
   std::atomic<bool> multipath{false};
+  // A PF_SYSTEM control socket the guest opened as SOCK_STREAM (its host end is a datagram pair).
+  std::atomic<bool> ctl_stream{false};
   // SO_SNDBUF, SO_RCVBUF as the guest set them (0: never set; socket_buffer).
   std::atomic<int32_t> buf_size[2]{};
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
@@ -254,6 +256,11 @@ void meta_duplicate(int from, int to) {
   }
   g_fd_meta[to] = g_fd_meta[from];
   g_has_meta.store(true, std::memory_order_release);
+}
+
+bool is_ctl_stream(int fd) {
+  auto m = socket_meta(fd, false);
+  return m && m->ctl_stream.load(std::memory_order_acquire);
 }
 
 bool is_icmp_v4_fd(int fd) {
@@ -2541,6 +2548,15 @@ Sys open_socket(int domain, int type, int protocol) {
     return host(fd);
   }
   if (domain == 17) return open_route_socket(type);  // Darwin PF_ROUTE
+  // XNU uipc_socket.c socreate: PF_SYSTEM has the event protocol (1) on SOCK_RAW alone
+  // (kern_event.c) and the control protocol (2) on SOCK_DGRAM and SOCK_STREAM (kern_control.c);
+  // protocol 0 takes the first of the type, and another type for a known protocol is EPROTOTYPE.
+  if (domain == 32) {
+    if (!protocol) protocol = type == SOCK_RAW ? 1 : (type == SOCK_DGRAM || type == SOCK_STREAM) ? 2 : 0;
+    if (protocol != 1 && protocol != 2) return Sys::fail(d::EPROTONOSUPPORT_);
+    if (protocol == 1 ? type != SOCK_RAW : type != SOCK_DGRAM && type != SOCK_STREAM)
+      return Sys::fail(d::err(EPROTOTYPE));
+  }
   // PF_SYSTEM: configd needs an event socket even when no events arrive.
   if (domain == 32 && protocol == 1) {
     if (wifi::enabled()) {
@@ -2576,7 +2592,7 @@ Sys open_socket(int domain, int type, int protocol) {
     if (keep < 0) { close(pair[0]); return Sys::fail(d::EMFILE_); }
     set_inert_ctl(pair[0], true);
     set_local_dgram(pair[0], true);
-    meta_install_fresh(pair[0], false);
+    if (auto m = meta_install_fresh(pair[0], type == SOCK_STREAM)) m->ctl_stream.store(true, std::memory_order_release);
     ctl_register(pair[0], keep);
     kevent::socket_waiting(pair[0]);
     return Sys::ok(pair[0]);
@@ -3010,7 +3026,8 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   // SO_TYPE describes the socket itself, even for local socket pairs.  Programs
   // such as libuv use it to decide how those descriptors carry stdio.
   const bool type_query = get && level == 0xffff && opt == 0x1008 && domain == AF_UNIX;
-  const bool route_type = type_query && net_route_fd(fd);
+  // The type a socket whose host end differs answers: a route socket's, a stream control's.
+  const int fixed_type = !type_query ? 0 : net_route_fd(fd) ? SOCK_RAW : is_ctl_stream(fd) ? SOCK_STREAM : 0;
   // A local socket's buffer sizes are real: Firefox's IPC channel (ipc_channel_posix.cc
   // SetPipe) asks SO_SNDBUF of its socket pair and aborts on an answer of 0.
   if (get && domain == AF_UNIX && level == 0xffff && (opt == 0x1001 || opt == 0x1002)) {
@@ -3449,10 +3466,10 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   }
   if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
   auto* len = gp<socklen_t>(a[4]);
-  if (route_type) {
+  if (fixed_type) {
     if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
     if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
-    int type = SOCK_RAW;
+    int type = fixed_type;
     memcpy(gp<void>(a[3]), &type, sizeof type);
     *len = sizeof type;
     return Sys::ok();
@@ -4540,9 +4557,8 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       int e = addr.read(a[1], a[2], n == B_bind);
       if (e == d::EAFNOSUPPORT_ && n != B_bind && gp<uint8_t>(a[1])[1] == 32) {
         // XNU kern_control.c ctl_setup_kctl: a struct sockaddr_ctl (32 bytes), a control that
-        // exists, and root for a privileged one.
-        // shortcut: the socket type is not checked against CTL_FLAG_REG_SOCK_STREAM (EPROTOTYPE);
-        // check it when a control here answers on a stream.
+        // exists, a stream socket for a CTL_FLAG_REG_SOCK_STREAM one and a datagram socket for
+        // any other, and root for a privileged one.
         uint32_t ctl_id = 0, unit = 0, flags = 0;
         if (a[2] != 32) {
           *out = Sys::fail(d::EINVAL_);
@@ -4556,6 +4572,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         memcpy(&unit, gp<uint8_t>(a[1]) + 8, 4);
         if (!systm::control_flags(ctl_id, &flags)) {
           *out = Sys::fail(d::ENOENT_);
+          return true;
+        }
+        if (((flags & 0x4) != 0) != is_ctl_stream(fd)) {  // CTL_FLAG_REG_SOCK_STREAM
+          *out = Sys::fail(d::err(EPROTOTYPE));
           return true;
         }
         if ((flags & 0x1) && proc::cred().euid != 0) {  // CTL_FLAG_PRIVILEGED
