@@ -44,6 +44,7 @@
 #include "sandbox.h"
 #include "shm.h"
 #include "sysv_sem.h"
+#include "systm.h"
 #include "proc.h"
 #include "iokit.h"
 #include "iosurface.h"
@@ -375,6 +376,7 @@ int main(int argc, char** argv) {
   sysv_sem::init();
   proc::load_tweak_daemons();
   fileport::init();
+  systm::init();  // before the first fork: shared PF_SYSTEM socket records
   if (darwin::g_macos_ssv) tcp_endpoints::init();
   memobj::init();
   iosurface::init();

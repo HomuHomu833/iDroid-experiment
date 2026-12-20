@@ -31,6 +31,7 @@
 #include "maps_reader.h"
 #include "path.h"
 #include "pidfd.h"
+#include "systm.h"
 #include "trap.h"
 #include "tcp_endpoints.h"
 #include "proc.h"
@@ -481,13 +482,14 @@ bool pcb_records(int fd, int proto, uint64_t handle, uint64_t gen, int32_t pid, 
   return true;
 }
 
-// The records of every guest socket of `proto`, each socket once; returns how many.
-int pcb_list(int proto, std::vector<uint8_t>& out) {
+// Calls f(fd, inode, guest pid, euid) once for every socket open in a guest process; `fd`
+// is a borrowed copy for another process's socket.
+template <typename F>
+void each_socket(F f) {
   int32_t hosts[proc::kMaxProcs];
   const int nh = proc::host_pids(hosts, proc::kMaxProcs);
   const int32_t self = getpid(), caller = proc::self_pid();
   std::vector<uint64_t> seen;
-  int count = 0;
   for (int i = 0; i < nh; ++i) {
     const int32_t pid = proc::guest_pid_of(hosts[i]);
     proc::Cred cred{};
@@ -509,12 +511,165 @@ int pcb_list(int proto, std::vector<uint8_t>& out) {
       seen.push_back(st.st_ino);
       const int borrowed = hosts[i] == self ? fd : pidfd::duplicate(hosts[i], fd);
       if (borrowed < 0) continue;
-      if (pcb_records(borrowed, proto, st.st_ino, count + 1, pid, cred.euid, out)) ++count;
+      f(borrowed, st.st_ino, pid, cred.euid);
       if (borrowed != fd) close(borrowed);
     }
     closedir(dir);
   }
+}
+
+// The records of every guest socket of `proto`, each socket once; returns how many.
+int pcb_list(int proto, std::vector<uint8_t>& out) {
+  int count = 0;
+  each_socket([&](int fd, uint64_t ino, int32_t pid, uint32_t uid) {
+    if (pcb_records(fd, proto, ino, count + 1, pid, uid, out)) ++count;
+  });
   return count;
+}
+
+// net.systm records, XNU bsd/sys/kern_control_private.h and kern_event_private.h.
+struct XKctlReg {
+  uint32_t len, kind, id, reg_unit, flags;
+  uint64_t kctlref;
+  uint32_t recvbufsize, sendbufsize, lastunit, pcbcount;
+  uint64_t connect, disconnect, send, send_list, setopt, getopt, rcvd;
+  char name[96];
+};
+struct XKctlPcb {
+  uint32_t len, kind;
+  uint64_t kctpcb;
+  uint32_t unit, kctlid;
+  uint64_t kctlref;
+  char kctlname[96];
+};
+struct XKevtPcb {
+  uint32_t len, kind;
+  uint64_t evtpcb;
+  uint32_t vendor_code_filter, class_filter, subclass_filter;
+};
+static_assert(sizeof(XKctlReg) == 200 && offsetof(XKctlReg, kctlref) == 24 && offsetof(XKctlReg, name) == 104);
+static_assert(sizeof(XKctlPcb) == 128 && offsetof(XKctlPcb, kctlname) == 32 && sizeof(XKevtPcb) == 32);
+constexpr uint32_t kXsoKcreg = 0x40, kXsoKcb = 0x80, kXsoEvt = 0x100;
+constexpr size_t kSystmItem = round64(sizeof(XSocketN)) + 2 * round64(sizeof(XSockbufN)) + round64(sizeof(XSockstatN));
+
+// The live PF_SYSTEM sockets of `kind` (control sockets: connected ones), as XNU lists them
+// (kctl_pcblist, kevt_pcblist), and the ids of the controls they are connected to.
+int systm_list(uint32_t kind, std::vector<uint8_t>* out, std::vector<uint32_t>* ids = nullptr) {
+  if (!systm::table) return 0;
+  systm::Pcb pcbs[systm::kMaxPcbs];
+  systm::Control controls[systm::kMaxControls];
+  uint32_t ncontrols;
+  {
+    shm::Hold hold(systm::table->lock);
+    memcpy(pcbs, systm::table->pcbs, sizeof pcbs);
+    ncontrols = systm::table->ncontrols;
+    memcpy(controls, systm::table->controls, sizeof controls);
+  }
+  int count = 0;
+  each_socket([&](int fd, uint64_t ino, int32_t pid, uint32_t uid) {
+    const systm::Pcb* p = nullptr;
+    for (const auto& q : pcbs)
+      if (q.kind == kind && q.ino == ino) { p = &q; break; }
+    if (!p) return;
+    ++count;
+    if (ids) ids->push_back(p->id);
+    if (!out) return;
+    auto add = [&](const void* rec, size_t len) {
+      const size_t at = out->size();
+      out->resize(at + round64(len));
+      memcpy(out->data() + at, rec, len);
+    };
+    uint32_t sendsize = 4096, recvsize = 32768;  // KEV_SNDSPACE, KEV_RECVSPACE
+    if (kind == systm::kControl) {
+      XKctlPcb k{};
+      k.len = sizeof k;
+      k.kind = kXsoKcb;
+      k.kctpcb = ino;
+      k.unit = p->unit;
+      k.kctlid = p->id;
+      k.kctlref = p->id;
+      for (uint32_t i = 0; i < ncontrols; ++i)
+        if (controls[i].id == p->id) {
+          memcpy(k.kctlname, controls[i].name, sizeof k.kctlname);
+          sendsize = controls[i].sendsize;
+          recvsize = controls[i].recvsize;
+        }
+      add(&k, sizeof k);
+    } else {
+      XKevtPcb k{sizeof(XKevtPcb), kXsoEvt, ino, p->vendor, p->kev_class, p->subclass};
+      add(&k, sizeof k);
+    }
+    int type = SOCK_DGRAM;
+    socklen_t n = sizeof type;
+    getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n);
+    XSocketN so{};
+    so.len = sizeof so;
+    so.kind = kXsoSocket;
+    so.so = so.pcb = ino;
+    so.type = static_cast<int16_t>(kind == systm::kEvent ? 3 : type);  // event sockets are SOCK_RAW
+    so.protocol = kind == systm::kControl ? 2 : 1;  // SYSPROTO_CONTROL, SYSPROTO_EVENT
+    so.family = 32;                                 // AF_SYSTEM
+    so.uid = uid;
+    so.last_pid = so.e_pid = pid;
+    so.gencnt = ino;
+    so.usecount = 1;
+    if (kind == systm::kControl) so.state |= 0x2;  // SS_ISCONNECTED
+    XSockbufN rcv{}, snd{};
+    rcv.len = snd.len = sizeof rcv;
+    rcv.kind = kXsoRcvbuf;
+    snd.kind = kXsoSndbuf;
+    rcv.hiwat = recvsize;  // what XNU reserves (soreserve); the host buffer is another size
+    snd.hiwat = sendsize;
+    rcv.lowat = snd.lowat = 1;
+    int v = 0;
+    if (ioctl(fd, FIONREAD, &v) == 0) rcv.cc = static_cast<uint32_t>(v);
+    XSockstatN st{};
+    st.len = sizeof st;
+    st.kind = kXsoStats;
+    add(&so, sizeof so);
+    add(&rcv, sizeof rcv);
+    add(&snd, sizeof snd);
+    add(&st, sizeof st);
+  });
+  return count;
+}
+
+// Writes a list for sysctl's `a`: the header, the items and the header again (XNU's form
+// for a reader to check that it did not change meanwhile; only the header when empty).
+Sys list_out(const uint64_t* a, uint32_t n, uint64_t gen, size_t item, const std::vector<uint8_t>& items) {
+  XInpGen head{sizeof(XInpGen), n, gen, gen};  // struct xsystmgen has the same layout
+  uint64_t oldlen = 0;
+  if (a[3] && !copy_in(&oldlen, a[3], sizeof oldlen)) return Sys::fail(d::EFAULT_);
+  if (!a[2]) {
+    // XNU estimates (n + n/8) items and no headers, which a phone's dozens of sockets
+    // cover; with fewer here that would leave netstat short, so the headers are added.
+    const uint64_t want = 2 * sizeof head + (n + n / 8 + 1) * item;
+    if (a[3] && !idroid::trap::copy_out(a[3], &want, sizeof want)) return Sys::fail(d::EFAULT_);
+    return Sys::ok();
+  }
+  if (a[4]) return Sys::fail(d::EPERM_);
+  std::vector<uint8_t> all(sizeof head);
+  memcpy(all.data(), &head, sizeof head);
+  if (n) {
+    all.insert(all.end(), items.begin(), items.end());
+    all.insert(all.end(), all.begin(), all.begin() + sizeof head);
+  }
+  const uint64_t len = std::min<uint64_t>(oldlen, all.size());
+  if (!idroid::trap::copy_out(a[2], all.data(), len) || !idroid::trap::copy_out(a[3], &len, sizeof len)) return Sys::fail(d::EFAULT_);
+  return len < all.size() ? Sys::fail(d::ENOMEM_) : Sys::ok();
+}
+
+// A statistics structure: as much as fits, no ENOMEM (XNU kctl_getstat, kevt_getstat).
+Sys stats_out(const uint64_t* a, const void* stats, uint64_t size) {
+  if (a[4]) return Sys::fail(d::EPERM_);
+  uint64_t len = size;
+  if (a[2]) {
+    if (!a[3] || !copy_in(&len, a[3], sizeof len)) return Sys::fail(d::EFAULT_);
+    len = std::min(len, size);
+    if (!idroid::trap::copy_out(a[2], stats, len)) return Sys::fail(d::EFAULT_);
+  }
+  if (a[3] && !idroid::trap::copy_out(a[3], &len, sizeof len)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
 }
 }  // namespace
 
@@ -545,6 +700,80 @@ Sys pcblist_n(int proto, const uint64_t* a) {
 int pcbcount(int proto) {
   std::vector<uint8_t> items;
   return pcb_list(proto, items);
+}
+
+Sys systm_pcblist(bool control, const uint64_t* a) {
+  std::vector<uint8_t> items;
+  const uint32_t kind = control ? systm::kControl : systm::kEvent;
+  const int n = systm_list(kind, a[2] ? &items : nullptr);
+  const uint64_t gen = systm::table ? (control ? systm::table->kctl_gen : systm::table->kevt_gen) : 0;
+  const size_t head = round64(control ? sizeof(XKctlPcb) : sizeof(XKevtPcb));
+  return list_out(a, static_cast<uint32_t>(n), gen, head + kSystmItem, items);
+}
+
+Sys kctl_reg_list(const uint64_t* a) {
+  if (!systm::table) return list_out(a, 0, 0, sizeof(XKctlReg), {});
+  std::vector<uint32_t> ids;
+  systm_list(systm::kControl, nullptr, &ids);
+  std::vector<uint8_t> items;
+  uint32_t n;
+  uint64_t gen;
+  {
+    shm::Hold hold(systm::table->lock);
+    n = systm::table->ncontrols;
+    gen = systm::table->kctl_gen;
+    for (uint32_t i = 0; i < n; ++i) {
+      const systm::Control& c = systm::table->controls[i];
+      XKctlReg r{};
+      r.len = sizeof r;
+      r.kind = kXsoKcreg;
+      r.id = c.id;
+      r.flags = c.flags;
+      r.kctlref = c.id;
+      r.recvbufsize = c.recvsize;
+      r.sendbufsize = c.sendsize;
+      for (const uint32_t id : ids) r.pcbcount += id == c.id;
+      for (const auto& p : systm::table->pcbs)
+        if (p.kind == systm::kControl && p.id == c.id) r.lastunit = std::max(r.lastunit, p.unit);
+      memcpy(r.name, c.name, sizeof r.name);
+      const size_t at = items.size();
+      items.resize(at + sizeof r);
+      memcpy(items.data() + at, &r, sizeof r);
+    }
+  }
+  return list_out(a, n, gen, sizeof(XKctlReg), items);
+}
+
+int systm_pcbcount(bool control) { return systm_list(control ? systm::kControl : systm::kEvent, nullptr); }
+
+Sys systm_stats(bool control, const uint64_t* a) {
+  uint64_t st[14] = {};  // struct kctlstat (14 counters) or struct kevtstat (its first 7)
+  const int live = systm_pcbcount(control);
+  if (systm::table) {
+    shm::Hold hold(systm::table->lock);
+    if (control) {
+      st[0] = st[1] = systm::table->ncontrols;  // kcs_reg_total, kcs_reg_count: none unregister
+      st[2] = live;
+      st[3] = systm::table->kctl_gen;
+      st[4] = systm::table->connections;
+    } else {
+      // shortcut: kes_posted and the failure counters stay 0, nothing counts the events
+      // wifi.cpp delivers; count them there if a tool ever reads them.
+      st[0] = live;
+      st[1] = systm::table->kevt_gen;
+    }
+  }
+  return stats_out(a, st, control ? 14 * 8 : 7 * 8);
+}
+
+// Frees the systm table entries for sockets no guest process has open any more.
+void systm_sweep() {
+  if (!systm::table) return;
+  std::vector<uint64_t> live;
+  each_socket([&](int, uint64_t ino, int32_t, uint32_t) { live.push_back(ino); });
+  shm::Hold hold(systm::table->lock);
+  for (systm::Pcb& p : systm::table->pcbs)
+    if (p.kind && std::find(live.begin(), live.end(), p.ino) == live.end()) p.kind = systm::kFree;
 }
 
 // proc_info_extended_id(callnum, pid, flavor, flags, ext_id, arg, buffer, buffersize): the
@@ -1031,3 +1260,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
 }
 
 }  // namespace idroid::trap
+
+namespace idroid::systm {
+void sweep() { trap::systm_sweep(); }
+}  // namespace idroid::systm

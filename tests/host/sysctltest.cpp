@@ -49,6 +49,10 @@ int idroid::threads::worker_count() { return 0; }
 // The socket lists are bsd_proc.cpp's (tests/guest/pcblist.c checks them).
 idroid::trap::Sys idroid::trap::pcblist_n(int, const uint64_t*) { return Sys::ok(); }
 int idroid::trap::pcbcount(int) { return 0; }
+idroid::trap::Sys idroid::trap::kctl_reg_list(const uint64_t*) { return Sys::ok(); }
+idroid::trap::Sys idroid::trap::systm_pcblist(bool, const uint64_t*) { return Sys::ok(); }
+idroid::trap::Sys idroid::trap::systm_stats(bool, const uint64_t*) { return Sys::ok(); }
+int idroid::trap::systm_pcbcount(bool) { return 0; }
 idroid::mig::Kobj idroid::ipc::kobject_of(uint32_t name, uint64_t* data) {
   if (data) *data = 0;
   return name == 5 ? mig::Kobj::kTask : mig::Kobj::kNone;  // 5: a task port in these checks

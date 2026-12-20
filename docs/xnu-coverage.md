@@ -188,7 +188,7 @@ HOST_EXPIRED_TASK_INFO=6
 
 ## ioctl requests (_IO* in bsd/sys, bsd/net, bsd/netinet*, bsd/dev)
 
-77 of 640 handled, 563 with no mention.
+78 of 640 handled, 562 with no mention.
 
 ```
 BIOCFLUSH BIOCGBATCHWRITE BIOCGBLEN BIOCGDIRECTION BIOCGDLT BIOCGDLTLIST BIOCGDVRTIN BIOCGETIF
@@ -257,8 +257,8 @@ SIOCGIFORDER SIOCGIFPDSTADDR SIOCGIFPDSTADDR_IN6 SIOCGIFPHYS SIOCGIFPREFIX_IN6
 SIOCGIFPROBECONNECTIVITY SIOCGIFPROTOLIST SIOCGIFPROTOLIST32 SIOCGIFPROTOLIST64 SIOCGIFPSRCADDR
 SIOCGIFPSRCADDR_IN6 SIOCGIFQUEUESTATS SIOCGIFSTATUS SIOCGIFSTAT_ICMP6 SIOCGIFSTAT_IN6
 SIOCGIFTCPKAOMAX SIOCGIFTHROTTLE SIOCGIFTIMESTAMPENABLED SIOCGIFULTRACONSTRAINED SIOCGIFVLAN
-SIOCGIFWAKEFLAGS SIOCGIFXFLAGS SIOCGIFXMEDIA32 SIOCGIFXMEDIA64 SIOCGINBANDWAKEPKT SIOCGKEVFILT
-SIOCGKEVVENDOR SIOCGLINKHEURISTICS SIOCGLOWAT SIOCGLOWPOWERWAKE SIOCGNBRINFO_IN6 SIOCGNBRINFO_IN6_32
+SIOCGIFWAKEFLAGS SIOCGIFXFLAGS SIOCGIFXMEDIA32 SIOCGIFXMEDIA64 SIOCGINBANDWAKEPKT SIOCGKEVVENDOR
+SIOCGLINKHEURISTICS SIOCGLOWAT SIOCGLOWPOWERWAKE SIOCGNBRINFO_IN6 SIOCGNBRINFO_IN6_32
 SIOCGNBRINFO_IN6_64 SIOCGPGRP SIOCGPOINTOPOINTMDNS SIOCGPPPCSTATS SIOCGPPPSTATS
 SIOCGQOSMARKINGENABLED SIOCGQOSMARKINGMODE SIOCGSCOPE6 SIOCGSCOPE6DEF SIOCGSTARTDELAY SIOCIFCREATE
 SIOCIFCREATE2 SIOCIFDESTROY SIOCIFGCLONERS SIOCIFGCLONERS32 SIOCIFGCLONERS64 SIOCLL_CGASTART
@@ -294,7 +294,7 @@ _DKIOCCSSETLVNAME _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESI
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-158 of 2603 handled, 2445 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+165 of 2603 handled, 2438 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -848,10 +848,8 @@ net.soflow.nstat_disable net.statistics net.statistics_privcheck net.stats
 net.stats.api_report_interval net.stats.debug_pid net.stats.global_counts net.stats.lim_min_rx_pkts
 net.stats.lim_min_tx_pkts net.stats.lim_report_interval net.stats.metrics net.stats.progress
 net.stats.recvspace net.stats.sendspace net.stats.stats net.systm net.systm.kctl
-net.systm.kctl.autorcvbufhigh net.systm.kctl.autorcvbufmax net.systm.kctl.panicdebug
-net.systm.kctl.pcbcount net.systm.kctl.pcblist net.systm.kctl.reg_list net.systm.kctl.stats
-net.systm.kevt net.systm.kevt.pcbcount net.systm.kevt.pcblist net.systm.kevt.stats net.tracker
-net.tracker.extended_idle_timeout net.tracker.idle_timeout net.tracker.log net.utun
+net.systm.kctl.autorcvbufhigh net.systm.kctl.autorcvbufmax net.systm.kctl.panicdebug net.systm.kevt
+net.tracker net.tracker.extended_idle_timeout net.tracker.idle_timeout net.tracker.log net.utun
 net.utun.max_pending_input net.utun.ring_size net.utun.rx_fsw_ring_size net.utun.tx_fsw_ring_size
 net.vsock net.vsock.pcbcount net.vsock.pcblist net.vsock.private.pcbcount net.vsock.private.pcblist
 net.vsock.recvspace net.vsock.sendspace net.vsock_private security.codesigning
@@ -1353,11 +1351,6 @@ net.qos.policy.restrict_avapps: configd
 net.qos.policy.restricted: configd
 net.route.pcblist: network_cmds
 net.stats.stats: network_cmds
-net.systm.kctl.pcblist: network_cmds
-net.systm.kctl.reg_list: network_cmds
-net.systm.kctl.stats: network_cmds
-net.systm.kevt.pcblist: network_cmds
-net.systm.kevt.stats: network_cmds
 sysctl.proc_translated: libmalloc
 vfs.generic.maxtypenum: adv_cmds
 vfs.generic.print_busy_vnodes: DiskArbitration

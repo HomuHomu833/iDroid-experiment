@@ -64,6 +64,12 @@ bool net_is_internal_fd(int fd);
 // IPPROTO_UDP or IPPROTO_RAW (bsd_proc.cpp).
 Sys pcblist_n(int proto, const uint64_t* a);
 int pcbcount(int proto);
+// net.systm.kctl.{reg_list,pcblist,stats,pcbcount} and net.systm.kevt.{pcblist,stats,pcbcount}
+// (bsd_proc.cpp); `control` picks kctl over kevt.
+Sys kctl_reg_list(const uint64_t* a);
+Sys systm_pcblist(bool control, const uint64_t* a);
+Sys systm_stats(bool control, const uint64_t* a);
+int systm_pcbcount(bool control);
 bool icmp_poll_err_is_readable(int fd);
 ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, uint32_t offender_ip,
                                     uint32_t orig_dst_ip, const uint8_t* err_payload,

@@ -48,6 +48,7 @@
 #include "path.h"
 #include "sandbox.h"
 #include "shm.h"
+#include "systm.h"
 #include "tcp_endpoints.h"
 #include "trap.h"
 #include "vm.h"
@@ -121,7 +122,7 @@ constexpr uint8_t kGuestReusePort = 1u << 1;     // SO_REUSEPORT (0x0200)
 constexpr uint8_t kGuestReuseTracked = 1u << 2;  // reuse bits initialized for this fd
 
 constexpr int kInertBits = 65536;
-constexpr uint32_t kNstatCtlId = 2;
+constexpr uint32_t kNstatCtlId = systm::kNstatId;
 std::atomic<uint64_t> g_inert_ctl[kInertBits / 64];
 // 2-bit classification per fd: 0 = unknown (live probe), 1 = non-local-dgram, 2 = AF_UNIX SOCK_DGRAM.
 constexpr uint64_t kLocalDgramUnknown = 0;
@@ -2548,16 +2549,23 @@ Sys open_socket(int domain, int type, int protocol) {
         set_inert_ctl(fd, false);
         set_local_dgram(fd, true);
         meta_install_fresh(fd, false);
+        systm::event_opened(fd);
         return Sys::ok(fd);
       }
     }
-    int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (fd >= 0) {
-      set_inert_ctl(fd, false);
-      set_local_dgram(fd, false);
-      meta_install_fresh(fd, false);
-    }
-    return host(fd);
+    // A socket that nothing writes to, as on XNU a socket (fstat, the event socket lists);
+    // the other end stays open outside the guest's fd range until this one closes.
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair)) return Sys::fail(d::err(errno));
+    int keep = fcntl(pair[1], F_DUPFD_CLOEXEC, 900);
+    close(pair[1]);
+    if (keep < 0) { close(pair[0]); return Sys::fail(d::EMFILE_); }
+    set_inert_ctl(pair[0], false);
+    set_local_dgram(pair[0], true);
+    meta_install_fresh(pair[0], false);
+    ctl_register(pair[0], keep);
+    systm::event_opened(pair[0]);
+    return Sys::ok(pair[0]);
   }
   if (domain == 32 && protocol == 2) {
     // Keep the other end of the inert kernel control socket outside the guest's fd range.
@@ -4532,9 +4540,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       int e = addr.read(a[1], a[2], n == B_bind);
       if (e == d::EAFNOSUPPORT_ && n != B_bind && gp<uint8_t>(a[1])[1] == 32) {
         if (a[2] >= 8 && vm::range_in_guest(a[1], 8)) {
-          uint32_t ctl_id = 0;
-          memcpy(&ctl_id, gp<uint8_t>(a[1]) + 4, 4);
+          uint32_t ctl_id = 0, unit = 0;
+          memcpy(&ctl_id, gp<uint8_t>(a[1]) + 4, 4);  // struct sockaddr_ctl: sc_id, sc_unit
+          if (a[2] >= 12 && vm::range_in_guest(a[1], 12)) memcpy(&unit, gp<uint8_t>(a[1]) + 8, 4);
           ctl_connect(fd, ctl_id);
+          systm::control_connected(fd, ctl_id, unit);
         }
         kevent::socket_connecting(fd);
         *out = Sys::ok();  // PF_SYSTEM control socket

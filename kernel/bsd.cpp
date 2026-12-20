@@ -73,6 +73,7 @@
 #include "shm.h"
 #include "signals.h"
 #include "sysv_sem.h"
+#include "systm.h"
 #include "threads.h"
 #include "ipc.h"
 #include "isa_compat.h"
@@ -3752,13 +3753,27 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (net_ioctl(fd, req, a[2], &net_res)) return net_res;
       switch (req) {
         case 0x800c6502u: {  // SIOCSKEVFILT: the kernel event socket's filter
+          if (a[2] && vm::range_in_guest(a[2], 12)) {
+            uint32_t req[3];
+            memcpy(req, gp<void>(a[2]), sizeof req);
+            systm::event_filter(fd, req[0], req[1], req[2]);
+          }
           if (wifi::enabled() && wifi::set_kev_filter(fd, a[2], &net_res)) return net_res;
+          return Sys::ok();
+        }
+        case 0x400c6503u: {  // SIOCGKEVFILT (struct kev_request: vendor_code, kev_class, kev_subclass)
+          uint32_t req[3];
+          if (!systm::event_filter_of(fd, req)) break;
+          if (!copy_out(a[2], req, sizeof req)) return Sys::fail(d::EFAULT_);
           return Sys::ok();
         }
         case 0xc0644e03u: {  // CTLIOCGINFO (struct ctl_info: id, name[96])
           if (!a[2] || !vm::range_in_guest(a[2], 100)) return Sys::fail(d::EFAULT_);
           const char* name = gp<char>(a[2]) + 4;
-          uint32_t id = !strncmp(name, "com.apple.network.statistics", 96) ? 2u : 1u;
+          const size_t len = strnlen(name, 96);
+          if (!len || len == 96) return Sys::fail(d::EINVAL_);  // XNU ctl_ioctl
+          uint32_t id = systm::control_id(std::string(name, len).c_str());
+          if (!id) return Sys::fail(d::err(ENOBUFS));
           memcpy(gp<void>(a[2]), &id, 4);
           return Sys::ok();
         }

@@ -150,6 +150,9 @@ int snapshot_net(NetSnapshot* out, int max_out) {
 namespace sandbox {
 bool network_denied(const char*, const char*) { return false; }  // no profile applied
 }  // namespace sandbox
+namespace systm {
+void sweep() {}  // no table: systm::init is not called here
+}  // namespace systm
 }  // namespace idroid
 
 namespace idroid::trap {
@@ -1043,12 +1046,12 @@ int main() {
     r = call(B_socket, {32 /*PF_SYSTEM*/, SOCK_DGRAM, 2 /*SYSPROTO_CONTROL*/});
     int ctl = static_cast<int>(r.v0);
     check("socket(PF_SYSTEM, SYSPROTO_CONTROL)", r.err == 0 && ctl >= 0);
-    // sockaddr_ctl: len=32, family=32, ss_sysaddr=2, sc_id=2 (com.apple.network.statistics)
+    // sockaddr_ctl: len=32, family=32, ss_sysaddr=2, sc_id=1 (com.apple.network.statistics, systm.h)
     uint8_t sctl[32] = {};
     sctl[0] = 32;
     sctl[1] = 32;
     uint16_t sysaddr = 2;
-    uint32_t sc_id = 2;
+    uint32_t sc_id = 1;
     memcpy(sctl + 2, &sysaddr, 2);
     memcpy(sctl + 4, &sc_id, 4);
     memcpy(gmem + kAddr, sctl, sizeof sctl);
