@@ -258,6 +258,7 @@ struct Task {
 // here, not just the first few thousand: an entry past the table gets a new port at
 // every lookup, which is the leak of #1524 over again.
 constexpr uint32_t kMaxIoObjects = kMaxPorts;
+constexpr uint64_t kMaxCpuPorts = 256;
 
 struct Ipc {
   shm::Lock lock;
@@ -269,6 +270,7 @@ struct Ipc {
   uint32_t host_special[64];  // host special ports set by launchd (port ids, a send right each)
   ExcAction host_exc[kExcSlots];  // host exception handlers (indexed by exception type bit)
   uint32_t io_object[kMaxIoObjects];  // head of each node's live registry ports under the IPC lock
+  uint64_t cpu_objects[2 + kMaxCpuPorts];  // keys of the processor set's name and control ports, then each CPU's
   uint32_t port_free_q[kMaxPorts];  // O(1) FIFO reuse maximizes reuse distance (avoids send-once/queued ABA)
   Port ports[kMaxPorts];
   Task tasks[kMaxTasks];
@@ -2687,10 +2689,20 @@ bool audit_session_has_port(int32_t asid) {
 
 uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   IpcHold h;
+  // The processor set and each processor have one port, as on XNU: whoever asks again gets
+  // the same port (and name), while someone holds it.
+  uint64_t* shared = kind == mig::Kobj::kProcessorSet && data < 2 ? &g->cpu_objects[data]
+                     : kind == mig::Kobj::kProcessor && data < kMaxCpuPorts ? &g->cpu_objects[2 + data]
+                                                                       : nullptr;
+  if (const uint32_t live = shared ? port_for_key(*shared) : 0) {
+    g->ports[live].srights++;
+    return insert(live, R_SEND);
+  }
   uint32_t id = alloc_port(Kind::kKobj);
   g->ports[id].kobj = kind;
   g->ports[id].kobj_data = data;
   g->ports[id].srights = 1;
+  if (shared) *shared = port_key(id);
   if (kind == mig::Kobj::kThread || kind == mig::Kobj::kSemaphore)
     owner_link(g_task, id);
   return insert(id, R_SEND);

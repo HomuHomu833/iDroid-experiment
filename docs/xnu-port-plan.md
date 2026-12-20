@@ -172,6 +172,9 @@ if Security or configd need them.
   tools). configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,
   `SIOCSIFNAT64PREFIX`, `SIOCGCONNINFO`, ...) only after checking what configd does on
   failure: the network setup is iDroid's own.
+- **The processor set and each processor have one port** (`psettasks` found a second name
+  for the same set): asking again gives the port someone holds, as on XNU. `psettasks`,
+  `inspectinfo` and `ttyioctl` pass on a phone as an app.
 - **Done: terminal ioctls** (`tests/guest/ttyioctl.c`, run on a phone as an app):
   `TIOCDRAIN`, `TIOCFLUSH`, `TIOCSTOP`/`TIOCSTART`, `TIOCOUTQ`, `TIOCSTI`, `TIOCNOTTY`,
   `TIOCEXCL`/`TIOCNXCL`, `TIOCMGET`/`MSET`/`MBIS`/`MBIC`, `TIOCSDTR`/`TIOCCDTR`,
