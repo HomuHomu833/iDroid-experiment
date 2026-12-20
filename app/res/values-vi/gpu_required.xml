@@ -13,7 +13,7 @@
     <string name="gpu_cpu_detail">Khi vẽ bằng CPU thay vì GPU, iOS sẽ giật, tốc độ khung hình thấp và một số màn hình hoặc ứng dụng có thể hiển thị sai.\n\nĐây là điều bình thường, không phải lỗi: các vấn đề về tốc độ hoặc hiển thị trên thiết bị này sẽ không được xem xét.</string>
     <string name="gpu_cpu_confirm">Vẫn sử dụng</string>
     <string name="gpu_cpu_wait">Vẫn sử dụng (%1$d)</string>
-    <string name="settings_cpu_rendering">Kết xuất CPU (không được hỗ trợ)</string>
-    <string name="settings_cpu_rendering_detail">iOS vẫn khởi động dù GPU của thiết bị không đáp ứng. Chậm; có thể xảy ra giật hoặc lỗi hiển thị.</string>
-    <string name="settings_cpu_rendering_lighter">Để giảm tải cho CPU, iPhone được vẽ ở 2× và bật chế độ Giảm độ trong suốt của iOS. Áp dụng từ lần khởi động iPhone tiếp theo.</string>
+    <string name="settings_cpu_rendering">Cho phép dùng CPU dự phòng (không được hỗ trợ)</string>
+    <string name="settings_cpu_rendering_detail">Nếu không thể kết xuất bằng GPU, iOS có thể khởi động bằng CPU. Kết xuất bằng CPU chậm và có thể gây lỗi hiển thị.</string>
+    <string name="settings_cpu_rendering_lighter">Khi kết xuất bằng CPU, iPhone dùng tỷ lệ 2× và bật Giảm độ trong suốt. Thay đổi có hiệu lực vào lần khởi động iPhone tiếp theo.</string>
 </resources>

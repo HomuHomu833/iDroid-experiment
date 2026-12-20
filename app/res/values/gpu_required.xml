@@ -13,7 +13,7 @@
     <string name="gpu_cpu_detail">Drawn on the processor instead of the GPU, iOS stutters and its frame rate is low, and some screens and apps do not draw correctly.\n\nThat is expected, not a bug: problems of speed or drawing on this device will not be looked into.</string>
     <string name="gpu_cpu_confirm">Use anyway</string>
     <string name="gpu_cpu_wait">Use anyway (%1$d)</string>
-    <string name="settings_cpu_rendering">CPU rendering (not supported)</string>
-    <string name="settings_cpu_rendering_detail">iOS starts although this device\'s GPU cannot draw for it. Slow; problems of speed or drawing are expected.</string>
-    <string name="settings_cpu_rendering_lighter">To spare the processor, the iPhone is drawn at 2× and iOS\'s Reduce Transparency is turned on. Applies at the next iPhone boot.</string>
+    <string name="settings_cpu_rendering">Allow CPU fallback (unsupported)</string>
+    <string name="settings_cpu_rendering_detail">If GPU rendering is unavailable, iOS can start using the CPU. CPU rendering is slow and may cause display issues.</string>
+    <string name="settings_cpu_rendering_lighter">When the CPU renders the iPhone screen, iOS uses 2× resolution and turns on Reduce Transparency. Changes apply at the next iPhone boot.</string>
 </resources>

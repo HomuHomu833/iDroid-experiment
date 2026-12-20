@@ -13,7 +13,7 @@
     <string name="phone_points_auto_native">Auto · %1$d pt (%2$s at %3$d×, native 1:1)</string>
     <string name="phone_points_auto_min">Auto · %1$d pt (%2$s at %3$d×, smallest width)</string>
     <string name="phone_points_auto_fallback">Auto · %1$d pt (%2$s at %3$d×)</string>
-    <string name="phone_points_auto_cpu">Auto · %1$d pt (%2$s at 2× CPU)</string>
+    <string name="phone_points_auto_cpu">Auto · if using the CPU, %1$d pt (%2$s at 2×)</string>
     <string name="phone_next_boot">Saved. Force stop iDroid in Android app settings and reopen it to apply. Default is 390 pt at 3×.</string>
     <string name="phone_quality_auto">Auto · 2× with Android Battery Saver at boot, otherwise 3×</string>
     <string name="settings_dynamic_island">Dynamic Island</string>

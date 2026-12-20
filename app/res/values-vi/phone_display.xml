@@ -13,7 +13,7 @@
     <string name="phone_points_auto_native">Tự động · %1$d pt (%2$s ở %3$d×, gốc 1:1)</string>
     <string name="phone_points_auto_min">Tự động · %1$d pt (%2$s ở %3$d×, chiều rộng nhỏ nhất)</string>
     <string name="phone_points_auto_fallback">Tự động · %1$d pt (%2$s ở %3$d×)</string>
-    <string name="phone_points_auto_cpu">Tự động · %1$d pt (%2$s ở 2× CPU)</string>
+    <string name="phone_points_auto_cpu">Tự động · %1$d pt khi dùng CPU (%2$s ở 2×)</string>
     <string name="phone_next_boot">Đã lưu. Buộc dừng iDroid trong cài đặt ứng dụng Android rồi mở lại để áp dụng. Mặc định là 390 pt ở 3×.</string>
     <string name="phone_quality_auto">Tự động · 2× khi bật Tiết kiệm pin Android lúc khởi động, ngược lại 3×</string>
     <string name="settings_dynamic_island">Dynamic Island</string>

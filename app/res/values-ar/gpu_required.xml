@@ -13,7 +13,7 @@
     <string name="gpu_cpu_detail">عند الرسم على المعالج المركزي بدلًا من معالج الرسوميات، يتقطّع iOS وينخفض معدل الإطارات، ولا تُرسم بعض الشاشات والتطبيقات بشكل صحيح.\n\nهذا متوقع وليس خطأً: لن يُنظر في مشكلات السرعة أو الرسم على هذا الجهاز.</string>
     <string name="gpu_cpu_confirm">الاستخدام رغم ذلك</string>
     <string name="gpu_cpu_wait">الاستخدام رغم ذلك (%1$d)</string>
-    <string name="settings_cpu_rendering">العرض بالمعالج المركزي (غير مدعوم)</string>
-    <string name="settings_cpu_rendering_detail">يعمل iOS رغم أن معالج الرسوميات في هذا الجهاز لا يستطيع الرسم له. بطيء؛ ومشكلات السرعة أو الرسم متوقعة.</string>
-    <string name="settings_cpu_rendering_lighter">لتخفيف العبء عن المعالج، يُرسم iPhone بدقة 2×، ويُشغَّل خيار «تقليل الشفافية» في iOS. يُطبَّق عند تشغيل iPhone التالي.</string>
+    <string name="settings_cpu_rendering">السماح باستخدام CPU كبديل (غير مدعوم)</string>
+    <string name="settings_cpu_rendering_detail">إذا تعذّر العرض باستخدام GPU، يمكن تشغيل iOS باستخدام CPU. العرض باستخدام CPU بطيء وقد تظهر مشاكل في الصورة.</string>
+    <string name="settings_cpu_rendering_lighter">عند استخدام CPU للعرض، يستخدم iPhone مقياس 2× ويفعّل خيار «تقليل الشفافية». يسري التغيير عند تشغيل iPhone في المرة التالية.</string>
 </resources>

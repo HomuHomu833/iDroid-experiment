@@ -14,7 +14,7 @@
     <string name="gpu_cpu_detail">При рендеринге на процессоре вместо GPU iOS тормозит, частота кадров низкая, а некоторые экраны и приложения рисуются неправильно.\n\nЭто ожидаемо, не баг: проблемы скорости или отрисовки на этом устройстве не будут рассматриваться.</string>
     <string name="gpu_cpu_confirm">Всё равно использовать</string>
     <string name="gpu_cpu_wait">Всё равно использовать (%1$d)</string>
-    <string name="settings_cpu_rendering">Рендеринг на CPU (не поддерживается)</string>
-    <string name="settings_cpu_rendering_detail">iOS запускается, хотя GPU этого устройства не может рисовать для неё. Медленно; проблемы скорости или отрисовки ожидаемы.</string>
-    <string name="settings_cpu_rendering_lighter">Чтобы разгрузить процессор, iPhone рисуется в 2×, а в iOS включается «Понижение прозрачности». Применяется при следующей загрузке iPhone.</string>
+    <string name="settings_cpu_rendering">Разрешить рендеринг на CPU в запасном режиме (без поддержки)</string>
+    <string name="settings_cpu_rendering_detail">Если рендеринг на GPU недоступен, iOS может запуститься с рендерингом на CPU. Он работает медленно и может вызывать ошибки отображения.</string>
+    <string name="settings_cpu_rendering_lighter">При рендеринге на CPU iPhone использует масштаб 2× и включает «Понижение прозрачности». Изменения вступят в силу при следующем запуске iPhone.</string>
 </resources>

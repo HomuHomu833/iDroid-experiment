@@ -13,7 +13,7 @@
     <string name="gpu_cpu_detail">Al dibujar con el procesador en lugar de la GPU, iOS se entrecorta, muestra pocos fotogramas por segundo y algunas pantallas y apps no se dibujan bien.\n\nEs lo esperado, no un error: no se investigarán los problemas de velocidad o de dibujo en este dispositivo.</string>
     <string name="gpu_cpu_confirm">Usar de todos modos</string>
     <string name="gpu_cpu_wait">Usar de todos modos (%1$d)</string>
-    <string name="settings_cpu_rendering">Renderizado por CPU (no compatible)</string>
-    <string name="settings_cpu_rendering_detail">iOS se inicia aunque la GPU de este dispositivo no pueda dibujar para él. Es lento; son de esperar problemas de velocidad o de dibujo.</string>
-    <string name="settings_cpu_rendering_lighter">Para aliviar el procesador, el iPhone se dibuja a 2× y se activa Reducir transparencia en iOS. Se aplica en el próximo arranque del iPhone.</string>
+    <string name="settings_cpu_rendering">Permitir la CPU como alternativa (sin soporte)</string>
+    <string name="settings_cpu_rendering_detail">Si la GPU no puede renderizar, iOS puede arrancar usando la CPU. El renderizado por CPU es lento y puede causar errores de visualización.</string>
+    <string name="settings_cpu_rendering_lighter">Al renderizar con la CPU, el iPhone usa una escala de 2× y activa «Reducir transparencia». Los cambios se aplican al iniciar el iPhone de nuevo.</string>
 </resources>

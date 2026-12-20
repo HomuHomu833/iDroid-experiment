@@ -13,7 +13,7 @@
     <string name="gpu_cpu_detail">Jika dirender dengan prosesor, bukan GPU, iOS tersendat dan frame rate-nya rendah, dan beberapa layar serta aplikasi tidak tampil dengan benar.\n\nHal ini wajar, bukan bug: masalah kecepatan atau tampilan pada perangkat ini tidak akan ditangani.</string>
     <string name="gpu_cpu_confirm">Tetap gunakan</string>
     <string name="gpu_cpu_wait">Tetap gunakan (%1$d)</string>
-    <string name="settings_cpu_rendering">Rendering CPU (tidak didukung)</string>
-    <string name="settings_cpu_rendering_detail">iOS dimulai meskipun GPU perangkat ini tidak dapat merender grafisnya. Lambat; masalah kecepatan atau tampilan adalah hal yang wajar.</string>
-    <string name="settings_cpu_rendering_lighter">Untuk meringankan prosesor, iPhone digambar pada 2×, dan Kurangi Transparansi di iOS dinyalakan. Berlaku pada boot iPhone berikutnya.</string>
+    <string name="settings_cpu_rendering">Izinkan CPU sebagai cadangan (tidak didukung)</string>
+    <string name="settings_cpu_rendering_detail">Jika GPU tidak dapat merender, iOS dapat dimulai dengan CPU. Rendering dengan CPU lambat dan dapat menimbulkan masalah tampilan.</string>
+    <string name="settings_cpu_rendering_lighter">Saat menggunakan CPU untuk rendering, iPhone memakai skala 2× dan mengaktifkan Kurangi Transparansi. Perubahan berlaku saat iPhone dimulai lagi.</string>
 </resources>

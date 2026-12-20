@@ -13,7 +13,7 @@
     <string name="gpu_cpu_detail">GPU の代わりにプロセッサで描画すると、iOS はカクつき、フレームレートが低く、一部の画面やアプリは正しく表示されません。\n\nこれは想定された動作で、バグではありません。このデバイスでの速度や表示の問題は対応されません。</string>
     <string name="gpu_cpu_confirm">それでも使う</string>
     <string name="gpu_cpu_wait">それでも使う（%1$d）</string>
-    <string name="settings_cpu_rendering">CPU レンダリング（非対応）</string>
-    <string name="settings_cpu_rendering_detail">このデバイスの GPU は iOS を描画できませんが、iOS を起動します。低速で、速度や表示の問題は想定された動作です。</string>
-    <string name="settings_cpu_rendering_lighter">プロセッサの負荷を抑えるため、iPhone は 2× で描画され、iOS の「透明度を下げる」がオンになります。次回の iPhone の起動時に適用されます。</string>
+    <string name="settings_cpu_rendering">代替の CPU レンダリングを許可（サポート対象外）</string>
+    <string name="settings_cpu_rendering_detail">GPU で描画できない場合に、CPU での描画を許可して iOS を起動します。CPU での描画は遅く、表示が乱れることがあります。</string>
+    <string name="settings_cpu_rendering_lighter">CPU で描画する場合、iPhone の表示倍率は 2× になり、「透明度を下げる」がオンになります。変更は次回の iPhone 起動時に反映されます。</string>
 </resources>

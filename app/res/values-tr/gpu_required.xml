@@ -13,7 +13,7 @@
     <string name="gpu_cpu_detail">Görüntüyü GPU yerine işlemci oluşturduğunda iOS takılır ve kare hızı düşük olur. Bazı ekranlar ve uygulamalar doğru görüntülenmez.\n\nBu bir hata değil, beklenen bir durumdur. Bu aygıttaki hız veya görüntü sorunları incelenmeyecektir.</string>
     <string name="gpu_cpu_confirm">Yine de kullan</string>
     <string name="gpu_cpu_wait">Yine de kullan (%1$d)</string>
-    <string name="settings_cpu_rendering">CPU ile görüntü oluşturma (desteklenmiyor)</string>
-    <string name="settings_cpu_rendering_detail">Bu aygıtın GPU\'su gerekli grafik işlemlerini gerçekleştiremese de iOS başlar. Yavaş çalışır. Hız veya görüntü sorunları beklenir.</string>
-    <string name="settings_cpu_rendering_lighter">İşlemciyi yormamak için iPhone 2× ile çizilir, iOS\'un Saydamlığı Azalt ayarı açılır. Bir sonraki iPhone açılışında uygulanır.</string>
+    <string name="settings_cpu_rendering">Yedek olarak CPU kullanımına izin ver (desteklenmiyor)</string>
+    <string name="settings_cpu_rendering_detail">GPU ile çizim yapılamazsa iOS, CPU ile başlatılabilir. CPU ile çizim yavaştır ve görüntü sorunlarına yol açabilir.</string>
+    <string name="settings_cpu_rendering_lighter">CPU ile çizim yapıldığında iPhone 2× ölçek kullanır ve Saydamlığı Azalt seçeneğini açar. Değişiklik bir sonraki iPhone başlangıcında uygulanır.</string>
 </resources>
