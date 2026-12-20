@@ -1399,6 +1399,39 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.ports(ep.ports, disp, ipc::kMaxExceptionPorts, payload, 4 * (1 + 3 * ep.count));
       return 0;
     }
+    case gen::MIG_thread_get_mach_voucher: {  // (thread, which) -> voucher (null when none)
+      if (kind != Kobj::kThread) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint32_t name = 0, disp = MACH_MSG_TYPE_MOVE_SEND;
+      if (int kr = ipc::thread_voucher_get(rq.remote, &name)) {
+        n = r.simple(kr);
+        return 0;
+      }
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_thread_set_mach_voucher:
+      if (kind != Kobj::kThread || rq.nports != 1 || !c.th) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      n = r.simple(ipc::thread_voucher_set(rq.remote, c.th->thread_port_key, rq.ports[0]));
+      return 0;
+    case gen::MIG_thread_swap_mach_voucher:  // XNU: "no longer supported"
+      n = r.simple(46 /*KERN_NOT_SUPPORTED*/);
+      return 0;
+    case gen::MIG_task_generate_corpse:
+    case gen::MIG_task_map_corpse_info:
+    case gen::MIG_task_map_corpse_info_64:
+      // XNU osfmk/corpses/corpse.c: generate answers KERN_NOT_SUPPORTED when corpses are off
+      // (the -no_corpses boot-arg), and map takes only a corpse, so with none it is
+      // KERN_INVALID_ARGUMENT. shortcut: no corpses (a task's frozen copy for crash reports)
+      // are made here; make them if ReportCrash-style tools are brought up.
+      n = r.simple(kind == Kobj::kTask && rq.id == gen::MIG_task_generate_corpse ? 46 /*KERN_NOT_SUPPORTED*/
+                                                                                : KERN_INVALID_ARGUMENT);
+      return 0;
     case gen::MIG_task_get_exception_ports_info:
     case gen::MIG_thread_get_exception_ports_info: {
       // XNU osfmk/kern/ipc_tt.c: as *_get_exception_ports, from a read port too, but each

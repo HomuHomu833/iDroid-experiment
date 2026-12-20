@@ -87,6 +87,9 @@ int exception_ports_swap(ExcTarget target, uint64_t target_id, int32_t expected_
                          uint32_t new_port_name, int32_t behavior, int32_t flavor,
                          ExceptionPorts* out);
 
+int thread_voucher_set(uint32_t thread_name, uint64_t self_key, uint32_t voucher_name);
+int thread_voucher_get(uint32_t thread_name, uint32_t* out);
+
 uint32_t semaphore_create(int32_t value);
 uint64_t semaphore_destroy(uint32_t name);
 uint64_t semaphore_signal(uint32_t name, bool all);

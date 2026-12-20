@@ -149,9 +149,14 @@ plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time
   port too), `thread_get_exception_ports_info` (handlers as opaque port and receiver ids),
   `mach_vm_page_info` (the caller's own task; object id, offset and depth are 0),
   `task_purgable_info` (all 0: nothing is ever volatile here).
+- **Done** (`tests/guest/inspectinfo.c`): `thread_get_mach_voucher` and
+  `thread_set_mach_voucher` (a thread holds its voucher; only the thread itself sets it),
+  `thread_swap_mach_voucher` (KERN_NOT_SUPPORTED, as XNU), `task_generate_corpse`
+  (KERN_NOT_SUPPORTED, as XNU with corpses off) and `task_map_corpse_info(_64)`
+  (KERN_INVALID_ARGUMENT: no task is a corpse). Shortcut: no corpses are made.
 - **Process and memory tools, still to do:** `mach_zone_info`, `mach_memory_info` and
-  `mach_zone_info_for_zone` (zprint); `task_generate_corpse`, `task_map_corpse_info_64`,
-  `thread_get_mach_voucher`; sysctls
+  `mach_zone_info_for_zone` (zprint): left unanswered, since ikernel has no kernel zones
+  to report and made-up counts would mislead; sysctls
   `kern.msgbuf` (dmesg), `kern.corefile`, `vm.self_region_footprint`,
   `vm.get_owned_vmobjects`, `kern.total_corpses_count`, `machdep.virtual_address_size`.
 - **Networking tools (network_cmds):** the `net.*.pcblist_n`, `*.stats`, `*.pcbcount` sysctls

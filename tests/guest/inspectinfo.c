@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // What inspection tools read about a task (XNU osfmk/kern/ipc_tt.c, task.c, vm/vm_map.c):
-// task_/thread_get_exception_ports_info, mach_vm_page_info, task_purgable_info. Called
-// through dlsym under our own prototypes, since the iOS SDK leaves some of them out.
+// task_/thread_get_exception_ports_info, mach_vm_page_info, task_purgable_info; a
+// thread's voucher (thread.c) and corpses (corpses/corpse.c). Called through dlsym under
+// our own prototypes, since the iOS SDK leaves some of them out.
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +17,17 @@ typedef kern_return_t (*exc_info_fn)(mach_port_t, exception_mask_t, exception_ma
                                      port_info*, exception_behavior_t*, thread_state_flavor_t*);
 typedef kern_return_t (*page_info_fn)(mach_port_t, uint64_t, int, int*, mach_msg_type_number_t*);
 typedef kern_return_t (*purgable_fn)(mach_port_t, void*);
+typedef kern_return_t (*get_voucher_fn)(mach_port_t, int, mach_port_t*);
+typedef kern_return_t (*set_voucher_fn)(mach_port_t, mach_port_t);
+typedef kern_return_t (*swap_voucher_fn)(mach_port_t, mach_port_t, mach_port_t*);
+typedef kern_return_t (*create_voucher_fn)(mach_port_t, const void*, mach_msg_type_number_t, mach_port_t*);
+typedef kern_return_t (*corpse_fn)(mach_port_t, mach_port_t*);
+
+static void* idle(void* arg) {
+  (void)arg;
+  pause();
+  return NULL;
+}
 
 static int bad;
 static void check(const char* what, int ok) {
@@ -124,6 +137,37 @@ int main(void) {
   check("task_purgable_info", purgable(self, stats) == KERN_SUCCESS);
   for (int i = 0; i < 34; ++i) zero &= stats[i] == 0;
   check("task_purgable_info: nothing volatile", zero);
+
+  get_voucher_fn get_voucher = (get_voucher_fn)dlsym(RTLD_DEFAULT, "thread_get_mach_voucher");
+  set_voucher_fn set_voucher = (set_voucher_fn)dlsym(RTLD_DEFAULT, "thread_set_mach_voucher");
+  swap_voucher_fn swap_voucher = (swap_voucher_fn)dlsym(RTLD_DEFAULT, "thread_swap_mach_voucher");
+  create_voucher_fn create_voucher = (create_voucher_fn)dlsym(RTLD_DEFAULT, "host_create_mach_voucher");
+  corpse_fn corpse = (corpse_fn)dlsym(RTLD_DEFAULT, "task_generate_corpse");
+  if (get_voucher && set_voucher && swap_voucher && create_voucher && corpse) {
+    mach_port_t old = MACH_PORT_NULL, v = MACH_PORT_NULL, got = MACH_PORT_NULL;
+    const uint32_t recipe[4] = {3 /*MACH_VOUCHER_ATTR_KEY_BANK*/, 610 /*MACH_VOUCHER_ATTR_BANK_CREATE*/, 0, 0};
+    check("thread_get_mach_voucher", get_voucher(me, 0, &old) == KERN_SUCCESS);
+    check("a bank voucher", create_voucher(mach_host_self(), recipe, sizeof recipe, &v) == KERN_SUCCESS && v);
+    check("thread_set_mach_voucher, then get gives it back",
+          set_voucher(me, v) == KERN_SUCCESS && get_voucher(me, 0, &got) == KERN_SUCCESS && got == v);
+    check("set the null voucher, get gives null",
+          set_voucher(me, MACH_PORT_NULL) == KERN_SUCCESS && get_voucher(me, 0, &got) == KERN_SUCCESS &&
+              got == MACH_PORT_NULL);
+    check("a port that is no voucher", set_voucher(me, a) == KERN_INVALID_ARGUMENT);
+    pthread_t other;
+    pthread_create(&other, NULL, idle, NULL);
+    check("another, started thread's voucher is not ours to set",
+          set_voucher(pthread_mach_thread_np(other), v) == KERN_INVALID_ARGUMENT);
+    mach_port_t swapped = MACH_PORT_NULL;
+    check("thread_swap_mach_voucher is no longer supported",
+          swap_voucher(me, v, &swapped) == KERN_NOT_SUPPORTED);
+    set_voucher(me, old);
+
+    mach_port_t c = MACH_PORT_NULL;
+    check("task_generate_corpse: corpses are off", corpse(self, &c) == KERN_NOT_SUPPORTED && !c);
+  } else {
+    check("voucher and corpse symbols", 0);
+  }
 
   puts(bad ? "FAILED" : "done");
   return bad != 0;

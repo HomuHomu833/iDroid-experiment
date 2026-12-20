@@ -175,6 +175,7 @@ struct Port {
   bool el_waiting;
   NotifyRef pd_notify;  // MACH_NOTIFY_PORT_DESTROYED: where the receive right goes when it would die
   struct ExcAction* exc_ports;  // lazily allocated per-thread exception actions (kExcSlots entries)
+  uint64_t voucher_key;  // Thread port: the voucher thread_set_mach_voucher bound (a held send right)
   int32_t owner_task;  // kernel objects that are a task's (its threads, its semaphores): that
                        // task; they end with it. -1: none
   uint32_t owner_prev, owner_next;  // intrusive list on owner_task's owned_head
@@ -1161,6 +1162,11 @@ void kill_port(uint32_t id, bool wake_self) {
       if (ea[i].port_key) drop_send(port_for_key(ea[i].port_key));
     }
     shm::free(ea);
+  }
+  if (p.voucher_key) {
+    const uint64_t vk = p.voucher_key;
+    p.voucher_key = 0;
+    drop_send(port_for_key(vk));
   }
   // XNU's ipc_port_destroy turns a pending no-senders request into a send-once
   // notification; take it before draining so queued send rights cannot fire it.
@@ -2748,6 +2754,44 @@ mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
   if (p.kind != Kind::kKobj) return mig::Kobj::kNone;
   if (data) *data = p.kobj_data;
   return p.kobj;
+}
+
+// XNU osfmk/kern/thread.c: a thread's voucher. Only the thread itself may set it (a thread
+// not yet started may too there; threads here start as they are made).
+int thread_voucher_set(uint32_t thread_name, uint64_t self_key, uint32_t voucher_name) {
+  IpcHold h;
+  Entry* te = entry(thread_name);
+  if (!te || te->dead_urefs || te->port == kDead || !port_alive(te->port, te->port_gen)) return 4;
+  Port& p = g->ports[te->port];
+  if (p.kind != Kind::kKobj || p.kobj != mig::Kobj::kThread || port_key(te->port) != self_key) return 4;
+  uint64_t new_key = 0;
+  if (voucher_name) {
+    Entry* ve = entry(voucher_name);
+    if (!ve || ve->dead_urefs || ve->port == kDead || !ve->send_urefs || !port_alive(ve->port, ve->port_gen))
+      return 4;
+    Port& v = g->ports[ve->port];
+    if (v.kind != Kind::kKobj || v.kobj != mig::Kobj::kVoucher) return 4;
+    v.srights++;
+    new_key = port_key(ve->port);
+  }
+  const uint64_t old = p.voucher_key;
+  p.voucher_key = new_key;
+  if (old) drop_send(port_for_key(old));
+  return 0;
+}
+
+int thread_voucher_get(uint32_t thread_name, uint32_t* out) {
+  *out = 0;
+  IpcHold h;
+  Entry* te = entry(thread_name);
+  if (!te || te->dead_urefs || te->port == kDead || !port_alive(te->port, te->port_gen)) return 4;
+  Port& p = g->ports[te->port];
+  if (p.kind != Kind::kKobj || p.kobj != mig::Kobj::kThread) return 4;
+  if (const uint32_t id = p.voucher_key ? port_for_key(p.voucher_key) : 0) {
+    g->ports[id].srights++;
+    *out = insert(id, R_SEND);
+  }
+  return 0;
 }
 
 uint64_t kobject_key(uint32_t name, mig::Kobj kind) {
