@@ -258,6 +258,8 @@ Sys named_sem_unlink(const char* name);
 // APFS fsctl/ffsctl handlers and path getattrlist (bsd_fs.cpp).
 bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out);
 Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_t size, uint64_t options);
+// access(2)'s answer for a host path under the guest's credentials (bsd.cpp): 0 or an errno.
+int guest_access(const char* host_path, int mode, bool use_effective);
 
 const char* bsd_name(int num);
 const char* mach_name(int num);

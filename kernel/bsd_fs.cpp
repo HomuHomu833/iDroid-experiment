@@ -3075,6 +3075,116 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_sync: *out = Sys::ok(); return true;
+    case B_chroot: {
+      // XNU vfs_syscalls.c chroot: root alone (EPERM), then change_dir's checks: the path
+      // followed, a directory (ENOTDIR) the caller may search (EACCES).
+      // shortcut: ikernel keeps one root for every process, so a chroot to anything but the
+      // root it has is refused (EPERM) after those checks. Give each process its own root in
+      // path::resolve, kept across fork and exec, to do the rest.
+      if (proc::cred().euid) { *out = Sys::fail(d::EPERM_); return true; }
+      if ((e = path::resolve(gstr(a[0]), true, hp, gpath))) { *out = Sys::fail(e); return true; }
+      struct stat st;
+      if (stat(hp, &st)) { *out = Sys::fail(d::err(errno)); return true; }
+      if (!S_ISDIR(st.st_mode)) { *out = Sys::fail(d::ENOTDIR_); return true; }
+      if ((e = guest_access(hp, X_OK, true))) { *out = Sys::fail(e); return true; }
+      if (strcmp(gpath, "/") != 0) {
+        ILOG(kMissing, "chroot %s: one root for every process here", gpath);
+        *out = Sys::fail(d::EPERM_);
+        return true;
+      }
+      *out = Sys::ok();
+      return true;
+    }
+    case B_acct: {
+      // XNU kern_acct.c acct: root alone (EPERM); a path is opened for writing without its
+      // last link followed (vn_open's errors: ELOOP, EISDIR, EACCES, EROFS), and anything but
+      // a regular file is EACCES; no path turns accounting off.
+      // shortcut: no record is written as a process exits (kern_acct.c's acct_process, a
+      // struct acct); write them once something here reads the accounting file.
+      if (proc::cred().euid) { *out = Sys::fail(d::EPERM_); return true; }
+      if (!a[0]) { *out = Sys::ok(); return true; }
+      if ((e = path::resolve(gstr(a[0]), false, hp))) { *out = Sys::fail(e); return true; }
+      struct stat st;
+      if (lstat(hp, &st)) { *out = Sys::fail(d::err(errno)); return true; }
+      if (S_ISLNK(st.st_mode)) { *out = Sys::fail(d::ELOOP_); return true; }
+      if (S_ISDIR(st.st_mode)) { *out = Sys::fail(d::EISDIR_); return true; }
+      if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
+      if ((e = guest_access(hp, W_OK, true))) { *out = Sys::fail(e); return true; }
+      *out = S_ISREG(st.st_mode) ? Sys::ok() : Sys::fail(d::EACCES_);
+      return true;
+    }
+    case B_revoke: {
+      // XNU vfs_syscalls.c revoke: the path followed; anything but a character or block
+      // device ENOTSUP; not the device's owner and not root EPERM; then VNOP_REVOKE.
+      // shortcut: the device's open descriptors are not cut off (devfs's revoke, which ends
+      // a tty's sessions at logout), nor is a mounted disk's EBUSY told apart; do both once
+      // ttys and disks are guest objects with their own open files here.
+      if ((e = path::resolve(gstr(a[0]), true, hp))) { *out = Sys::fail(e); return true; }
+      struct stat st;
+      if (stat(hp, &st)) { *out = Sys::fail(d::err(errno)); return true; }
+      if (!S_ISCHR(st.st_mode) && !S_ISBLK(st.st_mode)) { *out = Sys::fail(d::ENOTSUP_); return true; }
+      d::apply_guest_mode(st, hp, -1, true, true, false);
+      const uint32_t euid = proc::cred().euid;  // kauth_cred_getuid: the effective uid
+      *out = euid != st.st_uid && euid ? Sys::fail(d::EPERM_) : Sys::ok();
+      return true;
+    }
+    case B_exchangedata: {
+      // XNU vfs_syscalls.c exchangedata: both paths looked up (FSOPT_NOFOLLOW,
+      // FSOPT_NOFOLLOW_ANY); one file twice EINVAL, two volumes EXDEV, anything but regular
+      // files EINVAL, read and write access to each; then VNOP_EXCHANGE, which APFS does not
+      // have (no VOL_CAP_INT_EXCHANGEDATA): ENOTSUP. renamex_np's RENAME_SWAP replaces it.
+      const bool follow = !(a[2] & (kFsoptNoFollow | kFsoptNoFollowAny)), no_links = a[2] & kFsoptNoFollowAny;
+      char h2[path::kMax], g2[path::kMax];
+      if ((e = path::resolve(gstr(a[0]), follow, hp, gpath, nullptr, no_links)) ||
+          (e = path::resolve(gstr(a[1]), follow, h2, g2, nullptr, no_links))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+      struct stat s1, s2;
+      if ((follow ? stat(hp, &s1) : lstat(hp, &s1)) || (follow ? stat(h2, &s2) : lstat(h2, &s2))) {
+        *out = Sys::fail(d::err(errno));
+        return true;
+      }
+      if (s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino) { *out = Sys::fail(d::EINVAL_); return true; }
+      if (strcmp(mount_of(gpath).on, mount_of(g2).on)) { *out = Sys::fail(d::EXDEV_); return true; }
+      if (!S_ISREG(s1.st_mode) || !S_ISREG(s2.st_mode)) { *out = Sys::fail(d::EINVAL_); return true; }
+      for (const char* h : {static_cast<const char*>(hp), static_cast<const char*>(h2)}) {
+        if (d::is_read_only_host_path(h)) { *out = Sys::fail(d::EROFS_); return true; }
+        if ((e = guest_access(h, R_OK | W_OK, true))) { *out = Sys::fail(e); return true; }
+      }
+      *out = Sys::fail(d::ENOTSUP_);
+      return true;
+    }
+    case B_copyfile: {
+      // XNU vfs_syscalls.c copyfile: flags beyond CPF_MASK EINVAL; from looked up without
+      // its last link followed, to as a name to create; an existing to without CPF_OVERWRITE
+      // EEXIST; a directory on either side EISDIR, a socket EOPNOTSUPP; read access to from,
+      // the right to remove an existing to and to add to its directory; then VNOP_COPYFILE,
+      // which APFS does not have (no VOL_CAP_INT_COPYFILE): ENOTSUP. One file on both sides
+      // is ERESTART in XNU, which would run the call again for ever: ENOTSUP here too.
+      if (a[3] & ~3u) { *out = Sys::fail(d::EINVAL_); return true; }
+      char h2[path::kMax], g2[path::kMax], dir_host[path::kMax];
+      if ((e = path::resolve(gstr(a[0]), false, hp)) || (e = path::resolve(gstr(a[1]), false, h2, g2))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+      struct stat fs, ts;
+      if (lstat(hp, &fs)) { *out = Sys::fail(d::err(errno)); return true; }
+      const char* slash = strrchr(g2, '/');
+      std::string parent = slash && slash != g2 ? std::string(g2, slash - g2) : "/";
+      struct stat ds;
+      if ((e = path::resolve(parent.c_str(), true, dir_host))) { *out = Sys::fail(e); return true; }
+      if (stat(dir_host, &ds)) { *out = Sys::fail(d::err(errno)); return true; }
+      const bool exists = lstat(h2, &ts) == 0;
+      if (exists && !(a[3] & 1)) { *out = Sys::fail(d::EEXIST_); return true; }
+      if (S_ISDIR(fs.st_mode) || (exists && S_ISDIR(ts.st_mode))) { *out = Sys::fail(d::EISDIR_); return true; }
+      if (S_ISSOCK(fs.st_mode)) { *out = Sys::fail(102 /*EOPNOTSUPP*/); return true; }
+      if ((e = guest_access(hp, R_OK, true))) { *out = Sys::fail(e); return true; }
+      if (d::is_read_only_host_path(dir_host)) { *out = Sys::fail(d::EROFS_); return true; }
+      if ((e = guest_access(dir_host, W_OK | X_OK, true))) { *out = Sys::fail(e); return true; }
+      *out = Sys::fail(d::ENOTSUP_);
+      return true;
+    }
     case B_chdir:
       if ((e = path::resolve(gstr(a[0]), true, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, false)) { *out = Sys::fail(d::EPERM_); return true; }
@@ -3452,6 +3562,71 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = e ? Sys::fail(e) : Sys::ok();
       }
       munmap(m, 4096);
+      return true;
+    }
+    case B_getdirentriesattr: {
+      // (fd, alist, buf, size, count*, basep*, newstate*, options). XNU vfs_syscalls.c: the
+      // list and *count (an unsigned int) copied in, a descriptor open for reading (EBADF) on
+      // a directory (EINVAL), then the volume's VNOP_READDIRATTR as getdirentriesattr(2)
+      // describes it: a bitmapcount of ATTR_BIT_MAP_COUNT, no volume attributes, no option but
+      // FSOPT_NOINMEMUPDATE (EINVAL); up to *count entries (not "." or ".."), links not
+      // followed, packed as getattrlist packs them, each group's length rounded to 4 bytes.
+      // Then *count, *newstate (it changes with the directory) and *basep (the offset the
+      // read started at, 8 bytes) are written back, and 1 is returned once the last entry is.
+      uint32_t al[6], want = 0;
+      if (!copy_in(al, a[1], sizeof al) || !copy_in(&want, a[4], 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      const int dfd = static_cast<int>(a[0]);
+      struct stat dst;
+      const int fl = fcntl(dfd, F_GETFL);
+      if (fl < 0 || fstat(dfd, &dst) || (fl & O_ACCMODE) == O_WRONLY) { *out = Sys::fail(d::EBADF_); return true; }
+      if (!S_ISDIR(dst.st_mode)) { *out = Sys::fail(d::EINVAL_); return true; }
+      if ((al[0] & 0xffff) != 5 || al[2] || (a[7] & ~0x2ull)) { *out = Sys::fail(d::EINVAL_); return true; }
+      char dir_guest[path::kMax], dir_host[path::kMax];
+      if ((e = fd_guest_path(dfd, dir_guest)) || (e = path::resolve(dir_guest, true, dir_host))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+      const std::string gbase = !strcmp(dir_guest, "/") ? "" : dir_guest;
+      const int64_t start = lseek(dfd, 0, SEEK_CUR);
+      uint32_t got = 0;
+      uint64_t used = 0;
+      bool eof = false, full = false;
+      std::vector<uint8_t> rec(8192);
+      uint8_t dbuf[4096];
+      while (got < want && !full) {
+        off_t pos = lseek(dfd, 0, SEEK_CUR);
+        long nb = syscall(SYS_getdents64, dfd, dbuf, sizeof dbuf);
+        if (nb < 0) { *out = Sys::fail(d::err(errno)); return true; }
+        if (nb == 0) { eof = true; break; }
+        for (long i = 0; i < nb;) {
+          auto* de = reinterpret_cast<struct dirent64*>(dbuf + i);
+          i += de->d_reclen;
+          if (got == want) { full = true; break; }
+          if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) { pos = de->d_off; continue; }
+          const std::string ch = std::string(dir_host) + "/" + de->d_name, cg = gbase + "/" + de->d_name;
+          Sys r = do_getattrlist(ch.c_str(), cg.c_str(), reinterpret_cast<uint64_t>(al),
+                                 reinterpret_cast<uint64_t>(rec.data()), rec.size() - 4, kFsoptNoFollow);
+          if (r.err == d::EINVAL_) { lseek(dfd, start, SEEK_SET); *out = r; return true; }
+          uint32_t len = 0;
+          if (!r.err) memcpy(&len, rec.data(), 4);
+          if (len < 4 || len > rec.size() - 4) { pos = de->d_off; continue; }  // gone meanwhile
+          const uint32_t adv = (len + 3) & ~3u;
+          if (used + adv > a[3]) { full = true; break; }
+          memset(rec.data() + len, 0, adv - len);
+          memcpy(rec.data(), &adv, 4);
+          if (!copy_out(a[2] + used, rec.data(), adv)) { lseek(dfd, start, SEEK_SET); *out = Sys::fail(d::EFAULT_); return true; }
+          used += adv;
+          ++got;
+          pos = de->d_off;
+        }
+        lseek(dfd, pos, SEEK_SET);
+      }
+      const uint32_t newstate = static_cast<uint32_t>(dst.st_mtim.tv_sec * 1000003 ^ dst.st_mtim.tv_nsec ^ dst.st_nlink);
+      if (!copy_out(a[4], &got, 4) || !copy_out(a[6], &newstate, 4) || !copy_out(a[5], &start, 8)) {
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
+      *out = Sys::ok(eof ? 1 : 0);
       return true;
     }
     case B_getattrlistbulk: {

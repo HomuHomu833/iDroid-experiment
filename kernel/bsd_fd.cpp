@@ -52,7 +52,10 @@ int64_t getdirentries64(int fd, uint8_t* out, size_t cap, int64_t* base, int* er
     off_t pos = lseek(fd, 0, SEEK_CUR);
     long n = syscall(SYS_getdents64, fd, buf, sizeof buf < cap ? sizeof buf : cap);
     if (n < 0) {
-      *err = d::err(errno);
+      // getdirentries_common: a descriptor not open for reading EBADF, then anything but a
+      // directory EINVAL (Linux says ENOTDIR).
+      if (errno == ENOTDIR) *err = (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY ? d::EBADF_ : d::EINVAL_;
+      else *err = d::err(errno);
       return -1;
     }
     if (n == 0) break;

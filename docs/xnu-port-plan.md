@@ -284,6 +284,18 @@ that reset into EOF. sudo reads its child's exec status this way and reported
 `unable to execute ...: Connection reset by peer` after `installer` had succeeded (Homebrew's
 XQuartz cask in macOS mode). Test: `fixedcalls`.
 
+**Done: the older file calls** (`tests/guest/oldfscalls.c`). `getdirentries` is
+`getdirentries64`'s read in the file system's plain records (a 32-bit `d_ino`, 4-byte
+aligned); `getdirentries`/`getdirentries64` on anything but a directory are `EINVAL`, as
+`getdirentries_common` says (Linux's `ENOTDIR` before). `getdirentriesattr` follows its
+front end and `getdirentriesattr(2)`: up to `*count` entries packed as `getattrlist` packs
+them, `*newstate`, `*basep` (8 bytes, the start offset) and 1 at the end. `exchangedata`
+and `copyfile` make their checks and then answer `ENOTSUP`: APFS has no `VNOP_EXCHANGE` or
+`VNOP_COPYFILE`. `revoke` answers its device and owner rules; `acct` and `chroot` are
+root's, with `vn_open`'s and `change_dir`'s checks. Shortcuts: `revoke` cuts off no open
+descriptor, `acct` writes no records, and `chroot` refuses (`EPERM`) any root but the one
+there is, as ikernel has one root for every process.
+
 **Open: `openlock` is intermittent on a loaded phone.** While a macOS session ran beside
 it, it failed at `redirect_last_slot` (line 606, before this work too: `68ce777`) or died of
 SIGPIPE in `independent_close`; with the same build it later passed every run. The SIGPIPE
@@ -295,8 +307,7 @@ signal the writer alone. The write itself was not found. Tests: `fixedcalls`,
 depends on the socket's guest domain, which a private loopback socket's host end does not
 show.
 
-Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
-`revoke`, `chroot`, `acct`, `quotactl`; in macOS mode
+Syscalls: in macOS mode
 SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done upstream, #3635;
 on iOS all of SysV IPC, `vfork` and `nfssvc` are `nosys`, done). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
 `F_GETSIGSINFO` (dyld, check its use), `F_SETLEASE`/`F_GETLEASE`, `F_TRANSFEREXTENTS`.

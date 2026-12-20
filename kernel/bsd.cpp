@@ -2647,6 +2647,10 @@ Lock g_ulock_waiters_lock;
 
 }  // namespace
 
+int guest_access(const char* host_path, int mode, bool use_effective) {
+  return access_guest(host_path, mode, use_effective);
+}
+
 // Serialize pipe creation and retirement with fork, never a socket or
 // fence wait. The high slots also keep guest fd operations off the pipe.
 VideoFence::VideoFence() {
@@ -3867,6 +3871,41 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                              : host(readlink(hp, gp<char>(a[2]), a[3]));
     }
     case B_getdirentries64: return do_getdirentries64(a);
+    case B_getdirentries: {
+      // XNU vfs_syscalls.c getdirentries: getdirentries64's read, with the file system's plain
+      // records (VNOP_READDIR without VNODE_READDIR_EXTENDED), the kernel's struct dirent: a
+      // 32-bit d_ino, d_reclen, d_type, d_namlen and the name, 4-byte aligned. *basep (a
+      // long) takes the offset the read started at; the bytes put out are returned.
+      const uint64_t count = std::min<uint64_t>(a[2] & 0xffffffffu, 128u << 20);  // u_int count
+      if (count && !vm::range_in_guest(a[1], count)) return Sys::fail(d::EFAULT_);
+      std::vector<uint8_t> raw(count);
+      int64_t base = 0;
+      const uint64_t args[4] = {a[0], reinterpret_cast<uint64_t>(raw.data()), count, reinterpret_cast<uint64_t>(&base)};
+      Sys r = do_getdirentries64(args);
+      if (r.err) return r;
+      // The plain records are smaller than the extended ones, so all that was read fits.
+      std::vector<uint8_t> plain;
+      plain.reserve(r.v0);
+      for (uint64_t i = 0; i + 21 <= r.v0;) {
+        const uint8_t* e = raw.data() + i;
+        uint64_t ino;
+        uint16_t reclen, namlen;
+        memcpy(&ino, e, 8), memcpy(&reclen, e + 16, 2), memcpy(&namlen, e + 18, 2);
+        if (!reclen || namlen > 255 || 21u + namlen > reclen) break;
+        const uint16_t len = static_cast<uint16_t>((8 + namlen + 1 + 3) & ~3);
+        const size_t at = plain.size();
+        plain.resize(at + len);
+        const uint32_t ino32 = static_cast<uint32_t>(ino);
+        memcpy(&plain[at], &ino32, 4), memcpy(&plain[at + 4], &len, 2);
+        plain[at + 6] = e[20];
+        plain[at + 7] = static_cast<uint8_t>(namlen);
+        memcpy(&plain[at + 8], e + 21, namlen);
+        i += reclen;
+      }
+      if (!plain.empty() && !copy_out(a[1], plain.data(), plain.size())) return Sys::fail(d::EFAULT_);
+      if (!copy_out(a[3], &base, 8)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(plain.size());
+    }
     case B_fcntl: case B_fcntl_nocancel: return do_fcntl(a);
     case B_ioctl: {
       // isatty(): TIOCGETA. Answer "not a tty" except for real terminals.
