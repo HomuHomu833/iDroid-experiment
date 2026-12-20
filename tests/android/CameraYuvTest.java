@@ -9,6 +9,7 @@ import java.util.Random;
 public final class CameraYuvTest {
     private static final Random random = new Random(42);
     private static final int HEADER = 9;
+    private static boolean nativeAvailable;
 
     private static ByteBuffer samples(int size) {
         byte[] bytes = new byte[size];
@@ -59,7 +60,7 @@ public final class CameraYuvTest {
             throw new AssertionError(w + "x" + h + " rotation " + rotation + " pad " + pad
                     + " stride " + pixel + " order " + order);
         if (rotation == 0 && w >= 4 && h >= 4) {
-            boolean detected = CameraYuv.isInterleavedNv12(u, uRow, pixel, v, vRow, pixel, w, h);
+            boolean detected = CameraYuv.isInterleavedNv12(u, uRow, pixel, v, vRow, pixel, w, h, nativeAvailable);
             boolean expectNv12 = pixel == 2 && order == 1;
             if (detected != expectNv12)
                 throw new AssertionError("isInterleavedNv12=" + detected + " expected " + expectNv12
@@ -68,8 +69,8 @@ public final class CameraYuvTest {
                 ByteBuffer shortU = u.duplicate(), shortV = v.duplicate();
                 shortU.limit(u.limit() - 1);
                 shortV.limit(v.limit() - 1);
-                if (CameraYuv.isInterleavedNv12(shortU, uRow, pixel, v, vRow, pixel, w, h)
-                        || CameraYuv.isInterleavedNv12(u, uRow, pixel, shortV, vRow, pixel, w, h))
+                if (CameraYuv.isInterleavedNv12(shortU, uRow, pixel, v, vRow, pixel, w, h, nativeAvailable)
+                        || CameraYuv.isInterleavedNv12(u, uRow, pixel, shortV, vRow, pixel, w, h, nativeAvailable))
                     throw new AssertionError("truncated chroma plane");
                 byte[] direct = new byte[actual.length];
                 System.arraycopy(expected, 0, direct, 0, HEADER);
@@ -88,10 +89,17 @@ public final class CameraYuvTest {
         int w = 32, h = 16, row = w + 4;
         ByteBuffer u = plane(ByteBuffer.allocateDirect(row * h / 2), 2, w / 2, h / 2, row, 2);
         ByteBuffer v = plane(ByteBuffer.allocateDirect(row * h / 2), 3, w / 2, h / 2, row, 2);
+        if (!CameraYuv.isInterleavedNv12(u, row, 2, v, row, 2, w, h, nativeAvailable))
+            throw new AssertionError("identical non-aliasing planes");
+        int last = v.limit() - 2;
+        v.put(last, (byte) 1);
+        if (CameraYuv.isInterleavedNv12(u, row, 2, v, row, 2, w, h, nativeAvailable))
+            throw new AssertionError("mismatch at end of compared span");
+        v.put(last, (byte) 0);
         v.put(v.position() + row + 6, (byte) 99);
         u = u.asReadOnlyBuffer();
         v = v.asReadOnlyBuffer();
-        if (CameraYuv.isInterleavedNv12(u, row, 2, v, row, 2, w, h))
+        if (CameraYuv.isInterleavedNv12(u, row, 2, v, row, 2, w, h, nativeAvailable))
             throw new AssertionError("separate planes lose a Cr sample");
         if (u.position() != 2 || v.position() != 3)
             throw new AssertionError("moved planes before fallback");
@@ -101,6 +109,10 @@ public final class CameraYuvTest {
     }
 
     public static void main(String[] args) {
+        if (args.length == 1) {
+            System.load(args[0]);
+            nativeAvailable = true;
+        }
         separateChroma();
         for (int rotation : new int[]{0, 90, 180, 270}) {
             for (int[] size : new int[][]{{2, 2}, {4, 4}, {18, 14}, {32, 32}, {34, 38}, {640, 480}}) {

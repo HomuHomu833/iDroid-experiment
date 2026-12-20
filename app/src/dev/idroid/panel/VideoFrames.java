@@ -2,6 +2,7 @@
 
 package dev.idroid.panel;
 
+import android.media.Image;
 import android.net.LocalSocket;
 import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
@@ -24,7 +25,7 @@ final class VideoFrames implements Closeable {
     private final AvcProtocol stream;
     private final int luma;
     private final byte[] claim = new byte[1];
-    private ByteBuffer mapped, packed, reduced;
+    private ByteBuffer mapped, packed, converted;
     private long device, inode;
     long direct;
 
@@ -117,6 +118,13 @@ final class VideoFrames implements Closeable {
     // acknowledgement only after both planes have been written.
     void write(DataOutputStream out, int tag, ByteBuffer y, ByteBuffer uv, ByteBuffer cr)
             throws IOException, ErrnoException {
+        write(out, tag, y, uv, cr, null, false);
+    }
+
+    // Raw decoder planes need packing or a range conversion. The destination
+    // and any fence belong to this layer, just as for the Aerial scaler.
+    void write(DataOutputStream out, int tag, ByteBuffer y, ByteBuffer uv, ByteBuffer cr,
+               Image.Plane[] raw, boolean fullRange) throws IOException, ErrnoException {
         out.writeInt(tag);
         int mode = stream.surfaces ? input.readUnsignedByte() : 0;
         FileDescriptor[] fds = stream.surfaces ? peer.getAncillaryFileDescriptors() : null;
@@ -137,18 +145,30 @@ final class VideoFrames implements Closeable {
                 if (Os.read(fds[0], claim, 0, 1) != 1 || claim[0] != 1)
                     throw new IOException("Cancelled surface write");
             }
-            if (width != stream.width) {
-                if (memory != null && mapped != null && offset == luma) {
+            if (raw != null || width != stream.width) {
+                boolean inPlace = memory != null && mapped != null && (raw != null || offset == luma);
+                ByteBuffer dst;
+                if (inPlace) {
                     mapped.position((int) start);
-                    scale(mapped.slice(), y, uv, cr);
+                    dst = mapped.slice();
                 } else {
-                    if (reduced == null) reduced = ByteBuffer.allocateDirect(luma + luma / 2);
-                    reduced.clear();
-                    scale(reduced, y, uv, cr);
-                    reduced.limit(luma);
-                    plane(memory, reduced, start);
-                    reduced.limit(reduced.capacity());
-                    plane(memory, reduced, start + offset);
+                    if (converted == null) converted = ByteBuffer.allocateDirect(luma + luma / 2);
+                    converted.clear();
+                    dst = converted;
+                }
+                if (raw == null) {
+                    scale(dst, y, uv, cr);
+                } else if (!AvcProtocol.packNative(dst, inPlace ? offset : luma,
+                        y.slice(), raw[0].getRowStride(), uv.slice(), raw[1].getRowStride(),
+                        cr.slice(), raw[2].getRowStride(), width, height,
+                        stream.tenBit && !stream.aerial, fullRange)) {
+                    throw new IOException("Invalid decoder planes");
+                }
+                if (!inPlace) {
+                    dst.limit(luma);
+                    plane(memory, dst, start);
+                    dst.limit(dst.capacity());
+                    plane(memory, dst, start + offset);
                 }
             } else {
                 int length = uv.remaining();

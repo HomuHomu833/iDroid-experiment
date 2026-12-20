@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/mman.h>
+#include <string.h>
 
 // For source triples a b c, the two destination centres lie at
 // a + (b-a)/4 and c + (b-c)/4. Round once per axis.
@@ -52,6 +53,75 @@ static void scale(uint8_t* dst, const uint8_t* src, int w, int h, int uv) {
     dst += 2 * out;
     src += 3 * w;
   }
+}
+
+// Convert full range to 420v/x420 with the same integer rounding as AvcProtocol.
+// The spans are constant at each call site so clang can vectorize the loops.
+static inline void video_row(uint8_t* dst, const uint8_t* src, size_t bytes,
+    int ten, int full, int chroma) {
+  if (!full) {
+    memcpy(dst, src, bytes);
+  } else if (ten) {
+    const unsigned span = chroma ? 896 : 876;
+    for (size_t i = 0; i < bytes; i += 2) {
+      uint16_t input, output;
+      memcpy(&input, src + i, 2);
+      output = (uint16_t)((64 + ((input >> 6) * span + 511) / 1023) << 6);
+      memcpy(dst + i, &output, 2);
+    }
+  } else {
+    const unsigned span = chroma ? 224 : 219;
+    for (size_t i = 0; i < bytes; i++)
+      dst[i] = (uint8_t)(16 + (src[i] * span + 127) / 255);
+  }
+}
+
+// The caller passes slices starting at the crop. Only the final Cr sample in
+// each row needs its own view, since the Cb buffer can end before that sample.
+JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_AvcProtocol_packNative(JNIEnv* env, jclass type,
+    jobject dst, jint offset, jobject y, jint ry, jobject u, jint ru, jobject v, jint rv,
+    jint w, jint h, jboolean ten, jboolean full) {
+  (void)type;
+  if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || ((w | h) & 1)) return JNI_FALSE;
+  const int unit = ten ? 2 : 1, row = w * unit, size = row * h;
+  if (ry < row || ru < row || rv < row || offset < size ||
+      (*env)->GetDirectBufferCapacity(env, dst) < (jlong)offset + size / 2 ||
+      (*env)->GetDirectBufferCapacity(env, y) < (jlong)(h - 1) * ry + row ||
+      (*env)->GetDirectBufferCapacity(env, u) < (jlong)(h / 2 - 1) * ru + row - unit ||
+      (*env)->GetDirectBufferCapacity(env, v) < (jlong)(h / 2 - 1) * rv + row - unit)
+    return JNI_FALSE;
+  uint8_t* out = (*env)->GetDirectBufferAddress(env, dst);
+  const uint8_t* py = (*env)->GetDirectBufferAddress(env, y);
+  const uint8_t* pu = (*env)->GetDirectBufferAddress(env, u);
+  const uint8_t* pv = (*env)->GetDirectBufferAddress(env, v);
+  if (!out || !py || !pu || !pv) return JNI_FALSE;
+  if (ry == row) {
+    video_row(out, py, size, ten, full, 0);
+  } else {
+    for (size_t i = 0; i < (size_t)h; i++)
+      video_row(out + i * row, py + i * ry, row, ten, full, 0);
+  }
+  out += offset;
+  for (size_t i = 0; i < (size_t)h / 2; i++) {
+    video_row(out, pu + i * ru, row - unit, ten, full, 1);
+    video_row(out + row - unit, pv + i * rv + row - 2 * unit, unit, ten, full, 1);
+    out += row;
+  }
+  return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_CameraYuv_sameBytes(JNIEnv* env, jclass type,
+    jobject a, jint first, jobject b, jint second, jint length) {
+  (void)type;
+  if (first < 0 || second < 0 || length <= 0 ||
+      (*env)->GetDirectBufferCapacity(env, a) < (jlong)first + length ||
+      (*env)->GetDirectBufferCapacity(env, b) < (jlong)second + length)
+    return JNI_FALSE;
+  const uint8_t* u = (*env)->GetDirectBufferAddress(env, a);
+  const uint8_t* v = (*env)->GetDirectBufferAddress(env, b);
+  if (!u || !v) return JNI_FALSE;
+  // Two views of the same decoder memory need no reads at all.
+  return u + first == v + second || memcmp(u + first, v + second, (size_t)length) == 0;
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_VideoFrames_reduce(JNIEnv* env, jclass type,

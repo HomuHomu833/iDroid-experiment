@@ -36,6 +36,12 @@ final class AvcProtocol {
         return table;
     }
 
+    // Direct slices start at the crop and the destination is writable, with
+    // the given byte offset from the first luma sample to the Cb/Cr plane.
+    static native boolean packNative(ByteBuffer dst, int offset, ByteBuffer y, int yRow,
+                                     ByteBuffer u, int uRow, ByteBuffer v, int vRow,
+                                     int width, int height, boolean tenBit, boolean fullRange);
+
     // P010's Cb plane is interleaved Cb/Cr, but its view can end at the last Cb.
     // Read the last pair's Cr from its own view. No row padding crosses the wire.
     void packP010(byte[] dst, ByteBuffer y, int yRow, ByteBuffer u, int uRow,
