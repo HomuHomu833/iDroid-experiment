@@ -265,7 +265,10 @@ mode each follow their own kernel's configuration, never the other's.
 `CONFIG_SETUID`), which still taints the process. In macOS mode `kas_info` is the
 superuser's (`EPERM` otherwise) and `quotactl` looks the path up and then answers `ENOTSUP`
 as a file system without `vfs_quotactl` does (shortcuts, marked: APFS's vfsops are closed).
-Open in macOS mode: `sendfile` and `searchfs` themselves.
+`sendfile` in macOS mode follows `uipc_syscalls.c`: a regular file open for reading to a
+connected stream socket, headers and trailers, the bytes sent written back whatever the
+outcome, its argument checks, and `EPIPE` without SIGPIPE (its file part skips `sosend`);
+test `tests/guest/sendfile.c`, run in macOS mode by hand. Open in macOS mode: `searchfs`.
 
 **Done: a local stream's peer that closes with data unread.** Linux gives the other end
 `ECONNRESET` (`unix_release_sock`); XNU gives it the end of the stream. Reads of a local
@@ -274,8 +277,13 @@ that reset into EOF. sudo reads its child's exec status this way and reported
 `unable to execute ...: Connection reset by peer` after `installer` had succeeded (Homebrew's
 XQuartz cask in macOS mode). Test: `fixedcalls`.
 
-**Open: `openlock` fails** at `redirect_last_slot` (line 606) on this phone, before this
-work too (checked on `68ce777`). Tests: `fixedcalls`,
+**Open: `openlock` is intermittent on a loaded phone.** While a macOS session ran beside
+it, it failed at `redirect_last_slot` (line 606, before this work too: `68ce777`) or died of
+SIGPIPE in `independent_close`; with the same build it later passed every run. The SIGPIPE
+came from this process (`si_pid` its own) and was taken where `threads::start` restores the
+signal mask after `pthread_create`: Linux sends an EPIPE's SIGPIPE to the whole thread group,
+so a write that fails while the writer blocks it lands on another thread, where XNU would
+signal the writer alone. The write itself was not found. Tests: `fixedcalls`,
 `spawnpolicy`, `auditsession` (its sessions in macOS mode). Not boot-tested. `disconnectx` is open too: its answer
 depends on the socket's guest domain, which a private loopback socket's host end does not
 show.
