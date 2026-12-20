@@ -145,6 +145,7 @@ struct DyldInfo {
 // runningboardd sets its bands ten apart (measured on iOS 27.2.1: widgets and posters 0 and 40,
 // Settings and its keyboard in use 90), where older XNU headers number them 0 to 19.
 constexpr int32_t kJetsamForegroundSupport = 90;
+constexpr int32_t kJetsamDefault = 180;
 constexpr int32_t kJetsamBackground = 40;  // background apps and their extensions (measured)
 
 static char* copy_profile(const char* source) {
@@ -198,7 +199,7 @@ struct Proc {
   uint8_t tweak_daemon;           // 1 + its entry in Table::tweak_daemons, where it was applied as to a
                                   // daemon a tweak names (by the name it was started under)
   uint32_t child_exited;          // nonzero when a child exited (for lock-free SIGCHLD autoreap)
-  int32_t jetsam_priority;        // memorystatus priority runningboardd set (0, JETSAM_PRIORITY_IDLE, until then)
+  int32_t jetsam_priority;        // memorystatus band (JETSAM_PRIORITY_DEFAULT, 180, until one is set)
   uint64_t jetsam_user_data;      // what SET_PRIORITY_PROPERTIES gave with it
   int32_t memlimit[2];            // active and inactive memory limit in MB, from spawn (0: default)
   uint32_t memstat_flags;         // kMemlimit*Fatal, and the kMemorystatusRelaunch* bits
@@ -2519,9 +2520,8 @@ void apply_spawn_policy(Proc& p, const SpawnPolicy& sp, uint32_t proc_type);
 // 24-byte _ps_port_action entries, at least one and within a 16 KB page, its pspa_count
 // agreeing with the size; at most EXC_TYPES_COUNT (14) exception ports,
 // TASK_MAX_WATCHPORT_COUNT (128) watch ports, TASK_PORT_REGISTER_MAX (3) registered ports and
-// one PAC task port, and no type past PSPA_PTRAUTH_TASK_PORT (5). EINVAL otherwise.
-// shortcut: a port name the caller holds no send right for is not refused (XNU: EINVAL);
-// check it when the port space can say so without taking a right.
+// one PAC task port, no type past PSPA_PTRAUTH_TASK_PORT (5), and a send right (or a dead
+// name) for each valid name, as ipc_typed_port_copyin_send takes it. EINVAL otherwise.
 int copy_port_actions(uint64_t size, uint64_t addr, std::vector<uint8_t>* out) {
   if (size < 8 + 24 || size > 16384) return d::EINVAL_;
   out->resize(size);
@@ -2535,6 +2535,13 @@ int copy_port_actions(uint64_t size, uint64_t addr, std::vector<uint8_t>* out) {
     uint32_t type;
     memcpy(&type, out->data() + 8 + i * 24, 4);
     if (type > 5 || ++seen[type] > kMax[type]) return out->clear(), d::EINVAL_;
+  }
+  for (int32_t i = 0; i < count; ++i) {
+    uint32_t name, rights = 0;
+    memcpy(&name, out->data() + 8 + i * 24 + 8, 4);
+    if (name == 0 || name == ~0u) continue;  // MACH_PORT_NULL, MACH_PORT_DEAD
+    // MACH_PORT_TYPE_SEND, MACH_PORT_TYPE_DEAD_NAME
+    if (ipc::port_type(name, &rights) || !(rights & ((1u << 16) | (1u << 20)))) return out->clear(), d::EINVAL_;
   }
   return 0;
 }
@@ -2790,6 +2797,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     p.pid = pid;
     p.ppid = self().pid;
     p.parent_slot = g_self;
+    p.jetsam_priority = kJetsamDefault;  // XNU kern_fork.c forkproc: JETSAM_PRIORITY_DEFAULT
     p.pgid = self().pgid ? self().pgid : kProcessGroup;
     p.sid = self().sid ? self().sid : kProcessGroup;
     p.host_pgid = self().host_pgid;
@@ -3071,6 +3079,7 @@ trap::Sys fork() {
     p.pid = pid;
     p.ppid = self().pid;
     p.parent_slot = g_self;
+    p.jetsam_priority = kJetsamDefault;  // XNU kern_fork.c forkproc: JETSAM_PRIORITY_DEFAULT
     p.pgid = self().pgid ? self().pgid : kProcessGroup;
     p.sid = self().sid ? self().sid : kProcessGroup;
     p.host_pgid = self().host_pgid;

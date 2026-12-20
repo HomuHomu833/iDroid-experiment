@@ -273,10 +273,13 @@ dyld does on failure before deciding).
   XNU does: `EINVAL` for fewer bytes than one action, more than a 16 KB page, a `pspa_count`
   that disagrees with the size, a type past `PSPA_PTRAUTH_TASK_PORT`, and more than 14
   exception, 128 watch, 3 registered or 1 PAC task port actions. Test: `spawnpolicy`.
-- **`posix_spawn`**, still open: QoS clamp and thread limit (not kept), a process with no
-  `JETSAM_SET` stays in band 0 where XNU gives `JETSAM_PRIORITY_DEFAULT` (180), dirty tracking
-  and RunningBoard assertions for the active state, `POSIX_CRED_LOGIN` (no login name is kept), and a port action naming a port the caller has
-  no send right for (XNU: `EINVAL`). `SETSCHEDPARAM`/`SETSCHEDULER` are
+- **Done: `posix_spawn` defaults and port rights.** Every new process (spawn or fork) starts
+  in `JETSAM_PRIORITY_DEFAULT` (180) as `forkproc` puts it, until `JETSAM_SET` or
+  `memorystatus_control` moves it; a port action naming a valid port the caller holds no send
+  right for (a receive right alone, a name not in its space) is `EINVAL`, as
+  `ipc_typed_port_copyin_send` refuses it. Test: `spawnpolicy`.
+- **`posix_spawn`**, still open: QoS clamp and thread limit (not kept), dirty tracking
+  and RunningBoard assertions for the active state, `POSIX_CRED_LOGIN` (no login name is kept). `SETSCHEDPARAM`/`SETSCHEDULER` are
   ignored as XNU ignores them; `DISABLE_ASLR`/`RESLIDE`/`HIGH_BITS_ASLR` cannot be honored on
   the host's mappings.
 - Done: **`hw.optional.*`** checked by hand against `kern_mib.c` and `arm_features.inc`: every

@@ -7,6 +7,7 @@
 // (bsd/kern/kern_memorystatus.c) and getpriority(PRIO_DARWIN_ROLE); and the checks on the
 // port actions (posix_spawn, exec_handle_port_actions).
 #include <errno.h>
+#include <mach/mach.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -68,6 +69,8 @@ static void reap(pid_t pid) {
 
 // Spawns this program to exit at once with `count` port actions of the types given (others
 // PSPA_SPECIAL with no port) in a buffer of `size` bytes (0: what they take). Returns 0 or errno.
+static uint32_t g_action_port;  // the first action's port name (0: MACH_PORT_NULL)
+
 static int spawn_actions(int count, const uint32_t* types, int ntypes, size_t size) {
   static uint8_t buf[20000];
   memset(buf, 0, sizeof buf);
@@ -78,6 +81,7 @@ static int spawn_actions(int count, const uint32_t* types, int ntypes, size_t si
     memcpy(buf + 8 + i * 24, &type, 4);
     if (type == 0) memcpy(buf + 8 + i * 24 + 20, &which, 4);
   }
+  memcpy(buf + 8 + 8, &g_action_port, 4);  // _ps_port_action new_port
   uint64_t desc[18] = {0};
   desc[4] = size ? size : 8 + 24 * (uint64_t)count;
   desc[5] = (uint64_t)buf;
@@ -108,6 +112,18 @@ int main(int argc, char** argv) {
   check("port actions: two PAC task ports EINVAL", spawn_actions(2, types, 2, 0) == EINVAL);
   for (int i = 0; i < 15; ++i) types[i] = 1;
   check("port actions: 15 exception ports EINVAL", spawn_actions(15, types, 15, 0) == EINVAL);
+  // Each valid name needs a send right in the caller's space (or is a dead name).
+  mach_port_t port = 0;
+  mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
+  g_action_port = port;
+  check("port actions: a receive right alone EINVAL", spawn_actions(1, NULL, 0, 0) == EINVAL);
+  mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND);
+  check("port actions: a send right", spawn_actions(1, NULL, 0, 0) == 0);
+  g_action_port = 0x7fff0003;
+  check("port actions: a name not in the space EINVAL", spawn_actions(1, NULL, 0, 0) == EINVAL);
+  g_action_port = ~0u;
+  check("port actions: MACH_PORT_DEAD", spawn_actions(1, NULL, 0, 0) == 0);
+  g_action_port = 0;
 
   posix_spawnattr_t attr;
   posix_spawnattr_init(&attr);
@@ -154,6 +170,21 @@ int main(int argc, char** argv) {
   check("no limits: the default, fatal",
         m.active > 0 && m.active == m.inactive && m.active_attr == 1 && m.inactive_attr == 1 && e.limit == m.active);
   check("no pcontrol: no PROC_FLAG_PC_*", (bsd_flags(pid) & PC_MASK) == 0);
+  reap(pid);
+
+  // No jetsam attributes: the band forkproc gives every new process, JETSAM_PRIORITY_DEFAULT.
+  posix_spawnattr_t none;
+  posix_spawnattr_init(&none);
+  pid = spawn_suspended(&none);
+  memset(&e, 0, sizeof e);
+  memorystatus_control(1, pid, 0, &e, sizeof e);
+  check("no JETSAM_SET: JETSAM_PRIORITY_DEFAULT", e.pid == pid && e.priority == 180);
+  reap(pid);
+  pid = fork();
+  if (pid == 0) { pause(); _exit(0); }
+  memset(&e, 0, sizeof e);
+  memorystatus_control(1, pid, 0, &e, sizeof e);
+  check("fork: JETSAM_PRIORITY_DEFAULT", e.pid == pid && e.priority == 180);
   reap(pid);
 
   // HIWATER_BACKGROUND: the active limit becomes the default one, fatal, the inactive not.
