@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <string>
 #include <string_view>
 #include <unordered_set>
 
@@ -928,7 +929,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
                                     0x04000000u |
                                     (sealed_sys ? 0x02000000u /*VOL_CAP_FMT_SEALED*/ : 0u);
           uint32_t caps[8] = {fmt_caps,
-                              0x2 | 0x8 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x10000 | 0x40000 |
+                              (loader::is_macos() ? 0x1u /*VOL_CAP_INT_SEARCHFS*/ : 0u) | 0x2 | 0x8 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x10000 | 0x40000 |
                                   0x80000,
                               0, 0, 0xffffffffu, 0xffffffffu, 0, 0};
           o.put(caps, 32);
@@ -2439,6 +2440,299 @@ Sys named_sem_unlink(const char* nm) {
   return host(unlink(hp));
 }
 
+// searchfs (macOS's CONFIG_SEARCHFS). The front end follows XNU vfs_syscalls.c: the
+// search block, both parameter buffers (at most SEARCHFS_MAX_SEARCHPARMS each), the return
+// list and the state are copied in, a searched name's reference is checked, the path looked
+// up, and maxmatches 0 ends at once. What the volume does follows searchfs(2), APFS's
+// VNOP_SEARCHFS being closed: the whole volume is walked (sorted, depth first, other mounts
+// left out), each object of the kinds asked for (MATCHDIRS, MATCHFILES) compared with the
+// criteria (a name exactly or in part, FNDRINFO masked, every other attribute between the
+// two bounds; NEGATEPARAMS inverts), and each match packed as getattrlist packs it. EAGAIN
+// at maxmatches or the time limit with the state set to resume, ENOBUFS if the first match
+// does not fit, 0 once the volume has been searched.
+// shortcut: the state keeps the walk position by path, so a resume does not notice that
+// the volume changed (no EBUSY): a changed volume is not noticed (no EBUSY), SKIPLINKS skips repeated hard links within one
+// call alone, SKIPPACKAGES is not applied, and names compare bytewise (the volume reports
+// itself case sensitive). Upgrade once a Mac's APFS answers can be recorded.
+namespace {
+constexpr uint32_t kSrchStart = 0x1, kSrchPartialNames = 0x2, kSrchDirs = 0x4, kSrchFiles = 0x8,
+                   kSrchSkipLinks = 0x10, kSrchSkipInappropriate = 0x80, kSrchNoFollow = 0x100,
+                   kSrchNoFollowAny = 0x200, kSrchNegate = 0x80000000u, kSrchValid = 0x800003FFu;
+// The search attributes searchfs(2) lists: common, directory and file groups.
+constexpr uint32_t kSearchCommon = 0x1 | 0x20 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x2000 | 0x4000 |
+                                   0x8000 | 0x10000 | 0x20000 | 0x2000000 | 0x4000000,
+                   kSearchDir = 0x2, kSearchFile = 0x200 | 0x400 | 0x1000 | 0x2000;
+constexpr size_t kSearchMaxParams = 4096;  // SEARCHFS_MAX_SEARCHPARMS, <sys/attr.h>
+constexpr uint32_t kSearchMagic = 0x46536469;  // ikernel's own ss_fsstate: magic, fsid, objects walked
+constexpr uint64_t kSearchWalkCap = 200000;     // objects one call walks before EAGAIN
+
+uint32_t search_field_size(int group, uint32_t bit) {
+  if (group == 0) {
+    if (bit == 0x4000) return 32;                                    // FNDRINFO
+    if (bit >= 0x200 && bit <= 0x2000) return 16;                    // the times
+    if (bit == 0x8000 || bit == 0x10000 || bit == 0x20000) return 4;  // owner, group, mode
+    return 8;                                                        // name reference, ids
+  }
+  return group == 1 ? 4 : 8;  // ENTRYCOUNT; file lengths and sizes
+}
+
+// One value against its bounds (lo, hi), as searchfs(2) compares it.
+bool search_field_match(uint32_t size, bool finder, const uint8_t* v, const uint8_t* lo, const uint8_t* hi) {
+  if (finder) {
+    for (uint32_t i = 0; i < size; ++i)
+      if ((v[i] & hi[i]) != lo[i]) return false;
+    return true;
+  }
+  if (size == 16) {
+    int64_t x[2], l[2], h[2];
+    memcpy(x, v, 16), memcpy(l, lo, 16), memcpy(h, hi, 16);
+    auto le = [](const int64_t* p, const int64_t* q) { return p[0] < q[0] || (p[0] == q[0] && p[1] <= q[1]); };
+    return le(l, x) && le(x, h);
+  }
+  uint64_t x = 0, l = 0, h = 0;
+  memcpy(&x, v, size), memcpy(&l, lo, size), memcpy(&h, hi, size);
+  return l <= x && x <= h;
+}
+}  // namespace
+
+static Sys search_fs(const uint64_t* a) {
+  const uint64_t ustate = a[5], unum = a[2];
+  uint32_t options = static_cast<uint32_t>(a[4]);
+  struct {
+    uint64_t returnattrs, returnbuffer, returnbuffersize, maxmatches;
+    int64_t tv_sec;
+    int32_t tv_usec, pad;
+    uint64_t params1, size1, params2, size2;
+    uint32_t searchattrs[6];
+  } sb{};
+  if (!copy_in(&sb, a[1], sizeof sb)) return Sys::fail(d::EFAULT_);
+  if (sb.size1 > kSearchMaxParams || sb.size2 > kSearchMaxParams) return Sys::fail(d::EINVAL_);
+  alignas(8) static thread_local uint8_t p1[kSearchMaxParams], p2[kSearchMaxParams];
+  memset(p1, 0, sizeof p1), memset(p2, 0, sizeof p2);
+  uint32_t rattrs[6];
+  uint8_t state[556];  // struct searchstate: union flags, union layer, ss_fsstate[548]
+  if ((sb.size1 && !copy_in(p1, sb.params1, sb.size1)) || (sb.size2 && !copy_in(p2, sb.params2, sb.size2)) ||
+      !copy_in(rattrs, sb.returnattrs, sizeof rattrs) || !copy_in(state, ustate, sizeof state))
+    return Sys::fail(d::EFAULT_);
+  uint32_t union_flags;
+  memcpy(&union_flags, state, 4);
+  if (options & kSrchStart) memset(state + 4, 0, 4);
+  else options |= union_flags;
+  memset(state, 0, 4);
+  const uint32_t* sa = sb.searchattrs;
+  const char* want_name = nullptr;
+  uint32_t want_len = 0;
+  if (sa[1] & 0x1) {  // ATTR_CMN_NAME: its reference must stay inside the first buffer
+    int32_t off;
+    uint32_t len;
+    memcpy(&off, p1 + 4, 4), memcpy(&len, p1 + 8, 4);
+    const int64_t end = 4 + int64_t{off};
+    if (off < 0 || len > path::kMax || end > int64_t(sb.size1) || end + len > int64_t(sb.size1))
+      return Sys::fail(d::EINVAL_);
+    want_name = reinterpret_cast<const char*>(p1 + end);
+    want_len = static_cast<uint32_t>(strnlen(want_name, len));
+  }
+  char hp[path::kMax], gpath[path::kMax];
+  const char* gp_in = gstr(a[0]);
+  if (!gp_in) return Sys::fail(d::EFAULT_);
+  if (int e = path::resolve(gp_in, !(options & (kSrchNoFollow | kSrchNoFollowAny)), hp, gpath, nullptr,
+                            (options & kSrchNoFollowAny) != 0))
+    return Sys::fail(e);
+  struct stat pst;
+  if ((options & (kSrchNoFollow | kSrchNoFollowAny) ? lstat(hp, &pst) : stat(hp, &pst)) != 0)
+    return Sys::fail(d::err(errno));
+  auto finish = [&](int error, uint64_t matches) {
+    if (!copy_out(ustate, state, sizeof state)) return Sys::fail(d::EFAULT_);
+    if (!copy_out(unum, &matches, sizeof matches)) return Sys::fail(d::EFAULT_);
+    return error ? Sys::fail(error) : Sys::ok();
+  };
+  if (!sb.maxmatches) return finish(0, 0);
+
+  // The volume's part.
+  if ((options & ~kSrchValid) || sa[0] != 5 || rattrs[0] != 5 || sa[2] || rattrs[2] ||
+      (sa[1] & ~kSearchCommon) || (sa[3] & ~kSearchDir) || (sa[4] & ~kSearchFile) || sa[5])
+    return Sys::fail(d::EINVAL_);
+  if ((options & kSrchSkipLinks) && (proc::cred().euid || (sa[1] & (0x1 | 0x80))))
+    return Sys::fail(d::EINVAL_);
+  const Mount& mnt = mount_of(gpath);
+  const std::string root = mnt.on;
+  // The cursor in ss_fsstate: magic, fsid, whether the named object was already taken, and
+  // the walk path (names from the volume's root) of the object to go on from.
+  constexpr size_t kCursorPath = 548 - 12;
+  uint8_t* cursor = state + 8;
+  std::string from;
+  bool from_taken = false;
+  if (!(options & kSrchStart)) {
+    uint32_t magic;
+    int32_t fsid;
+    memcpy(&magic, cursor, 4), memcpy(&fsid, cursor + 4, 4);
+    if (magic != kSearchMagic || fsid != mnt.fsid) return Sys::fail(d::EBUSY_);
+    from_taken = cursor[8] != 0;
+    from.assign(reinterpret_cast<const char*>(cursor + 12), strnlen(reinterpret_cast<const char*>(cursor + 12), kCursorPath));
+  }
+  // Walk order of two walk paths: name by name, a directory before what it holds.
+  auto order = [](const std::string& x, const std::string& y) {
+    size_t i = 0, j = 0;
+    while (i < x.size() && j < y.size()) {
+      size_t xe = x.find('/', i), ye = y.find('/', j);
+      if (xe == std::string::npos) xe = x.size();
+      if (ye == std::string::npos) ye = y.size();
+      int c = std::string_view(x).substr(i, xe - i).compare(std::string_view(y).substr(j, ye - j));
+      if (c) return c;
+      i = xe + 1, j = ye + 1;
+    }
+    return (i < x.size()) - (j < y.size());
+  };
+  char root_host[path::kMax];
+  if (int e = path::resolve(root.c_str(), true, root_host)) return Sys::fail(e);
+  timespec t0{};
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  const bool timed = sb.tv_sec > 0 || sb.tv_usec > 0;
+  const int64_t limit_ns = sb.tv_sec * 1000000000LL + int64_t{sb.tv_usec} * 1000;
+  const bool other_attrs = (sa[1] & ~0x1u) || sa[3] || sa[4];
+  const uint32_t cmp_list[6] = {5, sa[1], 0, sa[3], sa[4], 0};
+  std::unordered_set<uint64_t> links_seen;
+
+  uint64_t walked = 0, matches = 0, used = 0;
+  int result = 0;
+  std::string stop_at;
+  bool stop_taken = false;
+  // Is this object one the search asks for?
+  auto matches_criteria = [&](const char* host, const char* guest, const char* leaf, bool is_dir) {
+    bool ok = true;
+    if (want_name) {
+      const std::string_view l(leaf), w(want_name, want_len);
+      ok = (options & kSrchPartialNames) ? l.find(w) != std::string_view::npos : l == w;
+    }
+    if (ok && other_attrs) {
+      alignas(8) uint8_t v[1024];
+      Sys r = do_getattrlist(host, guest, reinterpret_cast<uint64_t>(cmp_list), reinterpret_cast<uint64_t>(v),
+                             sizeof v, kFsoptNoFollow);
+      if (r.err) return false;
+      uint32_t vo = 4, po = 4;
+      for (int g = 0; g < 3 && ok; ++g) {
+        const uint32_t bits = g == 0 ? sa[1] : g == 1 ? sa[3] : sa[4];
+        const bool present = g == 0 || (g == 1) == is_dir;  // getattrlist packs only the object's own group
+        for (int b = 0; b < 32 && ok; ++b) {
+          const uint32_t bit = 1u << b;
+          if (!(bits & bit)) continue;
+          const uint32_t size = search_field_size(g, bit);
+          if (po + size > kSearchMaxParams || vo + size > sizeof v) return false;
+          if (present && !(g == 0 && bit == 0x1))
+            ok = search_field_match(size, g == 0 && bit == 0x4000, v + vo, p1 + po, p2 + po);
+          if (present) vo += size;
+          po += size;
+        }
+      }
+    }
+    return (options & kSrchNegate) ? !ok : ok;
+  };
+  // Depth first over sorted names, without recursion (syscalls run on a small stack).
+  struct Entry { std::string host, guest, walk; bool dir, known; };
+  std::vector<Entry> pending;
+  auto push_children = [&](const Entry& parent) {
+    DIR* dir = opendir(parent.host.c_str());
+    if (!dir) return;  // not searchable: what is under it is not returned
+    std::vector<std::pair<std::string, unsigned char>> names;
+    while (dirent* de = readdir(dir))
+      if (strcmp(de->d_name, ".") && strcmp(de->d_name, "..")) names.emplace_back(de->d_name, de->d_type);
+    closedir(dir);
+    std::sort(names.begin(), names.end(), std::greater<>());  // popped in ascending order
+    for (auto& [name, type] : names) {
+      Entry e{parent.host + "/" + name, (parent.guest == "/" ? "" : parent.guest) + "/" + name,
+              parent.walk.empty() ? name : parent.walk + "/" + name, type == DT_DIR || type == DT_UNKNOWN,
+              type != DT_UNKNOWN};
+      // The Data volume's firmlinked directories are links here (tools/fwprep/macos.go):
+      // walk them under the names they are seen by.
+      if (parent.guest == kMacData.on && firmlink_mount(("/" + name).c_str())) {
+        char fh[path::kMax];
+        if (path::resolve(("/" + name).c_str(), true, fh)) continue;
+        e.host = fh;
+        e.guest = "/" + name;
+        e.dir = e.known = true;
+      }
+      // Before the resume point and not on the way to it: walked already.
+      if (!from.empty()) {
+        const int c = order(e.walk, from);
+        const bool on_the_way = from.size() > e.walk.size() && from.compare(0, e.walk.size(), e.walk) == 0 &&
+                                from[e.walk.size()] == '/';
+        if (c < 0 && !on_the_way) continue;
+      }
+      pending.push_back(std::move(e));
+    }
+  };
+  std::vector<uint8_t> rec(8192);
+  push_children({root_host, root, "", true, true});
+  while (!pending.empty()) {
+    const Entry e = std::move(pending.back());
+    pending.pop_back();
+    const int c = from.empty() ? 1 : order(e.walk, from);
+    const bool done_before = c < 0 || (c == 0 && from_taken);  // on the way to the resume point
+    bool is_dir = e.dir;
+    struct stat st{};
+    if (!done_before) {
+      if (++walked > kSearchWalkCap) { result = d::EAGAIN_; stop_at = e.walk; break; }
+      if (timed && walked > 1) {
+        timespec now{};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - t0.tv_sec) * 1000000000LL + (now.tv_nsec - t0.tv_nsec) >= limit_ns) {
+          result = d::EAGAIN_;
+          stop_at = e.walk;
+          break;
+        }
+      }
+      if (!e.known || (options & kSrchSkipLinks)) {  // the directory entry's type spares most lstats
+        if (lstat(e.host.c_str(), &st)) continue;
+        is_dir = S_ISDIR(st.st_mode);
+      }
+      bool repeat_link = false;
+      if ((options & kSrchSkipLinks) && !is_dir && st.st_nlink > 1)
+        repeat_link = !links_seen.insert(st.st_ino).second;
+      const char* leaf = strrchr(e.walk.c_str(), '/');
+      leaf = leaf ? leaf + 1 : e.walk.c_str();
+      if (!repeat_link && (options & (is_dir ? kSrchDirs : kSrchFiles)) &&
+          matches_criteria(e.host.c_str(), e.guest.c_str(), leaf, is_dir)) {
+        Sys r = do_getattrlist(e.host.c_str(), e.guest.c_str(), reinterpret_cast<uint64_t>(rattrs),
+                               reinterpret_cast<uint64_t>(rec.data()), rec.size(), kFsoptNoFollow);
+        if (r.err == d::EINVAL_) { result = d::EINVAL_; break; }
+        uint32_t len = 0;
+        if (!r.err) memcpy(&len, rec.data(), 4);
+        if (len >= 4 && len <= rec.size()) {
+          if (used + len > sb.returnbuffersize) {  // returned by the next call
+            result = matches ? d::EAGAIN_ : 55 /*ENOBUFS*/;
+            stop_at = e.walk;
+            break;
+          }
+          if (!copy_out(sb.returnbuffer + used, rec.data(), len)) { result = d::EFAULT_; break; }
+          used += len;
+          if (++matches == sb.maxmatches) {
+            result = d::EAGAIN_;
+            stop_at = e.walk;
+            stop_taken = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!is_dir) continue;
+    if (strcmp(mount_of(e.guest.c_str()).on, root.c_str()) != 0) continue;  // another volume's root
+    if ((options & kSrchSkipInappropriate) && e.guest == "/System") continue;
+    push_children(e);
+  }
+  // shortcut: a walk path longer than the state holds resumes from its deepest directory
+  // that fits, whose objects come again; such paths exceed 500 bytes, none seen so far.
+  if (stop_at.size() >= kCursorPath) {
+    stop_at.resize(stop_at.rfind('/', kCursorPath - 1) == std::string::npos ? 0 : stop_at.rfind('/', kCursorPath - 1));
+    stop_taken = false;
+  }
+  memset(cursor, 0, 548);
+  const uint32_t magic = kSearchMagic;
+  memcpy(cursor, &magic, 4), memcpy(cursor + 4, &mnt.fsid, 4);
+  cursor[8] = stop_taken;
+  memcpy(cursor + 12, stop_at.data(), stop_at.size());
+  return finish(result, matches);
+}
+
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   char hp[path::kMax], hp2[path::kMax], gpath[path::kMax];
   int e;
@@ -2991,7 +3285,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_searchfs:
       if (!loader::is_macos()) { *out = Sys::fail(d::ENOTSUP_); return true; }  // no CONFIG_SEARCHFS
-      return false;
+      *out = search_fs(a);
+      return true;
     case B_quotactl: {
       // XNU vfs_syscalls.c: EOPNOTSUPP without QUOTA (iOS). With it (macOS): the path's
       // lookup, then the file system's vfs_quotactl.

@@ -268,7 +268,14 @@ as a file system without `vfs_quotactl` does (shortcuts, marked: APFS's vfsops a
 `sendfile` in macOS mode follows `uipc_syscalls.c`: a regular file open for reading to a
 connected stream socket, headers and trailers, the bytes sent written back whatever the
 outcome, its argument checks, and `EPIPE` without SIGPIPE (its file part skips `sosend`);
-test `tests/guest/sendfile.c`, run in macOS mode by hand. Open in macOS mode: `searchfs`.
+test `tests/guest/sendfile.c`, run in macOS mode by hand. `searchfs` in macOS mode takes
+XNU's front end (`vfs_syscalls.c`) and has the volume do what `searchfs(2)` says, APFS's
+`VNOP_SEARCHFS` being closed: the whole volume walked (the Data volume's firmlinks under
+their visible names), matches by name, kind, `FNDRINFO` mask and attribute ranges, packed
+as `getattrlist` packs them, `EAGAIN` with a resumable state at `maxmatches`, the time limit
+or 200,000 objects, `ENOBUFS` when the first match does not fit; macOS volumes now report
+`VOL_CAP_INT_SEARCHFS`. Test `tests/guest/searchfs.c` (macOS mode, by hand). Shortcuts: no
+`EBUSY` for a changed volume, `SKIPPACKAGES` not applied, names compared bytewise.
 
 **Done: a local stream's peer that closes with data unread.** Linux gives the other end
 `ECONNRESET` (`unix_release_sock`); XNU gives it the end of the stream. Reads of a local
