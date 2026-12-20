@@ -20,6 +20,7 @@
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/vfs.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -1940,6 +1941,166 @@ Sys do_ioctl_ldisc(int fd, uint32_t req, uint64_t arg) {
   return ldisc == 0 ? Sys::ok() : Sys::fail(d::ENXIO_);
 }
 
+// The terminal ioctls Libc's termios calls and pty users make (XNU bsd/sys/ttycom.h,
+// ioctl_compat.h; bsd/kern/tty.c, tty_dev.c, tty_compat.c), on the host's tty: each is
+// Linux's request of the same meaning. false: not one of them.
+// Whether tty `fd` is this process's controlling terminal: /proc/self/stat's tty_nr. (Linux's
+// TIOCGSID would say, but Android's policy for apps refuses it.)
+bool is_own_ctty(int fd) {
+  struct stat st{};
+  if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode)) return false;
+  char buf[512] = {};
+  const int sfd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
+  if (sfd < 0) return false;
+  const ssize_t n = read(sfd, buf, sizeof buf - 1);
+  close(sfd);
+  const char* p = n > 0 ? strrchr(buf, ')') : nullptr;
+  int field = 2;
+  for (; p && *p && field < 7; ++p)
+    if (*p == ' ') ++field;
+  if (!p || field != 7) return false;
+  const unsigned long tty_nr = strtoul(p, nullptr, 10);  // major in bits 8-19, minor 0-7 and 20-31
+  const unsigned maj = (tty_nr >> 8) & 0xfff, min = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
+  return tty_nr && maj == major(st.st_rdev) && min == minor(st.st_rdev);
+}
+
+bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
+  auto plain = [&](unsigned long lreq, unsigned long larg) { *out = host(ioctl(fd, lreq, larg)); return true; };
+  auto int_in = [&](int* v) {
+    if (!arg || !vm::range_in_guest(arg, 4)) return false;
+    memcpy(v, gp<const void>(arg), 4);
+    return true;
+  };
+  auto int_out = [&](unsigned long lreq) {
+    if (!arg || !vm::range_in_guest(arg, 4)) {
+      *out = Sys::fail(d::EFAULT_);
+      return true;
+    }
+    int v = 0;
+    if (ioctl(fd, lreq, &v) != 0) {
+      *out = Sys::fail(d::err(errno));
+      return true;
+    }
+    memcpy(gp<void>(arg), &v, 4);
+    *out = Sys::ok();
+    return true;
+  };
+  int v = 0;
+  switch (req) {
+    case 0x2000745eu: {  // TIOCDRAIN: setting the same modes after a drain (TCSETSW), since
+      // Android's policy for apps refuses TCSBRK, tcdrain's own way
+      struct termios t{};
+      if (tcgetattr(fd, &t) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      threads::BlockingGuard bg(true);
+      *out = host(tcsetattr(fd, TCSADRAIN, &t));
+      return true;
+    }
+    case 0x80047410u: {                         // TIOCFLUSH: FREAD 1, FWRITE 2; 0 is both
+      if (!int_in(&v)) { *out = Sys::fail(d::EFAULT_); return true; }
+      const int which = v == 0 ? 3 : (v & 3);
+      if (!which) {  // neither queue: nothing flushed, but it must still be a tty
+        *out = isatty(fd) ? Sys::ok() : Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_);
+        return true;
+      }
+      return plain(0x540B, which == 3 ? 2 : which == 1 ? 0 : 1);  // TCFLSH: TCIOFLUSH, TCIFLUSH, TCOFLUSH
+    }
+    case 0x2000747bu: return plain(0x5427, 0);  // TIOCSBRK
+    case 0x2000747au: return plain(0x5428, 0);  // TIOCCBRK
+    // shortcut: Linux stops a tty's output only through TCXONC, which Android's policy for
+    // apps refuses (EACCES goes back); nothing else does it.
+    case 0x2000746fu: return plain(0x540A, 0);  // TIOCSTOP: TCXONC TCOOFF
+    case 0x2000746eu: return plain(0x540A, 1);  // TIOCSTART: TCXONC TCOON
+    case 0x40047473u: return int_out(0x5411);   // TIOCOUTQ
+    case 0x20007471u: return plain(0x5422, 0);  // TIOCNOTTY
+    case 0x2000740du: return plain(0x540C, 0);  // TIOCEXCL
+    case 0x2000740eu: return plain(0x540D, 0);  // TIOCNXCL
+    case 0x4004746au: return int_out(0x5415);   // TIOCMGET (the TIOCM_* bits are Linux's)
+    case 0x8004746du: case 0x8004746cu: case 0x8004746bu: {  // TIOCMSET, TIOCMBIS, TIOCMBIC
+      if (!int_in(&v)) { *out = Sys::fail(d::EFAULT_); return true; }
+      *out = host(ioctl(fd, req == 0x8004746du ? 0x5418 : req == 0x8004746cu ? 0x5416 : 0x5417, &v));
+      return true;
+    }
+    case 0x20007479u: case 0x20007478u: {  // TIOCSDTR, TIOCCDTR: the TIOCM_DTR bit
+      v = 2;
+      *out = host(ioctl(fd, req == 0x20007479u ? 0x5416 : 0x5417, &v));
+      return true;
+    }
+    case 0x80047470u: {  // TIOCPKT (a pty's master): the packet bytes are Linux's
+      if (!int_in(&v)) { *out = Sys::fail(d::EFAULT_); return true; }
+      *out = host(ioctl(fd, 0x5420, &v));
+      return true;
+    }
+    case 0x2000745fu: {  // TIOCSIG (a pty's master): the signal number is the argument
+      const uint64_t sig = arg;
+      if (sig == 0 || sig >= 32) { *out = Sys::fail(d::EINVAL_); return true; }
+      return plain(0x40045436, static_cast<unsigned long>(proc::darwin_signal_to_linux(static_cast<int>(sig))));
+    }
+    case 0x40047463u: {  // TIOCGSID: the session's leader, as the guest knows it
+      if (!arg || !vm::range_in_guest(arg, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      if (!isatty(fd)) { *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_); return true; }
+      int32_t gsid = 0;
+      if (pid_t hsid = 0; ioctl(fd, 0x5429, &hsid) == 0) {
+        gsid = proc::guest_pgid_of_host(static_cast<int32_t>(hsid));
+      } else if (errno == EACCES && is_own_ctty(fd)) {  // an app: our own session's tty only
+        // shortcut: another session's tty reads as no session's (ENOTTY), since an app cannot
+        // ask Linux for its session.
+        gsid = static_cast<int32_t>(proc::getsid(0).v0);
+      } else {
+        *out = Sys::fail(errno == EACCES ? d::ENOTTY_ : d::err(errno));
+        return true;
+      }
+      memcpy(gp<void>(arg), &gsid, 4);
+      *out = Sys::ok();
+      return true;
+    }
+    case 0x80017472u: {  // TIOCSTI: another than root needs the tty open for reading
+      // (EPERM) and as its controlling terminal (EACCES), as tty.c asks.
+      if (!arg || !vm::range_in_guest(arg, 1)) { *out = Sys::fail(d::EFAULT_); return true; }
+      if (!isatty(fd)) { *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_); return true; }
+      if (proc::cred().euid != 0) {
+        if ((fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY) { *out = Sys::fail(d::EPERM_); return true; }
+        if (!is_own_ctty(fd)) { *out = Sys::fail(d::EACCES_); return true; }
+      }
+      // shortcut: a host that turned TIOCSTI off (Linux 6.2's dev.tty.legacy_tiocsti) says
+      // EIO, which goes back as it is; there is no other way to put input in a tty.
+      char c = *gp<const char>(arg);
+      *out = host(ioctl(fd, 0x5412, &c));
+      return true;
+    }
+    case 0x80047460u: {  // TIOCEXT (a pty's master): set or clear EXTPROC on its tty
+      if (!int_in(&v)) { *out = Sys::fail(d::EFAULT_); return true; }
+      unsigned int ptn = 0;
+      if (ioctl(fd, 0x80045430u, &ptn) != 0) {  // Linux TIOCGPTN: masters only
+        *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_);
+        return true;
+      }
+      struct termios t{};
+      if (tcgetattr(fd, &t) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      t.c_lflag = v ? (t.c_lflag | EXTPROC) : (t.c_lflag & ~EXTPROC);
+      *out = host(tcsetattr(fd, TCSANOW, &t));
+      return true;
+    }
+    case 0x4004667au: {  // FIODTYPE: the device's d_type (vfs_vnops.c): D_TTY 3, D_DISK 2
+      if (!arg || !vm::range_in_guest(arg, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      struct stat st{};
+      if (fstat(fd, &st) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      int32_t type = 0;
+      if (struct stat img; fd_is_disk(fd, &img) || S_ISBLK(st.st_mode)) {
+        type = 2;
+      } else if (S_ISCHR(st.st_mode)) {
+        type = isatty(fd) ? 3 : 0;
+      } else {
+        *out = Sys::fail(d::ENOTTY_);  // not a device
+        return true;
+      }
+      memcpy(gp<void>(arg), &type, 4);
+      *out = Sys::ok();
+      return true;
+    }
+  }
+  return false;
+}
+
 Sys do_getdirentries64(const uint64_t* a) {
   const int fd = static_cast<int>(a[0]);
   char dev_dir[path::kMax];
@@ -3586,6 +3747,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x5410u, &hpgrp));
       }
       Sys net_res;
+      if (do_ioctl_tty(fd, req, a[2], &net_res)) return net_res;
       if (wifi::handle_ioctl(fd, req, a[2], &net_res)) return net_res;
       if (net_ioctl(fd, req, a[2], &net_res)) return net_res;
       switch (req) {

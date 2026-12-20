@@ -172,9 +172,16 @@ if Security or configd need them.
   tools). configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,
   `SIOCSIFNAT64PREFIX`, `SIOCGCONNINFO`, ...) only after checking what configd does on
   failure: the network setup is iDroid's own.
-- **Terminal ioctls (Libc):** `TIOCDRAIN`, `TIOCFLUSH`, `TIOCSBRK`/`TIOCCBRK`, `TIOCSTART`/
-  `TIOCSTOP`, `TIOCGSID`, `TIOCEXT`, `FIODTYPE`. Some may be handled by number without a
-  name in a comment (`TIOCSETA` is); add the name beside each number so the report sees it.
+- **Done: terminal ioctls** (`tests/guest/ttyioctl.c`, run on a phone as an app):
+  `TIOCDRAIN`, `TIOCFLUSH`, `TIOCSTOP`/`TIOCSTART`, `TIOCOUTQ`, `TIOCSTI`, `TIOCNOTTY`,
+  `TIOCEXCL`/`TIOCNXCL`, `TIOCMGET`/`MSET`/`MBIS`/`MBIC`, `TIOCSDTR`/`TIOCCDTR`,
+  `TIOCSBRK`/`TIOCCBRK`, `TIOCGSID`, `TIOCPKT`, `TIOCEXT`, `TIOCSIG`, `FIODTYPE`: each is
+  Linux's request of the same meaning. Android's SELinux policy for apps refuses some
+  (`TCSBRK`, `TCXONC`, `TIOCGSID`, `TIOCSTI`): `TIOCDRAIN` drains through `TCSETSW` instead,
+  and `TIOCGSID` and `TIOCSTI`'s permission check find the controlling tty in
+  `/proc/self/stat`. Shortcuts: `TIOCSTOP`/`TIOCSTART` and `TIOCSTI` give back the host's
+  refusal (no other way exists); `TIOCGSID` of another session's tty is `ENOTTY` for an app;
+  `TIOCUCNTL` (no Linux counterpart) is not answered.
 - **Power (PowerManagement):** `kern.wake_abs_time`, `kern.useractive_abs_time`,
   `vm.darkwake_mode`.
 - **Entropy (Security):** `kern.entropy.health.startup_done`,
