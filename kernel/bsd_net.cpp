@@ -4493,6 +4493,18 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
   int fd = a[0];
   switch (n) {
     case B_socket: *out = open_socket(a[0], a[1], a[2]); return true;
+    case B_socket_delegate: {
+      // XNU uipc_syscalls.c socket_common: PRIV_NET_PRIVILEGED_SOCKET_DELEGATE (root) or EACCES,
+      // then socreate_delegate: ESRCH for an effective pid that is no process.
+      // shortcut: the effective pid is not kept (as SO_DELEGATED's is not); keep it when
+      // per-socket accounting or NECP looks at it here.
+      if (proc::cred().euid != 0) { *out = Sys::fail(d::EACCES_); return true; }
+      const int32_t epid = static_cast<int32_t>(a[3]);
+      proc::Info info;
+      if (epid != proc::self_pid() && !proc::info_of_pid(epid, &info)) { *out = Sys::fail(d::ESRCH_); return true; }
+      *out = open_socket(a[0], a[1], a[2]);
+      return true;
+    }
     case B_socketpair: {
       if (!vm::range_in_guest(a[3], sizeof(int[2]))) { *out = Sys::fail(d::EFAULT_); return true; }
       int pair[2];

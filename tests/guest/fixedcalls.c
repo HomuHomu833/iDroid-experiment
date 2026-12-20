@@ -9,7 +9,8 @@
 // net_qos_guideline (default, 0, for a 16-byte net_qos_param), and panic_with_data and
 // oslog_coproc{,_reg}, pivot_root, graftdmg, ungraftdmg, fs_snapshot and tracker_action
 // (EPERM without their entitlements; pivot_root also for any process but launchd), and the
-// NTP calls of a clock nothing disciplines (kern_ntptime.c: STA_UNSYNC, so TIME_ERROR).
+// NTP calls of a clock nothing disciplines (kern_ntptime.c: STA_UNSYNC, so TIME_ERROR), and
+// socket_delegate (root, else EACCES; ESRCH for an effective pid that is no process).
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
 #include <fcntl.h>
@@ -102,6 +103,20 @@ int main(void) {
     waitpid(setter, &sst, 0);
     check("adjtime, ntp_adjtime's modes, settimeofday: EPERM unless root", WIFEXITED(sst) && WEXITSTATUS(sst) == 0);
     const int self = getpid();
+    long sd = syscall(450, 2 /*AF_INET*/, 2 /*SOCK_DGRAM*/, 0, self);
+    check("socket_delegate: a socket for root", sd >= 0);
+    if (sd >= 0) close((int)sd);
+    errno = 0;
+    check("socket_delegate: no such effective pid ESRCH", fails(syscall(450, 2, 2, 0, 99999), ESRCH));
+    pid_t deleg = fork();
+    if (deleg == 0) {
+      if (setuid(501)) _exit(2);
+      errno = 0;
+      _exit(fails(syscall(450, 2, 2, 0, getpid()), EACCES) ? 0 : 1);
+    }
+    int dst = -1;
+    waitpid(deleg, &dst, 0);
+    check("socket_delegate: EACCES unless root", WIFEXITED(dst) && WEXITSTATUS(dst) == 0);
     errno = 0;
     check("proc_trace_log: a live process, EINVAL", fails(syscall(477, self, (uint64_t)self), EINVAL));
     errno = 0;

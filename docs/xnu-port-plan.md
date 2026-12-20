@@ -247,7 +247,17 @@ gets `ENOSYS`, logged, as the work past the gate is not done here. The NTP calls
 a clock nothing disciplines: `ntp_gettime` and `ntp_adjtime` report `STA_UNSYNC`
 (`TIME_ERROR`) with XNU's starting errors and tolerance; `ntp_adjtime`'s modes and `adjtime`
 take `settimeofday`'s check. Shortcuts: what the modes set is not kept, and `adjtime` steps
-the delta at once instead of slewing it.
+the delta at once instead of slewing it. `socket_delegate` is root's (`EACCES` otherwise,
+`ESRCH` for an effective pid that is no process); shortcut: the effective pid is not kept.
+
+**Open, needs a boot to check: audit on iOS.** An iOS kernel is built without
+`CONFIG_AUDIT` (`config_audit` is in `MASTER.arm64.MacOSX` and `MASTER.x86_64` alone), so
+XNU answers `ENOSYS` for `audit`, `auditon`, `getauid`, `setauid`, `getaudit_addr`,
+`setaudit_addr`, `auditctl` and `audit_session_self`/`join`/`port`. ikernel has answered them
+as macOS does since the first iOS boot; switching iOS to `ENOSYS` changes what launchd and
+securityd see at boot, so it waits for a boot test. `disconnectx` is open too: its answer
+depends on the socket's guest domain, which a private loopback socket's host end does not
+show.
 
 Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
 `revoke`, `chroot`, `acct`, `quotactl`; in macOS mode
