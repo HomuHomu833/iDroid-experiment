@@ -19,6 +19,10 @@ final class MouseState {
             | MotionEvent.BUTTON_TERTIARY | MotionEvent.BUTTON_BACK | MotionEvent.BUTTON_FORWARD;
 
     static boolean mouseSource(int sources) {
+        // A pen tablet advertises a mouse collection next to its digitizer
+        // (KEYBOARD | MOUSE | STYLUS). The stylus owns that device; a capture
+        // built for the mouse would hide the cursor and strand the pen's events.
+        if ((sources & InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS) return false;
         return (sources & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
                 || (sources & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE;
     }
@@ -27,6 +31,12 @@ final class MouseState {
     // event. A composite's touch and joystick axes must stay on their paths.
     static boolean mouseEventSource(int source) {
         return source == InputDevice.SOURCE_MOUSE || source == InputDevice.SOURCE_MOUSE_RELATIVE;
+    }
+
+    /** One event's tool. A mouse-capable device may also report a stylus: those
+     * events belong to the stylus paths, whatever device they came from. */
+    static boolean mouseTool(int toolType) {
+        return toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_ERASER;
     }
 
     static final class Device {

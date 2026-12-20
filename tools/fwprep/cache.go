@@ -524,9 +524,10 @@ func rewriteTpidrro(b []byte, m mapping) int {
 // CoreFoundation's objects): one function stores the code, another makes it again from the same
 // values and traps where it differs. How a processor computes it is its own affair, and the core
 // types of some chips do not agree on it (pacga_linux_arm64.go): a thread that went on on another
-// core found its data damaged. For such a host alone (Options.SoftPacga) it becomes a UDF, which
-// no core runs and whose number names its registers: ikernel computes the code, with a key of its
-// own, as it does where the processor has no PACGA (kernel/isa_compat.cpp).
+// core found its data damaged. Some kernels give each thread a key of its own, with the same end.
+// For such a host alone (Options.SoftPacga) it becomes a UDF, which no core runs and whose number
+// names its registers: ikernel computes the code, with a key of its own, as it does where the
+// processor has no PACGA (kernel/isa_compat.cpp).
 // Only instruction sections are looked at: the cache's executable mappings also hold
 // strings and constants, which a pattern of 19 fixed bits would match now and then.
 const (

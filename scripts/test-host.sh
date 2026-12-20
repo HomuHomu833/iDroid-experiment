@@ -118,6 +118,7 @@ HOST_TESTS="
   coalitionpolicytest
   systemeventtest
   diskimagetest
+  dirstatstest
   methodreplytest
   mmaptailtest
   workqueue_pending
@@ -287,6 +288,7 @@ if [ -x "$CXX" ]; then
   link_test coalitionpolicytest tests/host/coalitionpolicytest.cpp "$OBJ/proc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test systemeventtest tests/host/systemeventtest.cpp
   link_test diskimagetest  -Wl,--wrap=opendir tests/host/diskimagetest.cpp "$OBJ/diskimage.o" "$OBJ/bsd_fs.o" "$OBJ/sandbox.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
+  link_test dirstatstest   tests/host/dirstatstest.cpp "$OBJ/bsd_fs.o" "$OBJ/sandbox.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test methodreplytest tests/host/methodreplytest.cpp
   link_test mmaptailtest tests/host/mmaptailtest.cpp
   link_test workqueue_pending tests/host/workqueue_pending.cpp
@@ -617,6 +619,13 @@ if [ "$TARGET" = local ] && [ ! -x build/host/diskimagetest ]; then
     -Wl,--wrap=opendir tests/host/diskimagetest.cpp kernel/diskimage.cpp kernel/bsd_fs.cpp kernel/sandbox.cpp kernel/path.cpp kernel/darwin.cpp \
     kernel/shm.cpp kernel/counter.cpp kernel/proc.cpp kernel/cred.cpp kernel/commpage.cpp \
     -o build/host/diskimagetest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/dirstatstest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/dirstatstest.cpp kernel/bsd_fs.cpp kernel/sandbox.cpp kernel/path.cpp kernel/darwin.cpp \
+    kernel/shm.cpp kernel/counter.cpp kernel/proc.cpp kernel/cred.cpp kernel/commpage.cpp \
+    -o build/host/dirstatstest
 fi
 # Portable method-reply layout regression; honor prebuilt host binaries.
 if [ "$TARGET" = local ] && [ ! -x build/host/methodreplytest ]; then

@@ -94,6 +94,50 @@ final class MotionAxes {
         return held;
     }
 
+    /**
+     * Converts a screen-frame attitude quaternion `enu` ([x, y, z, w] in Android's ENU world
+     * frame: +X East, +Y North, +Z Up) into iOS's 9-axis compass reference frame `nwu`
+     * ([x, y, z, w] in NWU: +X Magnetic North, +Y West, +Z Up): q_nwu = q_z(-90°) * q_enu.
+     */
+    static void enuToNwuQuaternion(float[] enu, float[] nwu) {
+        float x = enu[0], y = enu[1], z = enu[2], w = enu[3];
+        nwu[0] = (x + y) * INV_SQRT2;
+        nwu[1] = (y - x) * INV_SQRT2;
+        nwu[2] = (z - w) * INV_SQRT2;
+        nwu[3] = (w + z) * INV_SQRT2;
+    }
+
+    /**
+     * Tilt-compensated magnetic heading in degrees [0, 360) clockwise from Magnetic North,
+     * derived from screen-frame ENU attitude `enu` ([x, y, z, w]). Uses screen +Y (top edge)
+     * when held flat or tilted, smoothly blending to -Z (back camera sightline) as the phone
+     * approaches upright portrait so vertical viewing never hits gimbal lock.
+     */
+    static float headingFromEnuQuaternion(float[] enu) {
+        float x = enu[0], y = enu[1], z = enu[2], w = enu[3];
+        // Column 1 of R(q_enu): screen +Y in ENU (East, North, Up).
+        float ry0 = 2f * (x * y - w * z);
+        float ry1 = 1f - 2f * (x * x + z * z);
+        float ry2 = 2f * (y * z + w * x);
+        // Column 2 of R(q_enu): screen +Z in ENU (East, North).
+        float rz0 = 2f * (x * z + w * y);
+        float rz1 = 2f * (y * z - w * x);
+
+        float east = ry0, north = ry1;
+        if (ry2 > 0.7f) {
+            float t = Math.min(1f, (ry2 - 0.7f) / 0.25f);
+            east = (1f - t) * ry0 + t * (-rz0);
+            north = (1f - t) * ry1 + t * (-rz1);
+        } else if (ry2 < -0.7f) {
+            float t = Math.min(1f, (-ry2 - 0.7f) / 0.25f);
+            east = (1f - t) * ry0 + t * rz0;
+            north = (1f - t) * ry1 + t * rz1;
+        }
+        if (Math.hypot(east, north) < 1e-5) return 0f;
+        float deg = (float) Math.toDegrees(Math.atan2(east, north));
+        return deg < 0f ? deg + 360f : (deg >= 360f ? deg - 360f : deg);
+    }
+
     static boolean keepFresh(int us) {
         return us >= IDLE_US && us * 1000L < FRESH_NS;
     }
@@ -369,5 +413,71 @@ final class MotionAxes {
         out[1] = scale * (y * z + w * x) - raw[1] / g;
         out[2] = 1 - scale * (x * x + y * y) - raw[2] / g;
         return true;
+    }
+
+    /**
+     * Preserves valid non-negative Android speed measurements (m/s); returns -1 when speed is
+     * absent or invalid.
+     */
+    static float filterSpeed(boolean hasSpeed, float speedMetersPerSec) {
+        if (!hasSpeed || !(speedMetersPerSec >= 0f) || !Float.isFinite(speedMetersPerSec)) return -1f;
+        return speedMetersPerSec;
+    }
+
+    /**
+     * Emits GNSS course (degrees [0, 360) clockwise from True North) only while moving at
+     * >= 1.0 m/s (~3.6 km/h). Android fused/GPS providers keep hasBearing() == true with stale
+     * or noisy bearings when standing still, which causes map apps (e.g. Amap 2D/3D) to fight
+     * compass heading 4 times per second.
+     */
+    static float filterCourse(boolean hasBearing, float bearingDeg, boolean hasSpeed, float speedMetersPerSec) {
+        if (!hasBearing || !hasSpeed || !(speedMetersPerSec >= 1.0f) || !Float.isFinite(bearingDeg)) {
+            return -1f;
+        }
+        float c = bearingDeg % 360f;
+        return c < 0f ? c + 360f : (c >= 360f ? 0f : c);
+    }
+
+    /**
+     * Computes iOS compass calibration level (0 = suppress, 2 = low, 4 = medium, 5 = high) and
+     * heading accuracy in degrees. Uses calibrated TYPE_MAGNETIC_FIELD accuracy when available;
+     * never promotes an uncalibrated magnetometer's default HIGH status to calibrated when the
+     * rotation vector lacks a heading accuracy estimate (headingAccuracyRad <= 0).
+     */
+    static int compassCalibration(int magAccuracy, boolean fromCalibratedMag,
+                                  int rotationAccuracy, float headingAccuracyRad,
+                                  float[] outAccDeg) {
+        if (rotationAccuracy <= 0) return 0;
+        if (Float.isFinite(headingAccuracyRad) && headingAccuracyRad > 0f) {
+            float estDeg = (float) Math.toDegrees(headingAccuracyRad);
+            if (estDeg > 90f) return 0;
+            if (fromCalibratedMag && magAccuracy <= 0) return 0;
+            float accDeg = Math.max(10f, estDeg);
+            outAccDeg[0] = accDeg;
+            return accDeg <= 15f ? 5 : (accDeg <= 25f ? 4 : 2);
+        }
+        if (!fromCalibratedMag || magAccuracy <= 0) return 0;
+        int calLevel = magAccuracy >= 3 ? 5 : (magAccuracy == 2 ? 4 : 2);
+        outAccDeg[0] = calLevel == 5 ? 10f : (calLevel == 4 ? 15f : 25f);
+        return calLevel;
+    }
+
+    /**
+     * Same gating as {@link #compassCalibration} with a startup fallback on phones whose
+     * TYPE_ROTATION_VECTOR omits values[4] or reports -1.0 rad (e.g. Xiaomi 17) during the
+     * brief window before TYPE_MAGNETIC_FIELD delivers its first accuracy callback (!calMagSeen).
+     * Never overrides an explicit unreliable calibrated magnetometer (calMagSeen && magAccuracy <= 0)
+     * and never promotes devices without a calibrated magnetometer (!fromCalibratedMag).
+     */
+    static int compassCalibration(int magAccuracy, boolean fromCalibratedMag,
+                                  int rotationAccuracy, float headingAccuracyRad,
+                                  boolean calMagSeen, float[] outAccDeg) {
+        int calLevel = compassCalibration(
+                magAccuracy, fromCalibratedMag, rotationAccuracy, headingAccuracyRad, outAccDeg);
+        if (calLevel > 0) return calLevel;
+        if (rotationAccuracy < 2 || !fromCalibratedMag || calMagSeen) return 0;
+        if (Float.isFinite(headingAccuracyRad) && headingAccuracyRad > 0f) return 0;
+        outAccDeg[0] = rotationAccuracy >= 3 ? 15f : 25f;
+        return rotationAccuracy >= 3 ? 4 : 2;
     }
 }

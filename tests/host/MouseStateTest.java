@@ -65,6 +65,12 @@ public final class MouseStateTest implements MouseState.Output {
         check(!MouseState.mouseSource(InputDevice.SOURCE_TOUCHSCREEN), "shared pointer class is not a mouse");
         check(MouseState.mouseSource(other | InputDevice.SOURCE_MOUSE), "uncaptured composite");
         check(MouseState.mouseSource(other | InputDevice.SOURCE_MOUSE_RELATIVE), "captured composite");
+        int pen = InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_STYLUS;
+        check(!MouseState.mouseSource(pen), "a pen tablet's mouse collection must not capture the stylus");
+        check(MouseState.mouseSource(InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_MOUSE), "the same device without the stylus is a mouse");
+        check(MouseState.mouseTool(MotionEvent.TOOL_TYPE_MOUSE), "a mouse tool stays on the mouse path");
+        check(!MouseState.mouseTool(MotionEvent.TOOL_TYPE_STYLUS), "a stylus tool never rides the mouse path");
+        check(!MouseState.mouseTool(MotionEvent.TOOL_TYPE_ERASER), "an eraser tool never rides the mouse path");
         check(MouseState.button(InputDevice.SOURCE_KEYBOARD, KeyEvent.KEYCODE_BACK, 158) == 0,
                 "a composite's keyboard Back must stay on the keyboard");
         check(MouseState.button(InputDevice.SOURCE_MOUSE, KeyEvent.KEYCODE_BACK, 0) == MotionEvent.BUTTON_BACK,

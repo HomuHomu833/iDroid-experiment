@@ -969,6 +969,8 @@ func TestCoresDiffer(t *testing.T) {
 		{"one answer, cpu 2 to 6 not asked", []coreCode{{0, a, false}, {1, a, false}, {7, a, false}}, false, "cpu 0-1 d4d45480, cpu 7 d4d45480"},
 		{"all trap", []coreCode{{0, 0, true}, {1, 0, true}}, false, "cpu 0-1 traps"},
 		{"two core types", []coreCode{{0, a, false}, {1, a, false}, {2, b, false}}, true, "cpu 0-1 d4d45480, cpu 2 ee31d2fc"},
+		{"one answer, two children", []coreCode{{0, a, false}, {1, a, false}, {0, a, false}, {1, a, false}}, false, "cpu 0-1 d4d45480, cpu 0-1 d4d45480"},
+		{"a key for each thread", []coreCode{{0, a, false}, {1, a, false}, {0, b, false}, {1, b, false}}, true, "cpu 0-1 d4d45480, cpu 0-1 ee31d2fc"},
 		{"a code of 0 and a trap", []coreCode{{0, 0, false}, {1, 0, true}}, true, "cpu 0 00000000, cpu 1 traps"},
 	} {
 		if got := coresDiffer(c.cores); got != c.differ {
@@ -986,6 +988,16 @@ func TestPacgaByCore(t *testing.T) {
 	t.Logf("PACGA: %q", describeCores(cores))
 	if want := runtime.GOARCH == "arm64" && runtime.GOOS != "darwin"; want != (len(cores) > 0) {
 		t.Errorf("%d cores answered on %s/%s", len(cores), runtime.GOOS, runtime.GOARCH)
+	}
+	// Both children asked every core.
+	asked := map[int]int{}
+	for _, c := range cores {
+		asked[c.cpu]++
+	}
+	for cpu, n := range asked {
+		if n != 2 {
+			t.Errorf("cpu %d answered %d times, want 2", cpu, n)
+		}
 	}
 }
 

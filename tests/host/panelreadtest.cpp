@@ -24,6 +24,7 @@ int main() {
       {0x43544449u, 20},   // IDTC touch
       {0x4e534449u, 20},   // IDSN sensor
       {0x4d444449u, 48},   // IDDM device motion
+      {0x4d434449u, 80},   // IDCM compass device motion (80B wire -> 108B kernel report)
       {0x50544449u, 20},   // IDTP trackpad
       {0x524d4449u, 32},   // IDMR mouse report
       {0x50474449u, 32},   // IDGP gamepad report
@@ -78,6 +79,32 @@ int main() {
     for (int i = 0; i < 3; ++i)
       if (!reader.next(read) || calls != 1) return 1;
     if (reader.next(read) || calls != 2) return 1;
+  }
+  // Same check for a fragmented IDCM (80-byte wire record) right after IDTM+IDTC+IDSN+IDDM.
+  constexpr size_t kPrefix = 20 + 20 + 20 + 48;
+  for (int tail = 0; tail < 80; ++tail) {
+    PanelReader reader;
+    int calls = 0;
+    auto read = [&](uint8_t* dst, size_t cap) {
+      if (++calls > 1 || cap < kPrefix + static_cast<size_t>(tail)) return 0;
+      memcpy(dst, stream.data(), kPrefix + static_cast<size_t>(tail));
+      return static_cast<int>(kPrefix + static_cast<size_t>(tail));
+    };
+    for (int i = 0; i < 4; ++i)
+      if (!reader.next(read) || calls != 1) return 1;
+    if (reader.next(read) || calls != 2) return 1;
+  }
+  // And a complete IDCM arrives in the same read alongside preceding records.
+  {
+    PanelReader reader;
+    int calls = 0;
+    auto read = [&](uint8_t* dst, size_t cap) {
+      if (++calls > 1 || cap < kPrefix + 80) return 0;
+      memcpy(dst, stream.data(), kPrefix + 80);
+      return static_cast<int>(kPrefix + 80);
+    };
+    for (int i = 0; i < 5; ++i)
+      if (!reader.next(read) || calls != 1) return 1;
   }
   puts("panelreadtest: all ok");
   return 0;

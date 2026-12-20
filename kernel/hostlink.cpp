@@ -130,7 +130,35 @@ BrightnessShared* g_brightness_shm = nullptr;
 // first process where init_brightness() ran. Each process that serves IDPW needs its own
 // watcher to copy shm into that process's g_brightness and wake its g_cond.
 std::atomic<bool> g_brightness_watch_started{false};
-uint32_t g_sensor_us[kSensors + 1] = {};  // by Sensor: how often iOS wants its samples, 0 none (under g_lock)
+uint32_t g_sensor_us[kSensors + 1] = {};  // fallback when init() was not called (unit tests)
+uint32_t g_sensor_set_mask = 0;
+struct SharedSensorRates {
+  std::atomic<uint32_t> us[kSensors + 1];
+  std::atomic<uint32_t> set_mask{0};
+  std::atomic<uint32_t> gen{0};
+};
+SharedSensorRates* g_shared_sensors = nullptr;
+
+uint32_t desired_sensor_us(int s) {
+  if (g_shared_sensors) return g_shared_sensors->us[s].load(std::memory_order_acquire);
+  return g_sensor_us[s];
+}
+
+void* sensor_watch_main(void*) {
+  if (!g_shared_sensors) return nullptr;
+  uint32_t seen = g_shared_sensors->gen.load(std::memory_order_acquire);
+  pthread_mutex_lock(&g_lock);
+  pthread_cond_broadcast(&g_cond);
+  pthread_mutex_unlock(&g_lock);
+  for (;;) {
+    shm::wait(&g_shared_sensors->gen, seen, -1);
+    seen = g_shared_sensors->gen.load(std::memory_order_acquire);
+    pthread_mutex_lock(&g_lock);
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+  }
+  return nullptr;
+}
 uint32_t g_cursor_img_seq = 0;  // under g_lock
 uint32_t g_cursor_w = 0, g_cursor_h = 0;  // under g_lock
 std::vector<uint8_t> g_cursor_rgba;  // under g_lock
@@ -212,6 +240,11 @@ void* touch_main(void* arg) {
     } else if (magic == kDeviceMotionMagic) {
       in.kind = Input::kDeviceMotion;
       memcpy(in.motion, pkt + 4, 40);  // 48-byte record: magic + 10 floats + padding
+      in.time_ns = at;
+    } else if (magic == kCompassMotionMagic) {
+      in.kind = Input::kCompassMotion;
+      memcpy(in.motion, pkt + 4, 72);  // 80-byte record: magic + 18 floats + cal_flags
+      memcpy(&in.b, pkt + 76, 4);
       in.time_ns = at;
     } else if (magic == kMouseMagic) {  // 32-byte record: slot, buttons, 4 floats
       if (w[0] >= kMice || w[1] > 255) break;
@@ -432,7 +465,7 @@ void* serve_client(void* arg) {
   uint32_t sent_color = 0;
   auto sensor_changed = [&]() {
     for (int s = 1; s <= kSensors; ++s)
-      if (sent_sensor_us[s] != g_sensor_us[s]) return s;
+      if (sent_sensor_us[s] != desired_sensor_us(s)) return s;
     return 0;
   };
   while (true) {
@@ -500,10 +533,11 @@ void* serve_client(void* arg) {
       hdr[0] = kTimeSampleMagic;
       memcpy(hdr + 1, &ns, sizeof ns);
     } else if (sensor) {
-      sent_sensor_us[sensor] = g_sensor_us[sensor];
+      const uint32_t target_us = desired_sensor_us(sensor);
+      sent_sensor_us[sensor] = target_us;
       hdr[0] = kSensorRateMagic;
       hdr[1] = static_cast<uint32_t>(sensor);
-      hdr[2] = g_sensor_us[sensor];
+      hdr[2] = target_us;
     } else if (cursor_img) {
       sent_cursor_img = g_cursor_img_seq;
       hdr[0] = kCursorImageMagic;
@@ -650,6 +684,11 @@ void* listen_main(void*) {
   if (ls_unix >= 0) logf("ikernel: panel link on %s", g_panel_socket);
   const int ls_tcp = g_port > 0 ? listen_tcp(g_port, 4, "panel") : -1;
   if (ls_unix < 0 && ls_tcp < 0) return nullptr;
+  if (g_shared_sensors) {
+    pthread_t watcher;
+    if (create_host_thread(&watcher, nullptr, sensor_watch_main, nullptr) == 0)
+      pthread_detach(watcher);
+  }
   while (true) {
     // Watcher startup is independent of g_started: a failed create must retry even
     // after the listener is up, or IDPW never carries a live brightness.
@@ -1962,11 +2001,47 @@ void player_light(unsigned slot, uint32_t mask, uint32_t value) {
   pthread_mutex_unlock(&g_lock);
 }
 
+void init() {
+  if (!g_shared_sensors) {
+    g_shared_sensors = new (shm::alloc(sizeof(SharedSensorRates))) SharedSensorRates();
+  }
+}
+
 void sensor_interval(Sensor sensor, uint32_t us) {
+  if (sensor < 1 || sensor > kSensors) return;
+  const uint32_t bit = 1u << sensor;
+  if (g_shared_sensors) {
+    uint32_t prev = g_shared_sensors->us[sensor].exchange(us, std::memory_order_acq_rel);
+    g_shared_sensors->set_mask.fetch_or(bit, std::memory_order_release);
+    if (prev != us) {
+      g_shared_sensors->gen.fetch_add(1, std::memory_order_release);
+      shm::futex_wake_all(&g_shared_sensors->gen);
+      pthread_mutex_lock(&g_lock);
+      pthread_cond_broadcast(&g_cond);
+      pthread_mutex_unlock(&g_lock);
+    }
+    return;
+  }
   pthread_mutex_lock(&g_lock);
   g_sensor_us[sensor] = us;
+  g_sensor_set_mask |= bit;
   pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
+}
+
+bool sensor_interval_of(Sensor sensor, uint32_t* out_us) {
+  if (sensor < 1 || sensor > kSensors) return false;
+  const uint32_t bit = 1u << sensor;
+  if (g_shared_sensors) {
+    if (!(g_shared_sensors->set_mask.load(std::memory_order_acquire) & bit)) return false;
+    if (out_us) *out_us = g_shared_sensors->us[sensor].load(std::memory_order_acquire);
+    return true;
+  }
+  pthread_mutex_lock(&g_lock);
+  bool set = (g_sensor_set_mask & bit) != 0;
+  if (set && out_us) *out_us = g_sensor_us[sensor];
+  pthread_mutex_unlock(&g_lock);
+  return set;
 }
 
 void set_scanout(bool (*lock)(Picture*), void (*unlock)()) {

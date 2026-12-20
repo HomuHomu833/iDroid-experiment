@@ -11,7 +11,8 @@
 
 namespace idroid::hostlink {
 
-constexpr uint32_t kDeviceMotionMagic = 0x4d444449;  // 'IDDM'
+constexpr uint32_t kDeviceMotionMagic = 0x4d444449;   // 'IDDM'
+constexpr uint32_t kCompassMotionMagic = 0x4d434449;  // 'IDCM'
 constexpr uint32_t kKeyboardMagic = 0x424b4449;      // 'IDKB'
 constexpr uint32_t kGamepadMagic = 0x50474449;       // 'IDGP'
 constexpr uint32_t kGamepadDeviceMagic = 0x44474449; // 'IDGD'
@@ -24,7 +25,8 @@ constexpr size_t kDeviceRecordSize = 20 + 40 + 128;
 // Every record is 20 bytes but these.
 constexpr size_t record_size(uint32_t magic) {
   switch (magic) {
-    case kDeviceMotionMagic: return 48;  // magic + 10 floats + padding
+    case kCompassMotionMagic: return 80;  // magic + 18 floats + cal_flags
+    case kDeviceMotionMagic: return 48;   // magic + 10 floats + padding
     case kMouseMagic:
     case kGamepadMagic: return 32;
     case kPadTouchMagic: return 24;

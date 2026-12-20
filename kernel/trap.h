@@ -255,6 +255,10 @@ int fchmod_extended(int fd, uint32_t uid, uint32_t gid, int32_t mode);
 Sys named_sem_open(const char* name, int oflag, uint32_t value);
 Sys named_sem_unlink(const char* name);
 
+// APFS fsctl/ffsctl handlers and path getattrlist (bsd_fs.cpp).
+bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out);
+Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_t size, uint64_t options);
+
 const char* bsd_name(int num);
 const char* mach_name(int num);
 

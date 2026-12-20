@@ -10,7 +10,7 @@ import java.nio.ByteOrder;
 /** Outgoing hostlink records. PanelLink holds its lock except while writing a detached batch. */
 final class PanelOutput {
     private static final int TIME = 0x4D544449;  // 'IDTM'
-    private static final int MAX_SAMPLE = 48;    // 'IDDM'
+    private static final int MAX_SAMPLE = 80;    // 'IDCM'
 
     static final class Batch {
         private final ByteBuffer data = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN);
