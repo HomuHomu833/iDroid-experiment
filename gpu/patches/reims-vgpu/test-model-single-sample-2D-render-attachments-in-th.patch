@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sat, 19 Dec 2026 19:39:34 -0800
+Subject: [PATCH] test: model single-sample 2D render attachments in the Metal
+ shell
+
+Render pass preparation asks for the texture type when checking for
+inverted attachments and the sample count when recording late resolves.
+The shell and queue test handles lacked both methods, so creating the
+render encoder raised before the command graph could check the alpha
+reference or the queue could check encoder lifetimes.
+
+Upstream-Status: Inappropriate [test fixtures for iDroid render pass patches]
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/tests/queue_tests.mm | 2 ++
+ guest/bundle/tests/shell_tests.mm | 2 ++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/guest/bundle/tests/queue_tests.mm b/guest/bundle/tests/queue_tests.mm
+index b74299d38a8a1e864db326aa8f4ce74af3b96c9f..a4622446c6eea6b9676f784cabcae35322c8a041 100644
+--- a/guest/bundle/tests/queue_tests.mm
++++ b/guest/bundle/tests/queue_tests.mm
+@@ -65,6 +65,8 @@ - (dispatch_queue_t)completionQueue;
+ @end
+ 
+ @implementation QueueTestHandle
++- (MTLTextureType)textureType { return MTLTextureType2D; }
++- (NSUInteger)sampleCount { return 1; }
+ @end
+ 
+ // A handle that answers its pixel format, as a fill from a color asks the texture's.
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index c22beb9f3fa8d800d12a77c3cea80540204dfa28..16851068cabd0b96172cb25db8e915afc15c3099 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -122,6 +122,8 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt
+ 
+ @implementation TestHandle
+ - (MTLPixelFormat)pixelFormat { return MTLPixelFormatBGRA8Unorm; }
++- (MTLTextureType)textureType { return MTLTextureType2D; }
++- (NSUInteger)sampleCount { return 1; }
+ @end
+ 
+ // MTLLibrarySPI's form of newFunctionWithName:constantValues:error:, which macOS 13's Maps

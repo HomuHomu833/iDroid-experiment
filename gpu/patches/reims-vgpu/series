@@ -60,3 +60,4 @@ bundle-store-y-inverted-colour-attachments-bottom-up.patch
 bundle-resolve-OpenGL-ES-s-multisampled-drawables-la.patch
 bundle-retain-command-buffer-handlers-via-_Block_cop.patch
 Android-give-the-Vulkan-platform-a-pipeline-answers-.patch
+test-model-single-sample-2D-render-attachments-in-th.patch

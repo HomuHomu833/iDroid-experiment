@@ -4,4 +4,6 @@ read-clear: flags 0x20 updated 1 repeat 0
 write-level: flags 0 updated 1 repeat 1
 read-oneshot: flags 0x10 updated 1 repeat 0
 write-dispatch: flags 0x80 updated 1 repeat 0
+paired-read: filter -1 flags 0x20 updated 1 extra 0 fresh -1 flags 0x20 cookie 1
+paired-write: filter -2 flags 0x20 updated 1 extra 0 fresh -1 flags 0x20 cookie 1
 end: reached
