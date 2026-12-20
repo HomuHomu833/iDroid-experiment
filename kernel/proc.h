@@ -291,36 +291,29 @@ uint64_t start_abstime_of(int32_t pid);
 struct Cred {
   uint32_t ruid, euid, svuid, rgid, egid, svgid;
   bool sugid = false;  // issetugid(): a set-ID exec or inherited tainted process
-  // The groups setgroups/initgroups gave besides egid (login and loginwindow give the user's,
-  // admin among them), which a file's group is checked against too. Inherited as the rest.
+  // XNU's cr_groups[1..]: what setgroups/initgroups gave after its first entry, which became
+  // egid (cr_groups[0]); kept as given, repeats included. Login and loginwindow give the
+  // user's, admin among them, which a file's group is checked against too. Inherited as the rest.
   uint32_t ngroups = 0;
   uint32_t groups[16] = {};
   // Odd while set_groups changes the list (under the process lock): a reader without the lock
   // (group_list) reads again until it has read the list whole.
   uint32_t groups_seq = 0;
 };
-// The groups getgroups answers and membership counts, as XNU's credential holds them: egid
-// first, then the groups set that differ from it, each once, 16 (NGROUPS) in all at most.
-// Read without the lock, and whole. Returns how many.
+// The groups getgroups answers and membership counts, as XNU's cr_groups: egid first, then
+// the rest of the list setgroups gave, as given, 16 (NGROUPS) in all at most. Read without
+// the lock, and whole. Returns how many.
 inline uint32_t group_list(const Cred& cr, uint32_t out[16]) {
   for (;;) {
     const uint32_t seq = __atomic_load_n(&cr.groups_seq, __ATOMIC_ACQUIRE);
     if (seq & 1) continue;
-    uint32_t stored[16];
     uint32_t n = __atomic_load_n(&cr.ngroups, __ATOMIC_RELAXED);
-    if (n > 16) n = 16;
-    for (uint32_t i = 0; i < n; ++i) stored[i] = __atomic_load_n(&cr.groups[i], __ATOMIC_RELAXED);
-    const uint32_t egid = __atomic_load_n(&cr.egid, __ATOMIC_RELAXED);
+    if (n > 15) n = 15;
+    for (uint32_t i = 0; i < n; ++i) out[i + 1] = __atomic_load_n(&cr.groups[i], __ATOMIC_RELAXED);
+    out[0] = __atomic_load_n(&cr.egid, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (__atomic_load_n(&cr.groups_seq, __ATOMIC_RELAXED) != seq) continue;
-    out[0] = egid;
-    uint32_t k = 1;
-    for (uint32_t i = 0; i < n && k < 16; ++i) {
-      bool seen = false;
-      for (uint32_t j = 0; j < k; ++j) seen |= out[j] == stored[i];
-      if (!seen) out[k++] = stored[i];
-    }
-    return k;
+    return n + 1;
   }
 }
 // Whether cr is a member of gid: primary (the egid, or the rgid for access()) or one of the
@@ -336,9 +329,11 @@ inline bool in_group(const Cred& cr, uint32_t gid, uint32_t primary) {
 // The calling thread's: the process's, unless the thread has assumed another identity
 // (settid, pthread_setugid_np), which then is what it acts as.
 Cred& cred();
-// setgroups/initgroups: root's list replaces the groups, each kept once, under the process
-// lock (as set_ids), so fork and spawn copy the old list or the new one whole, and
-// groups_seq around the change, so group_list reads one or the other. 0 or an errno.
+// setgroups/initgroups (XNU setgroups_internal): EPERM unless the process (not an assumed
+// identity) is root; the list (none: {0}) becomes the groups, its first entry the egid, of
+// the identity the thread acts as. A change to the process's own taints it (issetugid).
+// Under the process lock (as set_ids), so fork and spawn copy the old list or the new one
+// whole, and groups_seq around the change, so group_list reads one or the other.
 int set_groups(const uint32_t* gids, uint32_t n);
 // Decide and commit under the process lock; result is the selected credential after commit.
 bool set_ids(bool gid, idroid::cred::Which which, uint32_t a, uint32_t b, Cred* result);

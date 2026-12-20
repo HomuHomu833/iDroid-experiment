@@ -3387,14 +3387,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_setgroups: case B_initgroups: {
-      // (ngroups, gidset[, gmuid]): root's, as XNU's; anyone else's is answered and kept out,
-      // as before. At most 16 (NGROUPS), each kept once.
+      // (ngroups, gidset[, gmuid]), as XNU's setgroups1: at most 16 (NGROUPS), root's only.
       const uint32_t n = static_cast<uint32_t>(a[0]);
       if (n > 16) { *out = Sys::fail(d::EINVAL_); return true; }
       uint32_t g[16] = {};
       if (n && !copy_in(g, a[1], n * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
-      if (proc::cred().euid == 0) proc::set_groups(g, n);
-      *out = Sys::ok();
+      const int e = proc::set_groups(g, n);
+      *out = e ? Sys::fail(e) : Sys::ok();
       return true;
     }
     case B_setlogin:
@@ -3405,8 +3404,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // 0, only how many.
       uint32_t g[16];
       const uint32_t n = proc::group_list(proc::cred(), g);
-      if (a[0] == 0) { *out = Sys::ok(n); return true; }
-      if (a[0] < n) { *out = Sys::fail(d::EINVAL_); return true; }
+      const int32_t size = static_cast<int32_t>(a[0]);  // int gidsetsize: negative is EINVAL
+      if (size == 0) { *out = Sys::ok(n); return true; }
+      if (size < static_cast<int32_t>(n)) { *out = Sys::fail(d::EINVAL_); return true; }
       if (!copy_out(a[1], g, n * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
       *out = Sys::ok(n);
       return true;

@@ -856,9 +856,10 @@ void fill_kinfo_proc(const proc::Info& info, uint8_t* b) {
   put(400, cr.rgid);
   put(404, cr.svgid);
   put(420, cr.euid);  // e_ucred.cr_uid
-  const uint16_t group_count = 1;
+  uint32_t groups[16];
+  const uint16_t group_count = static_cast<uint16_t>(proc::group_list(cr, groups));
   memcpy(b + 424, &group_count, sizeof group_count);  // e_ucred.cr_ngroups
-  put(428, cr.egid);  // e_ucred.cr_groups[0]
+  memcpy(b + 428, groups, group_count * 4u);  // e_ucred.cr_groups, egid first
   put(560, static_cast<uint32_t>(info.ppid));  // e_ppid
   put(564, static_cast<uint32_t>(info.pgid));  // e_pgid
 }

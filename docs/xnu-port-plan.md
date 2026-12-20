@@ -233,14 +233,15 @@ dyld does on failure before deciding).
 
 ### Behavior audits (handlers exist, answers to check)
 
+- Done: **`setgroups`/`initgroups`** as `setgroups_internal`: `EPERM` unless the process is
+  root, the list kept as given with its first entry the egid (`{0}` when empty), a change
+  taints the process; `getgroups` refuses a negative size; `kern.proc`'s `e_ucred` carries
+  the whole list. Test: `groups`, `proccredtest`.
 - **`posix_spawn`** against `bsd/kern/kern_exec.c`: `RESETIDS`, `SETSCHEDPARAM`/
   `SETSCHEDULER`, `CLOEXEC_DEFAULT`, the jetsam and `PCONTROL` attributes, port actions,
   `POSIX_SPAWN_POSIX_CRED_*`, `DISABLE_ASLR`/`RESLIDE`, process type and clamp. None of
   these names appear in `kernel/`, so either they are handled by bit value (add the name
   beside the bit) or not at all.
-- **`setgroups`** (from the upstream merge): upstream's ignores a non-root caller and keeps
-  the effective group apart from the list; XNU answers `EPERM` and makes the first entry the
-  effective group (`kern_prot.c`, `setgroups1`).
 - **`hw.optional.*`**: the coverage tool misses macro-made sysctls (`ARM_FEATURE_FLAG`), so
   list them by hand from `arm_features.inc`.
 

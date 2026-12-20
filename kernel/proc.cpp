@@ -2996,22 +2996,25 @@ static bool assumed() { return t_assumed_by && t_assumed_by == self().pid; }
 Cred& cred() { return assumed() ? t_cred : self().cred; }
 
 int set_groups(const uint32_t* gids, uint32_t n) {
-  uint32_t kept[16];
-  uint32_t k = 0;
-  for (uint32_t i = 0; i < n && i < 16; ++i) {
-    bool dup = false;
-    for (uint32_t j = 0; j < k; ++j) dup |= kept[j] == gids[i];
-    if (!dup) kept[k++] = gids[i];
-  }
+  static const uint32_t kWheel = 0;
+  if (n == 0) gids = &kWheel, n = 1;
+  if (n > 16) n = 16;
   shm::Hold h(g->lock);
+  if (self().cred.euid != 0) return d::EPERM_;
   Cred& cr = cred();
-  if (cr.euid != 0) return d::EPERM_;
+  bool changed = cr.egid != gids[0] || cr.ngroups != n - 1;
+  for (uint32_t i = 1; i < n; ++i) changed |= cr.groups[i - 1] != gids[i];
+  // shortcut: initgroups' gmuid is not kept, so a call that changes only it does not taint;
+  // keep it when something reads it (memberd).
+  if (!changed) return 0;
   const uint32_t seq = cr.groups_seq;
   __atomic_store_n(&cr.groups_seq, seq + 1, __ATOMIC_RELAXED);
   __atomic_thread_fence(__ATOMIC_RELEASE);
-  for (uint32_t i = 0; i < 16; ++i) __atomic_store_n(&cr.groups[i], i < k ? kept[i] : 0u, __ATOMIC_RELAXED);
-  __atomic_store_n(&cr.ngroups, k, __ATOMIC_RELAXED);
+  for (uint32_t i = 0; i < 16; ++i) __atomic_store_n(&cr.groups[i], i + 1 < n ? gids[i + 1] : 0u, __ATOMIC_RELAXED);
+  __atomic_store_n(&cr.ngroups, n - 1, __ATOMIC_RELAXED);
+  __atomic_store_n(&cr.egid, gids[0], __ATOMIC_RELAXED);
   __atomic_store_n(&cr.groups_seq, seq + 2, __ATOMIC_RELEASE);
+  if (!assumed()) cr.sugid = true;
   return 0;
 }
 
