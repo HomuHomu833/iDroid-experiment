@@ -338,6 +338,19 @@ int set_groups(const uint32_t* gids, uint32_t n);
 // Decide and commit under the process lock; result is the selected credential after commit.
 bool set_ids(bool gid, idroid::cred::Which which, uint32_t a, uint32_t b, Cred* result);
 inline constexpr uint32_t kAuthIdNone = UINT32_MAX - 100;  // Darwin KAUTH_UID_NONE / KAUTH_GID_NONE
+// XNU bsd/sys/spawn_internal.h struct _posix_spawn_posix_cred_info and its flags.
+struct SpawnCred {
+  uint32_t flags, uid, gid, ngroups;
+  uint32_t groups[16];  // NGROUPS
+  uint32_t gmuid;
+  char login[256];  // MAXLOGNAME + 1
+};
+static_assert(sizeof(SpawnCred) == 340);
+inline constexpr uint32_t kPosixCredUid = 0x10000, kPosixCredGid = 0x20000, kPosixCredGroups = 0x40000;
+// A spawned child's credentials c (a copy of its parent's): POSIX_SPAWN_RESETIDS makes every
+// id the real one with no other groups; then pc's gid, groups and uid, each set as the child
+// would set it (XNU spawn_posix_cred_adopt). 0 or a Darwin errno (EPERM).
+int spawn_creds(Cred& c, bool reset_ids, const SpawnCred* pc);
 // settid: the calling thread takes uid/gid as its identity, or goes back to the
 // process's when uid is kAuthIdNone. Returns 0 or a Darwin errno.
 int assume_identity(uint32_t uid, uint32_t gid);

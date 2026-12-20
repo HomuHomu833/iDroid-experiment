@@ -122,6 +122,10 @@ int main(void) {
     }
   }
   check("every hw.optional.arm.* and legacy name agrees with arm.caps", agree);
+  int fp = 0;
+  size = sizeof fp;
+  check("hw.optional.floatingpoint is 1", sysctlbyname("hw.optional.floatingpoint", &fp, &size, NULL, 0) == 0 &&
+                                              size == 4 && fp == 1);
   puts(bad ? "FAILED" : "done");
   return bad != 0;
 }

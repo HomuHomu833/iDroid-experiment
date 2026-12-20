@@ -459,6 +459,7 @@ const Entry kEntries[] = {
     {"hw.perflevel1.l1dcachesize", {0}, [] { return i32(65536); }},
     {"hw.perflevel1.l2cachesize", {0}, [] { return i32(4194304); }},
     {"hw.optional.arm64", {0}, [] { return i32(1); }},
+    {"hw.optional.floatingpoint", {0}, [] { return i32(1); }},  // XNU kern_mib.c: always set
     // XNU bsd/kern/kern_mib.c: one hw.optional.arm.<name> per osfmk/arm/arm_features.inc entry,
     // the legacy names beside them, and arm.caps, their CAP_BIT_* bitmap. ARM_FEAT names
     // the bit (osfmk/arm/cpu_capabilities_public.h) the value is read from.

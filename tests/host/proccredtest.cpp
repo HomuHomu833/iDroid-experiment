@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <mutex>
 #include <thread>
@@ -318,6 +319,33 @@ int main() {
     n = proc::group_list(proc::cred(), list);
     check(n == 16 && list[0] == 105 && list[5] == 105 && !proc::in_group(proc::cred(), 100, 105),
           "a new egid replaces the first entry only");
+  }
+
+  // posix_spawn's credentials (XNU: RESETIDS, then spawn_posix_cred_adopt).
+  {
+    proc::Cred c = {501, 0, 0, 20, 80, 80, false};
+    const uint32_t two[] = {80, 12};
+    c.ngroups = 1, c.groups[0] = 12;
+    check(proc::spawn_creds(c, true, nullptr) == 0 && c.euid == 501 && c.svuid == 501 && c.egid == 20 &&
+              c.svgid == 20 && c.ngroups == 0 && c.groups[0] == 0,
+          "RESETIDS makes every id the real one, with no other groups");
+    proc::SpawnCred pc{};
+    pc.flags = proc::kPosixCredUid | proc::kPosixCredGid | proc::kPosixCredGroups;
+    pc.uid = 501, pc.gid = 501, pc.ngroups = 2;
+    memcpy(pc.groups, two, sizeof two);
+    c = {0, 0, 0, 0, 0, 0, false};
+    check(proc::spawn_creds(c, false, &pc) == 0 && c.ruid == 501 && c.euid == 501 && c.svuid == 501 &&
+              c.rgid == 501 && c.svgid == 501 && c.egid == 80 && c.ngroups == 1 && c.groups[0] == 12,
+          "posix_cred_info sets the gid, then the groups (egid first), then the uid");
+    pc.flags = proc::kPosixCredGroups, pc.ngroups = 0;
+    c = {0, 0, 0, 20, 20, 20, false};
+    check(proc::spawn_creds(c, false, &pc) == 0 && c.egid == 0 && c.ngroups == 0,
+          "posix_cred_info with no groups leaves {0}");
+    c = {501, 0, 0, 20, 20, 20, false};
+    check(proc::spawn_creds(c, true, &pc) == darwin::EPERM_, "groups after RESETIDS dropped root are EPERM");
+    pc.flags = proc::kPosixCredUid, pc.uid = 0;
+    c = {501, 501, 501, 20, 20, 20, false};
+    check(proc::spawn_creds(c, false, &pc) == darwin::EPERM_, "a uid a non-root child cannot set is EPERM");
   }
 
   printf("proccredtest: %s\n", failures ? "FAILED" : "all ok");

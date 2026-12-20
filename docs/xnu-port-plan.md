@@ -237,13 +237,18 @@ dyld does on failure before deciding).
   root, the list kept as given with its first entry the egid (`{0}` when empty), a change
   taints the process; `getgroups` refuses a negative size; `kern.proc`'s `e_ucred` carries
   the whole list. Test: `groups`, `proccredtest`.
-- **`posix_spawn`** against `bsd/kern/kern_exec.c`: `RESETIDS`, `SETSCHEDPARAM`/
-  `SETSCHEDULER`, `CLOEXEC_DEFAULT`, the jetsam and `PCONTROL` attributes, port actions,
-  `POSIX_SPAWN_POSIX_CRED_*`, `DISABLE_ASLR`/`RESLIDE`, process type and clamp. None of
-  these names appear in `kernel/`, so either they are handled by bit value (add the name
-  beside the bit) or not at all.
-- **`hw.optional.*`**: the coverage tool misses macro-made sysctls (`ARM_FEATURE_FLAG`), so
-  list them by hand from `arm_features.inc`.
+- Done: **`posix_spawn` credentials and exception ports**: `POSIX_SPAWN_RESETIDS` (every id
+  the real one, one group) and `posix_spawnattr_set_{uid,gid,groups}_np` (gid, groups, uid,
+  in XNU's order, with its `ERANGE`/`EPERM`/`EINVAL`/`ENOTSUP`), and the `PSPA_EXCEPTION` port
+  action. Test: `spawncred`, `proccredtest`.
+- **`posix_spawn`**, still open: the jetsam and `PCONTROL` attributes, process clamp,
+  `POSIX_CRED_LOGIN` (no login name is kept), port-action count limits (`EINVAL`), and
+  unknown port-action types (logged, XNU: `EINVAL`). `SETSCHEDPARAM`/`SETSCHEDULER` are
+  ignored as XNU ignores them; `DISABLE_ASLR`/`RESLIDE`/`HIGH_BITS_ASLR` cannot be honored on
+  the host's mappings.
+- Done: **`hw.optional.*`** checked by hand against `kern_mib.c` and `arm_features.inc`: every
+  RELEASE arm64 name answers; `hw.optional.floatingpoint` (always 1) was the one missing.
+  Test: `armcaps`.
 
 ## Firmware census (iOS 27, closed code)
 

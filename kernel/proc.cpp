@@ -520,6 +520,56 @@ static int sigkill_from(int32_t gpid, pid_t hpid, int32_t sender) {
   return -1;
 }
 
+// Copies from's ids and groups into cr, inside groups_seq so a reader without the lock
+// (group_list) sees the old groups or the new ones whole. Under the process lock.
+static void store_groups(Cred& cr, const Cred& from) {
+  const uint32_t seq = cr.groups_seq;
+  __atomic_store_n(&cr.groups_seq, seq + 1, __ATOMIC_RELAXED);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  cr.ruid = from.ruid, cr.euid = from.euid, cr.svuid = from.svuid;
+  cr.rgid = from.rgid, cr.svgid = from.svgid;
+  for (uint32_t i = 0; i < 16; ++i) __atomic_store_n(&cr.groups[i], from.groups[i], __ATOMIC_RELAXED);
+  __atomic_store_n(&cr.ngroups, from.ngroups, __ATOMIC_RELAXED);
+  __atomic_store_n(&cr.egid, from.egid, __ATOMIC_RELAXED);
+  __atomic_store_n(&cr.groups_seq, seq + 2, __ATOMIC_RELEASE);
+}
+
+}  // namespace
+
+int spawn_creds(Cred& c, bool reset_ids, const SpawnCred* pc) {
+  if (reset_ids) {
+    // XNU kauth_cred_model_setuidgid(ruid, rgid): every id the real one, one group.
+    c.euid = c.svuid = c.ruid;
+    c.egid = c.svgid = c.rgid;
+    c.ngroups = 0;
+    memset(c.groups, 0, sizeof c.groups);
+  }
+  if (!pc) return 0;
+  // XNU spawn_posix_cred_adopt: setgid, setgroups_internal, setuid, as the child would.
+  if (pc->flags & kPosixCredGid) {
+    cred::Ids ids{c.rgid, c.egid, c.svgid};
+    if (!cred::set_ids(ids, cred::kSet, pc->gid, 0, c.euid == 0)) return d::EPERM_;
+    c.rgid = ids.real, c.egid = ids.eff, c.svgid = ids.saved;
+  }
+  if (pc->flags & kPosixCredGroups) {
+    if (c.euid != 0) return d::EPERM_;
+    const uint32_t n = pc->ngroups;
+    c.egid = n ? pc->groups[0] : 0;
+    c.ngroups = n ? n - 1 : 0;
+    for (uint32_t i = 0; i < 16; ++i) c.groups[i] = i + 1 < n ? pc->groups[i + 1] : 0;
+  }
+  if (pc->flags & kPosixCredUid) {
+    cred::Ids ids{c.ruid, c.euid, c.svuid};
+    if (!cred::set_ids(ids, cred::kSet, pc->uid, 0, c.euid == 0)) return d::EPERM_;
+    c.ruid = ids.real, c.euid = ids.eff, c.svuid = ids.saved;
+  }
+  // shortcut: POSIX_SPAWN_POSIX_CRED_LOGIN's name is not kept (getlogin answers "root");
+  // keep it when a login name is tracked per session.
+  return 0;
+}
+
+namespace {
+
 // posix_spawn's persona attributes (_posix_spawn_persona_info: id, flags, uid, gid): the
 // process enters the persona, with the ids the flags name (POSIX_SPAWN_PERSONA_UID/GID).
 void adopt_persona(Proc& p, const uint32_t* info) {
@@ -2386,8 +2436,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   char gpath[1024];
   if (int e = copy_in_spawn_path(a[1], gpath)) return trap::Sys::fail(e);
   char hpath[path::kMax], canonical[path::kMax], effective_cwd[path::kMax] = {};
-  uint64_t desc[12] = {};
+  uint64_t desc[14] = {};  // _posix_spawn_args_desc up to posix_cred_info
   uint64_t attr = 0, fa_size = 0, fa = 0, pa = 0;
+  SpawnCred pcred{};
+  bool have_pcred = false;
   short flags = 0;
   uint32_t sigdefault = 0;
   uint32_t sigmask = 0;
@@ -2408,6 +2460,16 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       memcpy(&sigdefault, attr_buf + 4, 4);
       memcpy(&sigmask, attr_buf + 8, 4);
       memcpy(&spawn_pgroup, attr_buf + 12, 4);
+    }
+    // posix_spawnattr_set_{uid,gid,groups,login}_np: copied in and checked as XNU does, before
+    // the program is looked for.
+    if (desc[12] && desc[13]) {
+      if (desc[12] != sizeof pcred) return trap::Sys::fail(d::ERANGE_);
+      if (cred().euid != 0) return trap::Sys::fail(d::EPERM_);
+      if (!trap::copy_in(&pcred, desc[13], sizeof pcred)) return trap::Sys::fail(d::EFAULT_);
+      if ((pcred.flags & kPosixCredGroups) && pcred.ngroups > 16) return trap::Sys::fail(d::EINVAL_);
+      if (flags & 0x40) return trap::Sys::fail(d::ENOTSUP_);  // not with POSIX_SPAWN_SETEXEC
+      have_pcred = true;
     }
   }
   std::vector<uint8_t> fa_actions;
@@ -2446,6 +2508,15 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
   if (int e = validate_exec_image(canonical, effective_cwd[0] ? effective_cwd : nullptr))
+    return trap::Sys::fail(e);
+  // The child's credentials (XNU's order: RESETIDS, then the posix_cred_info ids, then the
+  // persona, below).
+  Cred spawn_cred;
+  {
+    shm::Hold h(g->lock);
+    spawn_cred = self().cred;
+  }
+  if (int e = spawn_creds(spawn_cred, flags & 0x01, have_pcred ? &pcred : nullptr))  // POSIX_SPAWN_RESETIDS
     return trap::Sys::fail(e);
 
   uint32_t persona[4] = {};
@@ -2571,9 +2642,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     pid = self().pid;
     slot = self().task;
     pslot = g_self;
-    if (have_persona) {
+    {
       shm::Hold h(g->lock);
-      adopt_persona(self(), persona);
+      if (flags & 0x01) store_groups(self().cred, spawn_cred);  // POSIX_SPAWN_RESETIDS
+      if (have_persona) adopt_persona(self(), persona);
     }
     if (spawn_sandbox) self().sandboxed = true;
     if (spawn_container[0]) {
@@ -2601,7 +2673,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     p.pgid = self().pgid ? self().pgid : kProcessGroup;
     p.sid = self().sid ? self().sid : kProcessGroup;
     p.host_pgid = self().host_pgid;
-    p.cred = self().cred;
+    p.cred = spawn_cred;
     p.persona = self().persona;
     p.asid = self().asid ? self().asid : 100000;
     p.coalition_id[0] = spawn_coal[0] ? spawn_coal[0] : (self().coalition_id[0] ? self().coalition_id[0] : 1);
@@ -2651,7 +2723,18 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       memcpy(&which, act + 20, 4);
       ILOG(kLoad, "posix_spawn %s: port action type %d port %#x which %d", gpath, type, port, which);
       if (type == 0) ipc::special_port_set(slot, which, port);          // PSPA_SPECIAL
-      else if (type == 2) {                                             // PSPA_AU_SESSION
+      else if (type == 1) {                                             // PSPA_EXCEPTION
+        // _ps_port_action: mask +4, behavior +12, flavor +16 (XNU bsd/sys/spawn_internal.h).
+        uint32_t mask;
+        int32_t behavior, flavor;
+        memcpy(&mask, act + 4, 4);
+        memcpy(&behavior, act + 12, 4);
+        memcpy(&flavor, act + 16, 4);
+        ipc::exception_ports_set(ipc::ExcTarget::kTask, static_cast<uint64_t>(slot), pid, mask, port, behavior, flavor);
+      } else if (type == 3 || type == 5) {
+        // PSPA_IMP_WATCHPORTS, PSPA_PTRAUTH_TASK_PORT: no importance donation or per-task PAC
+        // keys here, so nothing to keep.
+      } else if (type == 2) {                                             // PSPA_AU_SESSION
         uint64_t asid = 0;
         shm::Hold h(g->lock);
         if (ipc::kobject_of(port, &asid) == mig::Kobj::kAuditSession && asid)

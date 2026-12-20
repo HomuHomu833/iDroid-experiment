@@ -294,7 +294,7 @@ _DKIOCCSSETLVNAME _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESI
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-165 of 2603 handled, 2438 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+166 of 2603 handled, 2437 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -306,21 +306,20 @@ hw.memfrequency_min hw.mempath hw.memsize_physical hw.memsize_usable hw.optional
 hw.optional.aes hw.optional.arm hw.optional.arm.flag_name hw.optional.arm_kernel_protect
 hw.optional.avx1_0 hw.optional.avx2_0 hw.optional.avx512bw hw.optional.avx512cd hw.optional.avx512dq
 hw.optional.avx512f hw.optional.avx512ifma hw.optional.avx512vbmi hw.optional.avx512vl
-hw.optional.bmi1 hw.optional.bmi2 hw.optional.enfstrg hw.optional.f16c hw.optional.floatingpoint
-hw.optional.fma hw.optional.hle hw.optional.ic_inval_filters hw.optional.legacy_name hw.optional.mmx
-hw.optional.mpx hw.optional.ptrauth hw.optional.rdrand hw.optional.rtm hw.optional.sgx
-hw.optional.sse hw.optional.sse2 hw.optional.sse3 hw.optional.sse4_1 hw.optional.sse4_2
-hw.optional.supplementalsse3 hw.optional.wkdm_popcount hw.optional.x86_64 hw.packages
-hw.pagesize_compat hw.perflevel0 hw.perflevel1 hw.prffrequency hw.prffrequency_max
-hw.prffrequency_min hw.serialdebugmode hw.tbfrequency_compat hw.use_kernelmanagerd
-hw.use_recovery_securityd hw.vectorunit kern.affinity_sets_enabled kern.affinity_sets_mapping
-kern.aiomax kern.aioprocmax kern.aiothreads kern.apfsprebootuuid kern.audit_session_debug
-kern.auxiliaryfilesetuuid kern.backtrace.kernel_tests kern.bootreason kern.bootsignature
-kern.bootuuid kern.bridge kern.check_openevt kern.clockrate kern.clutch_bucket_group_cpu_stats
-kern.coalition_gpu_energy_test kern.coalition_notify kern.coalition_page_count
-kern.coalition_pid_list kern.coalition_roles kern.coalitions kern.console_mode kern.coredump
-kern.coredump_encryption_key kern.count_syscalls kern.cpc kern.cpc.log kern.cpc.secure
-kern.cpc.state kern.cpu_checkin_interval kern.crash_behavior_test_mode
+hw.optional.bmi1 hw.optional.bmi2 hw.optional.enfstrg hw.optional.f16c hw.optional.fma
+hw.optional.hle hw.optional.ic_inval_filters hw.optional.legacy_name hw.optional.mmx hw.optional.mpx
+hw.optional.ptrauth hw.optional.rdrand hw.optional.rtm hw.optional.sgx hw.optional.sse
+hw.optional.sse2 hw.optional.sse3 hw.optional.sse4_1 hw.optional.sse4_2 hw.optional.supplementalsse3
+hw.optional.wkdm_popcount hw.optional.x86_64 hw.packages hw.pagesize_compat hw.perflevel0
+hw.perflevel1 hw.prffrequency hw.prffrequency_max hw.prffrequency_min hw.serialdebugmode
+hw.tbfrequency_compat hw.use_kernelmanagerd hw.use_recovery_securityd hw.vectorunit
+kern.affinity_sets_enabled kern.affinity_sets_mapping kern.aiomax kern.aioprocmax kern.aiothreads
+kern.apfsprebootuuid kern.audit_session_debug kern.auxiliaryfilesetuuid kern.backtrace.kernel_tests
+kern.bootreason kern.bootsignature kern.bootuuid kern.bridge kern.check_openevt kern.clockrate
+kern.clutch_bucket_group_cpu_stats kern.coalition_gpu_energy_test kern.coalition_notify
+kern.coalition_page_count kern.coalition_pid_list kern.coalition_roles kern.coalitions
+kern.console_mode kern.coredump kern.coredump_encryption_key kern.count_syscalls kern.cpc
+kern.cpc.log kern.cpc.secure kern.cpc.state kern.cpu_checkin_interval kern.crash_behavior_test_mode
 kern.crash_behavior_test_would_panic kern.cseg_unwedge_thread kern.cseg_wedge_setup
 kern.cseg_wedge_thread kern.darkboot kern.debug_disable_interrupts_test
 kern.debug_disable_preemption_test kern.debug_syscall_rejection_mode kern.delayterm
