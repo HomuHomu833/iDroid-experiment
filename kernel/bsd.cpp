@@ -3305,6 +3305,32 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::fail(d::EPERM_);
       return Sys::ok(0);
     }
+    // Calls behind an entitlement whose work past it ikernel cannot do: the gate answers as
+    // XNU's does (vfs_syscalls.c, tracker.c).
+    // shortcut: an entitled caller still gets ENOSYS (logged); do the work when a program the
+    // firmware runs here holds one: pivot_root (launchd's root swap), graftdmg/ungraftdmg
+    // (cryptex grafts, which fwprep has already laid out), fs_snapshot (APFS snapshots) and
+    // tracker_action (the tracker domain table).
+    case B_pivot_root: case B_graftdmg: case B_ungraftdmg: case B_fs_snapshot: case B_tracker_action: {
+      char value[8];
+      auto has = [&](const char* key) { return entitlement(g_exe_path, key, value, sizeof value); };
+      bool allowed;
+      switch (n) {
+        case B_pivot_root:  // root, launchd, and its entitlement
+          if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+          allowed = proc::self_pid() == 1 && has("com.apple.private.vfs.pivot-root");
+          break;
+        case B_fs_snapshot:  // vfs_context_can_snapshot
+          allowed = has("com.apple.private.vfs.snapshot") || has("com.apple.developer.vfs.snapshot") ||
+                    has("com.apple.private.apfs.arv.limited.snapshot");
+          break;
+        case B_tracker_action: allowed = has("com.apple.private.ip-domain-table"); break;
+        default: allowed = has("com.apple.private.vfs.graftdmg"); break;
+      }
+      if (!allowed) return Sys::fail(d::EPERM_);
+      ILOG(kMissing, "bsd %s (%d) by an entitled caller", bsd_name(n), n);
+      return Sys::fail(d::ENOSYS_);
+    }
     case B_proc_trace_log: {
       // kern_proc.c: root (PRIV_PROC_TRACE_INSPECT), a process of that pid and unique id
       // (here its pid), and then task_send_trace_memory, which always fails.

@@ -241,9 +241,12 @@ where XNU says `EBUSY`), `__mach_bridge_remote_time` (0: no bridge coprocessor),
 (a cancellation point, 0), `net_qos_guideline` (the default: no interface is in low-internet
 mode), and `panic_with_data`, `oslog_coproc_reg`, `oslog_coproc` (`EPERM` without their
 entitlements; shortcut: an entitled caller's panic or coprocessor log is not taken).
+`pivot_root` (root, launchd and its entitlement), `graftdmg`, `ungraftdmg`, `fs_snapshot` and
+`tracker_action` answer their gates as XNU's do (`EPERM`); shortcut: an entitled caller still
+gets `ENOSYS`, logged, as the work past the gate is not done here.
 
 Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
-`revoke`, `chroot`, `acct`, `adjtime`, `quotactl`, `fs_snapshot`; in macOS mode
+`revoke`, `chroot`, `acct`, `adjtime`, `quotactl`; in macOS mode
 SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done upstream, #3635;
 on iOS all of SysV IPC, `vfork` and `nfssvc` are `nosys`, done). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
 `F_GETSIGSINFO` (dyld, check its use), `F_SETLEASE`/`F_GETLEASE`, `F_TRANSFEREXTENTS`.

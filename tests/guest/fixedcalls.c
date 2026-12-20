@@ -7,7 +7,8 @@
 // else EINVAL from task_send_trace_memory), delete (the Carbon unlink),
 // __mach_bridge_remote_time (0 with no bridge coprocessor), peeloff (0),
 // net_qos_guideline (default, 0, for a 16-byte net_qos_param), and panic_with_data and
-// oslog_coproc{,_reg} (EPERM without their entitlements).
+// oslog_coproc{,_reg}, pivot_root, graftdmg, ungraftdmg, fs_snapshot and tracker_action
+// (EPERM without their entitlements; pivot_root also for any process but launchd).
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
 #include <fcntl.h>
@@ -61,6 +62,15 @@ int main(void) {
   check("oslog_coproc_reg: EPERM unentitled", fails(syscall(67, 0, 0, 0), EPERM));
   errno = 0;
   check("oslog_coproc: EPERM unentitled", fails(syscall(68, 0, 0, 0, 0, 0, 0, 0), EPERM));
+
+  static const struct { int n; const char* what; } gated[] = {
+      {537, "pivot_root"}, {549, "graftdmg"}, {555, "ungraftdmg"}, {518, "fs_snapshot"}, {546, "tracker_action"}};
+  for (unsigned i = 0; i < sizeof gated / sizeof gated[0]; ++i) {
+    char what[64];
+    snprintf(what, sizeof what, "%s: EPERM unentitled", gated[i].what);
+    errno = 0;
+    check(what, fails(syscall(gated[i].n, 0, 0, 0, 0, 0), EPERM));
+  }
 
   if (geteuid() == 0) {
     const int self = getpid();
