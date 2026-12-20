@@ -3252,6 +3252,28 @@ static bool compiled_out(int n) {
   return std::find(std::begin(kIosOut), std::end(kIosOut), n) != std::end(kIosOut);
 }
 
+// Whether this process may set the clock (settimeofday, adjtime, ntp_adjtime's modes):
+// com.apple.private.settime, else the MAC policy (Seatbelt's system-set-time), then
+// PRIV_ADJTIME, which root has. 0 or the error.
+static int may_set_time() {
+  char entitled[16];
+  if (entitlement(g_exe_path, "com.apple.private.settime", entitled, sizeof entitled)) return 0;
+  bool denied = false;
+  if (int e = sandbox::check_profile(0, "system-set-time", "", &denied)) return e;
+  // shortcut: iOS's platform policy is in the closed Sandbox kext; requiring root stands
+  // in for it. Replace with what a real iPhone answers once an ABI record exists.
+  return denied || proc::cred().euid ? d::EPERM_ : 0;
+}
+
+// XNU kern_ntptime.c's clock state as nothing here ever disciplines it: STA_UNSYNC, so
+// TIME_ERROR (5), time_esterror MAXPHASE / 1000, and time_maxerror, which ntp_gettime grows by
+// MAXFREQ / 1000 a second from 0 the first time it is asked, MAXPHASE / 1000 + 500 * now.
+// shortcut: what ntp_adjtime's modes set is not kept (nor is the clock slewed by it); keep
+// the state in the arena when a time daemon disciplines the clock here.
+constexpr int kTimeError = 5, kStaUnsync = 0x40;
+constexpr int64_t kNtpEstError = 500000;
+static int64_t ntp_maxerror(int64_t now_sec) { return 500000 + 500 * now_sec; }
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   if (compiled_out(n)) {
     post_sigsys_to_caller();
@@ -3330,6 +3352,46 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!allowed) return Sys::fail(d::EPERM_);
       ILOG(kMissing, "bsd %s (%d) by an entitled caller", bsd_name(n), n);
       return Sys::fail(d::ENOSYS_);
+    }
+    case B_ntp_gettime: {
+      // struct ntptimeval (64-bit): timespec, maxerror, esterror, tai, time_state; the call
+      // returns time_state.
+      const int64_t us = commpage::calendar_us();
+      int64_t v[6] = {us / 1000000, us % 1000000 * 1000, ntp_maxerror(us / 1000000), kNtpEstError, 0, kTimeError};
+      if (!copy_out(a[0], v, sizeof v)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(kTimeError);
+    }
+    case B_ntp_adjtime: {
+      // struct timex (64-bit, 136 bytes): modes, offset, freq, maxerror, esterror, status,
+      // constant, precision, tolerance, then the PPS members (all 0); returns TIME_ERROR.
+      int64_t v[17];
+      if (!copy_in(v, a[0], sizeof v)) return Sys::fail(d::EFAULT_);
+      const uint32_t modes = static_cast<uint32_t>(v[0]);
+      if (modes) {
+        if (int e = may_set_time()) return Sys::fail(e);
+      }
+      memset(v, 0, sizeof v);
+      v[0] = modes;
+      v[3] = ntp_maxerror(commpage::calendar_us() / 1000000);
+      v[4] = kNtpEstError;
+      v[5] = kStaUnsync;
+      v[8] = 500000 * (65536 / 1000);  // MAXFREQ * SCALE_PPM; precision 1 ns is 0 us
+      if (!copy_out(a[0], v, sizeof v)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(kTimeError);
+    }
+    case B_adjtime: {
+      // kern_ntptime.c: the time-setting check, the delta (a 64-bit timeval), then the
+      // adjustment still to make before this one, as a timeval, to olddelta.
+      // shortcut: the delta is stepped at once rather than slewed at 500 us/s, so none is
+      // ever outstanding; slew the calendar when a time daemon here relies on it.
+      if (int e = may_set_time()) return Sys::fail(e);
+      struct { int64_t sec; int32_t usec, pad; } delta{};
+      if (!copy_in(&delta, a[0], sizeof delta)) return Sys::fail(d::EFAULT_);
+      const int64_t now = commpage::calendar_us() + delta.sec * 1000000 + delta.usec;
+      commpage::set_calendar(&now, nullptr);
+      const int64_t none[2] = {0, 0};
+      if (a[1] && !copy_out(a[1], none, sizeof none)) return Sys::fail(d::EFAULT_);
+      return Sys::ok();
     }
     case B_proc_trace_log: {
       // kern_proc.c: root (PRIV_PROC_TRACE_INSPECT), a process of that pid and unique id
@@ -4142,17 +4204,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return Sys::ok();
     }
     case B_settimeofday: {
-      // XNU bsd/kern/kern_time.c: without com.apple.private.settime the MAC policy decides
-      // (Seatbelt's system-set-time), and macOS also requires root. Then both inputs are
-      // copied in, and only then validated.
-      char entitled[16];
-      if (!entitlement(g_exe_path, "com.apple.private.settime", entitled, sizeof entitled)) {
-        bool denied = false;
-        if (int e = sandbox::check_profile(0, "system-set-time", "", &denied)) return Sys::fail(e);
-        // shortcut: iOS's platform policy is in the closed Sandbox kext; requiring root stands
-        // in for it. Replace with what a real iPhone answers once an ABI record exists.
-        if (denied || proc::cred().euid) return Sys::fail(d::EPERM_);
-      }
+      // XNU bsd/kern/kern_time.c: the time-setting check, then both inputs are copied in,
+      // and only then validated.
+      if (int e = may_set_time()) return Sys::fail(e);
       struct { int64_t sec; int32_t usec, pad; } tv{};
       uint64_t zone = 0;
       if ((a[0] && !copy_in(&tv, a[0], sizeof tv)) || (a[1] && !copy_in(&zone, a[1], sizeof zone)))

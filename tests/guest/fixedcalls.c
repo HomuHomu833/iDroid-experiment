@@ -8,7 +8,8 @@
 // __mach_bridge_remote_time (0 with no bridge coprocessor), peeloff (0),
 // net_qos_guideline (default, 0, for a 16-byte net_qos_param), and panic_with_data and
 // oslog_coproc{,_reg}, pivot_root, graftdmg, ungraftdmg, fs_snapshot and tracker_action
-// (EPERM without their entitlements; pivot_root also for any process but launchd).
+// (EPERM without their entitlements; pivot_root also for any process but launchd), and the
+// NTP calls of a clock nothing disciplines (kern_ntptime.c: STA_UNSYNC, so TIME_ERROR).
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
 #include <fcntl.h>
@@ -72,7 +73,34 @@ int main(void) {
     check(what, fails(syscall(gated[i].n, 0, 0, 0, 0, 0), EPERM));
   }
 
+  int64_t ntv[6] = {0};
+  long state = syscall(528, ntv);
+  check("ntp_gettime: TIME_ERROR, unsynchronized", state == 5 && ntv[5] == 5);
+  check("ntp_gettime: the time, MAXPHASE estimate, growing maximum error",
+        ntv[0] > 1700000000 && ntv[1] >= 0 && ntv[1] < 1000000000 && ntv[3] == 500000 &&
+            ntv[2] >= 500000 + 500 * (ntv[0] - 1) && ntv[2] <= 500000 + 500 * (ntv[0] + 1) && ntv[4] == 0);
+  int64_t tx[17] = {0};
+  state = syscall(527, tx);
+  check("ntp_adjtime: reads STA_UNSYNC, the tolerance", state == 5 && tx[0] == 0 && tx[5] == 0x40 &&
+            tx[4] == 500000 && tx[8] == 500000 * 65 && tx[1] == 0 && tx[2] == 0);
+
   if (geteuid() == 0) {
+    int64_t delta[2] = {0, 0}, old[2] = {-1, -1};
+    check("adjtime: root, no delta outstanding", syscall(140, delta, old) == 0 && old[0] == 0 && old[1] == 0);
+    pid_t setter = fork();
+    if (setter == 0) {
+      if (setuid(501)) _exit(2);
+      int64_t mod[17] = {0x10 /*MOD_STATUS*/};
+      errno = 0;
+      if (!fails(syscall(527, mod), EPERM)) _exit(3);
+      errno = 0;
+      if (!fails(syscall(122, 0, 0), EPERM)) _exit(5);  // settimeofday
+      errno = 0;
+      _exit(fails(syscall(140, delta, old), EPERM) ? 0 : 4);
+    }
+    int sst = -1;
+    waitpid(setter, &sst, 0);
+    check("adjtime, ntp_adjtime's modes, settimeofday: EPERM unless root", WIFEXITED(sst) && WEXITSTATUS(sst) == 0);
     const int self = getpid();
     errno = 0;
     check("proc_trace_log: a live process, EINVAL", fails(syscall(477, self, (uint64_t)self), EINVAL));

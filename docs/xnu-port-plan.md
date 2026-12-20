@@ -243,10 +243,14 @@ mode), and `panic_with_data`, `oslog_coproc_reg`, `oslog_coproc` (`EPERM` withou
 entitlements; shortcut: an entitled caller's panic or coprocessor log is not taken).
 `pivot_root` (root, launchd and its entitlement), `graftdmg`, `ungraftdmg`, `fs_snapshot` and
 `tracker_action` answer their gates as XNU's do (`EPERM`); shortcut: an entitled caller still
-gets `ENOSYS`, logged, as the work past the gate is not done here.
+gets `ENOSYS`, logged, as the work past the gate is not done here. The NTP calls answer for
+a clock nothing disciplines: `ntp_gettime` and `ntp_adjtime` report `STA_UNSYNC`
+(`TIME_ERROR`) with XNU's starting errors and tolerance; `ntp_adjtime`'s modes and `adjtime`
+take `settimeofday`'s check. Shortcuts: what the modes set is not kept, and `adjtime` steps
+the delta at once instead of slewing it.
 
 Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
-`revoke`, `chroot`, `acct`, `adjtime`, `quotactl`; in macOS mode
+`revoke`, `chroot`, `acct`, `quotactl`; in macOS mode
 SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done upstream, #3635;
 on iOS all of SysV IPC, `vfork` and `nfssvc` are `nosys`, done). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
 `F_GETSIGSINFO` (dyld, check its use), `F_SETLEASE`/`F_GETLEASE`, `F_TRANSFEREXTENTS`.
