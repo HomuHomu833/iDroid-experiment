@@ -1398,6 +1398,60 @@ static void qlimit_and_send_timeout() {
   }
 }
 
+// What processor_set_tasks, *_get_exception_ports_info and the thread voucher calls rest on:
+// live_tasks, exception_ports_get's info mode, thread_voucher_set/get.
+static void inspection_helpers() {
+  constexpr uint32_t kBadAccess = 1u << 1, kArith = 1u << 3;
+  const int me = ipc::current_task();
+  const int32_t mypid = ipc::pid_of_task(me);
+
+  std::vector<std::pair<int, int32_t>> live;
+  ipc::live_tasks(live);
+  bool found = false;
+  for (auto& [t, pid] : live) found |= t == me && pid == mypid;
+  check(found, "live_tasks: lists this task with its pid");
+
+  uint32_t h1 = ipc::port_allocate(1), h2 = ipc::port_allocate(1);
+  check(ipc::exception_ports_set(ipc::ExcTarget::kTask, me, mypid, kBadAccess, h1, 1, 0) == 0 &&
+            ipc::exception_ports_set(ipc::ExcTarget::kTask, me, mypid, kArith, h2, 1, 0) == 0,
+        "info: two task handlers set");
+  ipc::ExceptionPorts a{}, b{}, rights{};
+  check(ipc::exception_ports_get(ipc::ExcTarget::kTask, me, mypid, kBadAccess | kArith, &a, true) == 0 &&
+            a.count == 2 && a.ports[0] && a.ports[1] && a.ports[0] != a.ports[1] && a.receivers[0] &&
+            a.receivers[0] == a.receivers[1],
+        "info: a port id per handler, one receiver id");
+  check(ipc::exception_ports_get(ipc::ExcTarget::kTask, me, mypid, kBadAccess | kArith, &b, true) == 0 &&
+            b.ports[0] == a.ports[0] && b.receivers[0] == a.receivers[0],
+        "info: the ids are stable");
+  check(ipc::exception_ports_get(ipc::ExcTarget::kTask, me, mypid, kBadAccess, &rights) == 0 &&
+            rights.ports[0] == h1 && ipc::port_deallocate(rights.ports[0]) == 0,
+        "info: a plain get still gives the right");
+  check(ipc::exception_ports_set(ipc::ExcTarget::kTask, me, mypid, kBadAccess | kArith, 0, 1, 0) == 0,
+        "info: handlers cleared");
+  ipc::port_destruct(h1, 0, 0);
+  ipc::port_destruct(h2, 0, 0);
+
+  uint32_t th = ipc::kobject_port(mig::Kobj::kThread, 0), other = ipc::kobject_port(mig::Kobj::kThread, 0);
+  const uint64_t self_key = ipc::kobject_key(th, mig::Kobj::kThread);
+  uint32_t v = ipc::kobject_port(mig::Kobj::kVoucher, 7), plain = ipc::port_allocate(1), got = 99;
+  check(th && other && self_key && v, "voucher: thread and voucher ports");
+  check(ipc::thread_voucher_get(th, &got) == 0 && got == 0, "voucher: none at first");
+  check(ipc::thread_voucher_set(th, self_key, v) == 0 && ipc::thread_voucher_get(th, &got) == 0 && got == v,
+        "voucher: set, then get gives it back");
+  check(ipc::port_deallocate(got) == 0, "voucher: release the right get gave");
+  check(ipc::thread_voucher_set(other, self_key, v) == 4, "voucher: another thread's is not ours to set");
+  check(ipc::thread_voucher_set(th, self_key, plain) == 4, "voucher: a port that is no voucher");
+  check(ipc::thread_voucher_set(th, self_key, 0) == 0 && ipc::thread_voucher_get(th, &got) == 0 && got == 0,
+        "voucher: set null clears it");
+  check(ipc::thread_voucher_set(th, self_key, v) == 0, "voucher: set again before the thread dies");
+  ipc::kobject_destroy(th);
+  check(ipc::port_deallocate(th) == 0, "voucher: the thread port goes, with its voucher's right");
+  ipc::kobject_destroy(other);
+  ipc::port_deallocate(other);
+  check(ipc::port_deallocate(v) == 0, "voucher: our own right to it is still there");
+  ipc::port_destruct(plain, 0, 0);
+}
+
 // Host/task/thread exception port storage, atomic swap, spawn inheritance, and cleanup.
 static void exception_ports_lifecycle() {
   constexpr uint32_t kBadAccess = 1u << 1;  // EXC_MASK_BAD_ACCESS
@@ -3774,6 +3828,7 @@ int main(int argc, char** argv) {
 
   qlimit_and_send_timeout();
   exception_ports_lifecycle();
+  inspection_helpers();
 
   // A full name space or a full port table is an error for the caller, not the end of the process.
   {

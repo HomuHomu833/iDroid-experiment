@@ -72,6 +72,8 @@ int32_t pid_of_task(int t) { return t == 3 ? 4242 : (t == 0 ? getpid() : -1); }
 uint32_t task_port_name(int, int32_t) { return 0; }
 uint32_t task_name_port_name(int, int32_t) { return 0; }
 void live_tasks(std::vector<std::pair<int, int32_t>>& out) { out.clear(); }
+int thread_voucher_set(uint32_t, uint64_t, uint32_t) { return 4; }
+int thread_voucher_get(uint32_t, uint32_t* out) { *out = 0; return 0; }
 int host_special_get(int, uint32_t*) { return 4; }
 int host_special_set(int, uint32_t) { return 0; }
 int special_port_get(int, int, uint32_t*) { return 4; }
