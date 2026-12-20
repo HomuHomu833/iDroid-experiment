@@ -2576,6 +2576,46 @@ Sys send_file(const uint64_t* a) {
   return finish(0);
 }
 
+// uipc_syscalls.c disconnectx_nocancel: a socket (EBADF, ENOTSOCK), then its protocol's
+// pru_disconnectx. TCP and UDP of either family take an association id of SAE_ASSOCID_ANY
+// or SAE_ASSOCID_ALL (EINVAL otherwise; the connection id is not looked at); every other
+// protocol has none (pru_disconnectx_notsupp: EOPNOTSUPP). TCP then disconnects
+// (tcp_disconnect: at once before it is established, a FIN after), and UDP drops its peer,
+// ENOTCONN without one. A loopback UDP socket is a private local datagram socket here
+// (lo_convert): its peer is the one kept for its port.
+Sys disconnectx_socket(const uint64_t* a) {
+  const int fd = static_cast<int>(a[0]);
+  struct stat st;
+  if (fstat(fd, &st)) return Sys::fail(d::EBADF_);
+  if (!S_ISSOCK(st.st_mode)) return Sys::fail(d::ENOTSOCK_);
+  int domain = 0, type = 0;
+  socklen_t n = sizeof domain;
+  getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &n);
+  n = sizeof type;
+  getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n);
+  const int lo_port = domain == AF_UNIX && type == SOCK_DGRAM ? lo_bound_port(fd) : -1;
+  const bool inet = domain == AF_INET || domain == AF_INET6 || lo_port >= 0;
+  if (!inet || (type != SOCK_STREAM && type != SOCK_DGRAM)) return Sys::fail(102 /*EOPNOTSUPP*/);
+  const uint32_t aid = static_cast<uint32_t>(a[1]);
+  if (aid != 0 && aid != 0xffffffffu) return Sys::fail(d::EINVAL_);
+  if (type == SOCK_STREAM) {
+    shutdown(fd, SHUT_RDWR);  // not yet connected: nothing to send, closed all the same
+    return Sys::ok();
+  }
+  sockaddr_storage peer{};
+  socklen_t len = sizeof peer;
+  const bool host_peer = getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len) == 0;
+  const bool kept_peer = lo_port >= 0 && g_lo_peers[lo_port].load() != 0;
+  if (!host_peer && !kept_peer) return Sys::fail(57 /*ENOTCONN*/);
+  if (lo_port >= 0) g_lo_peers[lo_port] = 0;
+  if (host_peer) {
+    sockaddr unspec{};
+    unspec.sa_family = AF_UNSPEC;
+    connect(fd, &unspec, sizeof unspec);
+  }
+  return Sys::ok();
+}
+
 Sys open_socket(int domain, int type, int protocol) {
   if (domain == 2 && (type == SOCK_DGRAM || type == SOCK_RAW) && protocol == IPPROTO_ICMP) {
     int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
@@ -4199,6 +4239,8 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   }
 }
 }  // namespace
+
+Sys socket_disconnectx(const uint64_t* a) { return disconnectx_socket(a); }
 
 bool net_loopback(const sockaddr_storage& addr) { return loopback(addr); }
 

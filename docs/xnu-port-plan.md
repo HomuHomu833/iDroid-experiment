@@ -306,6 +306,18 @@ labels `ENOSYS` on iOS (macOS's `CONFIG_MACF_LAZY_VNODE_LABELS` turns them on), 
 so none is taken to externalize or internalize an element (a named one is `ENOENT` to read,
 `ENOPOLICY` to set); a label on a mount that succeeds is not checked.
 
+**Done: rare calls** (`tests/guest/rarecalls.c`). `disconnectx` is a cancellation point,
+then the protocol's `pru_disconnectx`: TCP and UDP of either family take `SAE_ASSOCID_ANY`
+or `_ALL` (`EINVAL` else), TCP disconnects, UDP drops its peer (`ENOTCONN` without one;
+a private loopback socket's kept peer too), every other protocol `EOPNOTSUPP`.
+`vm_pressure_monitor` waits, if asked, for memorystatus's warning level and reports no page
+wanted or reclaimed (shortcut: none is counted). `mremap_encrypted` checks its range and
+cryptid; app, model and null encryption need FairPlay's crypter, which there is none of
+(`ENOTSUP`). `netagent_trigger` answers its uuid checks, then `ENOENT` (no agent
+registers). `__nexus_get_opt` and `__channel_get_opt` are `ENODEV` on any open descriptor
+(no Skywalk objects). The calls `compiled_out` and `ios_enosys` answer are now named, not
+numbered.
+
 **Open: `openlock` is intermittent on a loaded phone.** While a macOS session ran beside
 it, it failed at `redirect_last_slot` (line 606, before this work too: `68ce777`) or died of
 SIGPIPE in `independent_close`; with the same build it later passed every run. The SIGPIPE
@@ -313,9 +325,7 @@ came from this process (`si_pid` its own) and was taken where `threads::start` r
 signal mask after `pthread_create`: Linux sends an EPIPE's SIGPIPE to the whole thread group,
 so a write that fails while the writer blocks it lands on another thread, where XNU would
 signal the writer alone. The write itself was not found. Tests: `fixedcalls`,
-`spawnpolicy`, `auditsession` (its sessions in macOS mode). Not boot-tested. `disconnectx` is open too: its answer
-depends on the socket's guest domain, which a private loopback socket's host end does not
-show.
+`spawnpolicy`, `auditsession` (its sessions in macOS mode). Not boot-tested.
 
 Syscalls: in macOS mode
 SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done upstream, #3635;

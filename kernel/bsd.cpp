@@ -3266,10 +3266,12 @@ static bool is_nosys(int n) {
 static bool compiled_out(int n) {
   // NFSSERVER, SYSV_SEM/MSG/SHM, CONFIG_EXT_RESOLVER (identitysvc) and SENDFILE are in
   // macOS's configuration alone.
-  static constexpr int kIosOut[] = {155, 161, 248, 251, 252, 253, 254, 255, 256, 258, 259,
-                                    260, 261, 262, 263, 264, 265, 293, 337, 418, 419};
-  if (n == 66) return true;
-  if (loader::is_macos()) return n == 435;
+  static constexpr int kIosOut[] = {B_nfssvc, B_getfh, B_fhopen, B_semsys, B_msgsys, B_shmsys,
+                                    B_semctl, B_semget, B_semop, B_msgctl, B_msgget, B_msgsnd,
+                                    B_msgrcv, B_shmat, B_shmctl, B_shmdt, B_shmget, B_identitysvc,
+                                    B_sendfile, B_msgsnd_nocancel, B_msgrcv_nocancel};
+  if (n == B_vfork) return true;
+  if (loader::is_macos()) return n == B_pid_hibernate;
   return std::find(std::begin(kIosOut), std::end(kIosOut), n) != std::end(kIosOut);
 }
 
@@ -3303,8 +3305,9 @@ static int64_t ntp_maxerror(int64_t now_sec) { return 500000 + 500 * now_sec; }
 static bool ios_enosys(int n) {
   if (loader::is_macos()) return false;
   switch (n) {
-    case 350: case 351: case 353: case 354: case 357: case 358: case 359: case 428: case 429: case 432:
-    case 483: case 493:
+    case B_audit: case B_auditon: case B_getauid: case B_setauid: case B_getaudit_addr:
+    case B_setaudit_addr: case B_auditctl: case B_audit_session_self: case B_audit_session_join:
+    case B_audit_session_port: case B_csrctl: case B_grab_pgo_data:
       return true;
   }
   return false;
@@ -3337,6 +3340,60 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_peeloff:
       if (syscall_cancel_check(c.th, true)) return Sys::fail(d::EINTR_);
       return Sys::ok(0);
+    // uipc_syscalls.c: an unofficial cancellation point, then the protocol's pru_disconnectx.
+    case B_disconnectx:
+      if (syscall_cancel_check(c.th, true)) return Sys::fail(d::EINTR_);
+      return socket_disconnectx(a);
+    case B_vm_pressure_monitor: {
+      // vm_unix.c vm_pressure_monitor(wait_for_pressure, nsecs_monitored, pages_reclaimed*):
+      // mach_vm_pressure_monitor waits, if asked, until the free pages fall below their
+      // target (a signal: EINTR), then returns the pages wanted (vm.page_free_target less
+      // vm.page_free_count, none while free pages are above target) and the pages freed over
+      // the last nsecs_monitored seconds.
+      // shortcut: ikernel's pressure is memorystatus's level (warning or worse ends the wait);
+      // no page is counted as reclaimed. Count them if a caller ever acts on the number.
+      if (a[0]) {
+        threads::BlockingGuard bg;
+        while (proc::memorystatus_pressure() <= 0x1) {
+          struct timespec tick = {0, 250000000};
+          if (nanosleep(&tick, nullptr) < 0 && errno == EINTR) return Sys::fail(d::EINTR_);
+        }
+      }
+      const uint32_t reclaimed = 0;
+      if (a[2] && !copy_out(a[2], &reclaimed, sizeof reclaimed)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(0);
+    }
+    case B_mremap_encrypted: {
+      // kern_mman.c mremap_encrypted(addr, len, cryptid, cputype, cpusubtype): a page-aligned
+      // start and a range that does not wrap (EINVAL; a zero length passes); no encryption
+      // (cryptid 0) is done at once; app, model (1, 2) and the null crypter (0x10) need
+      // text_crypter_create, which FairPlay registers and ikernel has none of: ENOTSUP; any
+      // other cryptid EINVAL.
+      if ((a[0] & (vm::kPage - 1)) || a[0] + a[1] < a[0]) return Sys::fail(d::EINVAL_);
+      switch (static_cast<uint32_t>(a[2])) {
+        case 0: return Sys::ok();
+        case 1: case 2: case 0x10: return Sys::fail(d::ENOTSUP_);
+        default: return Sys::fail(d::EINVAL_);
+      }
+    }
+    case B_netagent_trigger: {
+      // network_agent.c netagent_trigger(uuid, uuidlen): a length other than a uuid's
+      // ERANGE, an empty uuid EINVAL, then the registered agents: none registers here
+      // (no com.apple.net.netagent control), so ENOENT.
+      uint8_t uuid[16] = {};
+      if (a[0]) {
+        if (a[1] != sizeof uuid) return Sys::fail(d::ERANGE_);
+        if (!copy_in(uuid, a[0], sizeof uuid)) return Sys::fail(d::EFAULT_);
+      }
+      if (std::all_of(std::begin(uuid), std::end(uuid), [](uint8_t b) { return b == 0; })) return Sys::fail(d::EINVAL_);
+      return Sys::fail(d::ENOENT_);
+    }
+    case B___nexus_get_opt: case B___channel_get_opt: {
+      // nexus_syscalls.c and channel_syscalls.c: fp_get_ftype(DTYPE_NEXUS or DTYPE_CHANNEL,
+      // ENODEV). ikernel makes no Skywalk nexus or channel, so an open descriptor is ENODEV.
+      if (fcntl(static_cast<int>(a[0]), F_GETFD) < 0) return Sys::fail(d::EBADF_);
+      return Sys::fail(d::ENODEV_);
+    }
     case B_net_qos_guideline: {
       // in_tclass.c: a struct net_qos_param (16 bytes), then RETURN_USE_BK (1) only when a
       // primary interface is in low-internet mode, which no interface here ever is.
