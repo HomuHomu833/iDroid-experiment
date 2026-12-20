@@ -108,7 +108,7 @@ missing interface with the projects that name it. A name in a test or a table of
 | **Done:** `TASK_SECURITY_CONFIG_INFO` (task_info 32). Device test `tests/guest/startupsysctl.c`. | Computed from the image as exec does: platform restrictions (3 for platform binaries, else the `-string` or integer entitlement), hardened heap, script restrictions, IPC containment vessel, guard objects, hardened process version. Shortcut: TPRO and the browser engines' level 1 (entitlement names unpublished). | `osfmk/kern/task.c`, `bsd/kern/kern_exec.c` (`imgact_setup_runtime_mitigations`), `bsd/kern/mach_loader.c` |
 | **Nothing to do:** `host_get_multiuser_config_flags` (MIG 229) | `mach_host.defs` skips it in the kernel: iOS libsyscall answers from the commpage (`_COMM_PAGE_MULTIUSER_CONFIG`, 0 = not multi-user), so XNU never receives 229. | `osfmk/mach/mach_host.defs`, `libsyscall/mach/host.c` |
 | **Done:** `mach_port_names` (3200), `mach_vm_page_query`, `mach_vm_page_range_query`. Device test `tests/guest/machquery.c`. | Names and types of the caller's or a controlled task's space (two OOL arrays). Page dispositions of the caller's own map: `PAGE_PRESENT` from mincore. Shortcuts: REF/DIRTY/PAGED_OUT bits; another task's pages (`KERN_INVALID_ARGUMENT`, `kMissing`). | `osfmk/ipc/mach_port.c`, `osfmk/vm/vm_user.c`, `osfmk/vm/vm_map.c` |
-| **Done:** XNU's `nosys`. Device test `tests/guest/nosys.c`. | A number with no call in any configuration, or past the table, posts `SIGSYS` to the caller and returns `ENOSYS`; `enosys` numbers return `ENOSYS` alone. The census (below) found eight holes of 26.5 that iOS 27's stubs use (0, 214, 215, 246, 247, 249, 352, 519): they stay `ENOSYS` alone, logged `kMissing`. A default-action `SIGSYS` ends the process with status 12. Known gap: a `SIGSYS` sent with `kill` arrives as host `SIGSYS`, the trap signal, and is taken for a syscall. | `bsd/kern/subr_xxx.c`, `syscalls.master` |
+| **Done:** XNU's `nosys`. Device test `tests/guest/nosys.c`. | A number with no call in any configuration, or past the table, posts `SIGSYS` to the caller and returns `ENOSYS`; `enosys` numbers return `ENOSYS` alone. The census (below) found eight holes of 26.5 that iOS 27's stubs use (0, 214, 215, 246, 247, 249, 352, 519): they stay `ENOSYS` alone, logged `kMissing`. A default-action `SIGSYS` ends the process with status 12. Calls the kernel stood in for is built without are `nosys` too, whatever ikernel has for them: `vfork` (no configuration defines `CONFIG_VFORK`; Libc's `vfork()` is `fork()`), and on iOS the NFS server and System V IPC (`semsys`/`msgsys`/`shmsys`, `sem*`, `msg*`, `shm*`: `SYSV_*` are macOS's, so upstream's semaphores, #3635, serve macOS mode alone); in macOS mode `pid_hibernate` (embedded only). Known gap: a `SIGSYS` sent with `kill` arrives as host `SIGSYS`, the trap signal, and is taken for a syscall. | `bsd/kern/subr_xxx.c`, `syscalls.master` |
 
 ### Tier 2: tools users run (system_cmds, top, lsof, ps, netstat, ifconfig)
 
@@ -234,9 +234,9 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
 ### Tier 3: old or rare calls
 
 Syscalls: `getdirentries`, `getdirentriesattr`, `exchangedata`, `searchfs`, `undelete`,
-`revoke`, `chroot`, `acct`, `adjtime`, `vfork`, `swapon`, `nfssvc`, `quotactl`,
-`fs_snapshot`, SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done
-upstream, #3635). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
+`revoke`, `chroot`, `acct`, `adjtime`, `swapon`, `quotactl`, `fs_snapshot`; in macOS mode
+SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done upstream, #3635;
+on iOS all of SysV IPC, `vfork` and `nfssvc` are `nosys`, done). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
 `F_GETSIGSINFO` (dyld, check its use), `F_SETLEASE`/`F_GETLEASE`, `F_TRANSFEREXTENTS`.
 AIO completion by kevent: XNU's `aio_*` accept `SIGEV_KEVENT` (4) and post an
 `EVFILT_AIO` event to the given kqueue (`kern_aio.c`); a knote user space registers itself

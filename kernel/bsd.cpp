@@ -3239,7 +3239,24 @@ static bool is_nosys(int n) {
   return true;
 }
 
+// Calls the kernel stood in for is built without (syscalls.master's #else nosys), whatever
+// ikernel has for them. vfork: CONFIG_VFORK, which no configuration defines. On iOS
+// (MASTER.arm64.iPhoneOS): the NFS server (NFSSERVER: nfssvc, getfh, fhopen) and System V
+// IPC (SYSV_SEM, SYSV_MSG, SYSV_SHM: semsys, msgsys, shmsys, sem*, msg*, shm*,
+// msgsnd/msgrcv_nocancel), which macOS has. On macOS: pid_hibernate (embedded only).
+static bool compiled_out(int n) {
+  static constexpr int kIosOut[] = {155, 161, 248, 251, 252, 253, 254, 255, 256, 258,
+                                    259, 260, 261, 262, 263, 264, 265, 418, 419};
+  if (n == 66) return true;
+  if (loader::is_macos()) return n == 435;
+  return std::find(std::begin(kIosOut), std::end(kIosOut), n) != std::end(kIosOut);
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
+  if (compiled_out(n)) {
+    post_sigsys_to_caller();
+    return Sys::fail(d::ENOSYS_);
+  }
   if (syscall_cancel_check(c.th, cancel_point(n))) return Sys::fail(d::EINTR_);
   if (static_cast<int>(a[0]) >= fileport::kPrivate && takes_fd(n) &&
       (is_open_receiver(a[0]) || gpu::is_host_pidfd(static_cast<int>(a[0]))))
