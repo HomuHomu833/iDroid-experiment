@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// posix_spawn's process control, jetsam and role attributes as XNU applies them
+// (bsd/kern/kern_exec.c posix_spawn, exec_handle_spawnattr_policy) and the calls that read
+// them back: proc_info's pbi_flags (PROC_FLAG_PC_*), PROC_SELFSET_PCONTROL,
+// memorystatus_control's GET_PRIORITY_LIST and GET_MEMLIMIT_PROPERTIES
+// (bsd/kern/kern_memorystatus.c) and getpriority(PRIO_DARWIN_ROLE).
+#include <errno.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+// From libsystem_kernel (spawn_private.h, libproc.h, kern_memorystatus.h, resource.h).
+int posix_spawnattr_setpcontrol_np(posix_spawnattr_t*, const int);
+int posix_spawnattr_setjetsam_ext(posix_spawnattr_t*, short, int, int, int);
+int posix_spawnattr_set_darwin_role_np(const posix_spawnattr_t*, uint64_t);
+int proc_setpcontrol(const int);
+int getpriority(int, unsigned int);
+extern int __proc_info(int callnum, int pid, uint32_t flavor, uint64_t arg, void* buffer, int buffersize);
+int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void* buffer, size_t buffersize);
+
+#define POSIX_SPAWN_START_SUSPENDED 0x0080
+#define JETSAM_ACTIVE_FATAL 0x04
+#define JETSAM_HIWATER_BACKGROUND 0x02
+#define JETSAM_RELAUNCH_MED 0x20
+#define PRIO_DARWIN_ROLE 6
+#define PRIO_DARWIN_ROLE_NON_UI 3
+#define PC_MASK 0x600  // PROC_FLAG_PC_MASK
+
+struct entry { int32_t pid, priority; uint64_t user_data; int32_t limit; uint32_t state; };
+struct memlimits { int32_t active; uint32_t active_attr; int32_t inactive; uint32_t inactive_attr; };
+
+static int bad;
+static void check(const char* what, int ok) {
+  printf("%-60s %s\n", what, ok ? "ok" : "FAIL");
+  bad += !ok;
+}
+
+static uint32_t bsd_flags(pid_t pid) {
+  uint32_t info[34] = {0};  // struct proc_bsdinfo, pbi_flags first
+  return __proc_info(2, pid, 3 /*PROC_PIDTBSDINFO*/, 0, info, sizeof info) == sizeof info ? info[0] : ~0u;
+}
+static uint32_t short_flags(pid_t pid) {
+  uint32_t info[16] = {0};  // struct proc_bsdshortinfo, pbsi_flags at +32
+  return __proc_info(2, pid, 13 /*PROC_PIDT_SHORTBSDINFO*/, 0, info, sizeof info) == sizeof info ? info[8] : ~0u;
+}
+
+// A child that never runs (POSIX_SPAWN_START_SUSPENDED), spawned with attr.
+static pid_t spawn_suspended(posix_spawnattr_t* attr) {
+  posix_spawnattr_setflags(attr, POSIX_SPAWN_START_SUSPENDED);
+  char* argv[] = {"/usr/local/bin/spawnpolicy", NULL};
+  pid_t pid = 0;
+  return posix_spawn(&pid, argv[0], NULL, attr, argv, NULL) ? -1 : pid;
+}
+static void reap(pid_t pid) {
+  int status;
+  kill(pid, SIGKILL);
+  waitpid(pid, &status, 0);
+}
+
+int main(void) {
+  if (geteuid() != 0) { puts("spawnpolicy: not root, skipped"); return 0; }
+
+  posix_spawnattr_t attr;
+  posix_spawnattr_init(&attr);
+  posix_spawnattr_setpcontrol_np(&attr, 1 /*POSIX_SPAWN_PCONTROL_THROTTLE*/);
+  posix_spawnattr_setjetsam_ext(&attr, JETSAM_ACTIVE_FATAL | JETSAM_RELAUNCH_MED, 40, 300, 150);
+  posix_spawnattr_set_darwin_role_np(&attr, PRIO_DARWIN_ROLE_NON_UI);
+  pid_t pid = spawn_suspended(&attr);
+  check("spawn with pcontrol, jetsam and role", pid > 0);
+  if (pid <= 0) return 1;
+
+  check("pbi_flags: PROC_FLAG_PC_THROTTLE", (bsd_flags(pid) & PC_MASK) == 0x200);
+  check("pbsi_flags: PROC_FLAG_PC_THROTTLE", (short_flags(pid) & PC_MASK) == 0x200);
+  check("getpriority(PRIO_DARWIN_ROLE): the spawn's role",
+        getpriority(PRIO_DARWIN_ROLE, pid) == PRIO_DARWIN_ROLE_NON_UI);
+
+  struct entry e = {0};
+  int r = memorystatus_control(1 /*GET_PRIORITY_LIST*/, pid, 0, &e, sizeof e);
+  check("priority entry: one entry's size", r == (int)sizeof e);
+  check("priority entry: pid, band and active limit", e.pid == pid && e.priority == 40 && e.limit == 300);
+  check("priority entry: active, relaunch med", e.state == (0x80 | 0x200));
+  check("priority list: size of one pid", memorystatus_control(1, pid, 0, NULL, 0) == (int)sizeof e);
+  errno = 0;
+  check("priority list: wrong size EINVAL", memorystatus_control(1, pid, 0, &e, 20) == -1 && errno == EINVAL);
+  struct memlimits m = {0};
+  r = memorystatus_control(8 /*GET_MEMLIMIT_PROPERTIES*/, pid, 0, &m, sizeof m);
+  check("memlimits: as given, active fatal",
+        r == 0 && m.active == 300 && m.active_attr == 1 && m.inactive == 150 && m.inactive_attr == 0);
+  errno = 0;
+  check("memlimits: pid 0 EINVAL", memorystatus_control(8, 0, 0, &m, sizeof m) == -1 && errno == EINVAL);
+  reap(pid);
+  errno = 0;
+  check("priority entry: reaped pid ESRCH", memorystatus_control(1, pid, 0, &e, sizeof e) == -1 && errno == ESRCH);
+
+  // -1 is the default band; limits not given are the default one, fatal.
+  posix_spawnattr_t dflt;
+  posix_spawnattr_init(&dflt);
+  posix_spawnattr_setjetsam_ext(&dflt, 0, -1, 0, -1);
+  pid = spawn_suspended(&dflt);
+  memset(&e, 0, sizeof e);
+  memset(&m, 0, sizeof m);
+  memorystatus_control(1, pid, 0, &e, sizeof e);
+  memorystatus_control(8, pid, 0, &m, sizeof m);
+  check("band -1: JETSAM_PRIORITY_DEFAULT", e.priority == 180);
+  check("no limits: the default, fatal",
+        m.active > 0 && m.active == m.inactive && m.active_attr == 1 && m.inactive_attr == 1 && e.limit == m.active);
+  check("no pcontrol: no PROC_FLAG_PC_*", (bsd_flags(pid) & PC_MASK) == 0);
+  reap(pid);
+
+  // HIWATER_BACKGROUND: the active limit becomes the default one, fatal, the inactive not.
+  posix_spawnattr_t hw;
+  posix_spawnattr_init(&hw);
+  posix_spawnattr_setjetsam_ext(&hw, JETSAM_HIWATER_BACKGROUND | 0x08, 0, 100, 50);
+  pid = spawn_suspended(&hw);
+  memset(&m, 0, sizeof m);
+  memorystatus_control(8, pid, 0, &m, sizeof m);
+  check("hiwater background: default active fatal, inactive not",
+        m.active > 100 && m.active_attr == 1 && m.inactive == 50 && m.inactive_attr == 0);
+  reap(pid);
+
+  // PROC_SELFSET_PCONTROL on the caller.
+  check("proc_setpcontrol(SUSPEND)", proc_setpcontrol(2) == 0 && (bsd_flags(getpid()) & PC_MASK) == 0x400);
+  errno = 0;
+  check("PROC_SELFSET_PCONTROL past P_PCMAX EINVAL",
+        __proc_info(5 /*SETCONTROL*/, getpid(), 1, 4, NULL, 0) == -1 && errno == EINVAL);
+  errno = 0;
+  check("PROC_SELFSET_PCONTROL of another pid EINVAL",
+        __proc_info(5, getpid() + 1000, 1, 1, NULL, 0) == -1 && errno == EINVAL);
+  check("pcontrol kept after refusals", (bsd_flags(getpid()) & PC_MASK) == 0x400);
+
+  puts(bad ? "spawnpolicy: FAIL" : "spawnpolicy: all ok");
+  return bad != 0;
+}

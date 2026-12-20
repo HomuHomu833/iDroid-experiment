@@ -241,8 +241,18 @@ dyld does on failure before deciding).
   the real one, one group) and `posix_spawnattr_set_{uid,gid,groups}_np` (gid, groups, uid,
   in XNU's order, with its `ERANGE`/`EPERM`/`EINVAL`/`ENOTSUP`), and the `PSPA_EXCEPTION` port
   action. Test: `spawncred`, `proccredtest`.
-- **`posix_spawn`**, still open: the jetsam and `PCONTROL` attributes, process clamp,
-  `POSIX_CRED_LOGIN` (no login name is kept), port-action count limits (`EINVAL`), and
+- Done: **`posix_spawn` jetsam, `PCONTROL` and role**: `psa_pcontrol` sets the process
+  control state (shown in `pbi_flags`/`pbsi_flags`, set again by `PROC_SELFSET_PCONTROL`, which
+  refuses past `P_PCMAX` and other pids), `posix_spawnattr_setjetsam_ext` the band (XNU's
+  reading of -1, the kernel's bands and past 210), the active/inactive limits with their fatal
+  bits (default when not given, `HIWATER_BACKGROUND`) and the relaunch behavior,
+  `psa_darwin_role` the task role. `memorystatus_control` answers `GET_PRIORITY_LIST`(`_V2`)
+  for one pid or all, and `GET_MEMLIMIT_PROPERTIES`; `SET_PRIORITY_PROPERTIES` keeps the user
+  data and refuses bands XNU refuses. Limits are reported, not enforced (footprint here is
+  RSS). Test: `spawnpolicy`, `procpathtest`.
+- **`posix_spawn`**, still open: QoS clamp and thread limit (not kept), a process with no
+  `JETSAM_SET` stays in band 0 where XNU gives `JETSAM_PRIORITY_DEFAULT` (180), dirty tracking
+  and RunningBoard assertions for the active state, `POSIX_CRED_LOGIN` (no login name is kept), port-action count limits (`EINVAL`), and
   unknown port-action types (logged, XNU: `EINVAL`). `SETSCHEDPARAM`/`SETSCHEDULER` are
   ignored as XNU ignores them; `DISABLE_ASLR`/`RESLIDE`/`HIGH_BITS_ASLR` cannot be honored on
   the host's mappings.

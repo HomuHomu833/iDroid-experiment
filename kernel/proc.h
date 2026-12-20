@@ -83,9 +83,19 @@ uint32_t watch_signal(int32_t dsig);
 // process table lock. Writes the stored path to `canonical_out` when non-null.
 void record_exec_image(const char* guest_path, char* canonical_out, size_t canonical_cap);
 
-// Read the 16-byte _posix_spawnattr prefix and the process type if present.
-// A zero size ignores attr. An absent type is zero, preserving the inherited type.
-int read_spawn_attr(uint64_t attr, uint64_t attr_size, uint8_t out[16], uint32_t& proc_type);
+// The _posix_spawnattr fields past the signal ones that spawn applies (XNU
+// bsd/sys/spawn_internal.h: psa_pcontrol +32, psa_jetsam_flags +64, psa_priority +68,
+// psa_memlimit_active +72, psa_memlimit_inactive +76, psa_darwin_role +88), zero where the
+// attributes given end before them.
+struct SpawnPolicy {
+  int32_t pcontrol, jetsam_flags, priority, memlimit_active, memlimit_inactive, darwin_role;
+};
+
+// Read the 16-byte _posix_spawnattr prefix and the process type if present, and the policy
+// fields when `policy` is given. A zero size ignores attr. An absent type is zero, preserving
+// the inherited type.
+int read_spawn_attr(uint64_t attr, uint64_t attr_size, uint8_t out[16], uint32_t& proc_type,
+                    SpawnPolicy* policy = nullptr);
 
 // Resolves the executable path for posix_spawn, copying and validating guest
 // _posix_spawn_file_actions via trap::copy_in and applying PSFA_CHDIR sequentially.
@@ -189,8 +199,27 @@ inline int32_t memorystatus_level() { return memory_pressure().level; }
 uint32_t memorystatus_pressure();
 bool host_mem_available_bytes(uint64_t* out);
 // memorystatus_control(SET_PRIORITY_PROPERTIES): the jetsam priority runningboardd gives `pid`
-// (0, or below 0, for the caller). False where there is no such process.
-bool set_jetsam_priority(int32_t pid, int32_t priority);
+// (0, or below 0, for the caller) and its user data. ESRCH where there is no such process,
+// EINVAL for a band XNU refuses.
+int set_jetsam_priority(int32_t pid, int32_t priority, uint64_t user_data);
+// memorystatus_control's reads (XNU bsd/sys/kern_memorystatus.h): a memorystatus_priority_entry_t
+// for `pid`, or for each live process when it is 0 (at most `cap` written; returns how many
+// there are, or -1 if there is no `pid`), with a limit of 0 for the default one.
+struct MemstatEntry {
+  int32_t pid, priority;
+  uint64_t user_data;
+  int32_t limit;
+  uint32_t state;
+};
+static_assert(sizeof(MemstatEntry) == 24);
+int memstat_entries(int32_t pid, MemstatEntry* out, int cap);
+// memorystatus_memlimit_properties_t of `pid` (0 for a default limit). False if there is none.
+bool memlimits_of(int32_t pid, int32_t out[4]);
+// proc_info SETCONTROL PROC_SELFSET_PCONTROL: EINVAL past P_PCMAX (3). The process control
+// state of `pid` as proc_bsdinfo's pbi_flags show it (PROC_FLAG_PC_THROTTLE 0x200, _SUSP 0x400,
+// _KILL 0x600).
+int set_pcontrol(uint32_t control);
+uint32_t pcontrol_flags(int32_t pid);
 // True for core iOS/macOS system daemons that shed_under_pressure() must never kill.
 bool is_protected_daemon(const char* path);
 // True for restartable background widget/poster/wallpaper .appex extensions that may be

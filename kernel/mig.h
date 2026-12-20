@@ -80,5 +80,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
 // Remaining per-process Jetsam budget in bytes (shared by TASK_VM_INFO.limit_bytes_remaining
 // and BSD syscall 534 memorystatus_available_memory / os_proc_available_memory).
 uint64_t self_limit_bytes_remaining();
+// A task's memory limit: half the device's memory, at least 1.5 GB (the default jetsam limit).
+uint64_t task_limit_bytes();
 
 }  // namespace idroid::mig

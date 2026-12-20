@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstring>
 #include <ctime>
+#include <vector>
 
 #include "commpage.h"
 #include "darwin.h"
@@ -353,19 +354,73 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // (command, pid, flags, buffer, buffersize)
       uint32_t cmd = static_cast<uint32_t>(a[0]);
       switch (cmd) {
-        case 1:   // GET_PRIORITY_LIST: no entries
+        case 1:     // GET_PRIORITY_LIST: memorystatus_priority_entry_t
+        case 35: {  // GET_PRIORITY_LIST_V2: memorystatus_priority_entry_v2_t (128 bytes)
+          // XNU kern_memorystatus.c: a buffer of no address asks the size; one pid answers in
+          // exactly one entry's size; the list wants room for every entry.
+          const size_t esize = cmd == 1 ? sizeof(proc::MemstatEntry) : 128;
+          const int32_t pid = static_cast<int32_t>(a[1]);
+          const uint64_t bsize = a[4];
+          static thread_local proc::MemstatEntry list[proc::kMaxProcs];
+          const int n = proc::memstat_entries(pid, list, proc::kMaxProcs);
+          if (!a[3]) {
+            *out = Sys::ok(esize * (pid ? 1 : static_cast<uint64_t>(n < 0 ? 0 : n)));
+            return true;
+          }
+          if (pid ? bsize != sizeof(proc::MemstatEntry) && bsize != 128 : bsize < esize * n) {
+            *out = Sys::fail(d::EINVAL_);
+            return true;
+          }
+          if (n < 0) {
+            *out = Sys::fail(d::ESRCH_);
+            return true;
+          }
+          const uint32_t default_mb = static_cast<uint32_t>(mig::task_limit_bytes() >> 20);
+          // One pid is copied out in the size given, the list in entries of the command's size.
+          const size_t each = pid ? bsize : esize, count = pid ? 1 : static_cast<size_t>(n);
+          std::vector<uint8_t> bytes(each * count);
+          for (size_t i = 0; i < count; ++i) {
+            if (!list[i].limit) list[i].limit = static_cast<int32_t>(default_mb);
+            memcpy(bytes.data() + i * each, &list[i], sizeof list[i]);
+          }
+          *out = copy_out(a[3], bytes.data(), bytes.size()) ? Sys::ok(esize * count) : Sys::fail(d::EFAULT_);
+          return true;
+        }
         case 3:   // GET_SNAPSHOT
           *out = Sys::ok(0);
           return true;
         case 2: {  // SET_PRIORITY_PROPERTIES: memorystatus_priority_properties {int32 priority; uint64 user_data}
-          int32_t priority = 0;
-          if (static_cast<uint64_t>(a[4]) < sizeof priority || !copy_in(&priority, a[3], sizeof priority)) {
+          uint8_t props[16] = {};
+          const uint64_t bsize = a[4];
+          if (bsize < 4 || !copy_in(props, a[3], bsize < sizeof props ? 4 : sizeof props)) {
             *out = Sys::fail(d::EINVAL_);
             return true;
           }
+          int32_t priority;
+          uint64_t user_data;
+          memcpy(&priority, props, 4);
+          memcpy(&user_data, props + 8, 8);
           const int32_t pid = static_cast<int32_t>(a[1]);
           ILOG(kTrap, "  memorystatus_control set priority %d pid %d", priority, pid);
-          *out = proc::set_jetsam_priority(pid, priority) ? Sys::ok(0) : Sys::fail(d::ESRCH_);
+          const int e = proc::set_jetsam_priority(pid, priority, user_data);
+          *out = e ? Sys::fail(e) : Sys::ok(0);
+          return true;
+        }
+        case 8: {  // GET_MEMLIMIT_PROPERTIES: memorystatus_memlimit_properties{,2}_t
+          const int32_t pid = static_cast<int32_t>(a[1]);
+          int32_t props[6] = {};
+          if (!pid || !a[3] || (a[4] != 16 && a[4] != 24)) {
+            *out = Sys::fail(d::EINVAL_);
+            return true;
+          }
+          if (!proc::memlimits_of(pid, props)) {
+            *out = Sys::fail(d::ESRCH_);
+            return true;
+          }
+          const int32_t default_mb = static_cast<int32_t>(mig::task_limit_bytes() >> 20);
+          if (!props[0]) props[0] = default_mb;
+          if (!props[2]) props[2] = default_mb;
+          *out = copy_out(a[3], props, a[4]) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
           return true;
         }
         default:

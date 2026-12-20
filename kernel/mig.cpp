@@ -459,9 +459,7 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
 }
 
 uint64_t limit_bytes_remaining_for_rss(uint64_t rss) {
-  uint64_t total = memsize();
-  uint64_t limit = total / 2;
-  if (limit < (1536ull << 20)) limit = 1536ull << 20;
+  const uint64_t limit = task_limit_bytes();
   uint64_t remaining = limit > rss ? limit - rss : 0;
   const auto pressure = proc::memory_pressure();
   if (pressure.incomplete || pressure.level < 25) {
@@ -644,6 +642,11 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
 
 
 }  // namespace
+
+uint64_t task_limit_bytes() {
+  const uint64_t half = memsize() / 2;
+  return half < (1536ull << 20) ? 1536ull << 20 : half;
+}
 
 uint64_t self_limit_bytes_remaining() {
   uint64_t vsize = 0, rss = 0, rss_peak = 0;

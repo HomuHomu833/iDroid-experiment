@@ -340,6 +340,27 @@ int main() {
                 memcmp(attr_buf, &want_flags, 2) == 0);
       check("an incomplete psa_apptype leaves the inherited type alone",
             proc::read_spawn_attr(fa_addr, 39, attr_buf, proc_type) == 0 && proc_type == 0);
+      {
+        // _posix_spawnattr: psa_pcontrol +32, psa_jetsam_flags (short) +64, psa_priority +68,
+        // the memlimits +72/+76, psa_darwin_role +88.
+        const int32_t pc = 2, prio = 40, act = 300, inact = 150, role = 3;
+        const int16_t jflags = static_cast<int16_t>(0x8024);
+        memcpy(fa_bytes + 32, &pc, 4);
+        memcpy(fa_bytes + 64, &jflags, 2);
+        memcpy(fa_bytes + 68, &prio, 4);
+        memcpy(fa_bytes + 72, &act, 4);
+        memcpy(fa_bytes + 76, &inact, 4);
+        memcpy(fa_bytes + 88, &role, 4);
+        proc::SpawnPolicy sp{};
+        check("spawn attr policy fields",
+              proc::read_spawn_attr(fa_addr, 0x100, attr_buf, proc_type, &sp) == 0 && sp.pcontrol == 2 &&
+                  sp.jetsam_flags == 0x8024 && sp.priority == 40 && sp.memlimit_active == 300 &&
+                  sp.memlimit_inactive == 150 && sp.darwin_role == 3);
+        check("attrs ending before the jetsam fields give only pcontrol",
+              proc::read_spawn_attr(fa_addr, 64, attr_buf, proc_type, &sp) == 0 && sp.pcontrol == 2 &&
+                  sp.jetsam_flags == 0 && sp.priority == 0 && sp.darwin_role == 0);
+        memset(fa_bytes + 32, 0, 60);
+      }
       auto set_hdr = [&](int count) {
         memset(fa_bytes, 0, vm::kPage);
         memcpy(fa_bytes, &count, 4);

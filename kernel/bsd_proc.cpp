@@ -838,7 +838,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       // struct proc_bsdinfo (136 bytes) and struct proc_taskinfo (96 bytes), as XNU lays them
       // out; PROC_PIDTASKALLINFO is the one followed by the other.
       auto bsdinfo = [&](uint8_t* b) {
-        uint32_t v[12] = {0x10 /*LP64*/, 2 /*SRUN*/, 0, static_cast<uint32_t>(self),
+        uint32_t v[12] = {0x10 /*LP64*/ | proc::pcontrol_flags(pid), 2 /*SRUN*/, 0, static_cast<uint32_t>(self),
                           static_cast<uint32_t>(target_ppid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid,
                           cr.svgid};
         memcpy(b, v, 48);
@@ -917,7 +917,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
                            static_cast<uint32_t>(self), 2};
           memcpy(b, v, 16);
           strncpy(reinterpret_cast<char*>(b + 16), exe_name(target_path), 16);
-          uint32_t tail[7] = {0x10 /*LP64*/, cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
+          uint32_t tail[7] = {0x10 /*LP64*/ | proc::pcontrol_flags(pid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
           memcpy(b + 32, tail, sizeof tail);
           return copy_out(buf, cap, b, sizeof b);
         }
@@ -1245,6 +1245,13 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       return Sys::ok(SIGKILL);
     }
     case 5:   // SETCONTROL
+      // PROC_SELFSET_PCONTROL: only for the caller itself (XNU proc_info.c).
+      if (flavor == 1) {
+        if (pid != self) return Sys::fail(d::EINVAL_);
+        const int e = proc::set_pcontrol(static_cast<uint32_t>(a[3]));
+        return e ? Sys::fail(e) : Sys::ok();
+      }
+      return Sys::ok();
     case 8:   // DIRTYCONTROL
     case 0xe: // UDATA_INFO
       return Sys::ok();

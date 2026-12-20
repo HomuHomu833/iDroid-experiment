@@ -199,6 +199,10 @@ struct Proc {
                                   // daemon a tweak names (by the name it was started under)
   uint32_t child_exited;          // nonzero when a child exited (for lock-free SIGCHLD autoreap)
   int32_t jetsam_priority;        // memorystatus priority runningboardd set (0, JETSAM_PRIORITY_IDLE, until then)
+  uint64_t jetsam_user_data;      // what SET_PRIORITY_PROPERTIES gave with it
+  int32_t memlimit[2];            // active and inactive memory limit in MB, from spawn (0: default)
+  uint32_t memstat_flags;         // kMemlimit*Fatal, and the kMemorystatusRelaunch* bits
+  uint32_t pcaction;              // p_pcaction: process control state (from spawn or PCONTROL)
   bool sigchld_posted;            // SIGCHLD for this child has been posted (once per child)
   uint32_t sig_posted[32];        // EVFILT_SIGNAL: signals posted to it, by number
   bool sig_watched;               // it has an EVFILT_SIGNAL watch (posts then wake it)
@@ -1715,16 +1719,35 @@ static_assert(pressure_of(24, 0x1) == 0x2 && pressure_of(27, 0x2) == 0x2 && pres
 static_assert(pressure_of(27, 0x1) == 0x1 && pressure_of(11, 0x1) == 0x4 && pressure_of(15, 0x4) == 0x4);
 static_assert(pressure_of(15, 0x2) == 0x2 && pressure_of(17, 0x4) == 0x2 && pressure_of(80, 0x4) == 0x1);
 
+// XNU memorystatus_set_priority's reading of a band: -1 is JETSAM_PRIORITY_DEFAULT (180), and
+// JETSAM_PRIORITY_IDLE_HEAD (-2) and the bands the kernel keeps for itself (1 to
+// JETSAM_PRIORITY_AGING_BAND2, 20) are idle; past JETSAM_PRIORITY_MAX (210) it is refused (-1).
+constexpr int32_t jetsam_band(int32_t priority) {
+  if (priority == -1) return 180;
+  if (priority == -2 || (priority > 0 && priority <= 20)) return 0;
+  return priority < 0 || priority > 210 ? -1 : priority;
+}
+static_assert(jetsam_band(-1) == 180 && jetsam_band(15) == 0 && jetsam_band(21) == 21);
+static_assert(jetsam_band(210) == 210 && jetsam_band(211) == -1 && jetsam_band(-3) == -1);
+
+// Proc::memstat_flags: the P_MEMSTAT_MEMLIMIT_*_FATAL states, and XNU's snapshot state bits
+// (bsd/sys/kern_memorystatus.h) kMemorystatusActive and kMemorystatusRelaunchLow/Med/High.
+constexpr uint32_t kMemlimitActiveFatal = 0x1, kMemlimitInactiveFatal = 0x2;
+constexpr uint32_t kMemorystatusActive = 0x80, kMemorystatusRelaunch = 0x700;
+
 }  // namespace
 
-bool set_jetsam_priority(int32_t pid, int32_t priority) {
-  if (!g) return false;
+int set_jetsam_priority(int32_t pid, int32_t requested, uint64_t user_data) {
+  if (!g) return d::ESRCH_;
+  const int32_t priority = jetsam_band(requested);
+  if (priority < 0) return d::EINVAL_;
   int32_t host;
   {
     shm::Hold h(g->lock);
     Proc* p = pid > 0 ? by_pid(pid) : &self();
-    if (!p || p->exited) return false;
+    if (!p || p->exited) return d::ESRCH_;
     p->jetsam_priority = priority;
+    p->jetsam_user_data = user_data;
     host = p->host_pid;
   }
   // Android's low-memory killer orders processes by oom_score_adj, and every guest process starts
@@ -1744,7 +1767,52 @@ bool set_jetsam_priority(int32_t pid, int32_t priority) {
     if (!ok && !told.exchange(true))
       logf("ikernel: Android's oom_score_adj of host %d: %s (not told again)", host, strerror(err));
   }
+  return 0;
+}
+
+int memstat_entries(int32_t pid, MemstatEntry* out, int cap) {
+  if (!g) return pid ? -1 : 0;
+  shm::Hold h(g->lock);
+  int n = 0;
+  for (const Proc& p : g->procs) {
+    // One pid is found until it is reaped, as XNU finds a zombie; the list is of live ones.
+    if (!p.used || (pid ? p.pid != pid : p.exited)) continue;
+    // shortcut: no dirty tracking or RunningBoard assertions, so a process is active when it is
+    // above the idle band, XNU's rule for an untracked, unmanaged one; keep both if jetsam
+    // ever enforces limits.
+    const bool active = p.jetsam_priority > 0;
+    if (n < cap)
+      out[n] = {p.pid, p.jetsam_priority, p.jetsam_user_data, p.memlimit[active ? 0 : 1],
+                (active ? kMemorystatusActive : 0) | (p.memstat_flags & kMemorystatusRelaunch)};
+    ++n;
+  }
+  return pid && !n ? -1 : n;
+}
+
+bool memlimits_of(int32_t pid, int32_t out[4]) {
+  if (!g) return false;
+  shm::Hold h(g->lock);
+  const Proc* p = pid > 0 ? by_pid(pid) : nullptr;
+  if (!p || p->exited) return false;
+  out[0] = p->memlimit[0];
+  out[1] = p->memstat_flags & kMemlimitActiveFatal ? 1 : 0;  // MEMORYSTATUS_MEMLIMIT_ATTR_FATAL
+  out[2] = p->memlimit[1];
+  out[3] = p->memstat_flags & kMemlimitInactiveFatal ? 1 : 0;
   return true;
+}
+
+int set_pcontrol(uint32_t control) {
+  if (control > 3) return d::EINVAL_;  // P_PCMAX
+  shm::Hold h(g->lock);
+  self().pcaction = (self().pcaction & 0xffff0000u) | control;  // keeps PROC_ACTION_MASK
+  return 0;
+}
+
+uint32_t pcontrol_flags(int32_t pid) {
+  if (!g) return 0;
+  shm::Hold h(g->lock);
+  const Proc* p = pid > 0 ? by_pid(pid) : &self();
+  return p ? (p->pcaction & 3) << 9 : 0;  // P_PC* 1..3 as PROC_FLAG_PC_* 0x200..0x600
 }
 
 bool host_mem_available_bytes(uint64_t* out) {
@@ -2066,20 +2134,36 @@ int copy_spawn_file_actions(uint64_t fa, uint64_t fa_size, std::vector<uint8_t>*
 
 }  // namespace
 
-int read_spawn_attr(uint64_t attr, uint64_t attr_size, uint8_t out[16], uint32_t& proc_type) {
+int read_spawn_attr(uint64_t attr, uint64_t attr_size, uint8_t out[16], uint32_t& proc_type,
+                    SpawnPolicy* policy) {
   constexpr uint64_t kMinAttr = 16;
   proc_type = 0;
+  if (policy) *policy = {};
   if (attr_size == 0) return 0;
   if (attr_size < kMinAttr) return d::EINVAL_;
-  // XNU bsd/sys/spawn_internal.h: psa_apptype follows psa_binprefs and psa_pcontrol.
-  constexpr size_t kAppType = 36;
-  uint8_t buf[kAppType + sizeof(proc_type)];
-  const bool has_type = attr_size >= sizeof buf;
-  if (!attr || !trap::copy_in(buf, attr, has_type ? sizeof buf : kMinAttr)) return d::EFAULT_;
+  // XNU bsd/sys/spawn_internal.h: psa_apptype follows psa_binprefs and psa_pcontrol; the
+  // jetsam fields and psa_darwin_role end at psa_thread_limit (+92).
+  constexpr size_t kPcontrol = 32, kAppType = 36, kPolicyEnd = 92;
+  uint8_t buf[kPolicyEnd] = {};
+  const bool has_type = attr_size >= kAppType + 4;
+  const size_t want = !has_type ? kMinAttr : policy && attr_size >= kPolicyEnd ? kPolicyEnd : kAppType + 4;
+  if (!attr || !trap::copy_in(buf, attr, want)) return d::EFAULT_;
   memcpy(out, buf, kMinAttr);
   if (has_type) {
     memcpy(&proc_type, buf + kAppType, sizeof proc_type);
     proc_type &= 0x0f00;  // POSIX_SPAWN_PROC_TYPE_MASK
+  }
+  if (policy && has_type) {
+    memcpy(&policy->pcontrol, buf + kPcontrol, 4);
+    if (want == kPolicyEnd) {
+      int16_t jetsam_flags;
+      memcpy(&jetsam_flags, buf + 64, 2);
+      policy->jetsam_flags = static_cast<uint16_t>(jetsam_flags);
+      memcpy(&policy->priority, buf + 68, 4);
+      memcpy(&policy->memlimit_active, buf + 72, 4);
+      memcpy(&policy->memlimit_inactive, buf + 76, 4);
+      memcpy(&policy->darwin_role, buf + 88, 4);
+    }
   }
   return 0;
 }
@@ -2428,6 +2512,8 @@ int await_suspended_image(Proc& child, pid_t host, std::chrono::nanoseconds time
   shm::wake_all(&self().child_events);
   return error;
 }
+void apply_spawn_policy(Proc& p, const SpawnPolicy& sp, uint32_t proc_type);
+
 }  // namespace
 
 // posix_spawn(pid_t* pid, const char* path, struct _posix_spawn_args_desc* adesc,
@@ -2445,6 +2531,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   uint32_t sigmask = 0;
   int32_t spawn_pgroup = 0;
   uint32_t spawn_proc_type = 0;
+  SpawnPolicy policy{};
+  bool have_attr = false;
   if (a[2]) {
     if (!trap::copy_in(desc, a[2], sizeof desc)) return trap::Sys::fail(d::EFAULT_);
     const uint64_t attr_size = desc[0];
@@ -2453,7 +2541,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     fa = desc[3];
     pa = desc[5];
     uint8_t attr_buf[16] = {};
-    if (int e = read_spawn_attr(attr, attr_size, attr_buf, spawn_proc_type)) return trap::Sys::fail(e);
+    if (int e = read_spawn_attr(attr, attr_size, attr_buf, spawn_proc_type, &policy)) return trap::Sys::fail(e);
+    have_attr = attr_size != 0;
     if (attr_size != 0) {
       // Darwin _posix_spawnattr: psa_flags (+0), psa_sigdefault (+4), psa_sigmask (+8), psa_pgroup (+12).
       memcpy(&flags, attr_buf, 2);
@@ -2646,6 +2735,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       shm::Hold h(g->lock);
       if (flags & 0x01) store_groups(self().cred, spawn_cred);  // POSIX_SPAWN_RESETIDS
       if (have_persona) adopt_persona(self(), persona);
+      if (have_attr) apply_spawn_policy(self(), policy, spawn_proc_type);
     }
     if (spawn_sandbox) self().sandboxed = true;
     if (spawn_container[0]) {
@@ -2696,6 +2786,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
     p.has_container.store(p.container[0] != '\0', std::memory_order_release);
     if (have_persona) adopt_persona(p, persona);
+    if (have_attr) apply_spawn_policy(p, policy, spawn_proc_type);
     reset_watch_slot(pslot);
     self().forks++;
     fork_wakes.add_watchers(self());  // NOTE_FORK for the processes that follow this one
@@ -4200,6 +4291,37 @@ constexpr int32_t kRoleOfDarwinRole[] = {0 /*TASK_UNSPECIFIED*/, 1 /*FOREGROUND*
                                          6 /*NONUI*/, 2 /*BACKGROUND*/, 5 /*THROTTLE*/, 8 /*DARWINBG*/,
                                          9 /*USER_INIT*/};
 constexpr int32_t kDarwinRoles = sizeof kRoleOfDarwinRole / sizeof kRoleOfDarwinRole[0];
+
+namespace {
+// What the spawn attributes set on the new image (XNU kern_exec.c's spawn and
+// exec_handle_spawnattr_policy), with the process table locked.
+void apply_spawn_policy(Proc& p, const SpawnPolicy& sp, uint32_t proc_type) {
+  // XNU kern_exec.c: the control state is set anew (POSIX_SPAWN_PCONTROL_*, any other is none).
+  p.pcaction = sp.pcontrol >= 1 && sp.pcontrol <= 3 ? static_cast<uint32_t>(sp.pcontrol) : 0;
+  // exec_handle_spawnattr_policy: a role it cannot map leaves the role as it is.
+  if (sp.darwin_role > 0 && sp.darwin_role < kDarwinRoles) p.task_role = kRoleOfDarwinRole[sp.darwin_role];
+  // shortcut: psa_qos_clamp, psa_thread_limit and psa_apptype's task policy are not kept, as
+  // nothing here schedules by them; keep them when QoS clamps or thread limits are enforced.
+  // Relaunch behavior is taken with or without POSIX_SPAWN_JETSAM_SET.
+  if (const uint32_t relaunch = sp.jetsam_flags & 0x30)  // POSIX_SPAWN_JETSAM_RELAUNCH_BEHAVIOR_MASK
+    p.memstat_flags = (p.memstat_flags & ~kMemorystatusRelaunch) | (relaunch == 0x10 ? 0x100 : relaunch == 0x20 ? 0x200 : 0x400);
+  if (!(sp.jetsam_flags & 0x8000)) return;  // POSIX_SPAWN_JETSAM_SET
+  // A DriverKit process takes JETSAM_PRIORITY_DRIVER_APPLE; a band XNU refuses changes nothing.
+  const int32_t band = jetsam_band(proc_type == 0x700 ? 150 : sp.priority);
+  if (band >= 0) p.jetsam_priority = band;
+  int32_t active = sp.memlimit_active, inactive = sp.memlimit_inactive;
+  uint32_t fatal = (sp.jetsam_flags & 0x04 ? kMemlimitActiveFatal : 0) |  // MEMLIMIT_ACTIVE_FATAL
+                   (sp.jetsam_flags & 0x08 ? kMemlimitInactiveFatal : 0);
+  if (sp.jetsam_flags & 0x02) fatal = kMemlimitActiveFatal, active = -1;  // HIWATER_BACKGROUND
+  // The default limit stands for one not given, and is always fatal.
+  if (active <= 0) active = 0, fatal |= kMemlimitActiveFatal;
+  if (inactive <= 0) inactive = 0, fatal |= kMemlimitInactiveFatal;
+  // shortcut: the limits are kept and reported, not enforced (footprint here is RSS, which
+  // counts shared pages XNU's phys_footprint does not); enforce them once footprint is XNU's.
+  p.memlimit[0] = active, p.memlimit[1] = inactive;
+  p.memstat_flags = (p.memstat_flags & ~(kMemlimitActiveFatal | kMemlimitInactiveFatal)) | fatal;
+}
+}  // namespace
 
 int32_t darwin_role_of_role(int32_t role) {
   for (int32_t d = 0; d < kDarwinRoles; ++d)
