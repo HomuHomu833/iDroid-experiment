@@ -22,6 +22,8 @@
 #include "cpu_topo.h"
 #include "darwin.h"
 #include "identity.h"
+#include "ipc.h"
+#include "mig.h"
 #include "panel_clients.h"
 #include "loader.h"
 #include "log.h"
@@ -229,6 +231,62 @@ Sys self_region_footprint(const uint64_t* a) {
   return Sys::ok();
 }
 
+// A read-write int: the old value out, then the new one in, which only root may write (a
+// sysctl without CTLFLAG_ANYBODY), and `ok` must accept.
+// shortcut: kept per process, where XNU has one value for the system; move to the shared
+// arena if one process's write must be seen by another.
+Sys rw_int(int32_t& value, const uint64_t* a, bool (*ok)(int32_t)) {
+  const Sys r = out_int(value, a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+  int32_t v = 0;
+  if (a[5] != sizeof v) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
+  if (!ok(v)) return Sys::fail(d::EINVAL_);
+  value = v;
+  return Sys::ok();
+}
+
+// kern.msgbuf (XNU bsd/kern/subr_log.c): the kernel message buffer's size, CONFIG_MSG_BSIZE:
+// 16384 on iPhone kernels (msgb_small), 131072 on the Mac's (msgb_large). log_setsize takes
+// 1 byte to MAX_MSG_BSIZE (1 MiB).
+int32_t g_msgbuf_size = -1;
+Sys msgbuf(const uint64_t* a) {
+  if (g_msgbuf_size < 0) g_msgbuf_size = loader::is_macos() ? 131072 : 16384;
+  return rw_int(g_msgbuf_size, a, [](int32_t v) { return v > 0 && v <= (1 << 20); });
+}
+
+// vm.get_owned_vmobjects (XNU bsd/kern/kern_sysctl.c, kern/task.c): a task port name in,
+// {u64 entries; vm_object_query_data_t[entries] (56 bytes each)} out, of the objects the task
+// owns (purgeable and ledger-tagged memory). A probe gives 0 bytes when it owns none.
+// shortcut: no object is owned by a task here (nothing is purgeable, nothing is tagged), so
+// the list is always empty; list them if footprint(1) is brought up.
+Sys owned_vmobjects(const uint64_t* a) {
+  uint64_t oldlen = 0;
+  if (a[2] && (!a[3] || !copy_in(&oldlen, a[3], sizeof oldlen))) return Sys::fail(d::EFAULT_);
+  if (a[5] != 4 || !a[4] || (a[2] && oldlen == 0)) return Sys::fail(d::EINVAL_);
+  uint32_t name = 0;
+  if (!copy_in(&name, a[4], sizeof name)) return Sys::fail(d::EFAULT_);
+  uint64_t data = 0;
+  const mig::Kobj k = ipc::kobject_of(name, &data);
+  if (k != mig::Kobj::kTask && k != mig::Kobj::kTaskInfo) return Sys::fail(d::ESRCH_);
+  uint64_t out_len = 0;
+  if (a[2]) {
+    if (oldlen < 8 + 56) return Sys::fail(d::ENOMEM_);
+    const uint64_t entries = 0;
+    if (!copy_out(a[2], &entries, sizeof entries)) return Sys::fail(d::EFAULT_);
+    out_len = sizeof entries;
+  }
+  if (a[3] && !copy_out(a[3], &out_len, sizeof out_len)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+
+// vm.darkwake_mode (XNU bsd/kern/kern_sysctl.c): 0 or 1.
+int32_t g_darkwake_mode;
+Sys darkwake_mode(const uint64_t* a) {
+  return rw_int(g_darkwake_mode, a, [](int32_t v) { return v == 0 || v == 1; });
+}
+
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
@@ -249,6 +307,16 @@ const Entry kEntries[] = {
        return Value{T::kOpaque, nullptr, 0, &boot, sizeof boot};
      }},
     {"kern.waketime", {0}, [] { return Value{T::kOpaque, nullptr, 0, &kZeroTimeval, 16}; }},
+    {"kern.sleeptime", {0}, [] { return Value{T::kOpaque, nullptr, 0, &kZeroTimeval, 16}; }},
+    // XNU iokit/Kernel/IOPMrootDomain.cpp: mach_absolute_time of the last sleep, wake and
+    // user (in)activity; 0 until it happens. shortcut: the system never sleeps or goes idle
+    // here (as kern.waketime says); feed them from the host's screen state if PowerManagement
+    // needs them.
+    {"kern.wake_abs_time", {0}, [] { return i64(0); }},
+    {"kern.sleep_abs_time", {0}, [] { return i64(0); }},
+    {"kern.useractive_abs_time", {0}, [] { return i64(0); }},
+    {"kern.userinactive_abs_time", {0}, [] { return i64(0); }},
+    {"kern.msgbuf", {0}, [] { return i32(g_msgbuf_size < 0 ? (loader::is_macos() ? 131072 : 16384) : g_msgbuf_size); }, msgbuf},
     {"kern.maxfilesperproc", {1, 29}, [] { return i32(10240); }},
     {"kern.maxprocperuid", {1, 30}, [] { return i32(1000); }},
     {"kern.usrstack64", {1, 59}, [] { return i64(0x170000000); }},
@@ -296,6 +364,8 @@ const Entry kEntries[] = {
     // entry_visible hides it from iOS. XNU bsd/kern/kern_proc.c corefilename.
     {"kern.corefile", {1, 50}, [] { return str("/cores/core.%P"); }},
     {"vm.self_region_footprint", {0}, [] { return i32(g_self_region_footprint); }, self_region_footprint},
+    {"vm.darkwake_mode", {0}, [] { return i32(g_darkwake_mode); }, darkwake_mode},
+    {"vm.get_owned_vmobjects", {0}, [] { return i32(0); }, owned_vmobjects},
     {"kern.uuid", {0}, [] { return str("2E2AB47B-9C29-3D5B-9F11-2F6E6C2C1A27"); }},
     {"kern.bootsessionuuid", {0}, [] { return str(boot_session_uuid()); }},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},

@@ -134,7 +134,17 @@ vm_region), `kern.corefile` (macOS only: an iPhone kernel has no CONFIG_COREDUMP
 plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time`,
 `kern.useractive_abs_time`, `vm.darkwake_mode`, `kern.total_corpses_count` and
 `kern.msgbuf` do not appear in the shared cache's strings: lower priority.
-`vm.get_owned_vmobjects` is still to do.
+
+**Done: the plan's remaining sysctls** (host test `tests/host/sysctltest.cpp`): `kern.msgbuf`
+(16384 on iOS, 131072 on the Mac; root may set 1 byte to 1 MiB), `vm.darkwake_mode` (0 or 1),
+`kern.wake_abs_time`, `kern.sleep_abs_time`, `kern.useractive_abs_time`,
+`kern.userinactive_abs_time` and `kern.sleeptime` (0: the system never sleeps here, as
+`kern.waketime` already said), `vm.get_owned_vmobjects` (always empty: no task owns
+purgeable or tagged memory here). `kern.total_corpses_count` exists only on DEVELOPMENT
+kernels, so `ENOENT` is right. Shortcut: msgbuf and darkwake values are per process.
+`kern.bootuuid` and `kern.apfsprebootuuid` stay `ENOENT`: XNU reads them from the device
+tree's `chosen` node, which iBoot fills and fwprep's registry does not have; add them there
+if Security or configd need them.
 
 
 - **Done** (`tests/guest/psettasks.c`): `host_processor_set_priv`, `processor_set_tasks`,
@@ -156,9 +166,7 @@ plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time
   (KERN_INVALID_ARGUMENT: no task is a corpse). Shortcut: no corpses are made.
 - **Process and memory tools, still to do:** `mach_zone_info`, `mach_memory_info` and
   `mach_zone_info_for_zone` (zprint): left unanswered, since ikernel has no kernel zones
-  to report and made-up counts would mislead; sysctls
-  `kern.msgbuf` (dmesg), `kern.corefile`, `vm.self_region_footprint`,
-  `vm.get_owned_vmobjects`, `kern.total_corpses_count`, `machdep.virtual_address_size`.
+  to report and made-up counts would mislead.
 - **Networking tools (network_cmds):** the `net.*.pcblist_n`, `*.stats`, `*.pcbcount` sysctls
   (netstat), `net.systm.kctl.*` and `kevt.*`, and the BPF ioctls (`BIOC*`, tcpdump-like
   tools). configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,

@@ -35,6 +35,21 @@ bool path_of(int32_t, char* out, size_t cap) {
 }  // namespace idroid::proc
 
 bool idroid::memobj::prepare_write(uint64_t, uint64_t) { return false; }
+// What the entries table refers to, for the checks that look entries up by name.
+uint32_t idroid::loader::g_platform = 2;  // iOS
+char idroid::g_exe_path[1024];
+bool idroid::proc::g_sileo_enabled = false;
+int64_t idroid::commpage::boot_us() { return 0; }
+const idroid::identity::Identity& idroid::identity::get() { static const Identity id{}; return id; }
+bool idroid::identity::ios() { return true; }
+void idroid::logf(const char*, ...) {}
+idroid::proc::MemoryPressure idroid::proc::memory_pressure() { return {}; }
+uint32_t idroid::proc::memorystatus_pressure() { return 0; }
+int idroid::threads::worker_count() { return 0; }
+idroid::mig::Kobj idroid::ipc::kobject_of(uint32_t name, uint64_t* data) {
+  if (data) *data = 0;
+  return name == 5 ? mig::Kobj::kTask : mig::Kobj::kNone;  // 5: a task port in these checks
+}
 
 namespace {
 
@@ -50,6 +65,71 @@ void check(bool ok, const char* what) {
   } else {
     printf("ok %s\n", what);
   }
+}
+
+// Tier 2 sysctls, through their entries and handlers: kern.msgbuf, vm.darkwake_mode
+// (read, root-only write, value checks) and the power manager's absolute times.
+void check_tier2() {
+  using namespace idroid;
+  using namespace idroid::trap;
+  const uint64_t old_hi = vm::g_guest_hi;
+  vm::g_guest_hi = UINT64_MAX;
+  auto call = [&](const char* name, void* oldp, size_t* oldlen, const void* newp, size_t newlen) {
+    const Entry* e = by_name(name, strlen(name));
+    if (!e) return Sys::fail(d::ENOENT_);
+    uint64_t a[6] = {0, 0, reinterpret_cast<uint64_t>(oldp), reinterpret_cast<uint64_t>(oldlen),
+                     reinterpret_cast<uint64_t>(newp), newlen};
+    return e->rw ? e->rw(a) : read_value(*e, a[2], a[3]);
+  };
+  int32_t v = 0;
+  size_t len = sizeof v;
+  check(!call("kern.msgbuf", &v, &len, nullptr, 0).err && len == 4 && v == 16384, "kern.msgbuf: 16384 on iOS");
+  proc::caller.euid = 501;
+  int32_t nv = 65536;
+  check(call("kern.msgbuf", nullptr, nullptr, &nv, sizeof nv).err == d::EPERM_, "kern.msgbuf: root only");
+  proc::caller.euid = 0;
+  check(!call("kern.msgbuf", nullptr, nullptr, &nv, sizeof nv).err, "kern.msgbuf: root sets it");
+  len = sizeof v;
+  check(!call("kern.msgbuf", &v, &len, nullptr, 0).err && v == 65536, "kern.msgbuf: the new size");
+  for (int32_t bad : {0, -1, (1 << 20) + 1})
+    check(call("kern.msgbuf", nullptr, nullptr, &bad, sizeof bad).err == d::EINVAL_, "kern.msgbuf: bad size");
+  len = sizeof v;
+  check(!call("vm.darkwake_mode", &v, &len, nullptr, 0).err && v == 0, "vm.darkwake_mode: 0");
+  nv = 2;
+  check(call("vm.darkwake_mode", nullptr, nullptr, &nv, sizeof nv).err == d::EINVAL_, "vm.darkwake_mode: 0 or 1");
+  nv = 1;
+  len = sizeof v;
+  check(!call("vm.darkwake_mode", nullptr, nullptr, &nv, sizeof nv).err &&
+            !call("vm.darkwake_mode", &v, &len, nullptr, 0).err && v == 1,
+        "vm.darkwake_mode: set to 1");
+  for (const char* n : {"kern.wake_abs_time", "kern.sleep_abs_time", "kern.useractive_abs_time",
+                        "kern.userinactive_abs_time"}) {
+    uint64_t t = 1;
+    len = sizeof t;
+    check(!call(n, &t, &len, nullptr, 0).err && len == 8 && t == 0, n);
+  }
+  {
+    uint32_t task = 5, other = 6;
+    size_t sz = 99;
+    check(!call("vm.get_owned_vmobjects", nullptr, &sz, &task, sizeof task).err && sz == 0,
+          "vm.get_owned_vmobjects: probe, none owned");
+    uint64_t list[8];
+    memset(list, 0xff, sizeof list);
+    sz = sizeof list;
+    check(!call("vm.get_owned_vmobjects", list, &sz, &task, sizeof task).err && sz == 8 && list[0] == 0,
+          "vm.get_owned_vmobjects: entries 0");
+    sz = 63;
+    check(call("vm.get_owned_vmobjects", list, &sz, &task, sizeof task).err == d::ENOMEM_,
+          "vm.get_owned_vmobjects: room for one entry");
+    sz = sizeof list;
+    check(call("vm.get_owned_vmobjects", list, &sz, &other, sizeof other).err == d::ESRCH_,
+          "vm.get_owned_vmobjects: no task");
+    check(call("vm.get_owned_vmobjects", list, &sz, &task, 8).err == d::EINVAL_,
+          "vm.get_owned_vmobjects: a port name in");
+  }
+  check(call("kern.total_corpses_count", &v, &len, nullptr, 0).err == d::ENOENT_,
+        "kern.total_corpses_count: DEVELOPMENT kernels only");
+  vm::g_guest_hi = old_hi;
 }
 
 struct GuestMem {
@@ -273,6 +353,7 @@ int main() {
   }
 
   check_procargs();
+  check_tier2();
   check_name_and_format();
   if (failures) return 1;
   printf("all sysctltest checks passed\n");
