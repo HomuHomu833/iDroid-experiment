@@ -145,10 +145,13 @@ plan's other names, `kern.bootuuid`, `kern.apfsprebootuuid`, `kern.wake_abs_time
 - **Done** (`tests/guest/psettasks.c`): `host_processors`, `processor_info` (basic, load,
   stat and stat64), `processor_get_assignment`: a port per CPU. Shortcut: the stat
   counters are 0, and `processor_start`/`exit`/`control`/`assign` are not answered.
+- **Done** (`tests/guest/inspectinfo.c`): `task_get_exception_ports_info` (from a read
+  port too), `thread_get_exception_ports_info` (handlers as opaque port and receiver ids),
+  `mach_vm_page_info` (the caller's own task; object id, offset and depth are 0),
+  `task_purgable_info` (all 0: nothing is ever volatile here).
 - **Process and memory tools, still to do:** `mach_zone_info`, `mach_memory_info` and
   `mach_zone_info_for_zone` (zprint); `task_generate_corpse`, `task_map_corpse_info_64`,
-  `task_get_exception_ports_info`, `thread_get_exception_ports_info`,
-  `thread_get_mach_voucher`, `mach_vm_page_info`, `task_purgable_info`; sysctls
+  `thread_get_mach_voucher`; sysctls
   `kern.msgbuf` (dmesg), `kern.corefile`, `vm.self_region_footprint`,
   `vm.get_owned_vmobjects`, `kern.total_corpses_count`, `machdep.virtual_address_size`.
 - **Networking tools (network_cmds):** the `net.*.pcblist_n`, `*.stats`, `*.pcbcount` sysctls

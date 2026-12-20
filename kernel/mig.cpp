@@ -716,6 +716,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_mach_port_space_basic_info && rq.id != gen::MIG_mach_vm_region_recurse &&
        rq.id != gen::MIG_vm_region_recurse_64 && rq.id != gen::MIG_mach_task_is_self &&
        rq.id != gen::MIG_mach_vm_page_query && rq.id != gen::MIG_mach_vm_page_range_query &&
+       rq.id != gen::MIG_task_get_exception_ports_info && rq.id != gen::MIG_mach_vm_page_info &&
+       rq.id != gen::MIG_task_purgable_info &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
       (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics &&
        rq.id != gen::MIG_processor_set_info && rq.id != gen::MIG_processor_set_tasks &&
@@ -1397,6 +1399,42 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.ports(ep.ports, disp, ipc::kMaxExceptionPorts, payload, 4 * (1 + 3 * ep.count));
       return 0;
     }
+    case gen::MIG_task_get_exception_ports_info:
+    case gen::MIG_thread_get_exception_ports_info: {
+      // XNU osfmk/kern/ipc_tt.c: as *_get_exception_ports, from a read port too, but each
+      // handler is an ipc_info_port {port id, receiver task id}, not a send right.
+      // (port, mask) -> masks[], handlers_info[], behaviors[], flavors[], all SameCount.
+      const bool is_task = rq.id == gen::MIG_task_get_exception_ports_info;
+      if (rq.data_size != 4 || (is_task ? kind != Kobj::kTask && kind != Kobj::kTaskInfo : kind != Kobj::kThread)) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint64_t tid = rq.remote;
+      int32_t pid = rq.kobj_pid;
+      if (is_task) {
+        tid = kind == Kobj::kTaskInfo ? (rq.kobj_data & 0xffffffffu) : rq.kobj_data;
+        if (kind == Kobj::kTaskInfo) pid = static_cast<int32_t>(rq.kobj_data >> 32);
+      }
+      ipc::ExceptionPorts ep{};
+      int kr = ipc::exception_ports_get(is_task ? ipc::ExcTarget::kTask : ipc::ExcTarget::kThread, tid, pid,
+                                        arg<uint32_t>(rq, 0), &ep, true);
+      if (kr) {
+        n = r.simple(kr == 16 ? KERN_INVALID_ARGUMENT : kr);
+        return 0;
+      }
+      // One count (SameCount), then the arrays packed at that length; a handler info is
+      // two words.
+      constexpr uint32_t kSlots = 14;  // EXC_TYPES_COUNT, osfmk/mach/arm/exception.h
+      ReplySpec sp;
+      const uint32_t c = ep.count < kSlots ? ep.count : kSlots;
+      sp.u32(c);
+      for (uint32_t i = 0; i < c; ++i) sp.u32(ep.masks[i]);
+      for (uint32_t i = 0; i < c; ++i) { sp.u32(ep.ports[i]); sp.u32(ep.receivers[i]); }
+      for (uint32_t i = 0; i < c; ++i) sp.u32(ep.behaviors[i]);
+      for (uint32_t i = 0; i < c; ++i) sp.u32(ep.flavors[i]);
+      n = r.spec(sp);
+      return 0;
+    }
     case gen::MIG_host_set_special_port_from_user:
       // (which, port descriptor)
       n = r.simple(ipc::host_special_set(arg<int32_t>(rq, 0), rq.nports ? rq.ports[0] : 0));
@@ -1711,6 +1749,47 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         memcpy(out8 + 12, &max, 4);
         n = r.simple(KERN_SUCCESS, out8, 16);
       }
+      return 0;
+    }
+    case gen::MIG_mach_vm_page_info: {
+      // XNU osfmk/vm/vm_map.c: (address, flavor, infoCnt) -> info[infoCnt]. Only
+      // VM_PAGE_INFO_BASIC (1), whose count is 8, or 7 for callers of its unpadded form.
+      if (kind != Kobj::kTask && kind != Kobj::kTaskInfo) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint32_t cnt = rq.data_size >= 16 ? arg<uint32_t>(rq, 12) : 0;
+      if (rq.data_size != 16 || arg<int32_t>(rq, 8) != 1 || (cnt != 8 && cnt != 7)) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (resolve_task() != ipc::current_task()) {  // as mach_vm_page_query, below
+        ILOG(kMissing, "mach_vm_page_info of another task");
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      // {disposition, ref_count, object_id (u64), offset (u64), depth, pad}
+      // shortcut: object_id, offset and depth are 0 (no VM objects are modeled); fill
+      // them if a tool tells objects apart by them.
+      int32_t info[8] = {};
+      info[0] = page_disposition(arg<uint64_t>(rq, 0));
+      info[1] = info[0] ? 1 : 0;
+      ReplySpec sp;
+      sp.u32(cnt);
+      sp.append(info, cnt * 4);
+      n = r.spec(sp);
+      return 0;
+    }
+    case gen::MIG_task_purgable_info: {
+      // XNU osfmk/kern/task.c: the task's volatile purgeable memory, {count, size} for
+      // eight FIFO queues, the obsolete queue and eight LIFO queues. Nothing here is ever
+      // made volatile (purgable_control keeps every object nonvolatile), so all are 0.
+      if (kind != Kobj::kTask && kind != Kobj::kTaskInfo) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint8_t stats[17 * 16] = {};
+      n = r.simple(KERN_SUCCESS, stats, sizeof stats);
       return 0;
     }
     case gen::MIG_mach_vm_page_query:

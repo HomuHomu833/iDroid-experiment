@@ -71,13 +71,16 @@ inline constexpr uint32_t kMaxExceptionPorts = 32;
 struct ExceptionPorts {
   uint32_t count;
   uint32_t masks[kMaxExceptionPorts];
-  uint32_t ports[kMaxExceptionPorts];  // send-right names in caller's space (0 for unused)
+  uint32_t ports[kMaxExceptionPorts];  // send-right names in caller's space (0 for unused);
+                                       // with info: the ports' opaque ids
+  uint32_t receivers[kMaxExceptionPorts];  // with info: the receiving tasks' ids (0: none)
   int32_t behaviors[kMaxExceptionPorts];
   int32_t flavors[kMaxExceptionPorts];
 };
 enum class ExcTarget : uint8_t { kHost, kTask, kThread };
+// info: *_get_exception_ports_info, which names the ports by opaque ids and gives no rights.
 int exception_ports_get(ExcTarget target, uint64_t target_id, int32_t expected_pid, uint32_t mask,
-                        ExceptionPorts* out);
+                        ExceptionPorts* out, bool info = false);
 int exception_ports_set(ExcTarget target, uint64_t target_id, int32_t expected_pid, uint32_t mask,
                         uint32_t new_port_name, int32_t behavior, int32_t flavor);
 int exception_ports_swap(ExcTarget target, uint64_t target_id, int32_t expected_pid, uint32_t mask,

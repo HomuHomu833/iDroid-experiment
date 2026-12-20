@@ -2567,7 +2567,13 @@ int validate_exc_set(uint32_t mask, uint32_t new_port_name, int32_t behavior,
   return 0;
 }
 
-void collect_exc(ExcAction* table, uint32_t mask, ExceptionPorts* out) {
+// An opaque, stable, nonzero id for a kernel object, as XNU's VM_KERNEL_ADDRHASH gives
+// user space instead of an address.
+uint32_t object_hash(uint64_t v) {
+  return static_cast<uint32_t>(((v + 0x5bd1e995u) * 0x9e3779b97f4a7c15ull) >> 32) | 1;
+}
+
+void collect_exc(ExcAction* table, uint32_t mask, ExceptionPorts* out, bool info = false) {
   *out = {};
   if (!table) return;
   uint64_t keys[kMaxExceptionPorts] = {};
@@ -2588,7 +2594,11 @@ void collect_exc(ExcAction* table, uint32_t mask, ExceptionPorts* out) {
       out->masks[k] = (1u << i);
       out->behaviors[k] = ex.behavior;
       out->flavors[k] = ex.flavor;
-      if (pid) {
+      if (pid && info) {
+        const int32_t rt = g->ports[pid].recv_task;
+        out->ports[k] = object_hash(ex.port_key);
+        out->receivers[k] = rt >= 0 ? object_hash((uint64_t{1} << 63) | (uint64_t(g->tasks[rt].pid) << 16) | rt) : 0;
+      } else if (pid) {
         g->ports[pid].srights++;
         out->ports[k] = insert(pid, R_SEND);
       } else {
@@ -2618,14 +2628,14 @@ void apply_exc(ExcAction* table, uint32_t mask, uint32_t new_id, uint64_t new_ke
 }  // namespace
 
 int exception_ports_get(ExcTarget target, uint64_t target_id, int32_t expected_pid, uint32_t mask,
-                        ExceptionPorts* out) {
+                        ExceptionPorts* out, bool info) {
   if (!out) return 4;
   *out = {};
   if (!valid_exc_mask(mask)) return 4;
   IpcHold h;
   ExcAction* table = nullptr;
   if (int kr = resolve_exc_table(target, target_id, expected_pid, false, &table)) return kr;
-  collect_exc(table, mask, out);
+  collect_exc(table, mask, out, info);
   return 0;
 }
 

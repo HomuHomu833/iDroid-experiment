@@ -32,7 +32,7 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-221 of 345 handled, 124 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+225 of 345 handled, 120 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
 203:mach_host.mach_memory_object_memory_entry 209:mach_host.host_virtual_physical_table_info
@@ -60,7 +60,7 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 3239:mach_port.mach_port_kobject_description_from_user
 3241:mach_port.mach_port_get_service_port_info 3401:task.task_terminate 3406:task.task_set_info
 3411:task.thread_create_from_user 3433:task.task_get_state 3434:task.task_set_state
-3435:task.task_set_phys_footprint_limit 3438:task.task_purgable_info 3439:task.task_get_mach_voucher
+3435:task.task_set_phys_footprint_limit 3439:task.task_get_mach_voucher
 3440:task.task_set_mach_voucher 3441:task.task_swap_mach_voucher 3442:task.task_generate_corpse
 3443:task.task_map_corpse_info 3444:task.task_register_dyld_image_infos
 3445:task.task_unregister_dyld_image_infos 3446:task.task_get_dyld_image_infos
@@ -68,24 +68,23 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 3449:task.task_register_dyld_get_process_state 3450:task.task_map_corpse_info_64
 3451:task.task_inspect 3452:task.task_get_exc_guard_behavior 3453:task.task_set_exc_guard_behavior
 3456:task.task_dyld_process_info_notify_register 3459:task.task_dyld_process_info_notify_deregister
-3460:task.task_get_exception_ports_info 3461:task.task_test_sync_upcall
-3462:task.task_set_corpse_forking_behavior 3463:task.task_test_async_upcall_propagation
-3464:task.task_map_kcdata_object_64 3465:task.task_register_hardened_exception_handler
-3601:thread_act.act_get_state_to_user 3602:thread_act.act_set_state_from_user
-3604:thread_act.thread_set_state_from_user 3607:thread_act.thread_abort
-3608:thread_act.thread_abort_safely 3610:thread_act.thread_get_special_port_from_user
-3611:thread_act.thread_set_special_port 3625:thread_act.thread_get_mach_voucher
-3626:thread_act.thread_set_mach_voucher 3627:thread_act.thread_swap_mach_voucher
-3628:thread_act.thread_convert_thread_state 3629:thread_act.thread_raise_exception
-3630:thread_act.thread_get_exception_ports_info 3631:thread_act.thread_adopt_exception_handler
+3461:task.task_test_sync_upcall 3462:task.task_set_corpse_forking_behavior
+3463:task.task_test_async_upcall_propagation 3464:task.task_map_kcdata_object_64
+3465:task.task_register_hardened_exception_handler 3601:thread_act.act_get_state_to_user
+3602:thread_act.act_set_state_from_user 3604:thread_act.thread_set_state_from_user
+3607:thread_act.thread_abort 3608:thread_act.thread_abort_safely
+3610:thread_act.thread_get_special_port_from_user 3611:thread_act.thread_set_special_port
+3625:thread_act.thread_get_mach_voucher 3626:thread_act.thread_set_mach_voucher
+3627:thread_act.thread_swap_mach_voucher 3628:thread_act.thread_convert_thread_state
+3629:thread_act.thread_raise_exception 3631:thread_act.thread_adopt_exception_handler
 3632:thread_act.thread_suspend2 3633:thread_act.thread_resume2 3806:vm_map.vm_read_list
 3807:vm_map.vm_write 3810:vm_map.vm_msync 3813:vm_map.vm_machine_attribute 3815:vm_map.task_wire
 3817:vm_map.vm_map_page_query 3818:vm_map.mach_vm_region_info 3819:vm_map.vm_mapped_pages_info
 3821:vm_map.vm_region_recurse 3823:vm_map.mach_vm_region_info_64 3830:vm_map.vm_purgable_control
 3831:vm_map.vm_map_exec_lockdown 3833:vm_map.vm_reallocate 4805:mach_vm.mach_vm_read_list
 4806:mach_vm.mach_vm_write 4809:mach_vm.mach_vm_msync 4812:mach_vm.mach_vm_machine_attribute
-4819:mach_vm.mach_vm_page_info 4827:mach_vm.mach_vm_update_pointers_with_remote_tags
-4829:mach_vm.mach_vm_reallocate 4900:memory_entry.mach_memory_entry_purgable_control
+4827:mach_vm.mach_vm_update_pointers_with_remote_tags 4829:mach_vm.mach_vm_reallocate
+4900:memory_entry.mach_memory_entry_purgable_control
 4901:memory_entry.mach_memory_entry_access_tracking
 4903:memory_entry.mach_memory_entry_get_page_counts
 5400:mach_voucher.mach_voucher_extract_attr_content
@@ -1151,7 +1150,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 234:mach_host.mach_zone_get_btlog_records: system_cmds
 401:host_priv.host_reboot: Libc
 3224:mach_port.mach_port_dnrequest_info: libdispatch
-3438:task.task_purgable_info: system_cmds
 3442:task.task_generate_corpse: system_cmds
 3444:task.task_register_dyld_image_infos: dyld
 3445:task.task_unregister_dyld_image_infos: dyld
@@ -1162,11 +1160,8 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 3450:task.task_map_corpse_info_64: dyld system_cmds
 3456:task.task_dyld_process_info_notify_register: dyld
 3459:task.task_dyld_process_info_notify_deregister: dyld
-3460:task.task_get_exception_ports_info: system_cmds
 3625:thread_act.thread_get_mach_voucher: system_cmds
-3630:thread_act.thread_get_exception_ports_info: system_cmds
 3830:vm_map.vm_purgable_control: libmalloc
-4819:mach_vm.mach_vm_page_info: system_cmds
 5404:mach_voucher.mach_voucher_debug_info: libdispatch system_cmds
 ```
 

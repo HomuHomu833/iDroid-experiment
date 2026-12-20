@@ -90,7 +90,7 @@ static int32_t exc_last_pid = -1;
 static uint32_t exc_last_mask = 0, exc_last_port = 0;
 static int32_t exc_last_beh = 0, exc_last_flv = 0, exc_rc = 0;
 static ExceptionPorts exc_reply{};
-int exception_ports_get(ExcTarget target, uint64_t tid, int32_t pid, uint32_t mask, ExceptionPorts* out) {
+int exception_ports_get(ExcTarget target, uint64_t tid, int32_t pid, uint32_t mask, ExceptionPorts* out, bool) {
   ++exc_calls;
   exc_last_target = target;
   exc_last_tid = tid;
