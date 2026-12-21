@@ -318,6 +318,12 @@ registers). `__nexus_get_opt` and `__channel_get_opt` are `ENODEV` on any open d
 (no Skywalk objects). The calls `compiled_out` and `ios_enosys` answer are now named, not
 numbered.
 
+**Done: the dyld shared-region calls** (`tests/guest/rarecalls.c`).
+`shared_region_map_and_slide_2_np` makes XNU's count, copyin and per-file checks; the
+cache is mapped at exec here, so a valid request ends as XNU's does on a mapped region
+(`KERN_FAILURE`: `EINVAL`). `map_with_linking_np` is `EINVAL`, as every failure of it is:
+there is no dyld pager (shortcut), and dyld links those pages itself.
+
 **Done: NECP policy sessions** (`tests/guest/necpsession.c`). `necp_session_open` needs a
 platform binary and root or `com.apple.private.necp.policies` (`EACCES`), and gives a
 close-on-exec, close-on-fork descriptor whose state lives in a memfd, so duplicates share

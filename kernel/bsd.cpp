@@ -4461,6 +4461,59 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!vm::range_in_guest(a[0], 8)) return Sys::fail(d::EFAULT_);
       memcpy(gp<uint8_t>(a[0]), &loader::g_cache.base, 8);
       return Sys::ok();
+    case B_shared_region_map_and_slide_2_np: {
+      // vm_unix.c shared_region_map_and_slide_2_np(files_count, files, mappings_count,
+      // mappings): no file or no mapping is done at once; more than 256 files or 2048 mappings
+      // is KERN_FAILURE, returned as it is (5); the files (struct shared_file_np, 12 bytes) and
+      // mappings (struct shared_file_mapping_slide_np, 48 bytes) are copied in, a file
+      // claiming more mappings than given is KERN_FAILURE; then shared_region_map_and_slide_setup
+      // checks each file: fd -1 takes one page-aligned mapping from memory (EINVAL), others
+      // must be open (EBADF), files (EINVAL), readable (EPERM) and regular (EINVAL). Then
+      // vm_shared_region_map_file: ikernel maps the shared cache at exec, so the region is
+      // always mapped already (sr_first_mapping set): KERN_FAILURE, which is EINVAL.
+      const uint32_t nfiles = static_cast<uint32_t>(a[0]), nmaps = static_cast<uint32_t>(a[2]);
+      if (!nfiles || !nmaps) return Sys::ok();
+      if (nfiles > 256 || nmaps > 256 * 8) return Sys::fail(5 /*KERN_FAILURE*/);
+      struct File { int32_t fd; uint32_t count, slide; };
+      struct Mapping { uint64_t address, size, file_offset, slide_size, slide_start; uint32_t max_prot, init_prot; };
+      std::vector<File> files(nfiles);
+      std::vector<Mapping> maps(nmaps);
+      if (!copy_in(files.data(), a[1], nfiles * sizeof(File)) || !copy_in(maps.data(), a[3], nmaps * sizeof(Mapping)))
+        return Sys::fail(d::EFAULT_);
+      uint64_t next = 0;
+      for (const auto& f : files)
+        if ((next += f.count) > nmaps) return Sys::fail(5 /*KERN_FAILURE*/);
+      next = 0;
+      for (const auto& f : files) {
+        const uint64_t first = next;
+        next += f.count;
+        if (!f.count) continue;
+        if (f.fd == -1) {
+          if (f.count > 1 || (maps[first].address | maps[first].size) & (vm::kPage - 1)) return Sys::fail(d::EINVAL_);
+          continue;
+        }
+        struct stat st;
+        const int fl = fcntl(f.fd, F_GETFL);
+        if (fl < 0 || fstat(f.fd, &st)) return Sys::fail(d::EBADF_);
+        char link[64], target[32] = {};
+        snprintf(link, sizeof link, "/proc/self/fd/%d", f.fd);
+        readlink(link, target, sizeof target - 1);
+        if (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode) || !strncmp(target, "anon_inode:", 11))
+          return Sys::fail(d::EINVAL_);  // not a vnode
+        if ((fl & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EPERM_);
+        if (!S_ISREG(st.st_mode)) return Sys::fail(d::EINVAL_);
+      }
+      return Sys::fail(d::EINVAL_);
+    }
+    case B_map_with_linking_np:
+      // vm_unix.c map_with_linking_np(regions, region_count, link_info, link_info_size): every
+      // failure, from its argument checks (no region or over 5, link info of 40 bytes or less
+      // or 64 MiB or more, a version other than 7, a page size other than the kernel's) to
+      // the mapping itself, is EINVAL; only an allocation failure is ENOMEM.
+      // shortcut: ikernel has no dyld pager (vm_dyld_pager.c) to apply chained fixups as pages
+      // come in, so the mapping fails too and dyld links those pages itself, as it does
+      // where the call is refused. Add the pager if dyld's own linking ever costs too much.
+      return Sys::fail(d::EINVAL_);
     case B_csops: return csops(c, a, false);
     case B_csops_audittoken: return csops(c, a, true);
     case B_ptrace:
