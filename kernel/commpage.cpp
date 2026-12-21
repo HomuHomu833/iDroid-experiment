@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <ctime>
 #include <initializer_list>
@@ -18,6 +19,7 @@
 #include "log.h"
 #include "signals.h"
 #include "shm.h"
+#include "threads.h"
 #include "quiescent.h"
 #include "vm.h"
 
@@ -124,6 +126,16 @@ const Scale host_scale = make_scale(host_rate);
 
 uint64_t absolute_time() {
   return kFrequency + scale_ticks(cntvct() - boot_counter, host_scale);
+}
+
+uint64_t wait_until(uint64_t deadline) {
+  const uint64_t now = absolute_time();
+  if (deadline <= now) return 0;
+  const uint64_t ns = ticks_to_ns_saturating(deadline - now);
+  const timespec ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
+  threads::BlockingGuard bg;  // only a wait that sleeps gives up its worker slot
+  if (nanosleep(&ts, nullptr) < 0 && errno == EINTR) return 14;  // KERN_ABORTED
+  return 0;
 }
 
 void update_fast_time(bool allow) {

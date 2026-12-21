@@ -3,6 +3,7 @@
 // The commpage's CPU quiescent counter (kernel/commpage.cpp): it moves on traps, not faster
 // than once in 4 ms however many threads and forked processes trap, a token as dispatch_once
 // keeps it becomes "done for everybody", and the guest cannot write the page.
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -22,6 +24,7 @@
 #include "../../kernel/log.h"
 #include "../../kernel/quiescent.h"
 #include "../../kernel/shm.h"
+#include "../../kernel/threads.h"
 #include "../../kernel/vm.h"
 
 extern "C" {
@@ -143,6 +146,88 @@ bool cluster_pages_match(const cpu_topo::Info& topo) {
   return true;
 }
 
+void on_wake(int) {}
+
+// mach_wait_until: an absolute deadline in absolute_time() ticks. Bounds are wide on purpose.
+void test_wait_until() {
+  const uint64_t second = commpage::kFrequency;
+  auto timed = [](uint64_t deadline, uint64_t* result) {
+    const double t0 = ms();
+    *result = commpage::wait_until(deadline);
+    return (ms() - t0) / 1000;
+  };
+  uint64_t r = 99;
+  double took = timed(commpage::absolute_time() - 1, &r);
+  check(r == 0 && took < 2, "a deadline just past returns success at once");
+  took = timed(1, &r);
+  check(r == 0 && took < 2, "a deadline of 1 returns success at once");
+  took = timed(0, &r);
+  check(r == 0 && took < 2, "a deadline of 0 returns success at once");
+  took = timed(commpage::absolute_time() + second / 10, &r);
+  check(r == 0 && took >= 0.05 && took < 10, "a short wait returns success after the time");
+
+  // A signal with a handler and no SA_RESTART ends the sleep, as it does a guest's.
+  struct sigaction sa {};
+  sa.sa_handler = on_wake;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGUSR1, &sa, nullptr);
+  const uint64_t cases[] = {commpage::absolute_time() + 60 * second, UINT64_MAX};
+  const char* names[] = {"a deadline a minute away", "a deadline of UINT64_MAX"};
+  struct Wait {
+    std::atomic<bool> done{false};
+    std::atomic<bool> started{false};
+    uint64_t result = 99;
+    double took = 0;
+  };
+  for (int i = 0; i < 2; ++i) {
+    // The waiter runs on its own thread and the main thread keeps sending SIGUSR1 until it
+    // reports back (a signal handled before the sleep begins is lost), with a bound so that a
+    // wait that is never ended (a restarted sleep) fails the test instead of hanging it.
+    auto w = std::make_shared<Wait>();
+    const uint64_t deadline = cases[i];
+    std::thread waiter([w, deadline] {
+      w->started.store(true, std::memory_order_release);
+      const double t0 = ms();
+      w->result = commpage::wait_until(deadline);
+      w->took = (ms() - t0) / 1000;
+      w->done.store(true, std::memory_order_release);
+    });
+    const pthread_t tid = waiter.native_handle();
+    while (!w->started.load(std::memory_order_acquire)) usleep(1000);
+    usleep(200000);
+    const double t0 = ms();
+    while (!w->done.load(std::memory_order_acquire) && ms() - t0 < 20000) {
+      pthread_kill(tid, SIGUSR1);
+      usleep(50000);
+    }
+    char what[96];
+    if (!w->done.load(std::memory_order_acquire)) {
+      snprintf(what, sizeof what, "%s is ended by a signal within the bound", names[i]);
+      check(false, what);
+      waiter.detach();  // still asleep; the process ends it at exit
+      continue;
+    }
+    waiter.join();
+    snprintf(what, sizeof what, "%s is ended early by a signal with 14", names[i]);
+    check(w->result == 14 && w->took >= 0.1 && w->took < 30, what);
+  }
+
+  // A worker slot is given up only for a wait that sleeps, never for one that is already due.
+  static int enters, leaves;
+  threads::g_blocking_enter = [](bool* active) { ++enters; *active = true; };
+  threads::g_blocking_leave = [](bool active) { if (active) ++leaves; };
+  threads::t_constrained_worker = true;
+  commpage::wait_until(0);
+  commpage::wait_until(commpage::absolute_time() - 1);
+  check(enters == 0 && leaves == 0, "a deadline already past does not give up the worker slot");
+  enters = leaves = 0;
+  commpage::wait_until(commpage::absolute_time() + second / 50);
+  check(enters == 1 && leaves == 1, "a wait that sleeps gives up the worker slot and takes it back");
+  threads::t_constrained_worker = false;
+  threads::g_blocking_enter = nullptr;
+  threads::g_blocking_leave = nullptr;
+}
+
 }  // namespace
 
 int main() {
@@ -249,14 +334,27 @@ int main() {
   check(commpage::ticks_to_ns_saturating(0) == 0, "0 ticks are 0 ns");
   check(commpage::ticks_to_ns_saturating(3) == 125, "3 ticks are 125 ns");
   check(commpage::ticks_to_ns_saturating(commpage::kFrequency) == 1000000000ull, "one second of ticks is a second");
-  const uint64_t edge = UINT64_MAX / 125 * 3;  // largest tick count whose result still fits
+  // The real boundary: the largest count whose nanoseconds fit is floor(UINT64_MAX * 3 / 125) (computed in
+  // 128 bits; dividing first would stop two ticks short). One tick more must hold at the maximum.
+  const uint64_t edge = static_cast<uint64_t>(static_cast<__uint128_t>(UINT64_MAX) * 3 / 125);
   check(commpage::ticks_to_ns_saturating(edge) == static_cast<uint64_t>(static_cast<__uint128_t>(edge) * 125 / 3),
         "the largest count that fits is exact");
-  const uint64_t far[] = {edge + 3, 1ull << 62, 0xF000000000000000ull, UINT64_MAX - 1, UINT64_MAX};
+  check(commpage::ticks_to_ns_saturating(edge) < UINT64_MAX, "the largest count that fits is below the maximum");
+  check(commpage::ticks_to_ns_saturating(edge - 1) == static_cast<uint64_t>(static_cast<__uint128_t>(edge - 1) * 125 / 3),
+        "the count below it is exact");
+  check(commpage::ticks_to_ns_saturating(edge + 1) == UINT64_MAX, "one count past it holds at the maximum");
+  const uint64_t far[] = {edge + 2, edge + 3, 1ull << 62, 0xF000000000000000ull, UINT64_MAX - 1, UINT64_MAX};
   for (uint64_t t : far)
     check(commpage::ticks_to_ns_saturating(t) == UINT64_MAX, "a far count holds at the maximum");
-  check(commpage::ticks_to_ns_saturating(1ull << 59) > 1000000000ull * 3600 * 24 * 365 * 100,
-        "a count that wrapped in 64 bits to a short sleep does not");
+  // UINT64_MAX / 125 + 1 ticks times 125 wraps in 64 bits to 9, which divided by 3 is a 3 ns sleep.
+  const uint64_t wrap = UINT64_MAX / 125 + 1;
+  check(static_cast<uint64_t>(wrap * 125) / 3 == 3, "the wrapped product is the short sleep this guards against");
+  check(commpage::ticks_to_ns_saturating(wrap) == static_cast<uint64_t>(static_cast<__uint128_t>(wrap) * 125 / 3),
+        "a count that wrapped in 64 bits to a 3 ns sleep gets its real length");
+  check(commpage::ticks_to_ns_saturating(wrap) > 1000000000ull * 3600 * 24 * 365 * 10,
+        "and it is years, not nanoseconds");
+
+  test_wait_until();
 
   printf(g_fails ? "%d failures\n" : "done\n", g_fails);
   return g_fails != 0;

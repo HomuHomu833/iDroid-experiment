@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdarg>
@@ -144,7 +145,8 @@ void collect() {}
 void port_gone(uint64_t) {}
 }
 namespace iosurface {
-void port_gone(uint32_t) {}
+int port_gone_calls = 0;
+void port_gone(uint32_t) { ++port_gone_calls; }
 }
 namespace mig {
 constexpr uint32_t kTestRequest = 0x7373;
@@ -438,6 +440,62 @@ static void descriptor_validation(uint32_t port) {
   fresh(1);
   put_desc(m + 28, 1, 8, 2, 0x1000);
   check(send_raw(m, 28 + 16, port, true) == kType, "an out-of-line copy option of 2: invalid type");
+
+  // The per-message port limit (16383) also counts port descriptors written one by one, and a list
+  // over it is refused at the descriptor that crosses it, whatever follows.
+  {
+    constexpr uint32_t kMaxPorts = 16383;
+    uint32_t zero_name[1] = {0};
+    std::vector<uint8_t> big(28 + 12 * (kMaxPorts + 2) + 16, 0);
+    auto build = [&](uint32_t inline_ports, bool with_array) {
+      std::fill(big.begin(), big.end(), 0);
+      const uint32_t ndesc = inline_ports + (with_array ? 1 : 0);
+      memcpy(big.data() + 24, &ndesc, 4);
+      for (uint32_t i = 0; i < inline_ports; ++i) put_desc(big.data() + 28 + 12 * i, 0, 0, 20);
+      if (with_array)
+        put_desc(big.data() + 28 + 12 * inline_ports, 2, 1, 20, reinterpret_cast<uint64_t>(zero_name));
+      return 28 + 12 * inline_ports + (with_array ? 16u : 0u);
+    };
+    auto drain_big = [&](uint32_t size, uint32_t inline_ports, bool with_array) {
+      std::vector<uint8_t> rcv(size + 68 + 64, 0);
+      trap::Ctx ctx{};
+      ipc::MsgArgs b{};
+      b.options = 2 | 0x100;
+      b.buf = reinterpret_cast<uint64_t>(rcv.data());
+      b.rcv_size = static_cast<uint32_t>(rcv.size());
+      b.rcv_name = port;
+      const bool received = ipc::mach_msg(ctx, b) == 0;
+      check(received, "a long descriptor list is received");
+      uint32_t ndesc = 0;
+      memcpy(&ndesc, rcv.data() + 24, 4);
+      const bool all = ndesc == inline_ports + (with_array ? 1 : 0);
+      check(all, "...with every descriptor");
+      check(inline_ports > 0 && rcv[28 + 11] == 0 && rcv[28 + 12 * (inline_ports - 1) + 11] == 0,
+            "...the inline ones port descriptors, first and last");
+      if (!with_array) return;
+      const uint8_t* d = rcv.data() + 28 + 12 * inline_ports;
+      const bool last = d[11] == 2;
+      check(last, "...and the array of one still last");
+      // Without the array in the message, d is not a descriptor: do not read or free through it.
+      if (!received || !all || !last) return;
+      uint64_t addr;
+      uint32_t count;
+      memcpy(&addr, d, 8);
+      memcpy(&count, d + 12, 4);
+      check(count == 1 && addr && reinterpret_cast<const uint32_t*>(addr)[0] == 0, "...holding its one null name");
+      if (addr) vm::deallocate(addr, count * 4ull);
+    };
+    uint32_t size = build(kMaxPorts + 1, false);
+    check(send_raw(big.data(), size, port, true) == kLarge, "16384 port descriptors: too large");
+    size = build(kMaxPorts, true);
+    check(send_raw(big.data(), size, port, true) == kLarge, "16383 port descriptors and an array of one: too large");
+    size = build(kMaxPorts, false);
+    check(send_raw(big.data(), size, port, true) == 0, "16383 port descriptors: sent");
+    drain_big(size, kMaxPorts, false);
+    size = build(kMaxPorts - 1, true);
+    check(send_raw(big.data(), size, port, true) == 0, "16382 port descriptors and an array of one: sent");
+    drain_big(size, kMaxPorts - 1, true);
+  }
 
   // A bogus name in an out-of-line port array: refused, rather than sent as if it held.
   uint32_t names[2] = {port, 0x7777};
@@ -4061,6 +4119,26 @@ int main(int argc, char** argv) {
     check(kr == 3 /*KERN_NO_SPACE*/ && dead.size() > 60000, "names used up: KERN_NO_SPACE");
     uint32_t again = ipc::port_allocate(1, &kr);
     check(again == 0 && kr == 3, "names used up: a new port is KERN_NO_SPACE too");
+    // A timer, a thread's port and a semaphore need a name here too: each is MACH_PORT_NULL, not the
+    // MACH_PORT_DEAD a caller would take for a name, and none stays allocated without one. The table
+    // holds 65536 ports, so a creation that stranded its port would run it out well within this loop.
+    check(ipc::mk_timer_create() == 0, "names used up: a timer is MACH_PORT_NULL");
+    uint32_t made = 0;
+    for (int i = 0; i < 70000; ++i) {
+      made += ipc::semaphore_create(0) != 0;
+      made += ipc::kobject_port(mig::Kobj::kThread, 0) != 0;
+    }
+    check(made == 0, "names used up: a semaphore and a thread port are MACH_PORT_NULL, none left behind");
+    // A failed creation for any other kind (an IOSurface here) answers MACH_PORT_DEAD, not 0, and the
+    // surface is released exactly once, by the failed insertion itself: the caller is not to release
+    // it again (it would be released twice), so the surface stays usable until its client lets go.
+    {
+      const int before = iosurface::port_gone_calls;
+      bool dead_ok = true;
+      for (int i = 0; i < 10; ++i) dead_ok &= ipc::kobject_port(mig::Kobj::kIoSurface, 7) == 0xffffffffu;
+      check(dead_ok, "names used up: an IOSurface port is MACH_PORT_DEAD, not MACH_PORT_NULL");
+      check(iosurface::port_gone_calls - before == 10, "names used up: one release per failed IOSurface port");
+    }
     uint8_t rcv[512 + 68] = {};
     trap::Ctx ctx{};
     ipc::MsgArgs b{};
@@ -4104,14 +4182,19 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 100 && mine == 6; ++i) ipc::port_allocate(1, &mine);
     check(mine == 6 || mine == 3, "ports used up: asked again and again, the same answer");
     check(ipc::mk_timer_create() == 0, "ports used up: a timer is MACH_PORT_NULL");
-    if (!csets.empty()) {
-      for (int i = 0; i < 10 && !csets.empty(); ++i) {
-        ipc::port_destroy(child, csets.back(), cpid);
-        csets.pop_back();
-      }
-      uint32_t back = 0;
-      check(ipc::port_allocate_task(ctp, 3, &back) == 0 && back != 0, "ports freed: a port again");
+    // Give back ports that are known to be there, from the child if it holds some and from this
+    // task otherwise (this one may have filled the table itself), and the child can have a port again.
+    int freed = 0;
+    for (; freed < 10 && !csets.empty(); ++freed) {
+      ipc::port_destroy(child, csets.back(), cpid);
+      csets.pop_back();
     }
+    for (; freed < 10 && !sets.empty(); ++freed) {
+      ipc::port_destroy(me, sets.back());
+      sets.pop_back();
+    }
+    uint32_t back = 0;
+    check(freed > 0 && ipc::port_allocate_task(ctp, 3, &back) == 0 && back != 0, "ports freed: a port again");
     for (uint32_t n : sets) ipc::port_destroy(me, n);
     ipc::task_destroy(child, cpid);
   }

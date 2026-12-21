@@ -83,4 +83,7 @@ uint64_t self_limit_bytes_remaining();
 // A task's memory limit: half the device's memory, at least 1.5 GB (the default jetsam limit).
 uint64_t task_limit_bytes();
 
+void before_fork();
+void after_fork(bool child);
+
 }  // namespace idroid::mig

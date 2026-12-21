@@ -169,8 +169,9 @@ func TestDNSJob(t *testing.T) {
 // v25 disabled accessoryd. v26 still pruned the RunAtLoad of remindd and mobiletimerd (#740).
 // v27 kept com.apple.fileindexerd, which crash-loops on ENODEV during boot.
 // v29 still removed corespeechd and disabled its Mach services. v30 still disabled gamepolicyd.
+// v36 disabled the DeviceConfiguration services.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -272,6 +273,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.findmy.findmylocated", "com.apple.icloud.findmydeviced",
 		"com.apple.icloud.searchpartyd",
 		"com.apple.financed", "com.apple.ScreenTimeAgent", "com.apple.dmd", "com.apple.homed",
+		"com.apple.deviceconfigurationd", "com.apple.DeviceConfigurationAgent",
 		"com.apple.rapportd",
 		"com.apple.biomed", "com.apple.searchd", "com.apple.spotlight.IndexAgent",
 		"com.apple.accessoryd",
@@ -342,7 +344,9 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	}
 	if !fresh {
 		// 旧根目录的缓存已被裁剪，原始固件只保存在 .orig 中。
-		if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}, "AppExtensions": map[string]any{}}); err != nil {
+		// Keep a native job so a missing version bump cannot pass by recovering an empty cache.
+		live := map[string]any{chronodKey: original[chronodKey]}
+		if err := writePlist(cache, map[string]any{"LaunchDaemons": live, "AppExtensions": map[string]any{}}); err != nil {
 			t.Fatal(err)
 		}
 		if stamp != "" {
@@ -1048,14 +1052,15 @@ func TestBothRestoreFilesAreWrittenTogether(t *testing.T) {
 	}
 }
 
-func TestWatchKeepsAccountServicesDisabled(t *testing.T) {
+func TestWatchKeepsAccountAndConfigurationServicesDisabled(t *testing.T) {
+	labels := append([]string{"com.apple.deviceconfigurationd", "com.apple.DeviceConfigurationAgent"}, accountServiceLabels...)
 	jobs := make(map[string]any)
-	for _, label := range accountServiceLabels {
+	for _, label := range labels {
 		jobs[label] = map[string]any{"Label": label}
 	}
 	pruneLaunchdDocFor(map[string]any{"LaunchDaemons": jobs}, true)
 	if len(jobs) != 0 {
-		t.Fatalf("手表保留了账户任务 %v", jobs)
+		t.Fatalf("手表保留了账户或设备配置任务 %v", jobs)
 	}
 	db := t.TempDir()
 	if err := disableDaemons(db, true); err != nil {
@@ -1069,7 +1074,7 @@ func TestWatchKeepsAccountServicesDisabled(t *testing.T) {
 	if _, err := plist.Unmarshal(raw, &disabled); err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range accountServiceLabels {
+	for _, label := range labels {
 		if disabled[label] != true {
 			t.Errorf("手表缺失禁用记录 %s", label)
 		}
@@ -1901,6 +1906,10 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 	first := tiles[0].(map[string]any)["tile-data"].(map[string]any)
 	if first["file-data"].(map[string]any)["_CFURLString"] != "file:///System/Applications/Apps.app" {
 		t.Errorf("first Dock app: %v", first)
+	}
+	second := tiles[1].(map[string]any)["tile-data"].(map[string]any)
+	if second["file-data"].(map[string]any)["_CFURLString"] != "file:///System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app" {
+		t.Errorf("second Dock app: %v", second)
 	}
 	flags := filepath.Join(root, "Library/Preferences/FeatureFlags/Domain/IntelligenceFlow.plist")
 	checkFlags := func(want map[string]any) {

@@ -57,7 +57,7 @@ list. With no eventfd the hint keeps its own periodic scan. Core window, transla
 display threads take the first slots; within the vGPU tier, recently active threads (with
 single-tick hysteresis) and held or newly spawned control, `ring0` and `lane` workers
 outrank sleeping `rvg-queue-*` threads, while held members stay put at idle so `setThreads`
-does not ping-pong. If background workers change but the same 32 threads make the cut, the
+does not ping-pong. If background workers change but the same threads make the cut, the
 session stays as it is. When the process TID list is unchanged and the session remains
 intact, an accepted smaller cap is retained across same-TID rotations.
 

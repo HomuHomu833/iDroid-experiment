@@ -12,6 +12,12 @@ public final class ScrollPacingTest {
         }
         if (ScrollPacing.dragWaitNanos(60, 60) != 0 || ScrollPacing.dragWaitNanos(144, 120) != 0)
             throw new AssertionError();
+        if (ScrollPacing.retouchPeriodNanos(120, 119.88f) != Math.round(1e9 / 119.88f)
+                || ScrollPacing.retouchPeriodNanos(120, 60) != 0
+                || ScrollPacing.retouchPeriodNanos(0, 120) != 0
+                || ScrollPacing.retouchPeriodNanos(144, 120) != 0
+                || ScrollPacing.retouchPeriodNanos(144, 144) != 0)
+            throw new AssertionError("retouch requires matching 120 Hz");
 
         ScrollPacing s = new ScrollPacing();
         s.down(20, 50, 10);

@@ -201,9 +201,16 @@ final class PanelLink {
 
     /** Re-emits the current display orientation once iOS's Home Screen is up. */
     void resyncOrientation() {
-        MotionSensors ms;
-        synchronized (this) { ms = sensors; }
-        if (ms != null) ms.resyncOrientation();
+        resyncOrientation(null);
+    }
+
+    void resyncOrientation(Runnable afterDispatch) {
+        MotionSensors ms = sensors;
+        if (ms != null) {
+            ms.resyncOrientation(afterDispatch);
+        } else if (afterDispatch != null) {
+            afterDispatch.run();
+        }
     }
     /** Pointer movement (relative pixels, or normalized 0..1 with POINTER_ABSOLUTE) and button mask. */
     synchronized void pointer(long nanos, int buttons, int flags, float x, float y) {

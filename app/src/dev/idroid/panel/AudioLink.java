@@ -44,6 +44,8 @@ final class AudioLink {
     private static final int MAX_SYNC_MS = 250;
     /** Conservative initial HAL output latency estimate until AudioTrack.getTimestamp locks in. */
     private static final int DEFAULT_HAL_MS = 25;
+    /** Retry cadence for a denied/delayed focus request that got no callback. */
+    private static final long FOCUS_RETRY_MS = 1000;
 
     private volatile boolean running = true;
     private boolean started;
@@ -52,6 +54,93 @@ final class AudioLink {
     private Thread thread;
     private android.content.Context app;
     private volatile int latencyMs;
+
+    // The guest's speaker stream is a media playback like any other: it must join Android's
+    // audio focus arbitration, otherwise guest sound and Android sound play over each other
+    // (an incoming call, navigation or a local music app is not warned and cannot duck us).
+    // Focus lives on this link for its whole life and is applied as a per-track gain only —
+    // never by touching STREAM_MUSIC, which VolumeLink owns and keeps in sync with the guest.
+    private android.media.AudioManager audioManager;
+    // One request per playback burst. Android delivers OnAudioFocusChange on its main
+    // looper, so a LOSS queued for burst A can otherwise run after the worker has drained A
+    // and obtained focus for B. Each request carries its own generation and listener;
+    // abandoning a burst retires that generation, and late callbacks are ignored.
+    private static final class FocusClaim {
+        final android.media.AudioFocusRequest request;
+        final int generation;
+        boolean abandoned;  // guarded by the owning AudioLink
+        FocusClaim(android.media.AudioFocusRequest request, int generation) {
+            this.request = request;
+            this.generation = generation;
+        }
+    }
+    private FocusClaim focus;       // current burst's request, guarded by this
+    private int focusGeneration;    // monotonic, guarded by this
+    // Start silent. Raise the gain only once focus is actually granted: a denied,
+    // delayed or failed request must never let guest audio play over a live call.
+    private volatile float focusGain = 0f;
+    private float appliedGain = -1f;
+    // Focus state is owned by the audio worker and guarded by this link, so a stop()
+    // racing an in-flight request cannot leave a stopped activity holding focus.
+    private boolean focusGranted;   // grant received, currently owns focus
+    private boolean focusPending;   // DELAYED request awaiting a GAIN callback
+    private boolean focusLostForBurst;  // permanent loss: no retry until the next burst
+    private volatile boolean trackWantsFocus;  // a playback burst is active and needs focus
+    private long nextFocusRetryMs;  // retry deadline for an outright FAILED request
+
+    // Yield to EVERY Android-side sound owner, never play over it:
+    //  - an incoming phone call (VOICE_COMMUNICATION) -> LOSS_TRANSIENT, mute at once, so the
+    //    guest's music/ring/voice is never heard on top of the person talking;
+    //  - the device ringtone / alarm / any other app's audio -> LOSS(_TRANSIENT), mute too;
+    //  - navigation or a voice assistant -> CAN_DUCK, drop to a low level so the prompt wins;
+    //  - the user listening to music on Android while the guest is idle -> we never claim
+    //    focus at all (see requestFocus: only on the first PCM burst), so we cannot steal it.
+    // In every mute case the socket keeps draining: stopping the reader would block the
+    // guest's audio server and stall its own side of the call/music, which is worse.
+    private void onFocusChange(int generation, int change) {
+        synchronized (this) {
+            // A callback queued for a drained/abandoned burst must not mutate the current
+            // one. focus is cleared on abandon, and its generation is checked as well.
+            FocusClaim claim = focus;
+            if (claim == null || claim.abandoned || claim.generation != generation) {
+                Log.i(TAG, "audio focus change=" + change + " ignored (retired generation=" + generation + ")");
+                return;
+            }
+            switch (change) {
+                case android.media.AudioManager.AUDIOFOCUS_GAIN:
+                    // A delayed grant can arrive after stop() or after the burst drained.
+                    // Never keep focus for playback that no longer wants it: release it.
+                    if (!running || !trackWantsFocus) {
+                        abandonFocus();
+                        break;
+                    }
+                    // (Re)gained, possibly after a delayed request: restore full level.
+                    focusGranted = true;
+                    focusPending = false;
+                    focusLostForBurst = false;
+                    focusGain = 1f;
+                    break;
+                case android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                    // Navigation / notification may be delivered to a request that is still
+                    // DELAYED and has never owned focus. It must stay silent until GAIN.
+                    focusGain = focusGranted ? 0.25f : 0f;
+                    break;
+                case android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                    // Call / ringtone: silence now; Android restores focus when it ends.
+                    focusGain = 0f;
+                    break;
+                case android.media.AudioManager.AUDIOFOCUS_LOSS:
+                    // Permanent loss is NOT auto-restored. Unregister the request so a late
+                    // GAIN cannot resurrect it, stay muted for the rest of the burst, and
+                    // re-request only when a new burst starts.
+                    focusLostForBurst = true;
+                    releaseClaimLocked();
+                    break;
+            }
+            Log.i(TAG, "audio focus change=" + change + " gain=" + focusGain
+                    + " granted=" + focusGranted + " generation=" + generation);
+        }
+    }
 
     /**
      * Current end-to-end speaker output latency in milliseconds while audio is actively playing,
@@ -116,9 +205,128 @@ final class AudioLink {
         if (!running || started || path == null) return;
         this.app = app == null ? null : app.getApplicationContext();
         this.path = path;
+        if (this.app != null) {
+            audioManager = (android.media.AudioManager) this.app.getSystemService(android.content.Context.AUDIO_SERVICE);
+        }
+        if (audioManager == null) {
+            // No focus source (e.g. a null-context test): play normally, no arbitration.
+            focusGain = 1f;
+        }
         started = true;
         thread = new Thread(this::run, "audio-link");
         thread.start();
+    }
+
+    /** A fresh request and listener for this burst; the generation is captured in the callback. */
+    private android.media.AudioFocusRequest buildFocusRequest(int generation) {
+        android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build();
+        return new android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(change -> onFocusChange(generation, change))
+                // Duck ourselves via the track's gain, not by letting the system
+                // change STREAM_MUSIC (that would fight VolumeLink's two-way sync).
+                .setWillPauseWhenDucked(true)
+                // If another app holds locked focus, wait for GAIN instead of
+                // starting muted forever. GAIN on a delayed request raises the gain.
+                .setAcceptsDelayedFocusGain(true)
+                .build();
+    }
+
+    /** Ask for focus right before the first PCM burst makes the track play. Never fatal. */
+    private void requestFocus() {
+        if (audioManager == null) return;
+        synchronized (this) {
+            if (!running || focus != null) return;
+            // A new burst can request again even after a permanent loss in the previous one.
+            focusLostForBurst = false;
+            int generation = ++focusGeneration;
+            FocusClaim claim = new FocusClaim(buildFocusRequest(generation), generation);
+            focus = claim;
+            int r;
+            try {
+                r = audioManager.requestAudioFocus(claim.request);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio focus request failed", e);
+                r = android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            }
+            boolean granted = r == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            boolean delayed = r == android.media.AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+            // A failed or delayed request must stay silent. Only a synchronous grant
+            // (or a later GAIN callback) may raise the track gain. This keeps guest audio
+            // from playing over an already-locked call when no callback is guaranteed.
+            focusGranted = granted;
+            focusPending = delayed;  // DELAYED waits for a GAIN callback, does not retry
+            focusGain = granted ? 1f : 0f;
+            // Retry only an outright FAILED request, never a DELAYED one (it has a
+            // callback) and never a permanent loss (wait for the next burst).
+            long retryAt = (!granted && !delayed)
+                    ? android.os.SystemClock.elapsedRealtime() + FOCUS_RETRY_MS : 0;
+            if (!granted && !delayed) {
+                // Android registered the listener before returning FAILED. Abandon the
+                // rejected request to release that registration, while preserving the
+                // retry deadline for a fresh request on the next slow-cadence attempt.
+                releaseClaimLocked();
+                nextFocusRetryMs = retryAt;
+            } else {
+                nextFocusRetryMs = 0;
+            }
+            Log.i(TAG, "audio focus request=" + r + " granted=" + granted
+                    + " pending=" + delayed + " gain=" + focusGain + " generation=" + generation);
+            // If stop() ran while the request was in flight, release the late grant now
+            // instead of leaving a stopped activity holding focus.
+            if ((granted || delayed) && !running) abandonFocus();
+        }
+    }
+
+    /**
+     * Retry an outright FAILED request on a slow cadence while this burst still plays.
+     * A permanent loss or a DELAYED request must NOT be retried here: the former would
+     * steal focus back from the app that just took it, the latter already has a callback.
+     */
+    private void retryFocusIfNeeded() {
+        if (audioManager == null) return;
+        synchronized (this) {
+            if (!running || !trackWantsFocus || focus != null || focusLostForBurst) return;
+            if (nextFocusRetryMs == 0 || android.os.SystemClock.elapsedRealtime() < nextFocusRetryMs) return;
+        }
+        requestFocus();
+    }
+
+    /**
+     * Unregister the current request. Android registers its focus listener before a
+     * request returns, so this is required for pending, granted, failed and permanently
+     * lost claims alike. Callers hold the link lock.
+     */
+    private void releaseClaimLocked() {
+        FocusClaim claim = focus;
+        if (claim != null) {
+            // Retire the generation before touching Android, so a queued callback from
+            // this burst can no longer affect the next one.
+            claim.abandoned = true;
+            focus = null;
+            try {
+                audioManager.abandonAudioFocusRequest(claim.request);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio focus abandon failed", e);
+            }
+        }
+        focusGranted = false;
+        focusPending = false;
+        focusGain = 0f;
+        appliedGain = -1f;
+    }
+
+    private void abandonFocus() {
+        if (audioManager == null) return;
+        synchronized (this) {
+            // focusLostForBurst is deliberately kept: a permanent LOSS must last until a
+            // new burst calls requestFocus(), not be cleared by its drain's abandon.
+            releaseClaimLocked();
+            nextFocusRetryMs = 0;
+        }
     }
 
     void stop() {
@@ -130,6 +338,10 @@ final class AudioLink {
             t = thread;
         }
         latencyMs = 0;
+        // Focus cleanup is the worker's job (see run()'s finally). Doing it here races
+        // an in-flight request: stop() would see focusGranted=false and skip, then the
+        // worker would receive a grant it never releases. Closing the socket and
+        // interrupting below drive the worker to its finally where focus is abandoned.
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
@@ -188,6 +400,7 @@ final class AudioLink {
                     builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
                 }
                 track = builder.build();
+                appliedGain = -1f;  // a fresh track starts at full volume; reapply focus gain
                 synchronized (this) {
                     if (!running) break;
                     active = track;
@@ -221,6 +434,20 @@ final class AudioLink {
                 int halLatencyMs = DEFAULT_HAL_MS;
                 AudioIdlePolicy idlePolicy = new AudioIdlePolicy();
                 while (running) {
+                    // A denied request has no callback: retry on a slow cadence, but only
+                    // while there is real guest audio to play (never while idle).
+                    if (trackActive) retryFocusIfNeeded();
+                    // Apply focus gain once per cycle (only on change). Duck/silence never
+                    // stops the reader: the socket keeps draining so the guest never stalls.
+                    float gain = focusGain;
+                    if (gain != appliedGain) {
+                        try {
+                            track.setVolume(gain);
+                            appliedGain = gain;
+                        } catch (IllegalStateException e) {
+                            return;  // track released under us
+                        }
+                    }
                     if (trackActive && carry == 0) {
                         int avail = in.available();
                         int head = track.getPlaybackHeadPosition();
@@ -314,6 +541,12 @@ final class AudioLink {
                             played = 0;
                             realEndFrame = 0;
                             s.setSoTimeout(0);
+                            // A drained short sound must not leave this activity holding
+                            // media focus indefinitely. Mark no burst active first so a
+                            // late GAIN for a pending request is released, then abandon
+                            // both granted and pending focus. The next burst re-requests.
+                            trackWantsFocus = false;
+                            abandonFocus();
                         }
                         if (n < 0) break;
                         continue;
@@ -333,6 +566,18 @@ final class AudioLink {
                         if (trackActive) s.setSoTimeout(IDLE_MS);
                     }
                     if (!trackActive) {
+                        // A fresh burst is starting: focus is wanted again. This must precede
+                        // requestFocus()/retryFocusIfNeeded() and any GAIN callback.
+                        trackWantsFocus = true;
+                        // Claim focus the moment the guest actually has audio to play — not at
+                        // boot, so an idle guest does not block Android's own music.
+                        requestFocus();
+                        // Apply the just-granted gain BEFORE play(), so a synchronous grant
+                        // is never heard at full volume for one buffer. A denied request
+                        // leaves gain at 0 and the frames are written but inaudible.
+                        float startGain = focusGain;
+                        try { track.setVolume(startGain); } catch (IllegalStateException e) { return; }
+                        appliedGain = startGain;
                         lastHead = track.getPlaybackHeadPosition();
                         written = 0;
                         played = 0;
@@ -405,6 +650,12 @@ final class AudioLink {
                     active = null;
                 }
                 if (track != null) track.release();
+                // The worker owns focus cleanup across its whole lifetime. stop() closes
+                // the socket and interrupts, which lands here even if a request was in
+                // flight, so a stopped activity can never keep audio focus. No burst is
+                // active now, so a late GAIN for a pending request is released too.
+                trackWantsFocus = false;
+                abandonFocus();
             }
             try {
                 Thread.sleep(BootWait.retryDelayMs(attempt++, 500));

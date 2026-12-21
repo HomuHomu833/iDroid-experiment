@@ -37,4 +37,9 @@ final class ScrollPacing {
     static long dragWaitNanos(int guestHz, float screenHz) {
         return guestHz >= 90 && Math.abs(screenHz - guestHz) < 1 ? Math.round(1e9 / screenHz) : 0;
     }
+
+    // Only the matched 120 Hz path has reversal timing measurements.
+    static long retouchPeriodNanos(int guestHz, float screenHz) {
+        return guestHz == 120 ? dragWaitNanos(guestHz, screenHz) : 0;
+    }
 }

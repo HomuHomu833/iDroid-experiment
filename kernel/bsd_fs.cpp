@@ -4019,6 +4019,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_setxattr: case B_fsetxattr: {
       char nm[256];
       if ((e = xattr_name(gstr(a[1]), nm, sizeof nm))) { *out = Sys::fail(e); return true; }
+      // decmpfs's attribute, as on a file system without it (XNU: ENOTSUP): nothing here
+      // decompresses a read. AppleFSCompression writes it first, before it truncates the file
+      // and sets UF_COMPRESSED, so a refusal here leaves the file whole (pkgbuild's BOM).
+      if (!strcmp(gstr(a[1]), "com.apple.decmpfs")) { *out = Sys::fail(d::ENOTSUP_); return true; }
       // Darwin sys/xattr.h: CREATE and REPLACE are 2 and 4. Let the
       // host check existence in the same operation that writes the value.
       if ((a[5] & 6) == 6) { *out = Sys::fail(d::EINVAL_); return true; }

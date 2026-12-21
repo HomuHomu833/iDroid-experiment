@@ -723,14 +723,12 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
 // queue policy: a faster guest (144 on a 120 Hz screen) would fill a FIFO.
 static pthread_mutex_t g_pace = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_committed = PTHREAD_COND_INITIALIZER;
-static int64_t g_pace_end, g_wait_ns, g_commit_deadline;
-static int g_drag, g_matched;
+static int64_t g_pace_end, g_wait_ns, g_commit_deadline, g_retouch_end;
+static int g_drag, g_matched, g_retouch;
 static uintptr_t g_ticket, g_pending;  // late commits must not unblock a newer transaction
 static void (*g_on_commit)(ASurfaceTransaction*, void*, ASurfaceTransaction_OnCommit);
 
-static void pace(int64_t period_ns, int64_t duration_ns, int drag) {
-  pthread_mutex_lock(&g_pace);
-  const int64_t now = mono_ns();
+static void pace_locked(int64_t now, int64_t period_ns, int64_t duration_ns, int drag) {
   // A flick at the same rate continues the live drag, including its pending commit.
   const int lift = !drag && g_drag && now < g_pace_end && period_ns == g_wait_ns;
   const int matched = (drag && period_ns) || lift;
@@ -745,6 +743,30 @@ static void pace(int64_t period_ns, int64_t duration_ns, int drag) {
   g_matched = matched;
   g_wait_ns = wait_ns;
   g_pace_end = wait_ns ? now + duration_ns : 0;
+  g_retouch_end = lift ? now + 300000000 : 0;
+  g_retouch = 0;
+}
+
+static void pace(int64_t period_ns, int64_t duration_ns, int drag) {
+  pthread_mutex_lock(&g_pace);
+  pace_locked(mono_ns(), period_ns, duration_ns, drag);
+  pthread_mutex_unlock(&g_pace);
+}
+
+// Keep the existing commit deadline across a quick matched 120 Hz retouch.
+// The touch thread never waits, and the bridge expires after three refreshes.
+static void press(int64_t period_ns) {
+  pthread_mutex_lock(&g_pace);
+  const int64_t now = mono_ns();
+  if (period_ns && period_ns == g_wait_ns && now < g_retouch_end && now < g_pace_end &&
+      g_pending && now < g_commit_deadline) {
+    g_retouch_end = 0;
+    g_retouch = 1;  // only this already-issued ticket may wait until a real drag renews pacing
+    const int64_t end = now + 3 * period_ns;
+    if (g_pace_end > end) g_pace_end = end;
+  } else {
+    pace_locked(now, 0, 0, 0);
+  }
   pthread_mutex_unlock(&g_pace);
 }
 
@@ -790,7 +812,7 @@ static int superseded(int fd) {
       }
     }
   }
-  if (mono_ns() >= g_pace_end) g_pace_end = 0;
+  if (mono_ns() >= g_pace_end || (g_retouch && !g_pending)) g_pace_end = 0;
   int pacing = g_pace_end != 0;
   pthread_mutex_unlock(&g_pace);
   return pacing && (matched ? queued : next_is_frame(fd));
@@ -875,6 +897,37 @@ static void attach_cursor_image(void) {
   ASurfaceTransaction_delete(t);
 }
 
+// setGeometry can move a negative destination origin to (0, 0), leaving the
+// picture offset from the panel's touches. Clip those edges ourselves. The
+// source is in buffer coordinates, before the rotation.
+static int clipped_pixels(int origin, int end, int pixels) {
+  if (origin >= 0) return 0;
+  int64_t span = (int64_t)end - origin;
+  int64_t cut = (-(int64_t)origin * pixels + span / 2) / span;
+  return cut < pixels ? (int)cut : pixels - 1;
+}
+
+static void clip_panel(struct Look* look) {
+  ARect* d = &look->dest;
+  if (d->left >= 0 && d->top >= 0) return;
+  if (d->right <= 0 || d->bottom <= 0) {
+    look->placed = look->visible = 0;
+    return;
+  }
+  ARect* s = &look->source;
+  int swap = look->transform & ANATIVEWINDOW_TRANSFORM_ROTATE_90;
+  int x = clipped_pixels(d->left, d->right, swap ? s->bottom : s->right);
+  int y = clipped_pixels(d->top, d->bottom, swap ? s->right : s->bottom);
+  switch (look->transform) {
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_90:  s->bottom -= x; s->left += y; break;
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_180: s->right -= x; s->bottom -= y; break;
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_270: s->top += x; s->right -= y; break;
+    default: s->left += x; s->top += y; break;
+  }
+  if (d->left < 0) d->left = 0;
+  if (d->top < 0) d->top = 0;
+}
+
 // The layer's place and look and the cursor's as they should be now (g_lock held, g_layer
 // there): `look` cleared, then filled, so two of them compare as bytes.
 static void look_now(struct Look* look) {
@@ -887,6 +940,7 @@ static void look_now(struct Look* look) {
     look->source = (ARect){0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
     look->dest = (ARect){g_left, g_top, g_left + g_width, g_top + g_height};
     look->transform = g_transform;
+    clip_panel(look);
   }
   if (g_cursor_control) cursor_look(&look->cursor);
 }
@@ -925,9 +979,11 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     if (not_before_ns) ASurfaceTransaction_setDesiredPresentTime(t, not_before_ns);
     pthread_mutex_lock(&g_pace);
     const int64_t now = g_pace_end && !not_before_ns ? mono_ns() : 0;
-    uintptr_t ticket = now && now < g_pace_end ? ++g_ticket : 0;
-    if (ticket) g_commit_deadline = now + g_wait_ns;
-    g_pending = ticket;
+    uintptr_t ticket = !g_retouch && now && now < g_pace_end ? ++g_ticket : 0;
+    if (!g_retouch) {
+      if (ticket) g_commit_deadline = now + g_wait_ns;
+      g_pending = ticket;
+    }
     pthread_mutex_unlock(&g_pace);
     if (ticket) g_on_commit(t, (void*)ticket, on_commit);
     SetBufferWithRelease set = buffer_release_api();
@@ -1410,6 +1466,12 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     pthread_attr_destroy(&attr);
   }
   pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_onPress(JNIEnv* env, jclass cls, jlong period_ns) {
+  (void)env;
+  (void)cls;
+  if (g_on_commit) press(period_ns);
 }
 
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPacing(JNIEnv* env, jclass cls, jlong period_ns,

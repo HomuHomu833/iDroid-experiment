@@ -196,11 +196,18 @@ final class GuestQuickActions {
         LinearLayout middle = row(box);
         button(middle, R.drawable.nav_wifi, R.string.nav_wifi, () -> guest('W'));
         button(middle, R.drawable.nav_location, R.string.nav_location, () -> guest('L'));
+        LinearLayout mediaRow = row(box);
         if (Build.VERSION.SDK_INT >= 34)
-            button(row(box), R.drawable.nav_output, R.string.nav_output, this::mediaOutput);
+            button(mediaRow, R.drawable.nav_output, R.string.nav_output, this::mediaOutput);
+        boolean pinned = activity.isScreenPinned();
+        ImageButton pin = button(mediaRow, R.drawable.nav_pin,
+                pinned ? R.string.nav_unpin : R.string.nav_pin, activity::toggleScreenPin);
+        if (pinned) pin.setColorFilter(activity.getColor(R.color.accent));
         LinearLayout bottom = row(box);
-        button(bottom, R.drawable.nav_switch, R.string.nav_switch,
-                () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        button(bottom, R.drawable.nav_switch, R.string.nav_switch, () -> {
+            activity.unpinIfPinned();
+            activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        });
         bottom.addView(new HoldPower(), cell());
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
         scroll.addView(box);

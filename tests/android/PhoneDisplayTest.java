@@ -3,6 +3,16 @@ package dev.idroid.panel;
 
 public final class PhoneDisplayTest {
     public static void main(String[] args) throws Exception {
+        // A 1488 x 2266 panel fitted in a 2400 x 1080 view spans x = 378..2022.
+        // With a portrait surface those edges must both fit inside its 1080 pixels.
+        float shortAxis = PhoneDisplay.surfaceScale(2400, 1080);
+        float longAxis = PhoneDisplay.surfaceScale(1080, 2400);
+        if (Math.round(378 * shortAxis) != 170 || Math.round(2022 * shortAxis) != 910
+                || Math.round(1080 * longAxis) != 2400 || Math.round(-200 * shortAxis) != -90)
+            throw new AssertionError("rotated or zoomed surface");
+        if (PhoneDisplay.surfaceScale(2400, 2400) != 1f || PhoneDisplay.surfaceScale(0, 1080) != 1f
+                || PhoneDisplay.surfaceScale(1080, 0) != 1f)
+            throw new AssertionError("settled or detached surface");
         java.nio.file.Path root = java.nio.file.Files.createTempDirectory("phone-scale");
         java.nio.file.Path cache = root.resolve("private/var/containers/Shared/SystemGroup/"
                 + "systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");

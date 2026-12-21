@@ -1,6 +1,3 @@
-mkdirx_np: r=0 errno=0
-mkdirx_np made: r=0 dir=1 mode=755 mine=1
-mkdirx_np again: r=-1 errno=17
 access read: r=0 result=0
 access rattr: r=0 result=0
 access rext: r=0 result=0

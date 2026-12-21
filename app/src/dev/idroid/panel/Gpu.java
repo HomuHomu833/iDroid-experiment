@@ -266,7 +266,7 @@ final class Gpu {
                 if (listens(p, log, from, socket)) {
                     Probe probe = a.effectiveProbe(policy.device, policy.appsOnly, log, from);
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + probe + ")");
-                    remember(c, home, a, !timedOut);
+                    remember(c, home, a, policy.driver, !timedOut);
                     if (beforeOptions != null && !prepDone) {
                         beforeOptions.run();
                         prepDone = true;
@@ -385,7 +385,7 @@ final class Gpu {
                 if (!up && p.isAlive()) timedOut = true;
                 boolean ended = end(p);
                 if (up) {
-                    remember(c, home, a, !timedOut);
+                    remember(c, home, a, policy.driver, !timedOut);
                     return a.effectiveProbe(policy.device, policy.appsOnly, log, from);
                 }
                 if (!ended) return Probe.FAILED;
@@ -447,9 +447,14 @@ final class Gpu {
 
     private static List<Attempt> attempts(Context c, File home, DriverPolicy policy) {
         boolean shim = new File(c.getApplicationInfo().nativeLibraryDir, SHIM).isFile();
-        List<Attempt> order = attempts(policy.device, drivers(c, home, policy), shim, policy.appsOnly, cpuAllowed(c, home));
+        String currentStamp = stamp(c, policy.driver);
+        List<String> saved = home != null
+                ? Kernel.lines(new File(home, DRIVER))
+                : Collections.emptyList();
+        List<Attempt> order = attempts(policy.device, drivers(c, home, policy, saved, currentStamp),
+                shim, policy.appsOnly, cpuAllowed(c, home));
         if (home != null)
-            promoteRemembered(order, Kernel.lines(new File(home, DRIVER)), stamp(c));
+            promoteRemembered(order, saved, currentStamp);
         return order;
     }
 
@@ -545,14 +550,15 @@ final class Gpu {
     }
 
     /**
-     * The drivers to try, in order. On a first boot or after the package or system changes,
-     * Auto tries the device's own driver first, so a usable system driver is not passed over
-     * for PanVK; PanVK is offered only where Mali's kbase exists or where the user chose it.
+     * The drivers to try, in order. On a first boot or after the package, system or driver mode
+     * changes, Auto tries the device's own driver first, so a usable system driver is not passed
+     * over for PanVK; PanVK is offered only where Mali's kbase exists or where the user chose it.
      * RADV, like Turnip, is tried only where packaged.
      * Turnip is preferred on the SoC named in preferTurnipSoc, and whichever driver last took
-     * the device (with this package and system) goes first, PanVK included.
+     * the device (with this package, system and driver mode) goes first, PanVK included.
      */
-    private static List<Driver> drivers(Context c, File home, DriverPolicy policy) {
+    private static List<Driver> drivers(Context c, File home, DriverPolicy policy,
+                                        List<String> saved, String currentStamp) {
         List<Driver> available = new ArrayList<>();
         available.add(Driver.SYSTEM);
         if (hasDriver(c, Driver.TURNIP)) available.add(Driver.TURNIP);
@@ -560,12 +566,8 @@ final class Gpu {
         if (includePanvk(hasDriver(c, Driver.PANVK), hasMaliKbase(), pref))
             available.add(Driver.PANVK);
         if (hasDriver(c, Driver.RADV)) available.add(Driver.RADV);
-        String currentStamp = stamp(c);
         boolean preferTurnip = available.contains(Driver.TURNIP)
-                && preferTurnip(home, currentStamp, policy.device);
-        List<String> saved = home != null
-                ? Kernel.lines(new File(home, DRIVER))
-                : Collections.emptyList();
+                && preferTurnip(home, saved, currentStamp, policy.device, prefersTurnipSoc());
         return orderDrivers(available, pref, preferTurnip, saved, currentStamp);
     }
 
@@ -616,7 +618,11 @@ final class Gpu {
 
     static boolean preferTurnip(File home, String stamp, Device device, boolean preferSoc) {
         List<String> record = home != null ? Kernel.lines(new File(home, DRIVER))
-                : java.util.Collections.emptyList();
+                : Collections.emptyList();
+        return preferTurnip(home, record, stamp, device, preferSoc);
+    }
+
+    static boolean preferTurnip(File home, List<String> record, String stamp, Device device, boolean preferSoc) {
         boolean stamped = record.size() >= 2 && stamp.equals(record.get(1));
         if (preferSoc && !stamped) return true;
         if (stamped && "turnip".equals(record.get(0))) return true;
@@ -655,10 +661,10 @@ final class Gpu {
         return a.driver.id + "\n" + stamp + "\n" + (mode.isEmpty() ? "" : mode + "\n");
     }
 
-    /** Records the attempt that took the device, with this package's and this system's stamp. */
-    private static void remember(Context c, File home, Attempt a, boolean persistMode) {
+    /** Records the attempt that took the device, with this package's, system's and driver mode's stamp. */
+    private static void remember(Context c, File home, Attempt a, DriverMode mode, boolean persistMode) {
         if (home == null) return;
-        String record = formatRecord(a, stamp(c), persistMode);
+        String record = formatRecord(a, stamp(c, mode), persistMode);
         try (OutputStream out = new FileOutputStream(new File(home, DRIVER))) {
             out.write(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException e) {
@@ -666,15 +672,24 @@ final class Gpu {
         }
     }
 
-    /** This package's install (its last update) and this system's build, the drivers' both. */
-    private static String stamp(Context c) {
+    /**
+     * Scopes a package-and-system stamp to the selected driver mode, so a driver remembered
+     * under an explicit choice (such as PanVK or Turnip) does not stick after switching back
+     * to Auto or another mode.
+     */
+    static String driverStamp(String baseStamp, DriverMode mode) {
+        return baseStamp + " " + mode.name();
+    }
+
+    /** This package's install (its last update), this system's build and the selected driver mode. */
+    private static String stamp(Context c, DriverMode mode) {
         long installed = 0;
         try {
             installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             Log.w(TAG, "no package info", e);
         }
-        return installed + " " + android.os.Build.FINGERPRINT;
+        return driverStamp(installed + " " + android.os.Build.FINGERPRINT, mode);
     }
 
     /**

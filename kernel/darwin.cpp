@@ -87,10 +87,13 @@ int open_flags_to_linux(int d, const char* host_path) {
   if (d & O_SYMLINK_) {
     // O_SYMLINK opens regular files normally. O_PATH would make fremovexattr
     // fail with EBADF when BrowserEngineKit marks a completed download syncable.
+    // Directories too, as XNU does: an O_PATH one lists nothing (getdents64 EBADF), and
+    // mkbom, which opens the folder it records with O_SYMLINK, wrote an empty BOM (so
+    // pkgbuild could build no package).
     // Keep O_NOFOLLOW even if a link replaces the file between lstat and open.
     l |= O_NOFOLLOW;
     struct stat st;
-    if (!host_path || lstat(host_path, &st) != 0 || !S_ISREG(st.st_mode)) l |= O_PATH;
+    if (!host_path || lstat(host_path, &st) != 0 || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) l |= O_PATH;
   }
   return l;
 }

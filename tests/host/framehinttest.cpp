@@ -245,8 +245,8 @@ void test_cap_after_refusal() {
   for (int32_t tid = 101; tid <= 146; ++tid) fake.threads.push_back(tid);
   FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
-  check(fake.asked == std::vector<size_t>({32, 5}),
-        "try the advertised five after 32 of the 46 were refused");
+  check(fake.asked == std::vector<size_t>({31, 5}),
+        "try the advertised five after 31 of the 46 were refused");
   check(fake.made.size() == 2 && fake.made[1].size() == 5 && fake.made[1][0] == 130,
         "and takes the thread reporting the frame first");
   check(logged("refused") == 0, "no final refusal");
@@ -259,10 +259,10 @@ void test_thread_cap() {
   for (int32_t tid = 101; tid <= 145; ++tid) fake.threads.push_back(tid);  // 45 threads, none refused
   FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
-  check(fake.asked == std::vector<size_t>({32}), "never more than 32 ids are handed over");
-  check(fake.made[0].size() == 32 && fake.made[0][0] == 130 && fake.made[0].back() == 132,
+  check(fake.asked == std::vector<size_t>({31}), "never more than 31 ids are handed over");
+  check(fake.made[0].size() == 31 && fake.made[0][0] == 130 && fake.made[0].back() == 131,
         "over the cap, the preferred threads truncated: the reporter's first, then the host's in order");
-  check(logged("takes 32 of the 45 threads") == 1, "one line for the truncated session");
+  check(logged("takes 31 of the 45 threads") == 1, "one line for the truncated session");
   for (int32_t tid = 146; tid <= 150; ++tid) fake.threads.push_back(tid);
   second(hint);
   second(hint);
@@ -271,8 +271,19 @@ void test_thread_cap() {
   fake.threads.push_back(151);
   second(hint);
   second(hint);
-  check(fake.sets == 1 && fake.set_to[0].size() == 32 && fake.set_to[0][1] == 150,
+  check(fake.sets == 1 && fake.set_to[0].size() == 31 && fake.set_to[0][1] == 150,
         "a new window thread enters the capped session");
+
+  // Exactly 32 eligible threads must also truncate to 31 (MediaTek PowerHAL rejects 32).
+  Fake exact32;
+  g = &exact32;
+  exact32.self = 132;
+  for (int32_t tid = 101; tid <= 132; ++tid) exact32.threads.push_back(tid);
+  FrameHint exact32_hint(seam_say, test_seams(), &exact32);
+  second(exact32_hint);
+  check(exact32.asked == std::vector<size_t>({31}) && exact32.made[0].size() == 31 &&
+            exact32.made[0][0] == 132,
+        "32 eligible threads truncate to 31 with the reporter first");
 }
 
 void test_placement_snapshot() {
@@ -294,7 +305,7 @@ void test_placement_snapshot() {
     workers.push_back({tid, tid == 49 ? "reims-vgpu.wind" : "host"});
   hint.offer_threads(workers);
   frame();
-  check(fake.scans == 1 && fake.sets == 1 && fake.set_to[0].size() == 32 &&
+  check(fake.scans == 1 && fake.sets == 1 && fake.set_to[0].size() == 31 &&
         fake.set_to[0][0] == 10 && fake.set_to[0][1] == 49 && fake.set_to[0][2] == 11,
         "a placement snapshot supplies the names and sorted IDs while keeping the reporter first");
   hint.offer_threads({{10, "reporter"}});
@@ -365,7 +376,7 @@ void test_no_hal_is_not_retried() {
   for (int32_t tid = 101; tid <= 140; ++tid) fake.threads.push_back(tid);
   FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
-  check(fake.asked == std::vector<size_t>({32, 16, 8, 4, 2, 1}), "without a HAL, down to one thread once");
+  check(fake.asked == std::vector<size_t>({31, 16, 8, 4, 2, 1}), "without a HAL, down to one thread once");
   check(logged("has no hint sessions") == 1 && logged("was refused") == 0, "one line naming the HAL");
   fake.threads.push_back(141);
   for (int i = 0; i < 10; ++i) second(hint);
@@ -598,7 +609,7 @@ void test_timeout_samples() {
 }
 
 void test_library_threads_excluded_at_all_counts() {
-  // <= 32 total threads: kLibrary workers never enter the session, and worker churn does not call setThreads.
+  // <= 31 total threads: kLibrary workers never enter the session, and worker churn does not call setThreads.
   {
     Fake fake;
     g = &fake;
@@ -610,13 +621,13 @@ void test_library_threads_excluded_at_all_counts() {
     FrameHint hint(seam_say, test_seams(), &fake);
     second(hint);
     check(fake.made.size() == 1 && fake.made[0] == std::vector<int32_t>({101, 102, 103, 104}),
-          "kLibrary workers are excluded when total threads <= 32");
+          "kLibrary workers are excluded when total threads <= 31");
     fake.threads.push_back(204);
     second(hint);
     second(hint);
     check(fake.sets == 0, "spawning a kLibrary worker does not churn the ADPF session");
   }
-  // > 32 total threads: kLibrary workers are excluded and 32-thread ceiling is preserved.
+  // > 31 total threads: kLibrary workers are excluded and 31-thread ceiling is preserved.
   {
     Fake fake;
     g = &fake;
@@ -634,8 +645,8 @@ void test_library_threads_excluded_at_all_counts() {
       for (int32_t tid : fake.made[0])
         if (tid >= 201 && tid <= 208) has_worker = true;
     }
-    check(fake.made.size() == 1 && fake.made[0].size() == 32 && !has_worker,
-          "over 32 threads, session preserves the 32-thread cap and excludes all kLibrary workers");
+    check(fake.made.size() == 1 && fake.made[0].size() == 31 && !has_worker,
+          "over 31 threads, session preserves the 31-thread cap and excludes all kLibrary workers");
   }
 }
 
@@ -681,9 +692,9 @@ void test_concurrent_rename_during_adpf_selection() {
   calls = 0;
   Fake fake;
   g = &fake;
-  // 33 threads initially qualify (> kMaxSessionThreads = 32), triggering preferred() ranking.
+  // 33 threads initially qualify (> kMaxSessionThreads = 31), triggering preferred() ranking.
   // If thread_kind were called twice, threads 1001..1005 would flip to kLibrary on the second pass
-  // and shrink ranked below 32. Single-pass classification keeps 32 valid entries.
+  // and shrink ranked below 31. Single-pass classification keeps 31 valid entries.
   for (int i = 0; i < 33; ++i) fake.threads.push_back(1000 + i);
   auto seams = test_seams();
   seams.thread_kind = [](int32_t tid) {
@@ -694,7 +705,7 @@ void test_concurrent_rename_during_adpf_selection() {
   FrameHint hint(seam_say, seams, &fake);
   second(hint);
   check(calls == 33, "thread_kind is queried once per thread per scan");
-  check(fake.asked.size() == 1 && fake.asked[0] == 32 && fake.made[0].size() == 32,
+  check(fake.asked.size() == 1 && fake.asked[0] == 31 && fake.made[0].size() == 31,
         "ADPF session count matches ranked threads with no out-of-bounds read");
 }
 
@@ -1089,9 +1100,9 @@ void test_guest_compositor_stays() {
   }
   hint.report(5000000, 8000000);
   std::vector<int32_t> want = {400};
-  for (int32_t tid = 509; tid < 540; ++tid) want.push_back(tid);
+  for (int32_t tid = 510; tid < 540; ++tid) want.push_back(tid);
   check(fake.made.size() == 2 && fake.made[1] == want,
-        "of more than 32 named, the session is the compositor's thread and the 31 apps named last");
+        "of more than 31 named, the session is the compositor's thread and the 30 apps named last");
 
   for (int32_t tid = 515; tid < 540; ++tid) fake.guests.erase(tid);
   fake.now += 2000000000;
@@ -1229,7 +1240,7 @@ void test_driver_and_display_reader_classification() {
           "with slots past kFrame, ImageReader-117 and mali-event-hand outrank earlier kHost threads while rvg-event-waits remains excluded");
   }
 
-  // Under the 32-thread cap with 30 sleeping rvg-queue-* daemons, ImageReader-* and
+  // Under the 31-thread cap with 30 sleeping rvg-queue-* daemons, ImageReader-* and
   // mali-event-hand must not lose slots to sleeping queues on initial fill or when new
   // foreground lanes arrive.
   {
@@ -1253,15 +1264,15 @@ void test_driver_and_display_reader_classification() {
     fake.now += 2000000000;
     hint.offer_threads(snap);
     hint.report(5000000, 8333333, true, true);
-    check(fake.sets == 1 && fake.set_to.back().size() == 32 &&
+    check(fake.sets == 1 && fake.set_to.back().size() == 31 &&
               has_tid(fake.set_to.back(), 110) && has_tid(fake.set_to.back(), 115),
-          "ImageReader-117 and mali-event-hand rank ahead of sleeping rvg-queue-* on 32-thread fill");
+          "ImageReader-117 and mali-event-hand rank ahead of sleeping rvg-queue-* on 31-thread fill");
     snap.push_back({4201, "rvg-lane-0x1000", 0});
     snap.push_back({4202, "rvg-lane-0x2000", 0});
     fake.now += 2000000000;
     hint.offer_threads(snap);
     hint.report(5000000, 8333333, true, true);
-    check(fake.sets == 2 && fake.set_to.back().size() == 32 &&
+    check(fake.sets == 2 && fake.set_to.back().size() == 31 &&
               has_tid(fake.set_to.back(), 110) && has_tid(fake.set_to.back(), 115) &&
               has_tid(fake.set_to.back(), 4201) && has_tid(fake.set_to.back(), 4202),
           "fresh foreground lanes evict sleeping rvg-queue-* before ImageReader-117 and mali-event-hand");
@@ -1331,16 +1342,16 @@ void test_active_vgpu_evicts_sleeping_queues_without_idle_churn() {
   };
 
   step();
-  check(fake.sets == 1 && fake.set_to.back().size() == 32 &&
+  check(fake.sets == 1 && fake.set_to.back().size() == 31 &&
             has_tid(fake.set_to.back(), 16) && has_tid(fake.set_to.back(), 100) &&
-            has_tid(fake.set_to.back(), 124) && !has_tid(fake.set_to.back(), 125) &&
+            has_tid(fake.set_to.back(), 123) && !has_tid(fake.set_to.back(), 124) &&
             !has_tid(fake.set_to.back(), 90),
-        "initial 32-thread session records baseline ticks and excludes kLibrary workers");
+        "initial 31-thread session records baseline ticks and excludes kLibrary workers");
 
-  // Two idle windows with 1-tick quantization rollover on unheld queues (125..129): zero churn.
+  // Two idle windows with 1-tick quantization rollover on unheld queues (124..129): zero churn.
   for (int window = 0; window < 2; ++window) {
     for (FrameHint::Thread& t : snap)
-      if (t.tid >= 125 && t.tid < 130) t.ticks += 1;
+      if (t.tid >= 124 && t.tid < 130) t.ticks += 1;
     step();
   }
   check(fake.sets == 1, "single-tick idle rollover across windows does not churn setThreads");
@@ -1357,16 +1368,16 @@ void test_active_vgpu_evicts_sleeping_queues_without_idle_churn() {
   bool core_intact = true;
   for (int32_t tid = 10; tid <= 16; ++tid)
     if (!has_tid(active_set, tid)) core_intact = false;
-  check(fake.sets == 2 && active_set.size() == 32 && core_intact &&
+  check(fake.sets == 2 && active_set.size() == 31 && core_intact &&
             has_tid(active_set, 4201) && has_tid(active_set, 4202) &&
             has_tid(active_set, 4203) && has_tid(active_set, 4204) &&
-            has_tid(active_set, 128) && !has_tid(active_set, 124),
+            has_tid(active_set, 128) && !has_tid(active_set, 123),
         "active foreground lanes, ring0 and busy queue evict sleeping boot-time rvg-queue-* threads");
 
-  // Drag ends: 0 new ticks on all threads, then 1-tick noise on evicted queues (120..124).
+  // Drag ends: 0 new ticks on all threads, then 1-tick noise on evicted queues (119..123).
   step();
   for (FrameHint::Thread& t : snap)
-    if (t.tid >= 120 && t.tid <= 124) t.ticks += 1;
+    if (t.tid >= 119 && t.tid <= 123) t.ticks += 1;
   step();
   check(fake.sets == 2, "returning to idle keeps promoted foreground workers warm without setThreads churn");
 }
@@ -1517,7 +1528,7 @@ void test_refused_same_tid_rotation_keeps_session_size() {
     return std::find(tids.begin(), tids.end(), want) != tids.end();
   };
 
-  // With setThreads: a refused same-TID activity rotation retains the existing 32-thread session
+  // With setThreads: a refused same-TID activity rotation retains the existing 31-thread session
   // instead of halving down to 16 and getting stuck at 16 on subsequent refreshes.
   {
     Fake fake;
@@ -1525,23 +1536,23 @@ void test_refused_same_tid_rotation_keeps_session_size() {
     setup(fake);
     FrameHint hint(seam_say, make_seams(), &fake);
     second(hint);
-    check(fake.made.size() == 1 && fake.made[0].size() == 32,
-          "initial session starts at 32 threads before activity rotation");
+    check(fake.made.size() == 1 && fake.made[0].size() == 31,
+          "initial session starts at 31 threads before activity rotation");
 
     fake.refuse_above = 16;
     ticks[128] += 12;
     second(hint);
     second(hint);
-    check(fake.sets == 1 && fake.set_to[0].size() == 32 && fake.closes == 0,
-          "refused same-TID rotation does not shrink an intact 32-thread session");
+    check(fake.sets == 1 && fake.set_to[0].size() == 31 && fake.closes == 0,
+          "refused same-TID rotation does not shrink an intact 31-thread session");
     check(logged("was refused") == 1, "refused rotation logs refusal once");
 
     fake.refuse_above = static_cast<size_t>(-1);
     ticks[129] += 12;
     second(hint);
     second(hint);
-    check(fake.sets == 2 && fake.set_to.back().size() == 32 && has_tid(fake.set_to.back(), 129),
-          "subsequent same-TID rotation keeps all 32 slots instead of shrinking to 16");
+    check(fake.sets == 2 && fake.set_to.back().size() == 31 && has_tid(fake.set_to.back(), 129),
+          "subsequent same-TID rotation keeps all 31 slots instead of shrinking to 16");
   }
 
   // Without setThreads (API 33): the previous session was closed, so refusal still falls back.
@@ -1557,7 +1568,7 @@ void test_refused_same_tid_rotation_keeps_session_size() {
     ticks[128] += 12;
     second(hint);
     second(hint);
-    check(fake.closes == 1 && fake.asked == std::vector<size_t>({32, 32, 16}) &&
+    check(fake.closes == 1 && fake.asked == std::vector<size_t>({31, 31, 16}) &&
               fake.made.back().size() == 16,
           "without setThreads, a refused same-TID recreate still falls back after closing the old session");
   }
@@ -1684,9 +1695,9 @@ void test_no_hal_no_guest_session() {
         "without a HAL, no session of iOS's threads is asked for");
 }
 
-// Under the 32-thread ADPF cap, keep the compositor and at most one SpringBoard main thread so
+// Under the 31-thread ADPF cap, keep the compositor and at most one SpringBoard main thread so
 // Dynamic Island and multitasking chrome are not evicted by later extensions, while still leaving
-// 30 slots for the most recently named apps.
+// 29 slots for the most recently named apps.
 void test_guest_prioritizes_springboard_without_starving_apps() {
   Fake fake;
   g = &fake;
@@ -1701,16 +1712,16 @@ void test_guest_prioritizes_springboard_without_starving_apps() {
   hint.add_guest(501);
   for (int32_t tid = 502; tid < 540; ++tid) hint.add_guest(tid);
   hint.report(5000000, 8000000);
-  check(fake.made.size() == 2 && fake.made[1].size() == 32, "guest session stays capped at 32");
+  check(fake.made.size() == 2 && fake.made[1].size() == 31, "guest session stays capped at 31");
   const auto& chosen = fake.made[1];
   check(std::binary_search(chosen.begin(), chosen.end(), 499), "compositor stays in capped session");
   check(std::binary_search(chosen.begin(), chosen.end(), 501), "newest SpringBoard stays in capped session");
   check(!std::binary_search(chosen.begin(), chosen.end(), 500),
         "older duplicate SpringBoard does not consume a second priority slot");
-  check(std::binary_search(chosen.begin(), chosen.end(), 510) &&
+  check(std::binary_search(chosen.begin(), chosen.end(), 511) &&
             std::binary_search(chosen.begin(), chosen.end(), 539) &&
-            !std::binary_search(chosen.begin(), chosen.end(), 509),
-        "all 30 remaining slots go to the most recently named apps");
+            !std::binary_search(chosen.begin(), chosen.end(), 510),
+        "all 29 remaining slots go to the most recently named apps");
 
   // Past the 128-guest roster limit, only the newest SpringBoard is protected from eviction.
   for (int32_t tid = 540; tid < 660; ++tid) {
@@ -1718,8 +1729,8 @@ void test_guest_prioritizes_springboard_without_starving_apps() {
     hint.add_guest(tid);
   }
   hint.report(5000000, 8000000);
-  check(fake.made.size() >= 2, "session updates after roster churn");
-  const auto& after = fake.made.back();
+  check(fake.sets == 1 && fake.set_to.back().size() == 31, "session updates after roster churn");
+  const auto& after = fake.set_to.back();
   check(std::binary_search(after.begin(), after.end(), 499),
         "compositor stays protected past 128-guest roster limit");
   check(std::binary_search(after.begin(), after.end(), 501),

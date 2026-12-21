@@ -476,8 +476,9 @@ bool needs_write(int flags) {
 }
 
 // The guest's mode can be narrower than the host owner's. Only check
-// virtualized regular files, using the opened inode, not a mutable name.
-int write_denied(const char* path, int fd, uid_t uid, gid_t gid) {
+// virtualized regular files, using the opened inode, not a mutable name. The file's group
+// is the caller's when it is gid or one of cr's groups (proc::in_group), as for access().
+int write_denied(const char* path, int fd, uid_t uid, gid_t gid, const proc::Cred& cr) {
   if (!uid) return 0;
   uint16_t mode;
   ssize_t n = fd >= 0 ? fgetxattr(fd, d::kModeAttr, &mode, sizeof mode)
@@ -492,7 +493,7 @@ int write_denied(const char* path, int fd, uid_t uid, gid_t gid) {
   if (!S_ISREG(st.st_mode)) return 0;
   if (unreadable) return (st.st_mode & 0600) == 0200 ? 0 : EACCES;
   d::apply_guest_mode(st, path, fd, true, true, false);
-  int shift = uid == st.st_uid ? 6 : proc::in_group(proc::cred(), st.st_gid, gid) ? 3 : 0;
+  int shift = uid == st.st_uid ? 6 : proc::in_group(cr, st.st_gid, gid) ? 3 : 0;
   return (mode & (2 << shift)) ? 0 : EACCES;
 }
 
@@ -580,7 +581,7 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
         char link[64];
         path::format_proc_self_fd(link, sizeof link, path);
         shm::Hold mode_guard(*g_open_mode_lock);
-        int error = write_denied(link, -1, cr.euid, cr.egid);
+        int error = write_denied(link, -1, cr.euid, cr.egid, cr);
         int fd = -1;
         if (!error) {
           // Return the lowest free slot, including a closed stdout.
@@ -636,6 +637,7 @@ struct OpenRequest {
   pid_t parent;
   uid_t uid;
   gid_t gid;
+  const proc::Cred* cred;  // the caller's, for its groups (in shared memory, or copied by clone)
   int keep;  // a descriptor path names through (pin_volume_path's folder), or -1
 };
 
@@ -674,7 +676,7 @@ int acquire_open(void* arg) {
   if (fd < 0) return errno;
   if (!creating && needs_write(r.flags) && r.uid) {
     shm::Hold mode_guard(*g_open_mode_lock);
-    if (int e = write_denied(nullptr, fd, r.uid, r.gid)) return e;
+    if (int e = write_denied(nullptr, fd, r.uid, r.gid, *r.cred)) return e;
   }
   if (r.flags & O_TRUNC) {
     struct stat st;
@@ -684,7 +686,7 @@ int acquire_open(void* arg) {
   if (flock(fd, r.op | ((r.flags & O_NONBLOCK) ? LOCK_NB : 0))) return errno;
   if (!creating && needs_write(r.flags) && r.uid) {
     shm::Hold mode_guard(*g_open_mode_lock);
-    if (int e = write_denied(nullptr, fd, r.uid, r.gid)) return e;
+    if (int e = write_denied(nullptr, fd, r.uid, r.gid, *r.cred)) return e;
   }
   // O_RDONLY alone does not check write access. Do that here, after
   // the lock wait and before sending anything to the caller. A failed
@@ -761,7 +763,7 @@ int locked_open(ThreadHost* th, const char* name, int flags, mode_t mode, int op
       errno = error;
       return -1;
     }
-    OpenRequest request{name, flags, op, pair[1], mode, getpid(), proc::cred().euid, proc::cred().egid, keep};
+    OpenRequest request{name, flags, op, pair[1], mode, getpid(), proc::cred().euid, proc::cred().egid, &proc::cred(), keep};
     constexpr size_t size = 64 * 1024;
     void* stack = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     child = stack == MAP_FAILED ? -1 :
@@ -2799,8 +2801,9 @@ Sys checked_truncate(const char* name, int64_t length) {
     int64_t length;
     uid_t uid;
     gid_t gid;
+    const proc::Cred* cred;
     bool private_table;
-  } request{name, length, cr.euid, cr.egid, false};
+  } request{name, length, cr.euid, cr.egid, &cr, false};
   auto run = [](void* arg) -> int {
     auto& r = *static_cast<Request*>(arg);
     if (r.private_table) {
@@ -2812,7 +2815,7 @@ Sys checked_truncate(const char* name, int64_t length) {
     char link[64];
     path::format_proc_self_fd(link, sizeof link, path);
     shm::Hold mode_guard(*g_open_mode_lock);
-    int error = write_denied(link, -1, r.uid, r.gid);
+    int error = write_denied(link, -1, r.uid, r.gid, *r.cred);
     if (!error && truncate(link, r.length)) error = errno;
     close(path);
     return error;

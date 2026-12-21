@@ -5,6 +5,7 @@
     <string name="status_first_boot_detail">This takes about a minute. Later starts are faster.</string>
     <string name="status_failed">iOS did not start</string>
     <string name="status_failed_detail">Its log is files/ikernel.log</string>
+    <string name="status_failed_phantom">Likely stopped by Android\'s 32 child-process limit. Lift it in Developer options or with ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
     <string name="setup_step">Step %1$d of %2$d</string>
@@ -236,6 +237,15 @@
     <string name="settings_status_room">Room for Android\'s status bar swipe</string>
     <string name="settings_status_room_on">A strip at the top is left to Android, so swipes and taps at iOS\'s top edge are less likely to be taken by Android</string>
     <string name="settings_status_room_off">The picture reaches the top edge; Android\'s status bar swipe can take swipes and taps there</string>
+    <string name="settings_bottom_room">Room for Android\'s bottom gesture</string>
+    <string name="settings_bottom_room_on">A black strip at the bottom is left to Android while its bar stays hidden, so swiping up from iOS\'s bottom edge avoids Android Home</string>
+    <string name="settings_bottom_room_off">The picture reaches the bottom edge; Android\'s Home swipe can take upward swipes there</string>
+    <string name="settings_right_edge_home">Right-edge back gesture goes Home</string>
+    <string name="settings_right_edge_home_on">Swiping in from Android\'s right edge presses iOS Home instead of reaching iOS</string>
+    <string name="settings_right_edge_home_off">Right-edge swipes are excluded from Android Back and forwarded to iOS</string>
+    <string name="settings_pin_screen">Pin screen to block Android gestures</string>
+    <string name="settings_pin_screen_on">Requests Android Screen Pinning when opened, blocking Android Home, Recents, and notification shade swipes</string>
+    <string name="settings_pin_screen_off">Android system gestures remain active at the top and bottom edges</string>
     <string name="location_access">Android location permission</string>
     <string name="location_allowed">Allowed. Each app also needs permission in the guest.</string>
     <string name="location_denied">Off. To use your location in Maps, open Permissions → Location and allow access while using iDroid.</string>

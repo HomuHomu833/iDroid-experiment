@@ -22,4 +22,7 @@
     <string name="nav_back">Back</string>
     <string name="nav_switcher">App Switcher</string>
     <string name="nav_output">Android media output</string>
+    <string name="nav_pin">Pin screen (block Android gestures)</string>
+    <string name="nav_unpin">Unpin screen</string>
+    <string name="nav_pin_unavailable">Enable App Pinning in Android Security settings first</string>
 </resources>

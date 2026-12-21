@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -197,19 +198,26 @@ class HostWrapperTest(unittest.TestCase):
 
     def test_missing_prebuilt_uses_native_fallback(self):
         root, log_path = self.make_workspace()
-        for name in ("memobjsparsetest", "tsdtest"):
+        for name in ("memobjsparsetest", "tsdtest", "workqtest"):
             (root / "build" / "host" / name).unlink()
+        # The workqtest fallback links objects from the caller's temporary directory.
+        tmpdir = root / "Build Temp"
+        tmpdir.mkdir()
+        (root / "kernel").mkdir()
+        (root / "kernel" / "probe.cpp").touch()
         compiler = root / "native-compiler"
         program = f'#!/bin/sh\nprintf "%s\\n" "${{0##*/}}" >> {shlex.quote(str(log_path))}\n'
         write_executable(compiler, "#!/bin/sh\n"
                          "while [ \"$#\" -gt 0 ]; do\n"
                          "  if [ \"$1\" = -o ]; then shift; output=$1; break; fi\n"
+                         '  case "$1" in *.o) [ -f "$1" ] || exit 2 ;; esac\n'
                          "  shift\n"
                          "done\n"
                          "[ -n \"${output:-}\" ] || exit 2\n"
                          f"printf '%s' {shlex.quote(program)} > \"$output\"\n"
                          "chmod 755 \"$output\"\n")
-        res = self.run_guest_wrapper(root, cxx_host=compiler)
+        with patch.dict(os.environ, TMPDIR=str(tmpdir)):
+            res = self.run_guest_wrapper(root, cxx_host=compiler)
         self.assertEqual(res.returncode, 0, res.stdout)
         self.assertIn("ok      locktest (host)", res.stdout)
         self.assertEqual(log_path.read_text(encoding="utf-8").splitlines(), EXPECTED_HOST_ORDER)

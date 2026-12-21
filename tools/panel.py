@@ -351,7 +351,7 @@ def main(argv):
                 frames.keep = []
             i += 1
         elif cmd == "save":  # save DIR [every]: every Nth frame kept since `rec`
-            out = directory(argument(argv, i))
+            out = argument(argv, i)
             i += 2
             every = 1
             if i < len(argv) and argv[i].isdigit():
@@ -359,6 +359,7 @@ def main(argv):
                 if every == 0:
                     sys.exit(__doc__)
                 i += 1
+            out = directory(out)
             with frames.cond:
                 kept, frames.keep = frames.keep or [], None
             for w, h, seq, px in kept[::every]:
