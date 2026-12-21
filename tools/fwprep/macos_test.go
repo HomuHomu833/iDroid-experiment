@@ -72,12 +72,12 @@ func TestPBKDF2SHA512Shape(t *testing.T) {
 }
 
 func TestMacVolumeUUID(t *testing.T) {
-	format := regexp.MustCompile(`^DAC0[0-9A-F]{8}-0000-4000-8000-000000000001$`)
+	format := regexp.MustCompile(`^DAC0[0-9A-F]{4}-0000-4000-8000-[0-9A-F]{12}$`)
 	seen := map[string]string{}
 	for _, bsd := range []string{"disk0s1", "disk0s2", "disk1s1", ""} {
 		uuid := macVolumeUUID(bsd)
-		if !format.MatchString(uuid) {
-			t.Errorf("macVolumeUUID(%q) = %q, not the expected shape", bsd, uuid)
+		if len(uuid) != 36 || !format.MatchString(uuid) {
+			t.Errorf("macVolumeUUID(%q) = %q, not a 36-character UUID", bsd, uuid)
 		}
 		if again := macVolumeUUID(bsd); again != uuid {
 			t.Errorf("macVolumeUUID(%q) not stable: %q then %q", bsd, uuid, again)

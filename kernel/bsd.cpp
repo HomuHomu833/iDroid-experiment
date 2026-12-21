@@ -37,6 +37,7 @@
 #include <cstring>
 #include <ctime>
 #include <new>
+#include <unordered_map>
 #include <utility>
 #include <unordered_set>
 #include <vector>
@@ -67,6 +68,7 @@
 #include "log.h"
 #include "lock.h"
 #include "memobj.h"
+#include "open_guard.h"
 #include "path.h"
 #include "rlimit.h"
 #include "sandbox.h"
@@ -384,11 +386,7 @@ Sys open_microphone(int dflags, bool demand) {
 }
 
 // Guard private reply sockets and video fences across guest fork, close, dup and exec.
-Lock g_open_lock;
 std::vector<int> g_pending_opens;
-std::unordered_set<ino_t> g_guest_pipes;
-dev_t g_guest_pipe_dev;
-bool g_execing;
 unsigned g_opening;
 
 struct LockedOpen {
@@ -846,6 +844,7 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
     if ((lflags & O_EXCL) || access(host_path, F_OK)) return Sys::fail(d::EPERM_);
     lflags &= ~O_CREAT;  // A concurrent unlink must not turn this into a creation.
   }
+  if ((lflags & O_DIRECTORY) && sandbox::profile_vault_denied(host_path, -1)) return Sys::fail(d::EPERM_);
   // Under /Volumes, checked with its folder pinned against an attach placing a volume there
   // (pin_volume_path, VolumePin), and opened through that folder (open_name) with nothing held.
   std::optional<VolumePin> pin;
@@ -994,6 +993,9 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
   }
   if (fd >= 0 && narrow && creating) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
+  // A new pair: its number may be one a closed pair had, whose grant is not this one's.
+  if (unsigned ptn = 0; fd >= 0 && !strcmp(host_path, "/dev/ptmx") && ioctl(fd, 0x80045430u, &ptn) == 0)
+    proc::forget_pty_owner(ptn);
   ILOG(kPath, "open %s -> %d", host_path, fd);
   return host(fd);
 }
@@ -1088,6 +1090,7 @@ Sys do_stat(const char* host_path, bool follow, d::stat64_* out, const struct st
   }
   if (r != 0) return Sys::fail(d::err(errno));
   d::apply_guest_mode(st, host_path, -1, follow);
+  d::sealed_volume_times(host_path, st);
   d::stat_from_linux(st, out);
   out->flags = d::get_guest_flags(host_path, -1, follow);
   if (int64_t sec, nsec; (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
@@ -1302,6 +1305,9 @@ Sys do_mmap(const uint64_t* a) {
   }
   if (flags & d::MAP_FIXED_) vm::mark(addr, len, true);
   memobj::bump_maps_gen(addr, addr + len);
+  // Fresh private anonymous memory is what mach_vm_region asks of next (Metal's no-copy buffers
+  // over pages just mapped): the note answers it without reading the host's map again.
+  if (anon && !shared && prot == (PROT_READ | PROT_WRITE)) memobj::note_region(addr, len);
   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,
        (unsigned long long)len, prot, flags, fd, (unsigned long long)off);
   return Sys::ok(addr);
@@ -1336,6 +1342,28 @@ shm::Lock* g_status_lock;
 bool anonymous_pipe(int fd) {
   struct statfs fs;
   return fstatfs(fd, &fs) == 0 && fs.f_type == PIPEFS_MAGIC;
+}
+
+// Guest exec replaces the image without a host execve. Host helpers also
+// own CLOEXEC pipes, so remember only guest markings. A slot may be closed,
+// reused or unmarked before exec: recheck the pipe identity and flag then.
+// Serialize the marking syscall and registration together with fork.
+Lock g_pipe_exec_lock;
+std::unordered_map<int, ino_t> g_exec_pipes;
+std::vector<int> g_pending_pipe_dups;
+
+void note_exec_pipe(int fd) {
+  struct stat st;
+  if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode) && anonymous_pipe(fd))
+    g_exec_pipes[fd] = st.st_ino;
+}
+
+int set_fd_flags(int fd, int flags) {
+  if (!(flags & FD_CLOEXEC)) return fcntl(fd, F_SETFD, flags);
+  Hold hold(g_pipe_exec_lock);
+  int result = fcntl(fd, F_SETFD, flags);
+  if (!result) note_exec_pipe(fd);
+  return result;
 }
 
 // A broken pipe still reports EPIPE. Block SIGPIPE only for this writer and
@@ -1398,13 +1426,21 @@ Sys do_fcntl(const uint64_t* a) {
       return host(fcntl(fd, F_SETFL, arg ? flags | O_NOATIME : flags & ~O_NOATIME));
     }
     case 0: return duplicated(fd, fcntl(fd, F_DUPFD, static_cast<int>(arg)));
-    case 67: return duplicated(fd, fcntl(fd, F_DUPFD_CLOEXEC, static_cast<int>(arg)));
+    case 67: {
+      int copy;
+      {
+        Hold hold(g_pipe_exec_lock);
+        copy = fcntl(fd, F_DUPFD_CLOEXEC, static_cast<int>(arg));
+        note_exec_pipe(copy);
+      }
+      return duplicated(fd, copy);
+    }
     case 1: {
       int flags = fcntl(fd, F_GETFD);
       return flags < 0 ? host(flags) : Sys::ok(flags | necp_clofork(fd));
     }
     case 2: {
-      int r = fcntl(fd, F_SETFD, static_cast<int>(arg));
+      int r = set_fd_flags(fd, static_cast<int>(arg));
       if (!r) necp_clofork(fd, static_cast<int>(arg & 2));
       return host(r);
     }
@@ -1417,6 +1453,9 @@ Sys do_fcntl(const uint64_t* a) {
       int cur = fcntl(fd, F_GETFL);
       if (cur < 0) return host(cur);
       int next = d::open_flags_to_linux(static_cast<int>(arg)) & (O_NONBLOCK | O_APPEND);
+      // A kqueue's eventfd is drained under the kevent lock. Keep the host
+      // descriptor nonblocking even when a guest clears its status flags.
+      if ((cur & O_NONBLOCK) && !(next & O_NONBLOCK) && kevent::is_kqueue(fd)) next |= O_NONBLOCK;
       next |= cur & O_NOATIME;  // Keep the pipe's F_SETNOSIGPIPE bit.
       // Preserve Linux's O_DIRECT packet-mode flag on pipes (e.g. /dev/idroid-torch one-way opens).
       if (cur & O_DIRECT) {
@@ -2107,6 +2146,7 @@ Sys do_getdirentries64(const uint64_t* a) {
   const int fd = static_cast<int>(a[0]);
   char dev_dir[path::kMax];
   const bool have_guest_path = fd_guest_path(fd, dev_dir);
+  if (sandbox::profile_vault_denied(nullptr, fd)) return Sys::fail(d::EPERM_);
   const bool is_dev = have_guest_path && !strcmp(dev_dir, "/dev");
   int64_t base = 0;
   int64_t n;
@@ -2702,6 +2742,7 @@ void end_open_exec() {
   g_execing = false;
 }
 void open_before_fork() {
+  g_pipe_exec_lock.lock();
   g_open_lock.lock();
   // Also freeze the synthetic /dev cursor table: the child must not
   // inherit g_dev_synth_lock locked by a thread that exists only in the
@@ -2712,11 +2753,16 @@ void open_after_fork(bool child) {
   if (child) {
     for (int fd : g_pending_opens) close(fd);
     g_pending_opens.clear();
+    // A concurrent dup3 may already have installed its pipe while the old
+    // socket lingers. Only the child knows which slot it actually inherited.
+    for (int fd : g_pending_pipe_dups) note_exec_pipe(fd);
+    g_pending_pipe_dups.clear();
     g_opening = 0;
     g_execing = false;
   }
   g_dev_synth_lock.unlock();
   g_open_lock.unlock();
+  g_pipe_exec_lock.unlock();
 }
 
 int spawn_open(const char* name, int flags, unsigned mode) {
@@ -2838,46 +2884,47 @@ int close_guest_slot(int fd) {
   return change_fd(fd, [&] { return close(fd); });
 }
 
-int guest_pipe(int fds[2], int flags) {
-  Hold hold(g_open_lock);
-  if (pipe2(fds, flags) < 0) return -1;
-  struct stat st;
-  if (fstat(fds[0], &st) == 0) {
-    g_guest_pipe_dev = st.st_dev;
-    g_guest_pipes.insert(st.st_ino);
+int replace_guest_slot(int from, int to, int flags) {
+  if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
+  Hold guard(fd_slot(to));
+  if (!flags) return change_fd(to, [&] { return dup2(from, to); });
+  // The slot stripe serializes replacements of this destination. Keep
+  // fork and unrelated registrations free to proceed during SO_LINGER.
+  {
+    Hold hold(g_pipe_exec_lock);
+    g_pending_pipe_dups.push_back(to);
   }
+  int result = change_fd(to, [&] { return dup3(from, to, flags); });
+  {
+    Hold hold(g_pipe_exec_lock);
+    std::erase(g_pending_pipe_dups, to);
+    note_exec_pipe(result);
+  }
+  return result;
+}
+
+int guest_pipe2(int* fds, int flags) {
+  if (!(flags & O_CLOEXEC)) return pipe2(fds, flags);
+  Hold hold(g_pipe_exec_lock);
+  if (pipe2(fds, flags)) return -1;
+  note_exec_pipe(fds[0]);
+  note_exec_pipe(fds[1]);
   return 0;
 }
 
 void close_exec_pipes() {
-  // Identify pipes by inode so dup aliases follow their own FD_CLOEXEC flag.
-  // shortcut: track guest-created pipes here until guest and host fd tables are separate.
-  if (g_guest_pipes.empty()) return;
-  DIR* dir = opendir("/proc/self/fd");
-  if (!dir) return;
-  std::unordered_set<ino_t> inherited;
-  while (dirent* entry = readdir(dir)) {
-    if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
-    const int fd = atoi(entry->d_name);
+  // The only surviving guest thread, after spawn actions and queue reset.
+  for (auto [fd, ino] : g_exec_pipes) {
     struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_dev != g_guest_pipe_dev ||
-        !S_ISFIFO(st.st_mode) || !g_guest_pipes.contains(st.st_ino)) continue;
-    const int flags = fcntl(fd, F_GETFD);
+    if (fd == kLogFd || fstat(fd, &st) || st.st_ino != ino || !S_ISFIFO(st.st_mode) ||
+        !anonymous_pipe(fd) || fileport::is_internal_fd(fd)) continue;
+    int flags = fcntl(fd, F_GETFD);
     if (flags >= 0 && (flags & FD_CLOEXEC)) {
-      kevent::fd_gone(fd);
+      fsevents::forget(fd);
       close_guest_slot(fd);
-    } else {
-      inherited.insert(st.st_ino);
     }
   }
-  closedir(dir);
-  g_guest_pipes.swap(inherited);
-}
-
-int replace_guest_slot(int from, int to, int flags) {
-  if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
-  Hold guard(fd_slot(to));
-  return change_fd(to, [&] { return flags ? dup3(from, to, flags) : dup2(from, to); });
+  g_exec_pipes.clear();
 }
 
 namespace {
@@ -3709,7 +3756,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       } else if (!a[3]) {
         new_flags = a[5] ? (*gp<int>(a[5]) & FD_CLOEXEC) : 0;
       }
-      if (new_flags != old_flags && fcntl(fd, F_SETFD, new_flags) < 0) return Sys::fail(d::err(errno));
+      if (new_flags != old_flags && set_fd_flags(fd, new_flags) < 0) return Sys::fail(d::err(errno));
       if (a[5]) *gp<int>(a[5]) = old_flags;
       return Sys::ok();
     }
@@ -3785,6 +3832,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return send_stat(a[1], result, legacy, acl);
       }
       d::apply_guest_mode(st, hp, fd);
+      if (hp) d::sealed_volume_times(hp, st);
       d::stat_from_linux(st, &result);
       result.flags = d::get_guest_flags(hp, fd);
       // Only regular files and directories keep a creation time (darwin.h set_guest_crtime):
@@ -3980,7 +4028,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x5414, gp<void>(a[2])));
       if (req == 0x20007454u) {  // TIOCPTYGRANT: a pty's master alone has it, as it alone
         unsigned int ptn = 0;      // answers Linux's TIOCGPTN.
-        if (ioctl(fd, 0x80045430u, &ptn) == 0) return Sys::ok();
+        if (ioctl(fd, 0x80045430u, &ptn) == 0) {
+          // XNU's pty_grant gives the far end to the caller's real user, group tty.
+          proc::set_pty_owner(ptn, proc::cred().ruid);
+          return Sys::ok();
+        }
         // Of anything else that is open the host's refusal varies (an app's policy says
         // EACCES, and EBADF of a descriptor opened with O_SYMLINK, which is O_PATH here):
         // ENOTTY for all of it, and EBADF only for what is not open.
@@ -4093,12 +4145,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           shm::Hold hold(*g_status_lock);
           int fl = fcntl(fd, F_GETFL);
           if (fl < 0) return Sys::fail(d::err(errno));
+          if (!on && (fl & O_NONBLOCK) && kevent::is_kqueue(fd)) return Sys::ok();
           return host(fcntl(fd, F_SETFL, on ? fl | O_NONBLOCK : fl & ~O_NONBLOCK));
         }
         case 0x4004667fu:  // FIONREAD
           return host(ioctl(static_cast<int>(a[0]), 0x541B, gp<void>(a[2])));
         case 0x20006601u:  // FIOCLEX
-          return host(fcntl(static_cast<int>(a[0]), F_SETFD, FD_CLOEXEC));
+          return host(set_fd_flags(static_cast<int>(a[0]), FD_CLOEXEC));
         case 0x20006602u:  // FIONCLEX
           return host(fcntl(static_cast<int>(a[0]), F_SETFD, 0));
         case 0x40046501u:  // SIOCGKEVID: the id of the last event
@@ -4699,14 +4752,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         char tok[sandbox::kMaxTokenLen];
         if (!copy_in(tok, args[0], args[1])) return Sys::fail(d::EFAULT_);
         int64_t h = -1;
-        char cpath[512] = {};
+        char cpath[sandbox::kMaxSubjectLen] = {};
         if (int e = sandbox::consume_extension(tok, args[1], &h, cpath, sizeof cpath))
           return Sys::fail(e);
         if (args[2] && !copy_out(args[2], &h, sizeof h)) {
           sandbox::release_extension(h);
           return Sys::fail(d::EFAULT_);
         }
-        if (cpath[0]) proc::consume_container(cpath);
+        if (cpath[0]) sandbox::assign_container(h, cpath);
         return Sys::ok();
       }
       if (strcmp(policy, "Sandbox") == 0 && call == 7) {

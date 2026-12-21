@@ -6,7 +6,7 @@ How to build iDroid from source, package the Android APK, deploy from a computer
 ## Build requirements
 
 - **macOS with Xcode:** the iOS SDK builds the components that run inside iOS
-  (`guest/audio`, `guest/camera`, `guest/clipboard`, `guest/dns`, `guest/installer`, `guest/location`, `guest/maps`, `guest/panel`, `guest/share`, `tests/guest`, and the Metal bundle).
+  (`guest/audio`, `guest/camera`, `guest/clipboard`, `guest/dns`, `guest/gamepad`, `guest/installer`, `guest/location`, `guest/maps`, `guest/panel`, `guest/share`, `tests/guest`, and the Metal bundle).
 - **Android SDK & NDK:** Android SDK (platform 37, build-tools) and NDK 29.
 - **Build tools:** CMake, Ninja, a JDK, Go (see `tools/fwprep/go.mod`), and Python 3
   ([`uv`](https://github.com/astral-sh/uv) for `fw/isa_census.py`).
@@ -33,6 +33,7 @@ Build each component and pack the APK:
 scripts/build.sh            # ikernel                   -> build/android/ikernel
 scripts/build-camera.sh     # Camera2 guest provider  -> build/camera
 scripts/build-audio.sh      # the speaker's driver      -> build/guest-audio
+scripts/build-gamepad.sh    # controller feedback      -> build/guest-gamepad
 scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns
 scripts/build-installer.sh  # IPA installer, Maps/share/sensors and Mac input agent -> build/guest-installer
 scripts/build-location.sh   # the location daemon       -> build/guest-location
@@ -51,6 +52,7 @@ scripts/gpu-sources.sh      # clones & patches the pinned GPU sources under work
 scripts/build-gpu.sh        # builds library, Metal bundle, and gpu-host -> build/gpu/
 scripts/build.sh
 scripts/build-audio.sh
+scripts/build-gamepad.sh
 scripts/build-dns.sh
 scripts/build-installer.sh
 scripts/build-apk.sh

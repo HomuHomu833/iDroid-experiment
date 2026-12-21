@@ -1,0 +1,6 @@
+timeout: result=0 blocked=1
+ready: result=1 readable=1 blocked=1
+null mask: result=0 caught=0 blocked=1
+pending: interrupted=1 caught=1 blocked=1
+child: interrupted=1 caught=1 blocked=1
+end: reached

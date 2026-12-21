@@ -36,6 +36,7 @@
 #include "../../kernel/wifi.h"
 
 namespace idroid {
+namespace identity { bool mac() { return false; } }
 
 uint32_t g_log_mask = 0;
 

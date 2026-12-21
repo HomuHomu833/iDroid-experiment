@@ -1339,6 +1339,204 @@ func TestDeviceaccessdOnDemand(t *testing.T) {
 	}
 }
 
+// passd serves Wallet's pass library (Safari asks it before opening a .pkpass): it stays
+// in launchd.plist on demand, existing roots with an older stamp and disabled.plist get it
+// back, and the Secure Element daemons stay disabled on iOS and watchOS.
+func TestPassdOnDemand(t *testing.T) {
+	const label = "com.apple.passd"
+	const key = "/System/Library/LaunchDaemons/com.apple.passd.plist"
+	seLabels := []string{
+		"com.apple.seserviced",
+		"com.apple.frauddefensed",
+		"com.apple.nfcd",
+	}
+
+	disabledSet := make(map[string]bool, len(launchdDisabledLabels))
+	for _, l := range launchdDisabledLabels {
+		disabledSet[l] = true
+	}
+	reenabledSet := make(map[string]bool, len(launchdReenabledLabels))
+	for _, l := range launchdReenabledLabels {
+		reenabledSet[l] = true
+	}
+	if disabledSet[label] {
+		t.Errorf("%s is still in launchdDisabledLabels", label)
+	}
+	if !reenabledSet[label] {
+		t.Errorf("%s is missing from launchdReenabledLabels", label)
+	}
+	for _, se := range seLabels {
+		if !disabledSet[se] {
+			t.Errorf("%s is missing from launchdDisabledLabels", se)
+		}
+		if reenabledSet[se] {
+			t.Errorf("%s must not be in launchdReenabledLabels", se)
+		}
+	}
+
+	origDoc := map[string]any{"LaunchDaemons": map[string]any{
+		key: map[string]any{
+			"Label":        label,
+			"RunAtLoad":    true,
+			"KeepAlive":    true,
+			"LaunchEvents": map[string]any{"com.apple.notifyd.matching": map[string]any{}},
+			"MachServices": map[string]any{"com.apple.passd.library": true},
+		},
+		"/System/Library/LaunchDaemons/com.apple.seserviced.plist": map[string]any{
+			"Label":        "com.apple.seserviced",
+			"MachServices": map[string]any{"com.apple.seserviced": true},
+		},
+		"/System/Library/LaunchDaemons/com.apple.frauddefensed.plist": map[string]any{
+			"Label":        "com.apple.frauddefensed",
+			"MachServices": map[string]any{"com.apple.frauddefensed": true},
+		},
+		"/System/Library/LaunchDaemons/com.apple.nfcd.plist": map[string]any{
+			"Label":        "com.apple.nfcd",
+			"MachServices": map[string]any{"com.apple.nfcd": true},
+		},
+		"/System/Library/LaunchDaemons/com.apple.otherd.plist": map[string]any{
+			"Label":        "com.apple.otherd",
+			"MachServices": map[string]any{"com.apple.otherd": true},
+		},
+	}}
+
+	// Existing root with an old stamp re-prunes launchd.plist from .orig and updates the stamp.
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	if err := os.MkdirAll(xpc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origBytes, err := plist.Marshal(origDoc, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xpc, "launchd.plist.orig"), origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staleBytes, err := plist.Marshal(map[string]any{"LaunchDaemons": map[string]any{
+		"/System/Library/LaunchDaemons/com.apple.otherd.plist": map[string]any{
+			"Label":        "com.apple.otherd",
+			"MachServices": map[string]any{"com.apple.otherd": true},
+		},
+	}}, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xpc, "launchd.plist"), staleBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Match the stamp v35 wrote for this root (no App cryptex -> "-noapp" suffix).
+	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("p1-2-v35-noapp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneLaunchdCache(root); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != launchdPruneStamp(root) {
+		t.Errorf("stamp = %q (%v), want %q", got, err, launchdPruneStamp(root))
+	}
+	prunedBytes, err := os.ReadFile(filepath.Join(xpc, "launchd.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prunedDoc map[string]any
+	if _, err := plist.Unmarshal(prunedBytes, &prunedDoc); err != nil {
+		t.Fatal(err)
+	}
+	daemons := prunedDoc["LaunchDaemons"].(map[string]any)
+	job, ok := daemons[key].(map[string]any)
+	if !ok {
+		t.Fatalf("%s was removed from LaunchDaemons", label)
+	}
+	if _, ok := job["MachServices"]; !ok {
+		t.Errorf("%s lost its MachServices", label)
+	}
+	for _, eager := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
+		if _, present := job[eager]; present {
+			t.Errorf("%s kept %s: it would start without being asked", label, eager)
+		}
+	}
+	for _, se := range seLabels {
+		seKey := "/System/Library/LaunchDaemons/" + se + ".plist"
+		if _, present := daemons[seKey]; present {
+			t.Errorf("%s must stay removed from LaunchDaemons", se)
+		}
+	}
+
+	// Existing root's disabled.plist drops passd while keeping Secure Element daemons disabled.
+	db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldDisabled := map[string]any{label: true}
+	for _, se := range seLabels {
+		oldDisabled[se] = true
+	}
+	old, err := plist.MarshalIndent(oldDisabled, plist.XMLFormat, "\t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := disableDaemons(db, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var off map[string]any
+	if _, err := plist.Unmarshal(raw, &off); err != nil {
+		t.Fatal(err)
+	}
+	if _, still := off[label]; still {
+		t.Errorf("%s is still disabled on a root that had it so", label)
+	}
+	for _, se := range seLabels {
+		if _, still := off[se]; !still {
+			t.Errorf("%s was unexpectedly enabled in disabled.plist", se)
+		}
+	}
+
+	// On watchOS, passd, Secure Element daemons, and watch-disabled services stay disabled.
+	watchDoc := map[string]any{"LaunchDaemons": map[string]any{
+		key: map[string]any{"Label": label, "MachServices": map[string]any{"com.apple.passd.library": true}},
+		"/System/Library/LaunchDaemons/com.apple.seserviced.plist":    map[string]any{"Label": "com.apple.seserviced"},
+		"/System/Library/LaunchDaemons/com.apple.frauddefensed.plist": map[string]any{"Label": "com.apple.frauddefensed"},
+		"/System/Library/LaunchDaemons/com.apple.nfcd.plist":          map[string]any{"Label": "com.apple.nfcd"},
+		"/System/Library/LaunchDaemons/com.apple.locationd.plist":     map[string]any{"Label": "com.apple.locationd"},
+		"/System/Library/LaunchDaemons/com.apple.searchd.plist":       map[string]any{"Label": "com.apple.searchd"},
+	}}
+	pruneLaunchdDocFor(watchDoc, true)
+	if got := watchDoc["LaunchDaemons"].(map[string]any); len(got) != 0 {
+		t.Errorf("watchOS unexpectedly kept disabled daemons: %#v", got)
+	}
+	watchDB := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
+	if err := os.MkdirAll(watchDB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(watchDB, "disabled.plist"), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := disableDaemons(watchDB, true); err != nil {
+		t.Fatal(err)
+	}
+	watchRaw, err := os.ReadFile(filepath.Join(watchDB, "disabled.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var watchOff map[string]any
+	if _, err := plist.Unmarshal(watchRaw, &watchOff); err != nil {
+		t.Fatal(err)
+	}
+	for _, wantOff := range append([]string{label}, seLabels...) {
+		if _, still := watchOff[wantOff]; !still {
+			t.Errorf("watchOS unexpectedly enabled %s in disabled.plist", wantOff)
+		}
+	}
+}
+
 // searchd serves com.apple.spotlight.IndexAgent (looked up by assetsd) and rapportd serves
 // com.apple.CompanionLink (looked up by homed): both are removed from disabled.plist on
 // existing iOS roots and kept strictly on demand in launchd.plist.
@@ -1840,7 +2038,7 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 // airportd triggers, restores on-demand services, removes legacy desktop backdrop helper files
 // and jobs, stamps .launchd.pruned, and skips subsequent runs once current.
 func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
-	for _, previous := range []string{"mac-7", "mac-8", "mac-9"} {
+	for _, previous := range []string{"mac-7", "mac-8", "mac-9", "mac-13"} {
 		t.Run(previous, func(t *testing.T) { checkMacLaunchdUpgrade(t, previous) })
 	}
 }
@@ -1908,8 +2106,11 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 			"/System/Library/LaunchAgents/com.apple.replayd.plist": map[string]any{
 				"Label": "com.apple.replayd", "MachServices": map[string]any{"com.apple.replayd": true},
 			},
+			"/System/Library/LaunchAgents/com.apple.linkd.plist": map[string]any{
+				"Label": "com.apple.linkd", "RunAtLoad": true, "MachServices": map[string]any{"com.apple.linkd.autoShortcut": true},
+			},
 			"/System/Library/LaunchAgents/com.apple.siriactionsd.plist": map[string]any{
-				"Label": "com.apple.siriactionsd", "MachServices": map[string]any{"com.apple.siri.VoiceShortcuts.xpc": true},
+				"Label": "com.apple.siriactionsd", "KeepAlive": true, "MachServices": map[string]any{"com.apple.siri.VoiceShortcuts.xpc": true},
 			},
 			"/System/Library/LaunchAgents/com.apple.accessibility.axassetsd.plist": map[string]any{
 				"Label": "com.apple.accessibility.axassetsd", "MachServices": map[string]any{"com.apple.axassetsd": true},
@@ -1927,12 +2128,19 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 	}
 	// mac-8 retained airportd. Development roots stamped mac-9 retained
 	// softwareupdated but predated the airportd change. mac-7 kept neither.
+	// mac-13 kept both, and disabled the Shortcuts agents siriactionsd and linkd.
 	jobs := origCache["LaunchDaemons"].(map[string]any)
-	if previous != "mac-8" {
+	if previous != "mac-8" && previous != "mac-13" {
 		delete(jobs, airportPath)
 	}
-	if previous != "mac-9" {
+	if previous != "mac-9" && previous != "mac-13" {
 		delete(jobs, updateKey)
+	}
+	shortcutsAgents := map[string]bool{"com.apple.siriactionsd.plist": true, "com.apple.linkd.plist": true}
+	if previous == "mac-13" {
+		for name := range shortcutsAgents {
+			delete(jobs, "/System/Library/LaunchAgents/"+name)
+		}
 	}
 	if err := writePlist(cachePath, origCache); err != nil {
 		t.Fatal(err)
@@ -1940,10 +2148,23 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 	if err := os.WriteFile(filepath.Join(root, "System/Library/xpc/.launchd.pruned"), []byte(previous+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A root pruned before keeps the firmware's agents in LaunchAgents.orig, and LaunchAgents
+	// without the ones that prune disabled. One never pruned has only LaunchAgents.
+	agentsDir := filepath.Join(root, "System/Library/LaunchAgents")
+	if previous == "mac-13" {
+		if err := os.MkdirAll(agentsDir+".orig", 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for name, job := range map[string]map[string]any{
-		"com.apple.Finder.plist":                  {"Label": "com.apple.Finder", "RunAtLoad": true},
-		"com.apple.replayd.plist":                 {"Label": "com.apple.replayd"},
-		"com.apple.siriactionsd.plist":            {"Label": "com.apple.siriactionsd"},
+		"com.apple.Finder.plist":  {"Label": "com.apple.Finder", "RunAtLoad": true},
+		"com.apple.replayd.plist": {"Label": "com.apple.replayd"},
+		"com.apple.siriactionsd.plist": {
+			"Label": "com.apple.siriactionsd", "KeepAlive": true, "MachServices": map[string]any{"com.apple.siri.VoiceShortcuts.xpc": true},
+		},
+		"com.apple.linkd.plist": {
+			"Label": "com.apple.linkd", "RunAtLoad": true, "MachServices": map[string]any{"com.apple.linkd.autoShortcut": true},
+		},
 		"com.apple.accessibility.axassetsd.plist": {"Label": "com.apple.accessibility.axassetsd"},
 		"dev.idroid.macos.desktop.plist":          {"Label": "dev.idroid.macos.desktop", "KeepAlive": true},
 	} {
@@ -1951,7 +2172,15 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchAgents", name), b, 0o644); err != nil {
+		if previous == "mac-13" {
+			if err := os.WriteFile(filepath.Join(agentsDir+".orig", name), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if shortcutsAgents[name] {
+				continue
+			}
+		}
+		if err := os.WriteFile(filepath.Join(agentsDir, name), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2045,10 +2274,29 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 	} else if _, err := plist.Unmarshal(b, &fileJob); err != nil || !reflect.DeepEqual(airport, fileJob) {
 		t.Errorf("airportd job differs from launchd cache: %v, %v", fileJob, err)
 	}
+	for label, endpoint := range map[string]string{
+		"com.apple.siriactionsd": "com.apple.siri.VoiceShortcuts.xpc",
+		"com.apple.linkd":        "com.apple.linkd.autoShortcut",
+	} {
+		job, _ := lds["/System/Library/LaunchAgents/"+label+".plist"].(map[string]any)
+		services, _ := job["MachServices"].(map[string]any)
+		if services[endpoint] != true || job["RunAtLoad"] != nil || job["KeepAlive"] != nil || job["LaunchEvents"] != nil {
+			t.Errorf("expected %s on demand, got %v", label, job)
+		}
+		// Its LaunchAgents plist is back too, on demand as in the cache.
+		var fileJob map[string]any
+		if b, err := os.ReadFile(filepath.Join(agentsDir, label+".plist")); err != nil {
+			t.Errorf("%s LaunchAgent not restored: %v", label, err)
+		} else if _, err := plist.Unmarshal(b, &fileJob); err != nil {
+			t.Errorf("%s LaunchAgent: %v", label, err)
+		} else if fileServices, _ := fileJob["MachServices"].(map[string]any); fileServices[endpoint] != true ||
+			fileJob["RunAtLoad"] != nil || fileJob["KeepAlive"] != nil {
+			t.Errorf("expected %s's LaunchAgent on demand, got %v", label, fileJob)
+		}
+	}
 	for _, removed := range []string{
 		"/System/Library/LaunchDaemons/com.apple.PowerUIAgent.plist",
 		"/System/Library/LaunchAgents/com.apple.replayd.plist",
-		"/System/Library/LaunchAgents/com.apple.siriactionsd.plist",
 		"/System/Library/LaunchAgents/com.apple.accessibility.axassetsd.plist",
 		"/System/Library/LaunchAgents/dev.idroid.macos.desktop.plist",
 	} {
@@ -2089,7 +2337,6 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 		"Library/Application Support/iDroid/wallpaper.jpg",
 		"Library/Application Support/iDroid",
 		"System/Library/LaunchAgents/com.apple.replayd.plist",
-		"System/Library/LaunchAgents/com.apple.siriactionsd.plist",
 		"Library/Apple/System/Library/LaunchDaemons/com.apple.usbmuxd.plist",
 	} {
 		if _, err := os.Stat(filepath.Join(root, removed)); !os.IsNotExist(err) {

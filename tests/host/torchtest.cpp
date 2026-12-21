@@ -35,6 +35,7 @@
 #include "../../kernel/wifi.h"
 
 namespace idroid {
+namespace identity { bool mac() { return false; } }
 void logf(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);

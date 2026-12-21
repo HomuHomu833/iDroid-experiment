@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 namespace idroid::trap::codesign_parse {
 
@@ -412,19 +413,24 @@ inline bool is_system_binary_path(const char* guest_path) {
   return has_dir("/bin", 4) || has_dir("/sbin", 5);
 }
 
-// True for OS/firmware binaries and Apple's migrated system apps (which carry no developer
-// Team ID). Third-party apps signed with a developer, App Store, or sideload Team ID
-// outside immutable system directories are non-platform binaries.
+// A missing Team ID alone cannot distinguish a migrated system app from a
+// repackaged third-party app. In iOS bundle containers also check the signing
+// identifier. A false CS_PLATFORM_BINARY changes Foundation's archive decoding.
 inline bool is_platform_binary(const char* guest_path, const ParsedSig& sig) {
   if (is_system_binary_path(guest_path)) return true;
-  return sig.team[0] == '\0';
+  if (sig.team[0]) return false;
+  const std::string_view path(guest_path ? guest_path : "");
+  if (path.starts_with("/private/var/containers/Bundle/Application/") ||
+      path.starts_with("/var/containers/Bundle/Application/"))
+    return std::string_view(sig.ident).starts_with("com.apple.");
+  return true;
 }
 
 inline uint32_t status_flags_for(const char* guest_path, const ParsedSig& sig) {
   return is_platform_binary(guest_path, sig) ? (kCsBaseFlags | kCsPlatformBinary) : kCsBaseFlags;
 }
 
-// Non-ad-hoc third-party binaries carrying a Team ID fall back to App Store (4) as an
+// Non-ad-hoc third-party binaries fall back to App Store (4) as an
 // approximation: without CMS certificate verification, a Team ID alone cannot distinguish
 // App Store, Developer ID, and Enterprise signatures.
 inline uint32_t validation_category_for(const char* guest_path, const ParsedSig& sig) {

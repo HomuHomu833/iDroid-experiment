@@ -52,6 +52,9 @@ namespace torch {
 void on_process_exit() {}
 void release_process(int32_t) {}
 }
+namespace identity {
+bool mac() { return false; }
+}
 
 namespace vm {
 int map_anon(uint64_t*, uint64_t, uint64_t, uint32_t, int) { fatal("unexpected mapping"); }
@@ -72,6 +75,10 @@ int create_host_thread(pthread_t* th, const pthread_attr_t* attr, void* (*fn)(vo
   ++thread_attempts;
   if (int err = thread_error.exchange(0)) return err;
   return pthread_create(th, attr, fn, arg);
+}
+extern "C" int idroid_guest_write(void* dst, const void* src, size_t n) {
+  memcpy(dst, src, n);
+  return 0;
 }
 }
 

@@ -321,6 +321,29 @@ idroid_guest_store32:
     ret
     .size idroid_guest_store32, .-idroid_guest_store32
 
+// int idroid_guest_write(void* dst, const void* src, size_t n)
+// Copies n bytes into guest memory. A store that cannot be made (unmapped or
+// write-protected guest page; CoW writes are retried by the signal handler) faults
+// inside [fault_lo, fault_hi), which signals.cpp redirects to recover (-1).
+    .globl idroid_guest_write
+    .type idroid_guest_write, %function
+idroid_guest_write:
+    cbz x2, 3f
+1:  cmp x2, #8
+    b.lo 2f
+    ldr x3, [x1], #8
+    str x3, [x0], #8
+    sub x2, x2, #8
+    b.ne 1b
+    b 3f
+2:  ldrb w3, [x1], #1
+    strb w3, [x0], #1
+    subs x2, x2, #1
+    b.ne 2b
+3:  mov w0, #0
+    ret
+    .size idroid_guest_write, .-idroid_guest_write
+
 // int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t desired)
 // Fault-contained 32-bit sequentially-consistent compare-exchange on guest memory.
 // Returns 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.

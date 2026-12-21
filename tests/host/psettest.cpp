@@ -46,6 +46,10 @@ void logf(const char* fmt, ...) {
   fputc(10, stderr);
   abort();
 }
+extern "C" int idroid_guest_write(void* dst, const void* src, size_t n) {
+  memcpy(dst, src, n);
+  return 0;
+}
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
   return pthread_create(t, attr, fn, arg);
 }

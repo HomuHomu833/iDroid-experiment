@@ -1032,7 +1032,9 @@ func (u *hfsUnpack) finish(e *hfsEntry, path string) error {
 
 // finderInfo is com.apple.FinderInfo as HFS+ gives it (XNU hfs_xattr.c,
 // hfs_zero_hidden_fields): without the extended info's document id, date added and write
-// generation, and none when the rest is zero.
+// generation, and none when the rest is zero. Image writers leave the file's location as
+// {-1,-1} on every catalog entry; Finder keeps window positions in .DS_Store, and exposing
+// that as an xattr makes codesign reject apps on the mounted volume as detritus.
 func finderInfo(b []byte) []byte {
 	if len(b) != 32 {
 		return nil
@@ -1040,10 +1042,20 @@ func finderInfo(b []byte) []byte {
 	fi := append([]byte(nil), b...)
 	clear(fi[16:24])
 	clear(fi[28:32])
+	clearUnsetFinderLocation(fi)
 	if allZero(fi) {
 		return nil
 	}
 	return fi
+}
+
+// clearUnsetFinderLocation zeros fdLocation when it is {-1,-1}, the value image writers
+// leave on every catalog entry. Finder keeps window positions in .DS_Store, and the leftover
+// makes codesign reject bundled apps as detritus once it is exposed as com.apple.FinderInfo.
+func clearUnsetFinderLocation(fi []byte) {
+	if len(fi) == 32 && fi[10] == 0xff && fi[11] == 0xff && fi[12] == 0xff && fi[13] == 0xff {
+		clear(fi[10:14])
+	}
 }
 
 func allZero(b []byte) bool {

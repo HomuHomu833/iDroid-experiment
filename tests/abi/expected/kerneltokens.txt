@@ -1,0 +1,15 @@
+no-senders request: 0
+no-senders: id 70, security token kernel, audit token kernel
+dead-name request: 0
+dead-name peek: id 72, security token kernel, audit token kernel
+dead-name: id 72, security token kernel, audit token kernel
+make send-once: 0
+drop send-once: 0
+send-once: id 71, security token kernel, audit token kernel
+port-destroyed request: 0
+port-destroyed: id 69, security token kernel, audit token kernel
+timer arm: 0
+timer: id 0, security token kernel, audit token kernel
+own send: 0
+own message: id 1234, security token self, audit token self
+end: reached

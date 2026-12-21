@@ -188,6 +188,9 @@ struct Proc {
   char path[path::kMax];
   ExecImage image;                // the file the executable was mapped from (see proc.h)
   char comm[17];                  // the executable's name (p_comm, MAXCOMLEN), from its full path
+  uint32_t argc;                  // the arguments of its exec, as KERN_PROCARGS2 gives them: argc,
+  uint16_t args_len;              // and the first arguments, each NUL-ended, as many whole ones as
+  char args[1024];                // fit (argc counts those kept)
   Cred cred;                      // inherited by spawned children
   uint32_t persona;               // kNoPersona, or the persona it was spawned into (inherited)
   int32_t asid;                   // audit session id (default 100000, inherited)
@@ -696,7 +699,7 @@ int linux_signal_to_darwin(int sig) {
 }
 
 namespace {
-const char* const kSlotNames[8] = {"personas", "audit", "loopback"};
+const char* const kSlotNames[8] = {"personas", "audit", "loopback", "ptys"};
 }
 
 void* shared_slot(const char* name, size_t size) {
@@ -707,6 +710,22 @@ void* shared_slot(const char* name, size_t size) {
       return g->slots[i];
     }
   return nullptr;
+}
+
+void set_pty_owner(unsigned n, uint32_t uid) {
+  auto* owners = static_cast<std::atomic<uint32_t>*>(shared_slot("ptys", sizeof(uint32_t) * kMaxPtys));
+  if (owners && n < kMaxPtys) owners[n].store(uid + 1, std::memory_order_relaxed);
+}
+
+void forget_pty_owner(unsigned n) {
+  auto* owners = static_cast<std::atomic<uint32_t>*>(shared_slot("ptys", sizeof(uint32_t) * kMaxPtys));
+  if (owners && n < kMaxPtys) owners[n].store(0, std::memory_order_relaxed);
+}
+
+uint32_t pty_owner(unsigned n) {
+  auto* owners = static_cast<std::atomic<uint32_t>*>(shared_slot("ptys", sizeof(uint32_t) * kMaxPtys));
+  const uint32_t v = owners && n < kMaxPtys ? owners[n].load(std::memory_order_relaxed) : 0;
+  return v ? v - 1 : cred().ruid;
 }
 
 // The daemons tweaks are loaded into, besides SpringBoard and the apps: those a tweak's
@@ -760,6 +779,7 @@ void init_first(int32_t pid) {
   shared_slot("personas", 32 * 1024);
   shared_slot("audit", 16 * 1024);
   shared_slot("loopback", sizeof(shm::Lock));
+  shared_slot("ptys", sizeof(uint32_t) * kMaxPtys);
   Proc& p = g->procs[0];
   p.used = true;
   p.pid = pid;
@@ -954,7 +974,8 @@ int task_of_pid(int32_t pid) {
   return p && !p->exited ? p->task : -1;
 }
 
-void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_cap) {
+void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_cap, int argc,
+                       const char* const* argv) {
   ExecImage img = {};
   img.host_pid = getpid();
   img.fd = -1;
@@ -977,9 +998,21 @@ void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_
   g_image_fd = img.fd;
   {
     shm::Hold h(g->lock);
-    snprintf(self().path, sizeof self().path, "%s", stored);
-    set_comm(self(), stored);
-    self().image = img;
+    Proc& me = self();
+    snprintf(me.path, sizeof me.path, "%s", stored);
+    set_comm(me, stored);
+    me.image = img;
+    // What KERN_PROCARGS2 answers others with (ps, pkill -f): the arguments that fit. With the
+    // path, under the one hold, so that no one reads the new path with the old arguments.
+    me.argc = 0;
+    me.args_len = 0;
+    for (int i = 0; i < argc; ++i) {
+      const size_t n = strlen(argv[i]) + 1;
+      if (me.args_len + n > sizeof me.args) break;
+      memcpy(me.args + me.args_len, argv[i], n);
+      me.args_len = static_cast<uint16_t>(me.args_len + n);
+      ++me.argc;
+    }
   }
   if (canonical_out && canonical_cap) snprintf(canonical_out, canonical_cap, "%s", stored);
 }
@@ -1216,8 +1249,7 @@ static void prepare_exec_replace();
 
   ipc::set_reclaim_buffer(0, 0);
   char resolved[path::kMax];
-  record_exec_image(path_buf, resolved, sizeof resolved);
-  trap::close_exec_pipes();
+  record_exec_image(path_buf, resolved, sizeof resolved, argc, argv);
   snprintf(g_exe_path, 1024, "%s", resolved);
   // Opt-in rootless ElleKit / TweakInject injection into SpringBoard, UIKit apps and the
   // daemons tweaks name (load_tweak_daemons). Disabled by default. Both --sileo and --tweaks must be enabled; a guest process
@@ -1903,10 +1935,12 @@ bool is_early_shed_appex(const char* path) {
   const std::string_view gp(path);
   const size_t appex = gp.find(".appex/");
   if (appex == std::string_view::npos || is_webkit_helper(gp)) return false;
-  // macOS WallpaperAgent keeps these providers attached to the desktop. It does
-  // not request them again after a kill, leaving a gray desktop. Give them the
-  // interactive extension threshold even during a burst of widget launches.
-  if (gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperImageExtension.appex/") ||
+  // macOS WallpaperAgent keeps these providers attached to the desktop and does
+  // not request them again after a kill, leaving a gray desktop; Wallpaper.appex
+  // is the interactive System Settings Wallpaper pane. Give them the interactive
+  // extension threshold even during a burst of widget launches.
+  if (gp.starts_with("/System/Library/ExtensionKit/Extensions/Wallpaper.appex/") ||
+      gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperImageExtension.appex/") ||
       gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/"))
     return false;
   const size_t slash = gp.rfind('/', appex);
@@ -1962,6 +1996,40 @@ int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free
   return std::clamp(early_appex - limit, 0, 8);
 }
 
+uint64_t ShedHistory::hash(const char* path) {
+  uint64_t h = 1469598103934665603ull;
+  for (const char* s = path; *s; ++s) {
+    h ^= static_cast<uint8_t>(*s);
+    h *= 1099511628211ull;
+  }
+  return h ? h : 1;
+}
+
+bool ShedHistory::may_shed(const char* path, int64_t now_ns, bool severe) const {
+  const uint64_t h = hash(path);
+  for (const Entry& e : entries_)
+    if (e.hash == h) return now_ns - e.at_ns >= (severe ? kBaseNs : wait_ns(e.again));
+  return true;
+}
+
+void ShedHistory::shed(const char* path, int64_t now_ns) {
+  const uint64_t h = hash(path);
+  Entry* to = &entries_[0];
+  for (Entry& e : entries_) {
+    if (e.hash == h) {
+      // Back soon after its wait: in use. Before its wait ended only a severe shortage
+      // sheds it, which says nothing about that: the wait stays.
+      const int64_t since = now_ns - e.at_ns, wait = wait_ns(e.again);
+      if (since >= 2 * wait) e.again = 0;
+      else if (since >= wait) e.again = std::min(e.again + 1, kMaxDoublings);
+      e.at_ns = now_ns;
+      return;
+    }
+    if (to->hash && (!e.hash || e.at_ns < to->at_ns)) to = &e;  // a free entry, or the oldest
+  }
+  *to = {h, now_ns, 0};
+}
+
 namespace {
 
 void shed_under_pressure() {
@@ -2001,7 +2069,11 @@ void shed_under_pressure() {
   // extensions (e.g. Share.appex, Folder.appex) untouched until pct < 12 and WebKit/daemons
   // strictly gated on severe (pct < 6). With less host memory shed_levels() sheds the
   // on-demand ones whatever their number from 1.2 GB, and WebKit/daemons from 600 MB.
-  const ShedLevels levels = shed_levels(total_kb);
+  ShedLevels levels = shed_levels(total_kb);
+  // A Mac shows its interactive extensions in place: System Settings' panes (the open one's
+  // loss reads "Extension process exited") and the desktop's wallpaper providers. macOS has no
+  // jetsam for them, so they go only with WebKit's helpers, at the severe level.
+  if (identity::mac()) levels.interactive_pct = levels.severe_pct;
   int early_appex = 0;
   if (pct >= levels.ondemand_pct && pct < 35) {
     shm::Hold h(g->lock);
@@ -2054,42 +2126,18 @@ void shed_under_pressure() {
     }
   }
   // A batch a tick, lowest tier first. Shed processes come back (chronod respawns a shed
-  // widget extension), so not the same path twice in 20 s: re-killing it each second is churn,
-  // not relief. Capacity 512 (> 20 s * 16 severe kills/s = 320), only expired slots reused,
-  // and entries are recorded only after a successful kill.
-  constexpr int kCooldownCap = 512;
-  constexpr int64_t kCooldownNs = 20000000000LL;
-  static struct {
-    uint64_t hash;
-    int64_t at_ns;
-  } shed[kCooldownCap];
+  // widget extension, PosterBoard the poster on screen): ShedHistory says how soon the same
+  // path may go again. Recorded only after a successful kill.
+  static ShedHistory history;
+  const bool severe = pct < levels.severe_pct;
   int killed = 0;
   for (int tier = 0; tier <= 1 && killed < budget; ++tier) {
     for (int i = 0; i < n && killed < budget; ++i) {
       if (victims[i].tier != tier) continue;
-      uint64_t vh = 1469598103934665603ull;
-      for (const char* s = victims[i].path; *s; ++s) {
-        vh ^= static_cast<uint8_t>(*s);
-        vh *= 1099511628211ull;
-      }
-      if (vh == 0) vh = 1;
-      bool recent = false;
-      int free_slot = -1;
-      for (int j = 0; j < kCooldownCap; ++j) {
-        if (shed[j].hash == vh && now - shed[j].at_ns < kCooldownNs) {
-          recent = true;
-          break;
-        }
-        if (free_slot < 0 && (shed[j].hash == 0 || now - shed[j].at_ns >= kCooldownNs))
-          free_slot = j;
-      }
-      if (recent) continue;
+      if (!history.may_shed(victims[i].path, now, severe)) continue;
       if (sigkill_from(victims[i].pid, victims[i].host, kKilledByJetsam) != 0) continue;
       ++killed;
-      if (free_slot >= 0) {
-        shed[free_slot].hash = vh;
-        shed[free_slot].at_ns = now;
-      }
+      history.shed(victims[i].path, now);
       logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)",
            victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb);
     }
@@ -3015,6 +3063,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       case 2: {  // DUP2
         int nfd;
         memcpy(&nfd, act + 8, 4);
+        // As on XNU, dup2(fd, fd) leaves CLOEXEC set. INHERIT (case 3)
+        // explicitly clears it, as does duplication onto another slot.
         if (trap::replace_guest_slot(fd, nfd, 0) >= 0 && fd != nfd) {
           if (setexec) kevent::fd_duplicated(fd, nfd);
           trap::net_fd_closed(nfd);
@@ -3057,6 +3107,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   if (setexec) kevent::reset_after_exec();  // retire old queues after file actions
   if (spawn_proc_type) g_proc_type = spawn_proc_type;
+  trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
   exec_image_impl(gpath, gpath, argv, envp, setexec);
 }
@@ -3115,6 +3166,9 @@ trap::Sys fork() {
     p.dyld = self().dyld;
     p.image = self().image;  // the same image, and the descriptor on it is inherited
     memcpy(p.comm, self().comm, sizeof p.comm);
+    p.argc = self().argc;
+    p.args_len = self().args_len;
+    memcpy(p.args, self().args, self().args_len);
     reset_watch_slot(pslot);
     self().forks++;
     fork_wakes.add_watchers(self());  // NOTE_FORK for the processes that follow this one
@@ -3173,6 +3227,7 @@ static void prepare_exec_replace() {
   iosurface::reset_after_fork();
   iokit::reset_after_fork();
   trap::reset_sync_after_fork();
+  trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
 }
 
@@ -3347,14 +3402,20 @@ void issue_container(int32_t pid, const char* path) {
   if (p) snprintf(p->pending_container, sizeof p->pending_container, "%s", path);
 }
 
-void consume_container(const char* path) {
+bool consume_container(const char* path) {
   shm::Hold h(g->lock);
   Proc& p = self();
-  if (!p.pending_container[0] || strcmp(path, p.pending_container)) return;
   shm::Hold ch(p.container_lock);
-  snprintf(p.container, sizeof p.container, "%s", p.pending_container);
-  p.has_container.store(p.container[0] != '\0', std::memory_order_release);
-  p.pending_container[0] = 0;
+  if (p.pending_container[0] && strcmp(path, p.pending_container) == 0) {
+    // A process keeps its own container. containermanagerd issues the same class of token for
+    // another app's container it may use (Safari gets Passwords'): that is an extension only.
+    if (!p.container[0]) {
+      snprintf(p.container, sizeof p.container, "%s", p.pending_container);
+      p.has_container.store(true, std::memory_order_release);
+    }
+    p.pending_container[0] = 0;
+  }
+  return !p.container[0] || strcmp(p.container, path) == 0;
 }
 
 bool has_container() { return g && self().has_container.load(std::memory_order_acquire); }
@@ -3708,6 +3769,26 @@ uint64_t start_abstime_of(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   return (p && !p->exited) ? p->start_abstime : 0;
+}
+
+bool start_time_of(int32_t pid, int64_t* sec, int32_t* usec) {
+  uint64_t start;
+  {
+    shm::Hold h(g->lock);
+    Proc* p = by_pid(pid);
+    if (!p) return false;
+    start = p->start_abstime;
+  }
+  // The table keeps the start in Mach time: the wall clock now, less the time since.
+  const uint64_t now = commpage::absolute_time();
+  timespec real{};
+  clock_gettime(CLOCK_REALTIME, &real);
+  const uint64_t ago = now > start ? now - start : 0;
+  const int64_t ago_us = static_cast<int64_t>(ago / (commpage::kFrequency / 1000000));
+  const int64_t at = static_cast<int64_t>(real.tv_sec) * 1000000 + real.tv_nsec / 1000 - ago_us;
+  *sec = at / 1000000;
+  *usec = static_cast<int32_t>(at % 1000000);
+  return true;
 }
 
 trap::Sys setsid() {
@@ -4243,6 +4324,19 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
     return trap::Sys::fail(d::err(errno));
   if (sig == SIGKILL) wake_after_kill(gpid, hpid);
   return trap::Sys::ok();
+}
+
+bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out, size_t cap,
+             size_t* len) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p) return false;
+  snprintf(path, path_cap, "%s", p->path);
+  const size_t n = p->args_len <= cap ? p->args_len : 0;
+  memcpy(out, p->args, n);
+  *len = n;
+  *argc = n ? p->argc : 0;
+  return true;
 }
 
 bool path_of(int32_t pid, char* out, size_t cap) {

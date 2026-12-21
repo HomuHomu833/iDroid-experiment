@@ -7,8 +7,25 @@
     <string name="send_target">傳送到 iOS</string>
     <string name="send_no_files_app">請先在 iOS 開啟一次「檔案」App，再重新傳送。</string>
     <plurals name="send_files_done">
-        <item quantity="other">共 %2$d 個檔案，已將 %1$d 個存入「我的 iPhone › From Android」</item>
+        <item quantity="other">共 %2$d 個檔案，已將 %1$d 個存入「我的 iPhone › 來自 Android」</item>
     </plurals>
     <string name="send_to_android_channel">來自 iOS 的檔案</string>
     <string name="send_to_android_received">已接收來自 iOS 的檔案（Download/iOS）</string>
+    <string name="files_mac_downloads">Mac 下載</string>
+    <string name="files_mac_downloads_summary">Finder 中的「下載」資料夾</string>
+    <string name="mac_downloads_detail">在 Android 的「檔案」中開啟「下載」，即可在 Android 與 Finder 之間移動檔案</string>
+    <string name="mac_downloads_help">設定好 macOS 後，在 Android 的「檔案」中開啟位置清單並選擇「Mac 下載」。</string>
+    <string name="mac_dmg">從 DMG 擷取 App</string>
+    <string name="mac_dmg_detail">在「Mac 下載」中選擇磁碟映像。App 會放到映像旁邊的新資料夾。</string>
+    <string name="mac_dmg_pick">選擇要擷取的映像。App 會留在「下載」中，直到你在 Finder 中移動或開啟它們。</string>
+    <string name="mac_dmg_none">在 Mac 的「下載」中儲存 .dmg 檔案，或在 Android 的「檔案」中將其複製到「Mac 下載」。</string>
+    <string name="mac_dmg_busy">正在擷取磁碟映像，請在完成後重試。</string>
+    <string name="mac_dmg_working">正在從 %1$s 擷取 App…</string>
+    <string name="mac_dmg_done">在 Finder 中開啟「下載 › %1$s」，然後按兩下 App 將其開啟。</string>
+    <string name="mac_dmg_exists">「下載」中已有「%1$s」。請重新命名磁碟映像，或移動現有項目後重試。</string>
+    <string name="mac_dmg_no_apps">此磁碟映像的最上層沒有 .app 資料夾。不支援套件安裝程式。</string>
+    <string name="mac_dmg_unsupported">此映像或其檔案不受支援。請選擇最上層含 App 套件的未加密 HFS+ 或 APFS 磁碟映像。</string>
+    <string name="mac_dmg_space">儲存空間不足，無法擷取 App。請在 Android 上釋放空間後重試。</string>
+    <string name="mac_dmg_failed">無法擷取 App。請確認下載已完成且磁碟映像完好。</string>
+    <string name="send_folder">來自 Android</string>
 </resources>

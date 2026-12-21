@@ -261,7 +261,7 @@ final class Kernel {
                     prefs.edit().putInt("boot-scale", scale).commit();
                 else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
-            if (display != null && !extra.contains("--phone-display")) {
+            if (display != null && !PhoneDisplay.overrides(extra)) {
                 cmd.add("--phone-display");
                 cmd.add(display.spec());
             }

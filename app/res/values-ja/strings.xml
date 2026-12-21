@@ -66,10 +66,16 @@
     <string name="phantom_off">解除済み</string>
     <string name="phantom_adb_confirmed">ADB で解除済み（自己申告）</string>
     <string name="phantom_on">制限の解除を確認できません</string>
-    <string name="phantom_adb_verify">ADB を使用済みの場合は次のコマンドで確認してください。max_phantom_processes=2147483647 と表示されたら、警告が残っていても下の「%1$s」をタップできます。それ以外の場合は手順に従って制限を解除してください。</string>
+    <string name="phantom_adb_verify">ADB を使用済みの場合は下のコマンドで確認してください。max_phantom_processes=2147483647 と表示されたら、警告が残っていても「%1$s」をタップしてください。</string>
     <string name="phantom_not_needed">この Android バージョンにはこの制限はありません。</string>
-    <string name="phantom_how_settings">開発者向けオプションで <b>子プロセス制限を無効にする</b> をオンにしてから戻ってください。</string>
-    <string name="phantom_how_devoptions">開発者向けオプションが非表示です。<b>デバイス情報</b> を開き、<b>ビルド番号</b>（端末によっては OS バージョン）を 7 回タップしてから戻ってください。</string>
+    <string name="phantom_steps">Android の設定で 2 つの手順を行うと、PC なしで制限を解除できます。最初の手順だけでは不十分です。</string>
+    <string name="phantom_step1">ステップ 1 / 2：開発者向けオプションを表示</string>
+    <string name="phantom_step2">ステップ 2 / 2：スイッチをオンにする</string>
+    <string name="phantom_step_next">今すぐ行う</string>
+    <string name="phantom_step_done">完了</string>
+    <string name="phantom_other_way">そのスイッチがない、または PC から設定済みですか？</string>
+    <string name="phantom_how_settings">下のボタンをタップしてください。一覧のかなり下にある <b>子プロセスの制限を無効化</b> をオンにしてから、ここに戻ってください。</string>
+    <string name="phantom_how_devoptions">下のボタンをタップしてください。<b>デバイス情報</b> で <b>ビルド番号</b>（多くの場合一番下、Samsung では「ソフトウェア情報」内、端末によっては OS バージョン）を探して 7 回タップします。PIN の入力を求められる場合があります。その後、ステップ 2 のためにここに戻ってください。</string>
     <string name="phantom_how_adb">この Android バージョンでは、PC から ADB（USB デバッグ有効）を使ってのみ制限を解除できます。以下を実行してください：</string>
     <string name="phantom_how_adb_fallback">端末に該当のスイッチがない場合は、代わりに PC から ADB で制限を解除してください：</string>
     <string name="phantom_open_devoptions">開発者向けオプションを開く</string>

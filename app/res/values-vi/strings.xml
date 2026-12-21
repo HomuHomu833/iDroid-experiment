@@ -66,10 +66,16 @@
     <string name="phantom_off">Đã gỡ giới hạn</string>
     <string name="phantom_adb_confirmed">Đã gỡ bằng ADB (bạn đã xác nhận)</string>
     <string name="phantom_on">Chưa xác minh giới hạn</string>
-    <string name="phantom_adb_verify">Đã chạy ADB rồi? Hãy kiểm tra giới hạn bên dưới. Nếu hiện max_phantom_processes=2147483647, chạm “%1$s” bên dưới dù cảnh báo vẫn còn. Nếu chưa, hãy làm theo các bước để gỡ giới hạn.</string>
+    <string name="phantom_adb_verify">Đã chạy ADB rồi? Hãy kiểm tra giới hạn bằng lệnh bên dưới. Nếu hiện max_phantom_processes=2147483647, chạm “%1$s” dù cảnh báo vẫn còn.</string>
     <string name="phantom_not_needed">Phiên bản Android này không có giới hạn đó.</string>
-    <string name="phantom_how_settings">Bật <b>Tắt giới hạn tiến trình con</b> trong Tùy chọn nhà phát triển rồi quay lại.</string>
-    <string name="phantom_how_devoptions">Tùy chọn nhà phát triển đang ẩn. Mở <b>Giới thiệu điện thoại</b> và chạm <b>Số bản dựng</b> (trên một số máy là phiên bản hệ điều hành) 7 lần rồi quay lại.</string>
+    <string name="phantom_steps">Hai bước trong phần cài đặt của Android sẽ gỡ giới hạn mà không cần máy tính. Chỉ riêng bước đầu tiên là chưa đủ.</string>
+    <string name="phantom_step1">Bước 1 / 2: hiện Tùy chọn nhà phát triển</string>
+    <string name="phantom_step2">Bước 2 / 2: bật công tắc</string>
+    <string name="phantom_step_next">Làm ngay</string>
+    <string name="phantom_step_done">Đã xong</string>
+    <string name="phantom_other_way">Không có công tắc này hoặc đã làm từ máy tính rồi?</string>
+    <string name="phantom_how_settings">Chạm nút bên dưới. Kéo xuống gần cuối danh sách, bật <b>Tắt các mục hạn chế đối với tiến trình con</b> rồi quay lại đây.</string>
+    <string name="phantom_how_devoptions">Chạm nút bên dưới. Trong <b>Giới thiệu điện thoại</b>, tìm <b>Số bản dựng</b> (thường ở dưới cùng, trên Samsung nằm trong Thông tin phần mềm, trên một số máy là phiên bản hệ điều hành) và chạm 7 lần. Android có thể yêu cầu mã PIN của bạn. Sau đó quay lại đây cho bước 2.</string>
     <string name="phantom_how_adb">Trên phiên bản Android này chỉ có thể gỡ giới hạn từ máy tính bằng ADB (đã bật Gỡ lỗi USB). Chạy lệnh:</string>
     <string name="phantom_how_adb_fallback">Nếu điện thoại không có công tắc này, hãy gỡ giới hạn từ máy tính bằng ADB:</string>
     <string name="phantom_open_devoptions">Mở Tùy chọn nhà phát triển</string>

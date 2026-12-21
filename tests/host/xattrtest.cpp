@@ -195,6 +195,29 @@ int main() {
         "Hardware flags survive a round trip and agree with descriptor policy");
   if (hfd >= 0) close(hfd);
   rmdir(hardware);
+  // A file of the sealed System volume reports whole-second times, as a Mac's does; one of
+  // the writable Data volume keeps its nanoseconds.
+  {
+    const struct timespec t[2] = {{1600000002, 123456789}, {1600000003, 987654321}};
+    struct stat ss{}, ds{};
+    check(utimensat(AT_FDCWD, sealed, t, 0) == 0 && utimensat(AT_FDCWD, datafile, t, 0) == 0 &&
+              stat(sealed, &ss) == 0 && stat(datafile, &ds) == 0,
+          "host times with nanoseconds set");
+    const long ctime_sec = ss.st_ctim.tv_sec;
+    darwin::sealed_volume_times(sealed, ss);
+    check(ss.st_atim.tv_sec == 1600000002 && ss.st_atim.tv_nsec == 0 && ss.st_mtim.tv_sec == 1600000003 &&
+              ss.st_mtim.tv_nsec == 0 && ss.st_ctim.tv_sec == ctime_sec && ss.st_ctim.tv_nsec == 0,
+          "sealed System volume times are whole seconds");
+    darwin::sealed_volume_times(datafile, ds);
+    check(ds.st_atim.tv_nsec == 123456789 && ds.st_mtim.tv_nsec == 987654321,
+          "Data volume times keep their nanoseconds");
+    darwin::g_macos_ssv = false;
+    struct stat is{};
+    stat(sealed, &is);
+    darwin::sealed_volume_times(sealed, is);
+    check(is.st_mtim.tv_nsec == 987654321, "an iOS guest's /System times keep their nanoseconds");
+    darwin::g_macos_ssv = true;
+  }
   check(darwin::set_guest_flags(datafile, -1, 0x20, false) == 0 &&
             darwin::get_guest_flags(datafile, -1, false) == 0x20,
         "writable Mac Data files keep guest flags");
@@ -301,6 +324,36 @@ int main() {
   check(darwin::set_owner(home, -1, 501, 20, false) == 0 && recorded(home) && owner_of(home, -1).gid == 20,
         "chown darwin:staff of a home is recorded");
   if (hffd >= 0) close(hffd);
+
+  // A link keeps no owner (Linux keeps user.* off links): it reads as its directory's owner's,
+  // whoever that is. darwin's temporary directory is outside the home (Squirrel's ShipIt
+  // stages updates there and takes ownership of every item, links included).
+  char folders[512], tmpdir[512], tlink[512], rootdir[512], rlink[512];
+  snprintf(folders, sizeof folders, "%s/private/var/folders", dir);
+  snprintf(tmpdir, sizeof tmpdir, "%s/private/var/folders/T", dir);
+  snprintf(tlink, sizeof tlink, "%s/private/var/folders/T/link", dir);
+  snprintf(rootdir, sizeof rootdir, "%s/private/var/rootdir", dir);
+  snprintf(rlink, sizeof rlink, "%s/private/var/rootdir/link", dir);
+  char pvar[512];
+  snprintf(pvar, sizeof pvar, "%s/private", dir);
+  mkdir(pvar, 0755);
+  snprintf(pvar, sizeof pvar, "%s/private/var", dir);
+  mkdir(pvar, 0755);
+  mkdir(folders, 0755);
+  mkdir(tmpdir, 0700);
+  mkdir(rootdir, 0755);
+  check(darwin::set_owner(tmpdir, -1, 501, 20, false) == 0 && recorded(tmpdir) && symlink("target", tlink) == 0 &&
+            symlink("target", rlink) == 0,
+        "a link in darwin's directory outside the home");
+  o = owner_of(tlink, -1);
+  check(o.uid == 501 && o.gid == 20, "a link reads as its directory's owner (darwin:staff) by path");
+  int lfd = open(tlink, O_PATH | O_NOFOLLOW);
+  o = owner_of(nullptr, lfd);
+  check(lfd >= 0 && o.uid == 501 && o.gid == 20, "a link reads as its directory's owner by O_PATH descriptor");
+  if (lfd >= 0) close(lfd);
+  check(darwin::set_owner(tlink, -1, 501, 20, false) == 0, "chown of a link to its owner is no error");
+  o = owner_of(rlink, -1);
+  check(o.uid == 0 && o.gid == 0, "a link in root's directory stays root:wheel");
 
   // A rename is no owner change (XNU), and it writes nothing: what darwin made keeps its record
   // wherever it goes; root's default (root:wheel outside a home) is still left unrecorded.

@@ -58,6 +58,10 @@ constexpr uint32_t kIOGPUDeviceClient = 1;
 constexpr uint32_t kIOGPUSelConfig = 0, kIOGPUSelDeviceInfo = 2;
 constexpr uint32_t kIOGPUConfigSize = 0x40, kIOGPUDeviceInfoSize = 0x218;
 constexpr uint32_t kIOGPUConfigSharedMemory = 0x20;  // u64: the shared memory's size
+// IOGPU.framework trap 13 (IOConnectTrap1 from supportsBackgroundAppRole): returns 0 when
+// the process is permitted to submit GPU work, which RenderBox uses to seed its initial
+// background-inhibited flag before any UIApplicationWillEnterForeground notification fires.
+constexpr uint32_t kIOGPUTrapBackgroundAppRole = 13;
 
 // reims-vgpu's own client (its guest/kext/src/RgfxUserClientABI.hpp, selector map 1, and the
 // wire's version 3 in crates/reims-vgpu-graphics/include/reims_graphics_wire.h).
@@ -260,6 +264,7 @@ std::vector<int> g_plain_all;  // includes sockets being connected or waiting fo
 std::mutex g_ram_lock;
 int g_ram_fd = -1;
 uint64_t g_ram_size = 0;
+bool g_ram_polling = false;  // protected by g_ram_lock, negotiated with the RAM fd
 dev_t g_ram_dev;
 ino_t g_ram_ino;
 
@@ -343,7 +348,7 @@ int dial() {
 // One request and its reply. The reply's bytes past its header land in `bytes`, a file it
 // carries in *passed.
 bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink::Reply& rp,
-              std::vector<uint8_t>& bytes, int* passed = nullptr) {
+              std::vector<uint8_t>& bytes, int* passed = nullptr, bool* submitted = nullptr) {
   iovec out[2] = {{const_cast<gpulink::Request*>(&rq), sizeof rq},
                   {const_cast<void*>(struct_in), rq.struct_in_size}};
   msghdr msg{};
@@ -353,6 +358,7 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
   do n = sendmsg(fd, &msg, MSG_NOSIGNAL);
   while (n < 0 && errno == EINTR && !thread_ending());
   if (n != static_cast<ssize_t>(sizeof rq + rq.struct_in_size)) return false;
+  if (submitted) *submitted = true;
   const bool small_reply = rq.op != gpulink::kHello && rq.struct_out_max <= 256;
   alignas(gpulink::Reply) uint8_t small_buf[sizeof rp + 256];
   uint8_t* recv_buf = small_buf;
@@ -395,7 +401,7 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
 
 // A connection of this process's client for one call, the client opened at the first.
 // When require_open is true, returns -2 if the shared client has no open contexts (g_opens == 0).
-int take_connection(uint32_t* generation, bool require_open = false) {
+int take_connection(uint32_t* generation, uint64_t* owner, bool require_open) {
   {
     std::lock_guard<std::mutex> hold(g_lock);
     if (require_open && g_opens == 0) return -2;
@@ -404,6 +410,7 @@ int take_connection(uint32_t* generation, bool require_open = false) {
       int fd = g_idle.back();
       g_idle.pop_back();
       g_busy.push_back(fd);
+      *owner = g_client;
       return fd;
     }
   }
@@ -418,6 +425,7 @@ int take_connection(uint32_t* generation, bool require_open = false) {
       int fd = g_idle.back();
       g_idle.pop_back();
       g_busy.push_back(fd);
+      *owner = g_client;
       return fd;
     }
     client = g_client;
@@ -448,7 +456,7 @@ int take_connection(uint32_t* generation, bool require_open = false) {
   std::lock_guard<std::mutex> hold(g_lock);
   auto it = std::find(g_connecting.begin(), g_connecting.end(), fd);
   if (it != g_connecting.end()) g_connecting.erase(it);
-  if (!answered || rp.result != 0 || (!client && region < 0)) {
+  if (!answered || rp.result != 0 || (!client && (region < 0 || !rp.client))) {
     if (region >= 0) ::close(region);
     ::close(fd);
     return -1;
@@ -467,6 +475,7 @@ int take_connection(uint32_t* generation, bool require_open = false) {
     ::close(region);
   }
   g_busy.push_back(fd);
+  *owner = g_client;
   return fd;
 }
 
@@ -517,9 +526,12 @@ int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, u
   rq.magic = gpulink::kMagic;
   rq.op = op;
   for (uint64_t v : in) rq.in[rq.scalars_in++] = v;
+  if (op == gpulink::kSurfaceClientGone) rq.scalars_out = 1;
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   if (!exchange(fd, rq, nullptr, rp, bytes)) return kIOReturnNotReady;
+  if (op == gpulink::kSurfaceClientGone && (rp.scalars_out != 1 || rp.struct_out_size))
+    return kIOReturnNotReady;
   if (out0) *out0 = rp.out[0];
   return rp.result;
 }
@@ -611,7 +623,7 @@ void tell_gone_ports() {
 int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::string& struct_in,
                     uint64_t struct_out_max, std::span<uint64_t> out,
                     std::vector<uint8_t>& struct_out, gpulink::Op op = gpulink::kMethod,
-                    bool require_open = false) {
+                    bool require_open = false, uint64_t* unconfirmed = nullptr) {
   const bool bad_args = in.size() > gpulink::kScalars || out.size() > gpulink::kScalars ||
                         struct_in.size() > gpulink::kStructMax;
   const bool need_surface_prep =
@@ -624,11 +636,16 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
   if (need_surface_prep) {
     // A surface's block in place (base, length, size, 1, IOSurfaceID, cacheable): the host
     // hears where the surface's pixels lie in the surface RAM. One that lies in none is copied.
+    shm::QuiesceGuard quiesce;
     uint64_t at = 0, length = 0;
     if (!iosurface::pages_for_gpu(static_cast<uint32_t>(in[4]), in[0], in[1], &at, &length))
       return kIOReturnUnsupported;
     const uint64_t more[] = {in[0], in[1], in[2], in[3], in[4], in[5], at, length};
-    return host_method(selector, more, struct_in, struct_out_max, out, struct_out, op, require_open);
+    uint64_t client = 0;
+    const int32_t result = host_method(selector, more, struct_in, struct_out_max, out, struct_out,
+                                       op, require_open, &client);
+    iosurface::registration_done(static_cast<uint32_t>(in[4]), client);
+    return result;
   }
   if (selector == kRgfxSelFree && in.size() == 1) {
     // The block leaves the process before the host learns of its release.
@@ -645,7 +662,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
     }
   }
   uint32_t generation = 0;
-  int fd = take_connection(&generation, require_open);
+  uint64_t owner = 0;
+  int fd = take_connection(&generation, &owner, require_open);
   if (fd == -2) return kIOReturnNotOpen;
   if (fd < 0) return kIOReturnNotReady;
   gpulink::Request rq{};
@@ -658,7 +676,13 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
   rq.struct_out_max = struct_out_max;
   for (size_t i = 0; i < in.size(); ++i) rq.in[i] = in[i];
   gpulink::Reply rp{};
-  const bool answered = exchange(fd, rq, struct_in.data(), rp, struct_out);
+  bool submitted = false;
+  const bool answered = exchange(fd, rq, struct_in.data(), rp, struct_out, nullptr, &submitted);
+  // Closing the accelerator shuts down the socket even if the host has
+  // not yet entered surface_block. Remember this connection's client id,
+  // not the possibly reopened client. A failed send cannot have queued a packet.
+  if (unconfirmed && submitted && (!answered || rp.result == kIOReturnAborted))
+    *unconfirmed = owner;
   give_connection(fd, generation, answered);
   if (!answered) {
     // The client ended under the call (its close here, or the host's end).
@@ -1035,6 +1059,12 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
   }
 }
 
+int32_t trap(uint32_t type, uint32_t index, const uint64_t*) {
+  if (!g_present) return kIOReturnUnsupported;
+  if ((type & 0xffff) == kIOGPUDeviceClient && index == kIOGPUTrapBackgroundAppRole) return 0;
+  return kIOReturnUnsupported;
+}
+
 // ---- shared events' ports ------------------------------------------------------------------------
 
 uint64_t event_port_open() {
@@ -1165,7 +1195,7 @@ int shown(int* link, Shown* out, int max, uint32_t timeout_ms, unsigned feedback
   return gpulink::read_shown(rp, out, max);
 }
 
-bool surface_ram(int* fd, uint64_t* size) {
+bool surface_ram(int* fd, uint64_t* size, bool* polling) {
   if (g_host.empty()) return false;
   std::lock_guard<std::mutex> hold(g_ram_lock);
   if (g_ram_fd >= 0 && g_ram_fd < fileport::kPrivate && !owns_low_ram_fd()) {
@@ -1196,6 +1226,7 @@ bool surface_ram(int* fd, uint64_t* size) {
           g_ram_ino = st.st_ino;
         }
         g_ram_size = rp.out[0];
+        g_ram_polling = rp.scalars_out >= 2 && (rp.out[1] & gpulink::kSurfacePolling);
         g_ram_fd = backing;
       } else if (file >= 0) {
         ::close(file);
@@ -1206,11 +1237,36 @@ bool surface_ram(int* fd, uint64_t* size) {
   if (g_ram_fd < 0) return false;
   *fd = g_ram_fd;
   *size = g_ram_size;
+  if (polling) *polling = g_ram_polling;
   return true;
 }
 
 void surface_lock(uint32_t id, bool read_only) { any_call(gpulink::kSurfaceLock, {id, read_only ? 1u : 0u}); }
 
 bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id}) == 0; }
+
+bool surface_client_gone(uint64_t client) {
+  uint64_t echoed = 0;
+  return client && any_call(gpulink::kSurfaceClientGone, {client}, &echoed) == 0 && echoed == client;
+}
+
+uint32_t released_surfaces(std::span<const uint32_t> ids) {
+  if (g_host.empty() || ids.empty() || ids.size() > gpulink::kScalars) return 0;
+  const int fd = take_plain();
+  if (fd < 0) return 0;
+  gpulink::Request rq{};
+  rq.magic = gpulink::kMagic;
+  rq.op = gpulink::kSurfacePoll;
+  rq.scalars_in = static_cast<uint32_t>(ids.size());
+  rq.scalars_out = 1;
+  std::copy(ids.begin(), ids.end(), rq.in);
+  gpulink::Reply rp{};
+  std::vector<uint8_t> bytes;
+  const bool ok = exchange(fd, rq, nullptr, rp, bytes);
+  give_plain(fd, ok);
+  if (!ok || rp.result || rp.scalars_out != 1 || rp.struct_out_size ||
+      (rp.out[0] >> ids.size())) return 0;
+  return static_cast<uint32_t>(rp.out[0]);
+}
 
 }  // namespace idroid::gpu

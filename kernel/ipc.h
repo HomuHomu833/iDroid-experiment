@@ -154,6 +154,7 @@ enum : uint32_t {
   MACH_RCV_TOO_LARGE = 0x10004004,
   MACH_RCV_INTERRUPTED = 0x10004005,
   MACH_RCV_PORT_CHANGED = 0x10004006,
+  MACH_RCV_INVALID_DATA = 0x10004008,
   MACH_RCV_PORT_DIED = 0x10004009,
 };
 
@@ -244,6 +245,7 @@ struct MsgArgs {
   uint32_t rcv_size;
   uint32_t rcv_name;
   uint64_t timeout_ms;
+  uint64_t aux;       // vector receive's auxiliary buffer (empty aux header), 0 if none
 };
 uint64_t mach_msg(trap::Ctx& c, const MsgArgs& m);
 

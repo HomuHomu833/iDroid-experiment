@@ -127,7 +127,10 @@ public final class SetupActivity extends Activity {
         immersive = ImmersiveMode.attach(this, root);
 
         opened = Device.current(this);
-        if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
+        if (saved != null) {
+            step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
+            phantomCommands = saved.getBoolean("phantomCommands");
+        }
         else if (DownloadService.cleaning())
             step = getIntent().getBooleanExtra(FIRMWARE_STEP, false) ? Step.FIRMWARE : Step.DEVICE;
         else if (DownloadService.running() || getIntent().getBooleanExtra(FIRMWARE_STEP, false)) step = Step.FIRMWARE;
@@ -141,6 +144,7 @@ public final class SetupActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("step", step.name());
+        out.putBoolean("phantomCommands", phantomCommands);
     }
 
     @Override
@@ -173,6 +177,8 @@ public final class SetupActivity extends Activity {
 
     private int ticks;
     private Setup.Phantom shownPhantom;
+    private PhantomGuide shownGuide;
+    private boolean phantomCommands;  // the user asked for the way with a computer
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -185,8 +191,11 @@ public final class SetupActivity extends Activity {
                 if (!firmwareShape().equals(firmwareShape)) render();
                 else updateProgress();
             } else if (step == Step.BACKGROUND && ++ticks % 2 == 0) {
-                // Lifted with ADB while the page is open: it says so without a round trip.
-                if (Setup.phantom(SetupActivity.this) != shownPhantom) render();
+                // Lifted with ADB, or a step done beside the app (split screen), while the page
+                // is open: it says so without a round trip.
+                Setup.Phantom p = Setup.phantom(SetupActivity.this);
+                if (p != shownPhantom || PhantomGuide.of(p == Setup.Phantom.ON,
+                        Setup.developerOptions(SetupActivity.this), Build.VERSION.SDK_INT) != shownGuide) render();
             }
             main.postDelayed(this, 500);
         }
@@ -630,24 +639,32 @@ public final class SetupActivity extends Activity {
             case ADB: item(R.string.phantom_item, getString(R.string.phantom_adb_confirmed), GREEN); break;
             case ON: item(R.string.phantom_item, getString(R.string.phantom_on), RED); break;
         }
-        if (p == Setup.Phantom.ON) {
-            // The monitor flag cannot distinguish a stock cap from one raised via device_config.
-            text(body, getString(R.string.phantom_adb_verify, getString(R.string.phantom_did_adb)), 15, WHITE);
-            code("adb shell \"dumpsys activity settings | grep max_phantom_processes\"");
-            // Android 14 has a switch for it in Developer options (some 13s too); 12 only ADB.
-            if (Build.VERSION.SDK_INT >= 33) {
-                if (!Setup.developerOptions(this)) {
-                    text(body, getText(R.string.phantom_how_devoptions), 15, WHITE);
-                    button(body, getString(R.string.phantom_open_about), v -> open(Settings.ACTION_DEVICE_INFO_SETTINGS));
-                } else {
-                    text(body, getText(R.string.phantom_how_settings), 15, WHITE);
-                    button(body, getString(R.string.phantom_open_devoptions),
-                            v -> open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-                }
-                text(body, getString(R.string.phantom_how_adb_fallback), 15, GREY);
-            } else {
-                text(body, getString(R.string.phantom_how_adb), 15, WHITE);
+        PhantomGuide guide = PhantomGuide.of(p == Setup.Phantom.ON, Setup.developerOptions(this), Build.VERSION.SDK_INT);
+        shownGuide = guide;
+        if (guide.steps()) {
+            boolean step1 = guide.showStep1();
+            text(body, getString(R.string.phantom_steps), 15, WHITE);
+            item(R.string.phantom_step1, getString(step1 ? R.string.phantom_step_skip : R.string.phantom_step_done),
+                    step1 ? BLUE : GREEN);
+            if (step1) {
+                text(body, getText(R.string.phantom_how_devoptions), 15, WHITE);
+                button(body, getString(R.string.phantom_open_about), v -> open(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"));
             }
+            item(R.string.phantom_step2, getString(R.string.phantom_step_next), AMBER);
+            if (guide.showStep2()) {
+                text(body, getText(R.string.phantom_how_settings), 15, WHITE);
+                button(body, getString(R.string.phantom_open_devoptions),
+                        v -> open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "disable_phantom_process_monitor"));
+            }
+            if (!phantomCommands)
+                button(body, getString(R.string.phantom_other_way), v -> {
+                    phantomCommands = true;
+                    render();
+                    scroll.post(() -> scroll.smoothScrollBy(0, dp(240)));  // the commands are below
+                });
+        }
+        if (guide.commands(phantomCommands)) {
+            text(body, getString(guide.steps() ? R.string.phantom_how_adb_fallback : R.string.phantom_how_adb), 15, WHITE);
             String maker = Build.MANUFACTURER.toLowerCase(Locale.ROOT);
             if (maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco"))
                 text(body, getText(R.string.phantom_adb_xiaomi), 15, AMBER);
@@ -658,11 +675,14 @@ public final class SetupActivity extends Activity {
                 getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("adb", Setup.PHANTOM_ADB_COMMANDS));
                 copy.setText(R.string.phantom_copied);
             });
-            button(row, getString(R.string.phantom_did_adb), v -> {
+            body.addView(row);
+            // The monitor flag cannot distinguish a stock cap from one raised via device_config.
+            text(body, getString(R.string.phantom_adb_verify, getString(R.string.phantom_did_adb)), 15, WHITE);
+            code("adb shell \"dumpsys activity settings | grep max_phantom_processes\"");
+            button(body, getString(R.string.phantom_did_adb), v -> {
                 Setup.phantomLiftedWithAdb(this);
                 render();
             });
-            body.addView(row);
             text(body, getString(R.string.phantom_adb_note), 13, GREY);
         }
 
@@ -903,8 +923,18 @@ public final class SetupActivity extends Activity {
     // ---- views ----
 
     private void open(String action) {
+        open(action, null);
+    }
+
+    /**
+     * @param key the entry that AOSP's Settings scrolls to and highlights, or null. Not a public
+     *            API: a Settings app that does not know the key opens the page at its top.
+     */
+    private void open(String action, String key) {
         try {
-            startActivity(new Intent(action));
+            Intent page = new Intent(action);
+            if (key != null) page.putExtra(":settings:fragment_args_key", key);
+            startActivity(page);
         } catch (RuntimeException e) {
             startActivity(new Intent(Settings.ACTION_SETTINGS));
         }

@@ -43,5 +43,73 @@ class ContentLength(unittest.TestCase):
         self.assertEqual(web_panel.parse_content_length("0" * 5000 + "7"), 7)
 
 
+
+class ControlBody(unittest.TestCase):
+    """A control request the panel cannot carry out is answered, with the reason."""
+
+    class Bridge:
+        def __init__(self):
+            self.calls = []
+
+        def touch(self, phase, x, y, finger=1):
+            self.calls.append(("touch", phase, x, y))
+            return True
+
+        def key(self, name):
+            self.calls.append(("key", name))
+            return True
+
+        def swipe(self, x0, y0, x1, y1, duration=0.25):
+            self.calls.append(("swipe", x0, y0, x1, y1, duration))
+
+    def post(self, path, body):
+        import email.message
+        import io
+        bridge = self.Bridge()
+        handler_class = web_panel.make_handler(bridge)
+        handler = object.__new__(handler_class)
+        handler.path = path
+        headers = email.message.Message()
+        headers["Content-Length"] = str(len(body))
+        handler.headers = headers
+        handler.rfile = io.BytesIO(body)
+        handler.wfile = io.BytesIO()
+        handler._same_origin_ok = lambda: True
+        seen = {}
+        handler.send_error = lambda code, message=None: seen.update(error=(int(code), message))
+        handler.send_response = lambda code: seen.update(response=int(code))
+        handler.send_header = lambda *args: None
+        handler.end_headers = lambda: None
+        handler.do_POST()
+        return seen, bridge.calls
+
+    def test_a_body_that_is_not_an_object_is_refused(self):
+        for body in (b"[]", b"null", b'"hi"', b"3"):
+            with self.subTest(body=body):
+                seen, calls = self.post("/api/touch", body)
+                self.assertEqual(seen.get("error", (None,))[0], 400)
+                self.assertEqual(calls, [])
+
+    def test_values_the_panel_cannot_use_are_refused(self):
+        for body in (b'{"x": "abc"}', b'{"x": null}', b'{"phase": -1}', b'{"phase": 9}',
+                     b'{"x": 1e300}', b'{"x": NaN}', b'{"y": Infinity}'):
+            with self.subTest(body=body):
+                seen, calls = self.post("/api/touch", body)
+                self.assertEqual(seen.get("error", (None,))[0], 400)
+                self.assertEqual(calls, [])
+
+    def test_an_unknown_key_is_refused_instead_of_answered(self):
+        seen, calls = self.post("/api/key", b'{"name": "nope"}')
+        self.assertEqual(seen.get("error", (None,))[0], 400)
+        self.assertEqual(calls, [])
+
+    def test_a_good_body_still_reaches_the_panel(self):
+        seen, calls = self.post("/api/touch", b'{"phase": 0, "x": 0.25, "y": 0.5}')
+        self.assertEqual(seen.get("response"), 204)
+        self.assertEqual(calls, [("touch", 0, 0.25, 0.5)])
+        seen, calls = self.post("/api/key", b'{"name": "power"}')
+        self.assertEqual(seen.get("response"), 204)
+        self.assertEqual(calls, [("key", "power")])
+
 if __name__ == "__main__":
     unittest.main()

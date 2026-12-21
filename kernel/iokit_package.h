@@ -67,7 +67,11 @@ inline bool send_all(int fd, const void* data, size_t n) {
   while (n) {
     ssize_t w = ::send(fd, p, n, MSG_NOSIGNAL);
     if (w < 0 && errno == EINTR) continue;
-    if (w <= 0) return false;
+    if (w == 0) {
+      errno = 0;
+      return false;
+    }
+    if (w < 0) return false;
     p += w;
     n -= static_cast<size_t>(w);
   }
@@ -79,7 +83,11 @@ inline bool recv_all(int fd, void* data, size_t n) {
   while (n) {
     ssize_t r = ::recv(fd, p, n, 0);
     if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) return false;
+    if (r == 0) {
+      errno = 0;
+      return false;
+    }
+    if (r < 0) return false;
     p += r;
     n -= static_cast<size_t>(r);
   }

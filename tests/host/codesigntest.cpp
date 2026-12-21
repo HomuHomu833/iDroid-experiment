@@ -427,6 +427,20 @@ int main() {
           "immutable /usr/libexec binary remains platform binary even if a team string is present");
     cp::free_parsed_sig(&store_sig);
 
+    // A repackaged third-party app can have a CodeDirectory with no team offset.
+    auto cd_no_team = build_codedir(0x20400, 2, "Repackaged", true, nullptr, false);
+    fd = make_memfd(build_thin_macho(build_superblob({{0, cd_no_team}})));
+    cp::ParsedSig no_team{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &no_team), "teamless app signature parses");
+    if (fd >= 0) close(fd);
+    for (const char* path : {app_ios, "/var/containers/Bundle/Application/UUID-3P/MyApp.app/MyApp"}) {
+      check(cp::status_flags_for(path, no_team) == cp::kCsBaseFlags,
+            "teamless third-party app clears CS_PLATFORM_BINARY");
+      check(cp::validation_category_for(path, no_team) != cp::kValidationCategoryPlatform,
+            "teamless third-party app has a non-platform validation category");
+    }
+    cp::free_parsed_sig(&no_team);
+
     // Sideloaded app signed by idroid-installd (team IDROIDAPPS + CS_ADHOC -> Development = 3).
     auto cd_side = build_codedir(0x20400, 2, "com.sideload.app", true, "IDROIDAPPS", true, cp::kCsAdhocFlag);
     fd = make_memfd(build_thin_macho(build_superblob({{0, cd_side}})));

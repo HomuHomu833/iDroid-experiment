@@ -532,7 +532,15 @@ func (e *extractor) applyMeta(r volumeReader, id uint64, path string, m fs.FileM
 				if e.quarantine != nil && x.Name == "com.apple.quarantine" {
 					continue
 				}
-				err := unix.Setxattr(path, "user."+x.Name, x.Value, 0)
+				value := x.Value
+				if x.Name == "com.apple.FinderInfo" {
+					value = append([]byte(nil), value...)
+					clearUnsetFinderLocation(value)
+					if allZero(value) {
+						continue
+					}
+				}
+				err := unix.Setxattr(path, "user."+x.Name, value, 0)
 				if err == unix.E2BIG || err == unix.ENOSPC || err == unix.ERANGE {
 					e.dropped.Add(1)
 				}

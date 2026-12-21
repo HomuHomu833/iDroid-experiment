@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="safe_start">Démarrer en mode sans échec</string>
+    <string name="safe_detail">Enregistre d’abord ton travail. Ce démarrage utilise le rendu CPU, ignore la configuration de la caméra et ignore les arguments de noyau et commandes de démarrage personnalisés. Le prochain redémarrage utilise tes réglages normaux.</string>
+    <string name="safe_failed">Impossible de démarrer en mode sans échec.</string>
+    <string name="safe_setup">Termine la configuration d’iDroid avant de démarrer en mode sans échec.</string>
+</resources>

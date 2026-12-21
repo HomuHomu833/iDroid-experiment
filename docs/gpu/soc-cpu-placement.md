@@ -77,9 +77,11 @@ cluster). Two things about that reading decide whether a placement happens at al
   fine on its own — the kernel intersects it with what may run — but it is the wrong mask to
   log, and nothing of it may run is a refusal (`EINVAL`, e.g. an app whose cpuset the system
   server has narrowed). So the plan intersects the policies' CPUs with the CPUs this process may
-  run on at all — `/proc/self/status`'s `Cpus_allowed_list` intersected with
+  run on at all — the union of live threads' affinity masks in `/proc/self/task` (falling back
+  to `/proc/self/status`'s `Cpus_allowed_list` if `/proc/self/task` cannot be read) intersected with
   `/sys/devices/system/cpu/online`, since a cpuset keeps a bit for a CPU that has since gone
-  offline — and drops a cluster with none left.
+  offline and `/proc/self/status` reflects only the thread-group leader's affinity — and drops a
+  cluster with none left.
 - A P set of every CPU is no placement: two syscalls a thread for a mask that goes stale when a
   CPU goes offline. A symmetric CPU has no P set, and neither has a CPU whose one faster cluster
   is offline.
@@ -103,11 +105,13 @@ MT6991) from disabling pinning. Because Linux returns `-EBUSY` on `cpuinfo_max_f
 sole CPU of a single-CPU policy (such as a prime core) is hotplugged offline, `GpuPerf` retains
 and merges observed `cpufreq` policies across replans so a prime policy seen while online stays
 in the known hardware topology; a policy already offline before startup cannot be observed from
-sysfs until that CPU comes online. `GpuPerf` also re-evaluates `Cpus_allowed_list` and
+sysfs until that CPU comes online. `GpuPerf` also re-evaluates the process's allowed CPUs and
 `/sys/devices/system/cpu/online` dynamically rather than latching a single startup plan, clearing
 cached placement state, unpinning previously pinned frame threads if the live P set drops below
 three, and repairing affinity masks whenever the allowed CPU set changes or a thread's affinity
-drifts after a background-to-foreground cpuset reset.
+drifts after a background-to-foreground cpuset reset. Taking the union across `/proc/self/task`
+prevents single-thread affinity pins on the thread-group leader from looking like a 1-CPU process
+cpuset and thrashing frame-thread placement.
 
 ## What a Snapdragon 8s Gen 4 says
 

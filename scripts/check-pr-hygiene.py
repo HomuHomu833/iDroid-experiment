@@ -478,6 +478,24 @@ def check_diff_spdx(
             if err:
                 errors.append(err)
 
+        if code in ("M", "R") and requires_spdx(entry.path):
+            # A modified file that had a header and no longer has one lost it here.
+            # Files that never had one are left alone: most of the tree predates the rule.
+            blob = run_git(repo, ["show", f"{head}:{entry.path}"], binary=True)
+            if b"\x00" in blob[:8192]:
+                continue
+            if merge_base is None:
+                merge_base = run_git(repo, ["merge-base", base, head]).strip()
+            base_blob = run_git(repo, ["show", f"{merge_base}:{entry.old_path or entry.path}"],
+                                binary=True)
+            is_xml = PurePosixPath(entry.path).suffix.lower() == ".xml"
+            before = base_blob.decode("utf-8", errors="replace").splitlines()
+            after = blob.decode("utf-8", errors="replace").splitlines()
+            if check_spdx_lines(entry.path, entry.path, before, is_xml=is_xml) is None and \
+                    check_spdx_lines(entry.path, entry.path, after, is_xml=is_xml) is not None:
+                checked_added += 1
+                errors.append(f"{entry.path}: the SPDX-License-Identifier header was removed")
+
         if (
             code in ("A", "M", "R", "C")
             and entry.path.startswith("gpu/patches/")

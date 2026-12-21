@@ -66,10 +66,16 @@
     <string name="phantom_off">Kaldırıldı</string>
     <string name="phantom_adb_confirmed">ADB ile kaldırıldı (belirttiğiniz gibi)</string>
     <string name="phantom_on">Sınır doğrulanmadı</string>
-    <string name="phantom_adb_verify">ADB\'yi zaten kullandınız mı? Sınırı aşağıdan denetleyin. max_phantom_processes=2147483647 gösteriyorsa uyarı kalsa bile aşağıdaki “%1$s” düğmesine dokunun. Aksi takdirde sınırı kaldırma adımlarını izleyin.</string>
+    <string name="phantom_adb_verify">ADB\'yi zaten kullandınız mı? Sınırı aşağıdaki komutla denetleyin. max_phantom_processes=2147483647 gösteriyorsa uyarı kalsa bile “%1$s” düğmesine dokunun.</string>
     <string name="phantom_not_needed">Bu Android sürümünde böyle bir sınır yok.</string>
-    <string name="phantom_how_settings">Geliştirici seçeneklerinde <b>Alt süreç kısıtlamalarını devre dışı bırak</b> seçeneğini açın, sonra geri dönün.</string>
-    <string name="phantom_how_devoptions">Geliştirici seçenekleri gizli. <b>Telefon hakkında</b> bölümünü açıp <b>Yapı numarası</b> (bazı telefonlarda: işletim sistemi sürümü) üzerine yedi kez dokunun, sonra geri dönün.</string>
+    <string name="phantom_steps">Android ayarlarındaki iki adım, bilgisayar olmadan sınırı kaldırır. İlk adım tek başına yeterli değildir.</string>
+    <string name="phantom_step1">Adım 1 / 2: Geliştirici seçeneklerini göster</string>
+    <string name="phantom_step2">Adım 2 / 2: anahtarı aç</string>
+    <string name="phantom_step_next">Şimdi yap</string>
+    <string name="phantom_step_done">Tamamlandı</string>
+    <string name="phantom_other_way">Böyle bir anahtar yok mu veya bilgisayardan zaten yaptınız mı?</string>
+    <string name="phantom_how_settings">Aşağıdaki düğmeye dokunun. Listenin epey aşağısında <b>Alt işlem kısıtlamalarını devre dışı bırak</b> seçeneğini açın, sonra buraya geri dönün.</string>
+    <string name="phantom_how_devoptions">Aşağıdaki düğmeye dokunun. <b>Telefon hakkında</b> bölümünde <b>Yapı numarası</b> öğesini bulun (genellikle en altta, Samsung\'da Yazılım bilgileri altında, bazı telefonlarda: işletim sistemi sürümü) ve üzerine yedi kez dokunun. Android PIN\'inizi isteyebilir. Ardından 2. adım için buraya geri dönün.</string>
     <string name="phantom_how_adb">Bu Android sürümünde sınır yalnızca bir bilgisayardan ADB ile kaldırılabilir (USB hata ayıklama açık). Şunu çalıştırın:</string>
     <string name="phantom_how_adb_fallback">Telefonunuzda böyle bir anahtar yoksa sınırı bunun yerine bir bilgisayardan ADB ile kaldırın:</string>
     <string name="phantom_open_devoptions">Geliştirici seçeneklerini aç</string>

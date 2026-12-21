@@ -21,6 +21,24 @@ func tinyTree() []byte {
 	return append(b, []byte("device-tree\x00")...)
 }
 
+func TestParseDTRejectsTruncatedPropertyPadding(t *testing.T) {
+	b := u32(1)
+	b = append(b, u32(0)...)
+	name := make([]byte, 32)
+	copy(name, "name")
+	b = append(b, name...)
+	const value = "device-tree" // 11 bytes, needs one byte of alignment padding
+	b = append(b, u32(uint32(len(value)))...)
+	b = append(b, value...)
+	if dt, err := parseDT(b); err == nil || dt != nil {
+		t.Fatalf("truncated property padding accepted: %#v, %v", dt, err)
+	}
+	b = append(b, 0)
+	if dt, err := parseDT(b); err != nil || dt == nil {
+		t.Fatalf("valid padded property rejected: %v", err)
+	}
+}
+
 func TestRefreshRegistry(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, registryDir)
@@ -1138,4 +1156,135 @@ func TestMigrateWrapBlockStorageDevice(t *testing.T) {
 	if made, err := refreshRegistry(tmpRoot, ""); err != nil || made {
 		t.Fatalf("second refreshRegistry after v17 migration: made=%v, err=%v (want no-op)", made, err)
 	}
+}
+
+func TestRefreshRegistryClearsMobileGestaltCache(t *testing.T) {
+	writeFile := func(path string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertGone := func(path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed, err=%v", path, err)
+		}
+	}
+	assertExists := func(path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("expected %s to exist, err=%v", path, err)
+		}
+	}
+
+	mobileRel := filepath.Join("private", "var", "mobile", "Library", "Caches", "com.apple.MobileGestalt.plist")
+	groupRel := filepath.Join("private", "var", "containers", "Shared", "SystemGroup",
+		"systemgroup.com.apple.mobilegestaltcache", "Library", "Caches", "com.apple.MobileGestalt.plist")
+
+	// Rebuild from retained DeviceTree for phone (17 -> 18) and iPad (pad-8 -> pad-9).
+	for _, tc := range []struct {
+		name, oldStamp, wantStamp string
+		tree                      []byte
+	}{
+		{"phone", "17\n", registryVersion, tinyTree()},
+		{"ipad", "pad-8\n", padRegistryVersion, padTree()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tree := filepath.Join(t.TempDir(), "DeviceTree")
+			writeFile(tree, tc.tree)
+			if err := installRegistry(root, tree); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(filepath.Join(root, registryDir, registryStamp), []byte(tc.oldStamp))
+			mobileCache := filepath.Join(root, mobileRel)
+			groupCache := filepath.Join(root, groupRel)
+			writeFile(mobileCache, []byte("stale-mobile"))
+			writeFile(groupCache, []byte("stale-group"))
+
+			if made, err := refreshRegistry(root, ""); err != nil || !made {
+				t.Fatalf("refresh from %q: made=%v, err=%v", tc.oldStamp, made, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(root, registryDir, registryStamp)); err != nil || string(b) != tc.wantStamp {
+				t.Fatalf("stamp = %q (%v), want %q", b, err, tc.wantStamp)
+			}
+			assertGone(mobileCache)
+			assertGone(groupCache)
+
+			// A second no-op refresh must leave freshly regenerated cache files untouched.
+			writeFile(mobileCache, []byte("fresh-mobile"))
+			writeFile(groupCache, []byte("fresh-group"))
+			if made, err := refreshRegistry(root, ""); err != nil || made {
+				t.Fatalf("second refresh: made=%v, err=%v (want no-op)", made, err)
+			}
+			assertExists(mobileCache)
+			assertExists(groupCache)
+		})
+	}
+
+	// Legacy migration from 17\n without a retained DeviceTree clears both cache files.
+	t.Run("legacy-v17", func(t *testing.T) {
+		root := t.TempDir()
+		dir := filepath.Join(root, registryDir)
+		dt, err := parseDT(tinyTree())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeRegistryAndStamp(dir, nodeValue(buildRegistry(dt, false)), "17\n"); err != nil {
+			t.Fatal(err)
+		}
+		mobileCache := filepath.Join(root, mobileRel)
+		groupCache := filepath.Join(root, groupRel)
+		writeFile(mobileCache, []byte("stale-mobile"))
+		writeFile(groupCache, []byte("stale-group"))
+
+		if made, err := refreshRegistry(root, ""); err != nil || !made {
+			t.Fatalf("migrate from 17: made=%v, err=%v", made, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, registryStamp)); err != nil || string(b) != registryVersion {
+			t.Fatalf("stamp = %q (%v), want %q", b, err, registryVersion)
+		}
+		assertGone(mobileCache)
+		assertGone(groupCache)
+	})
+
+	// Symlinked directories or cache files pointing outside root are never followed.
+	t.Run("symlinks-skipped", func(t *testing.T) {
+		root := t.TempDir()
+		outside := t.TempDir()
+		outsideMobile := filepath.Join(outside, "mobile.plist")
+		outsideGroupDir := filepath.Join(outside, "group")
+		outsideGroup := filepath.Join(outsideGroupDir, "Library", "Caches", "com.apple.MobileGestalt.plist")
+		writeFile(outsideMobile, []byte("keep-outside-mobile"))
+		writeFile(outsideGroup, []byte("keep-outside-group"))
+
+		mobileCache := filepath.Join(root, mobileRel)
+		if err := os.MkdirAll(filepath.Dir(mobileCache), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideMobile, mobileCache); err != nil {
+			t.Fatal(err)
+		}
+		sgDir := filepath.Join(root, "private", "var", "containers", "Shared", "SystemGroup")
+		if err := os.MkdirAll(sgDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkGroup := filepath.Join(sgDir, "linked-group")
+		if err := os.Symlink(outsideGroupDir, linkGroup); err != nil {
+			t.Fatal(err)
+		}
+
+		clearMobileGestaltCache(root)
+		assertExists(outsideMobile)
+		assertExists(outsideGroup)
+		assertExists(mobileCache)
+		assertExists(linkGroup)
+	})
 }

@@ -63,10 +63,16 @@
     <string name="phantom_off">已解除</string>
     <string name="phantom_adb_confirmed">已用 ADB 解除（按你的确认）</string>
     <string name="phantom_on">尚未确认限制是否解除</string>
-    <string name="phantom_adb_verify">已经用过 ADB？请运行下方命令核对。若显示 max_phantom_processes=2147483647，即使仍有警告，也可以点击下方的“%1$s”。否则，请按提示解除限制。</string>
+    <string name="phantom_adb_verify">已经用过 ADB？请用下方命令核对。若显示 max_phantom_processes=2147483647，即使仍有警告，也可以点击“%1$s”。</string>
     <string name="phantom_not_needed">这个 Android 版本没有这项限制。</string>
-    <string name="phantom_how_settings">在开发者选项中打开<b>停用子进程限制</b>（Disable child process restrictions），然后回到这里。</string>
-    <string name="phantom_how_devoptions">开发者选项还没有打开。进入<b>关于手机</b>，连续点按<b>版本号</b>（有些手机是系统版本号）七次，然后回到这里。</string>
+    <string name="phantom_steps">在 Android 设置中完成两步即可解除限制，无需电脑。只做第一步是不够的。</string>
+    <string name="phantom_step1">第 1 步（共 2 步）：显示开发者选项</string>
+    <string name="phantom_step2">第 2 步（共 2 步）：打开开关</string>
+    <string name="phantom_step_next">现在进行</string>
+    <string name="phantom_step_done">已完成</string>
+    <string name="phantom_other_way">没有这个开关，或已经用电脑操作过了？</string>
+    <string name="phantom_how_settings">点击下方按钮。在列表很靠下的位置打开<b>停止限制子进程</b>（Disable child process restrictions），然后回到这里。</string>
+    <string name="phantom_how_devoptions">点击下方按钮。在<b>关于手机</b>中找到<b>版本号</b>（通常在最下方，三星手机在“软件信息”中，有些手机是系统版本号），连续点击七次。Android 可能会要求输入你的 PIN 码。完成后回到这里进行第 2 步。</string>
     <string name="phantom_how_adb">这个 Android 版本只能在电脑上用 ADB 解除（需打开 USB 调试）。运行：</string>
     <string name="phantom_how_adb_fallback">如果手机上没有这个开关，可以在电脑上用 ADB 解除：</string>
     <string name="phantom_open_devoptions">打开开发者选项</string>

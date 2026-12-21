@@ -14,6 +14,9 @@ namespace idroid::path {
 
 inline constexpr size_t kMax = 4096;
 
+// Set once at startup on hosts that allow openat2.
+inline bool g_direct_lookup = false;
+
 // Fast decimal formatters for hot /proc and shm paths (avoids __vfprintf overhead).
 inline char* append_u64(char* dst, char* end, uint64_t v) {
   char tmp[24];
@@ -120,6 +123,10 @@ const char* process_cwd();
 // Changes the process's working directory, or with thread the calling thread's own
 // (__pthread_chdir); returns 0 or a Darwin errno.
 int chdir(const char* guest, bool thread = false);
+int chdir_fd(int fd, bool thread = false);
+// As seen through /proc/self/fd. If supplied, sealed_host receives the
+// canonical host path only for a sealed system entry. Empty otherwise.
+int fd_guest_path(int fd, char* out, char* sealed_host = nullptr);
 // The calling thread goes back to the process's working directory (__pthread_fchdir(-1)).
 void thread_cwd_clear();
 // In a child just forked: the forking thread's own directory becomes the process's.

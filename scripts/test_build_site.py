@@ -93,6 +93,45 @@ class Notes(unittest.TestCase):
 
 
 class SiteBuild(unittest.TestCase):
+    def test_newest_release_without_an_apk_offers_the_newest_one_with(self):
+        release_url = "https://github.com/tiann/iDroid/releases"
+        apk_url = f"{release_url}/download/v0.10/iDroid.apk"
+        releases = [
+            {"tag_name": "v0.11", "published_at": "2026-12-19T10:00:00Z",
+             "html_url": f"{release_url}/tag/v0.11",
+             "body_html": "<p>Notes for 0.11</p><hr><p>0.11 的更新说明，适用于安卓</p>", "assets": []},
+            {"tag_name": "v0.10", "published_at": "2026-12-17T10:00:00Z",
+             "html_url": f"{release_url}/tag/v0.10",
+             "body_html": "<p>Notes for 0.10</p><hr><p>0.10 的更新说明，适用于安卓</p>",
+             "assets": [{"name": "iDroid.apk", "browser_download_url": apk_url,
+                         "size": 125_000_000, "digest": "sha256:" + "a" * 64}]},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            fixture = Path(d) / "releases.json"
+            fixture.write_text(json.dumps(releases), encoding="utf-8")
+            out = Path(d) / "site"
+            with patch.object(site, "git_date", return_value="2026-12-17"), patch.object(
+                sys, "argv", ["build-site.py", "--releases", str(fixture), "--out", str(out)]
+            ):
+                site.main()
+
+            download = (out / "download/index.html").read_text(encoding="utf-8")
+            self.assertIn(f'href="{apk_url}"', download)
+            self.assertIn("iDroid 0.10", download)
+            self.assertNotIn("0.11", download)
+            index = (out / "releases/index.html").read_text(encoding="utf-8")
+            for version in ("0.11", "0.10"):
+                self.assertIn(f'href="/releases/{version}/"', index)
+            notes = (out / "releases/0.11/index.html").read_text(encoding="utf-8")
+            self.assertIn("Notes for 0.11", notes)
+            self.assertNotIn(apk_url, notes)
+
+    def test_no_release_with_an_apk_is_refused(self):
+        with self.assertRaises(SystemExit):
+            site.releases([{"tag_name": "v0.11", "published_at": "2026-12-19T10:00:00Z",
+                            "html_url": "https://github.com/tiann/iDroid/releases/tag/v0.11",
+                            "body_html": "<p>Notes</p>", "assets": []}])
+
     def test_release_without_notes_keeps_its_page(self):
         release_url = "https://github.com/tiann/iDroid/releases"
         apk_url = f"{release_url}/download/v0.10/iDroid.apk"

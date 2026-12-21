@@ -21,4 +21,5 @@
     <string name="nav_confirm_restart">重新啟動當前 iOS 客體？</string>
     <string name="nav_back">返回</string>
     <string name="nav_switcher">多工</string>
+    <string name="nav_output">Android 媒體輸出</string>
 </resources>

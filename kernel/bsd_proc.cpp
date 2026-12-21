@@ -173,7 +173,10 @@ bool can_signal(int32_t target, int32_t caller) {
           cc.euid == tc.ruid || cc.euid == tc.svuid);
 }
 
-void fill_vinfo_stat(uint8_t* dst, const struct stat& st) {
+// host_path, where given, is the file's: one of the sealed System volume reports whole-second
+// times, as stat does (darwin.h sealed_volume_times).
+void fill_vinfo_stat(uint8_t* dst, struct stat st, const char* host_path = nullptr) {
+  if (host_path) d::sealed_volume_times(host_path, st);
   uint32_t dev = static_cast<uint32_t>(st.st_dev);
   uint16_t mode = static_cast<uint16_t>(st.st_mode);
   uint16_t nlink = static_cast<uint16_t>(st.st_nlink);
@@ -850,8 +853,15 @@ Sys proc_info(Ctx&, const uint64_t* a) {
         }
         uint32_t pgid = static_cast<uint32_t>(self);
         memcpy(b + 100, &pgid, 4);
-        uint64_t start = static_cast<uint64_t>(g_start);
-        memcpy(b + 120, &start, 8);
+        // pbi_start_tvsec and pbi_start_tvusec: when the process started.
+        int64_t sec;
+        int32_t usec;
+        if (!proc::start_time_of(self, &sec, &usec)) {
+          sec = static_cast<int64_t>(g_start);
+          usec = 0;
+        }
+        const uint64_t tv[2] = {static_cast<uint64_t>(sec), static_cast<uint64_t>(usec)};
+        memcpy(b + 120, tv, 16);
       };
       auto taskinfo = [pid](uint8_t* b) {
         uint8_t task[96] = {};
@@ -1016,7 +1026,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
             memcpy(b + 88, &sz, 8);          // pri_size
             if (fpath[0]) {
               if (have_stat) {
-                fill_vinfo_stat(b + 96, st);
+                fill_vinfo_stat(b + 96, st, fpath);
                 int vtype = vnode_type_of(st.st_mode);
                 memcpy(b + 96 + 136, &vtype, 4);
               }
@@ -1042,7 +1052,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           auto fill_stat = [](uint8_t* dst, const char* hpath) {
             struct stat st{};
             if (hpath && stat(hpath, &st) == 0) {
-              fill_vinfo_stat(dst, st);
+              fill_vinfo_stat(dst, st, hpath);
               int vtype = vnode_type_of(st.st_mode);
               memcpy(dst + 136, &vtype, 4);
             }
@@ -1094,17 +1104,13 @@ Sys proc_info(Ctx&, const uint64_t* a) {
         if (actual_type != 1) return Sys::fail(d::EBADF_);
         uint8_t b[24 + 152 + 1024] = {};
         memcpy(b + 16, &actual_type, 4);
-        fill_vinfo_stat(b + 24, st);
+        char link[path::kMax];
+        ssize_t n = readlink(fpath, link, sizeof link - 1);
+        link[n > 0 ? n : 0] = 0;
+        fill_vinfo_stat(b + 24, st, link);
         int vtype = vnode_type_of(st.st_mode);
         memcpy(b + 24 + 136, &vtype, 4);
-        if (flavor == 2) {
-          char link[path::kMax];
-          ssize_t n = readlink(fpath, link, sizeof link - 1);
-          if (n > 0) {
-            link[n] = 0;
-            host_to_guest_path(link, reinterpret_cast<char*>(b + 24 + 152), 1024);
-          }
-        }
+        if (flavor == 2 && n > 0) host_to_guest_path(link, reinterpret_cast<char*>(b + 24 + 152), 1024);
         size_t sz = flavor == 1 ? (24 + 152) : (24 + 152 + 1024);
         return copy_out(buf, cap, b, sz);
       }

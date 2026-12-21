@@ -1,0 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="update_rate_limited">GitHub 對來自此網路的檢查次數有每小時上限（同一 IP 後方的許多使用者共用，例如 VPN），目前次數已用完。請稍後再試。</string>
+</resources>

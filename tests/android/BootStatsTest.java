@@ -64,7 +64,8 @@ public class BootStatsTest {
         if (!filtered.equals(java.util.Arrays.asList("--guest-env", "VALUE=--tweaks",
                 "--gpu", "@host", "/bin/example", "--sileo")))
             throw new AssertionError("phone-only flags must not leak to iPad or consume option values");
-        for (String flag : new String[]{"--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder", "--pacga-trap"}) {
+        for (String flag : new String[]{"--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder",
+                "--pacga-trap", "--home-cores"}) {
             filtered = BootStats.withoutPhonePackageFlags(java.util.Arrays.asList(
                     flag, "--sileo", "--tweaks", "--gpu", "@host"));
             if (!filtered.equals(java.util.Arrays.asList(flag, "--gpu", "@host")))
@@ -78,8 +79,8 @@ public class BootStatsTest {
             throw new AssertionError("GPU after tweak flag");
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--dynamic-island", "always", "--gpu", "@host")))
             throw new AssertionError("GPU after the Dynamic Island's mode");
-        for (String flag : new String[]{"--no-qos-nice", "--pacga-trap", "--adaptive-phase", "--no-frame-pace",
-                "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder"}) {
+        for (String flag : new String[]{"--no-qos-nice", "--pacga-trap", "--home-cores", "--adaptive-phase", "--no-frame-pace",
+                "--direct-lookup", "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder"}) {
             if (BootStats.optionWidth(flag) != 1) throw new AssertionError("expected width 1 for " + flag);
             if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", flag, "--gpu", "@host")))
                 throw new AssertionError("GPU host after " + flag);
@@ -145,6 +146,8 @@ public class BootStatsTest {
         checkPanelSpec(base, java.util.Arrays.asList("--panel"), base);
         checkPanelSpec(base, java.util.Arrays.asList(
                 "--sileo", "--panel", "1920x1080@160"), "1920x1080@160");
+        checkPanelSpec(base, java.util.Arrays.asList(
+                "--home-cores", "--panel", "1920x1080@160"), "1920x1080@160");
         checkPanelSpec(base, java.util.Arrays.asList(
                 "--only", "--panel", "1920x1080@160"), base);
         checkPanelSpec(base, java.util.Arrays.asList(

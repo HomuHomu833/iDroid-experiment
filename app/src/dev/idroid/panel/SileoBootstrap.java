@@ -14,6 +14,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -311,7 +312,7 @@ final class SileoBootstrap {
                 if (Files.isSymbolicLink(cur.toPath()) && !Files.exists(cur.toPath())) {
                     return false;
                 }
-                String canon = cur.getCanonicalPath();
+                String canon = RealPath.canonical(cur);
                 if (!canon.equals(rootCanon) && !canon.startsWith(rootCanon + File.separator)) {
                     return false;
                 }
@@ -323,11 +324,11 @@ final class SileoBootstrap {
 
     private static void mkdirs0755(File dir, File stopAt, ModeSetter modes) throws IOException {
         if (dir == null) return;
-        String stopCanon = stopAt.getCanonicalPath();
+        String stopCanon = RealPath.canonical(stopAt);
         if (!dir.isDirectory()) dir.mkdirs();
         for (File d = dir; d != null; d = d.getParentFile()) {
             if (d.isDirectory()) {
-                String canon = d.getCanonicalPath();
+                String canon = RealPath.canonical(d);
                 if (canon.equals(stopCanon) || canon.startsWith(stopCanon + File.separator)) {
                     modes.setMode(d, 0755, true);
                 }
@@ -337,7 +338,7 @@ final class SileoBootstrap {
     }
 
     static void extractTar(InputStream in, File destRoot, ModeSetter modes) throws IOException {
-        String rootCanon = destRoot.getCanonicalPath();
+        String rootCanon = RealPath.canonical(destRoot);
         byte[] hdr = new byte[512];
         byte[] buf = new byte[65536];
         String nextPath = null;
@@ -400,10 +401,19 @@ final class SileoBootstrap {
                 while (relLink.startsWith("./")) relLink = relLink.substring(2);
                 while (relLink.startsWith("/")) relLink = relLink.substring(1);
                 File target = new File(destRoot, relLink);
+                boolean targetInside;
+                try {
+                    targetInside = !hasParentTraversal(relLink)
+                            && RealPath.canonical(target).startsWith(rootCanon + File.separator);
+                } catch (NoSuchFileException e) {
+                    // An unresolved source cannot be checked against the root. Skip this entry,
+                    // not the remainder of the archive, and leave any existing destination alone.
+                    skipTarPayload(in, size);
+                    continue;
+                }
                 mkdirs0755(dst.getParentFile(), destRoot, modes);
                 Files.deleteIfExists(dst.toPath());
-                if (!hasParentTraversal(relLink)
-                        && target.getCanonicalPath().startsWith(rootCanon + File.separator)) {
+                if (targetInside) {
                     try {
                         Files.createLink(dst.toPath(), target.toPath());
                     } catch (IOException | UnsupportedOperationException e) {

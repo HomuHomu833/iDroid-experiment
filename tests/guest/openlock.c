@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
@@ -343,7 +344,44 @@ static void guest_permissions(const char *program) {
   puts("non-root truncation denied: ok");
 }
 
-static void independent_close(void) {
+static void *replace_thread(void *arg) {
+  int *fds = arg;
+  assert(dup3(fds[0], fds[1], O_CLOEXEC) == fds[1]);
+  return NULL;
+}
+
+static pid_t exec_probe(const char *program, int fd) {
+  char number[24];
+  snprintf(number, sizeof number, "%d", fd);
+  char *args[] = {(char *)program, "check-reuse", number, NULL};
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    execve(program, args, environ);
+    _exit(1);
+  }
+  return child;
+}
+
+// Darwin sys/fsevents.h, as handled by the guest ioctl path in bsd.cpp.
+#define GET_CURRENT_ID _IOR('s', 103, uint64_t)
+static void watcher_exec(const char *program) {
+  int device = open("/dev/fsevents", O_RDONLY), watcher = -1;
+  struct clone_args { int8_t *list; int count, depth; int *fd; } args = {NULL, 0, 1, &watcher};
+  assert(device >= 0 && !ioctl(device, _IOW('s', 1, struct clone_args), &args));
+  int copy = fcntl(watcher, F_DUPFD_CLOEXEC, 42);
+  uint64_t id;
+  assert(copy >= 42 && !ioctl(copy, GET_CURRENT_ID, &id));
+  pid_t child = exec_probe(program, copy);
+  int status;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+  close(copy);
+  close(watcher);
+  close(device);
+  puts("watcher slot reuse after exec: ok");
+}
+
+static void independent_close(const char *program) {
   int listener = socket(AF_INET, SOCK_STREAM, 0);
   assert(listener >= 0);
   struct sockaddr_in addr = {.sin_len = sizeof addr, .sin_family = AF_INET,
@@ -364,16 +402,39 @@ static void independent_close(void) {
   while (write(client, data, sizeof data) > 0) {}
   assert(errno == EWOULDBLOCK);
   pthread_t thread;
-  assert(!pthread_create(&thread, NULL, close_thread, &client));
-  usleep(100000);
+  int p[2], replacement[2];
+  if (program) {
+    assert(!pipe(p));
+    replacement[0] = p[1];
+    replacement[1] = client;
+    assert(!pthread_create(&thread, NULL, replace_thread, replacement));
+    // Linux publishes the new slot before waiting for the old socket.
+    struct stat st;
+    for (int i = 0; ; ++i) {
+      assert(i < 1000 && !fstat(client, &st));
+      if (S_ISFIFO(st.st_mode)) break;
+      usleep(1000);
+    }
+  } else {
+    assert(!pthread_create(&thread, NULL, close_thread, &client));
+    usleep(100000);
+  }
   struct timespec begin, end;
   clock_gettime(CLOCK_MONOTONIC, &begin);
   assert(!close(listener));
+  pid_t child = program ? exec_probe(program, client) : -1;
   clock_gettime(CLOCK_MONOTONIC, &end);
   assert((end.tv_sec - begin.tv_sec) * 1000000000LL + end.tv_nsec - begin.tv_nsec < 2000000000LL);
   close(peer);
   assert(!pthread_join(thread, NULL));
-  puts("independent socket close: ok");
+  if (program) {
+    close(client);
+    close(p[0]);
+    close(p[1]);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+  }
+  puts(program ? "fork during socket replacement: ok" : "independent socket close: ok");
 }
 
 static void reject_right(int sock, int fd) {
@@ -608,6 +669,17 @@ static void redirect_last_slot(const char *program, int source) {
 }
 
 int main(int argc, char **argv) {
+  if (argc == 3 && !strcmp(argv[1], "check-reuse")) {
+    int slot = atoi(argv[2]);
+    if (fcntl(slot, F_GETFD) != -1 || errno != EBADF) return 1;
+    // Allocate a fresh pipe there. dup2 would itself discard a stale watcher.
+    int p[2];
+    do {
+      if (pipe(p)) return 1;
+    } while (p[1] < slot);
+    uint64_t id;
+    return (p[0] != slot && p[1] != slot) || ioctl(slot, GET_CURRENT_ID, &id) != -1 || errno != ENOTTY;
+  }
   if (argc == 2 && !strcmp(argv[1], "check-stdout")) {
     struct stat out, expected;
     return fstat(STDOUT_FILENO, &out) || stat("/dev/null", &expected) ||
@@ -638,7 +710,9 @@ int main(int argc, char **argv) {
   restrictive_mapping(PORT);
   restrictive_mapping(SHARED);
   puts("mapping before and after fork, SIGKILL and concurrent close: ok");
-  independent_close();
+  independent_close(NULL);
+  independent_close(argv[0]);
+  watcher_exec(argv[0]);
   full_table(reader, path, source);
   setexec_race(argv[0], path, source);
   int next = dup(source);

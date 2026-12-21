@@ -436,6 +436,27 @@ under the hint too, in a second session (`the frame hint: a session of iOS's N t
 names the thread that gives the compositor's swaps and the main thread of each process spawned as
 an app (`kFrameThread`).
 
+An app's main thread can spend most of a refresh preparing a frame that the
+host then copies quickly. The guest session reports the larger of the host's
+duration and the CPU time of the busiest participating app main thread
+between reports. This measures work over an interval. It cannot attribute
+that work to an individual picture. The compositor and SpringBoard do not
+take part in this measurement.
+
+The host checks at most one other candidate per report, rotating through
+the session. Two readings of an app's `/proc/<tid>/schedstat` counter
+between half a second and two seconds apart must show at least 12.5% of
+one CPU in use for that app to qualify. The selected thread is measured
+on each report. Missing or reset counters, long gaps and refresh changes
+leave the host's duration in use.
+
+To compare, pass `--no-guest-work-hint` to the GPU host. This keeps both
+sessions and targets and restores the host's duration for both. The
+`guest work:` log line, when sampled, counts measurements, how many
+exceeded the host's duration, mean CPU time and report errors. Check
+presentation intervals and power use at the same refresh rate. Android
+chooses how to respond to the hints, which can increase power consumption.
+
 `gpu-host --env M2V_TRACE_PASSES=16` samples one in 16 Metal command buffers. The
 `m2v-passes` line on retirement gives CPU recording, commit, scheduling and retirement
 times, GPU start and duration, then render encoders (`R`) and compute dispatches (`C`).
@@ -550,6 +571,17 @@ time, and the earliest swap it may be of is reported with none, in its frame's t
   `host.log`. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
   ended the host once). The app's host: `adb shell run-as dev.idroid.panel sh -c 'kill
   -USR1 $(pidof libgpuhost.so)'`, into `files/gpu-host.log`.
+  The surface poll counters track batches, IDs checked and deferred checks (including
+  retries). With a host advertising `kSurfacePolling`, the kernel keeps the pages of
+  a released IOSurface until the host confirms the last GPU block is gone. A later
+  allocation or release retries busy IDs, so a Metal deallocator on the same thread
+  can run. Pending ranges stay in the shared table through the host reply and
+  page clear. A surviving process can retry after a poller dies. If a submitted
+  registration loses its reply, the kernel also requires `kSurfaceClientGone`
+  confirmation for that client before trusting absence. Older hosts use the
+  blocking `kSurfaceGone` request only on the final release of that GPU surface.
+  A timeout or an interrupted registration leaves the range reserved on those
+  hosts, without retrying a blocking wait on later allocations.
 - `adb shell kill -30 PID`: a guest process's threads, into `boot.log`
   ([docs/development.md](../docs/development.md)); the app's, as the app's user, into
   `files/ikernel.log`.

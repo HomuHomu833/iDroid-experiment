@@ -1,0 +1,33 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="ipa_history">Historique des installations d’IPA</string>
+    <string name="ipa_history_detail">Progression, enregistrement et résultats des retours arrière</string>
+    <string name="ipa_status_error">Impossible d’enregistrer l’état de l’installation.</string>
+    <string name="ipa_none">Aucune installation dans cet environnement pour l’instant.</string>
+    <string name="ipa_note">L’enregistrement ne vérifie pas le premier lancement. Tu peux fermer ce panneau pendant que l’installation continue.</string>
+    <string name="ipa_queued_job">En file d’attente</string>
+    <string name="ipa_unpacking">Décompression</string>
+    <string name="ipa_waiting">En attente d’iOS</string>
+    <string name="ipa_checking">Vérification de l’app</string>
+    <string name="ipa_moving">Remplacement du bundle de l’app</string>
+    <string name="ipa_registering">Enregistrement auprès d’iOS</string>
+    <string name="ipa_installed">Enregistrée dans iOS</string>
+    <string name="ipa_restoring">Restauration de la version précédente</string>
+    <string name="ipa_restored">Échec de la mise à jour · Version précédente restaurée</string>
+    <string name="ipa_recovery">Récupération en attente · Redémarre iOS pour réessayer</string>
+    <string name="ipa_invalid">Échec de la validation de l’app</string>
+    <string name="ipa_failed">Échec de l’installation</string>
+    <string name="ipa_unpack_failed">Échec de la décompression</string>
+    <string name="ipa_interrupted">Décompression interrompue · Sélectionne à nouveau l’IPA</string>
+    <string name="ipa_unpacked">%1$s décompressé</string>
+    <string name="ipa_result_unknown">En attente du résultat de l’installation</string>
+    <string name="ipa_move_reason">Impossible de déplacer le bundle de l’app.</string>
+    <string name="ipa_register_reason">LaunchServices n’a pas pu enregistrer l’app.</string>
+    <string name="ipa_interrupted_reason">L’installation a été interrompue.</string>
+    <string name="ipa_bad_executable">L’exécutable de l’app est manquant ou incomplet.</string>
+    <string name="ipa_no_arm64">Cette app ne prend pas en charge ARM64. Choisis une version ARM64.</string>
+    <string name="ipa_store_encrypted">L’App Store a chiffré cette app. Choisis une version non chiffrée fournie par le développeur.</string>
+    <string name="ipa_bad_info">Les métadonnées de l’app dans Info.plist sont manquantes ou invalides.</string>
+    <string name="ipa_bad_payload">Payload doit contenir exactement une app.</string>
+    <string name="ipa_no_receipt">Résultat de l’installation indisponible. Vérifie l’écran d’accueil.</string>
+</resources>

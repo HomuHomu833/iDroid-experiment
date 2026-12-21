@@ -3,7 +3,8 @@
 // Host test of sysctl.name2oid reply handling (kernel/sysctl_reply.h): verifies size
 // probing (oldp == 0), NULL oldlenp handling, ENOMEM on undersized buffers, EFAULT on
 // invalid guest pointers, and valid 1-word / 2-word / 5-word OID copies.
-// Also exercises the production KERN_PROCARGS2 reply with exact-byte, capacity,
+// Also exercises the production KERN_PROCARGS2 reply with exact-byte (the path padded to a
+// word, then the exec's arguments or, where none were kept, the path again), capacity,
 // access-control and invalid-pointer checks.
 // And the piece-by-piece answers of sysctl.name and sysctl.oidfmt (write_pieces), against
 // XNU's lengths for every short buffer.
@@ -34,6 +35,19 @@ bool path_of(int32_t, char* out, size_t cap) {
   snprintf(out, cap, "%s", executable);
   return true;
 }
+static char kept_args[1024];
+static size_t kept_len;
+static uint32_t kept_argc;
+bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out, size_t cap,
+             size_t* len) {
+  if (!path_of(pid, path, path_cap)) return false;
+  const size_t n = kept_len <= cap ? kept_len : 0;
+  memcpy(out, kept_args, n);
+  *len = n;
+  *argc = n ? kept_argc : 0;
+  return true;
+}
+bool start_time_of(int32_t, int64_t*, int32_t*) { return false; }
 }  // namespace idroid::proc
 
 bool idroid::memobj::prepare_write(uint64_t, uint64_t) { return false; }
@@ -209,32 +223,40 @@ void check_procargs() {
   // reserving a guest address range in this standalone host test.
   const uint64_t old_hi = vm::g_guest_hi;
   vm::g_guest_hi = UINT64_MAX;
-  char expected[4 + path::kMax * 2 + 1], out[sizeof expected + 16];
+  char expected[4 + path::kMax + 8 + path::kMax + 1], out[sizeof expected + 16];
   auto query = [&](int pid, uint64_t cap) {
     return kern_procargs2(pid, reinterpret_cast<uint64_t>(out), reinterpret_cast<uint64_t>(&cap), 0);
   };
-  for (size_t length : {size_t{0}, size_t{1}, size_t{63}, size_t{511}, path::kMax - 1}) {
-    memset(proc::executable, 'x', length);
-    proc::executable[length] = 0;
-    memset(expected, 0, sizeof expected);
-    const int32_t argc = 1;
-    memcpy(expected, &argc, sizeof argc);
-    const size_t len = length + 1, need = 4 + 2 * len + 1;
-    memcpy(expected + 4, proc::executable, len);
-    memcpy(expected + 4 + len, proc::executable, len);
-    uint64_t size = 0;
-    auto r = kern_procargs2(42, 0, reinterpret_cast<uint64_t>(&size), 0);
-    check(!r.err && size == need, "procargs exact size probe");
-    for (size_t cap : {size_t{5}, need - 1, need, need + 16}) {
-      memset(out, 0xa5, sizeof out);
-      size = cap;
-      r = kern_procargs2(42, reinterpret_cast<uint64_t>(out), reinterpret_cast<uint64_t>(&size), 0);
-      size_t copied = cap < need ? cap : need;
-      bool tail_unchanged = true;
-      for (size_t i = copied; i < sizeof out; ++i)
-        if (static_cast<unsigned char>(out[i]) != 0xa5) tail_unchanged = false;
-      check(!r.err && size == copied && !memcmp(out, expected, copied) && tail_unchanged,
-            "procargs exact bytes, truncation and untouched tail");
+  static const char kArgs[] = "prog\0-f\0two words";  // three arguments, each NUL-ended
+  for (int with_args = 0; with_args < 2; ++with_args) {
+    for (size_t length : {size_t{0}, size_t{1}, size_t{7}, size_t{8}, size_t{63}, size_t{511}, path::kMax - 1}) {
+      memset(proc::executable, 'x', length);
+      proc::executable[length] = 0;
+      proc::kept_len = with_args ? sizeof kArgs : 0;
+      proc::kept_argc = with_args ? 3 : 0;
+      memcpy(proc::kept_args, kArgs, sizeof kArgs);
+      memset(expected, 0, sizeof expected);
+      const int32_t argc = with_args ? 3 : 1;
+      memcpy(expected, &argc, sizeof argc);
+      const size_t len = length + 1, at = 4 + ((len + 7) & ~size_t{7});
+      memcpy(expected + 4, proc::executable, len);
+      const size_t args = with_args ? sizeof kArgs : len;
+      memcpy(expected + at, with_args ? kArgs : proc::executable, args);
+      const size_t need = at + args + 1;
+      uint64_t size = 0;
+      auto r = kern_procargs2(42, 0, reinterpret_cast<uint64_t>(&size), 0);
+      check(!r.err && size == need, "procargs exact size probe");
+      for (size_t cap : {size_t{5}, need - 1, need, need + 16}) {
+        memset(out, 0xa5, sizeof out);
+        size = cap;
+        r = kern_procargs2(42, reinterpret_cast<uint64_t>(out), reinterpret_cast<uint64_t>(&size), 0);
+        size_t copied = cap < need ? cap : need;
+        bool tail_unchanged = true;
+        for (size_t i = copied; i < sizeof out; ++i)
+          if (static_cast<unsigned char>(out[i]) != 0xa5) tail_unchanged = false;
+        check(!r.err && size == copied && !memcmp(out, expected, copied) && tail_unchanged,
+              "procargs exact bytes, truncation and untouched tail");
+      }
     }
   }
   for (uint64_t cap : {uint64_t{0}, uint64_t{4}, uint64_t{1048581}})

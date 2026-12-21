@@ -29,6 +29,15 @@ int wait_helper(int pid, int* status, bool nohang = false);
 // A kernel object shared by every process, created in the first one (names are fixed in
 // proc.cpp: "personas").
 void* shared_slot(const char* name, size_t size);
+// The owner of a pseudo-terminal's far end (/dev/ttysNNN, the host's /dev/pts/N): XNU's
+// grantpt (TIOCPTYGRANT) gives it to the caller's real user, with the group tty. Terminals
+// numbered kMaxPtys and above, and one not granted, are the caller's own.
+inline constexpr unsigned kMaxPtys = 1024;
+void set_pty_owner(unsigned n, uint32_t uid);
+// A new pair took number n (an open of /dev/ptmx): the grant of the pair that had it before
+// is gone with that pair.
+void forget_pty_owner(unsigned n);
+uint32_t pty_owner(unsigned n);
 
 // The shared word this process's watcher (kevent's proc_main) sleeps on, bumped and
 // futex-woken after the events it follows: exec, fork and exit of the processes it has
@@ -80,8 +89,10 @@ uint32_t watch_signal(int32_t dsig);
 
 // Resolves `guest_path` to its canonical guest path (falling back to `guest_path` if resolution
 // fails), opens and holds the executable for csops, and stores path, comm, and image under the
-// process table lock. Writes the stored path to `canonical_out` when non-null.
-void record_exec_image(const char* guest_path, char* canonical_out, size_t canonical_cap);
+// process table lock, with the exec's arguments (argv, argc of them: see exec_of). Writes the
+// stored path to `canonical_out` when non-null.
+void record_exec_image(const char* guest_path, char* canonical_out, size_t canonical_cap,
+                       int argc = 0, const char* const* argv = nullptr);
 
 // The _posix_spawnattr fields past the signal ones that spawn applies (XNU
 // bsd/sys/spawn_internal.h: psa_pcontrol +32, psa_jetsam_flags +64, psa_priority +68,
@@ -147,6 +158,11 @@ int terminate_process(int32_t pid);
 trap::Sys getppid();
 // The canonical guest path of a process's executable (false: no such process).
 bool path_of(int32_t pid, char* out, size_t cap);
+// The executable's path (as path_of) and the arguments of the process's exec (the first
+// ones, whole, NUL-ended; argc counts them), of the one exec: for KERN_PROCARGS2. len is 0
+// where none were kept. false: no such process.
+bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out, size_t cap,
+             size_t* len);
 // The file a process's executable was mapped from at exec. XNU ties a process's code
 // signature to that file (its vnode), not to whatever its path names later: an app
 // reinstalled while it runs keeps the old build's signature until it exits. The process
@@ -246,6 +262,36 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels);
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
                 int early_appex);
+// What was shed, by path, so that one iOS starts again at once is not killed in a loop. The
+// extension that draws the wallpaper is in use while it shows: shed, it comes straight back, and
+// killing it every 20 s for as long as memory stays low costs its whole launch each time and
+// gives nothing back. Each time a path is shed again soon after its wait ended, the wait doubles
+// (20 s up to 640 s); one that stayed away as long again starts over. Idle ones, which do not
+// come back, are shed as before, and below severe_pct the wait is 20 s whatever the history.
+// For one thread (pid 1's).
+class ShedHistory {
+ public:
+  static constexpr int64_t kBaseNs = 20000000000LL;
+  static constexpr int kMaxDoublings = 5;
+  // How long a path shed `again` times in a row is left alone.
+  static constexpr int64_t wait_ns(int again) {
+    return kBaseNs << (again < 0 ? 0 : again > kMaxDoublings ? kMaxDoublings : again);
+  }
+  // Whether path may be shed at now_ns.
+  bool may_shed(const char* path, int64_t now_ns, bool severe) const;
+  // path was shed at now_ns.
+  void shed(const char* path, int64_t now_ns);
+
+ private:
+  static constexpr int kCap = 512;  // more than the 320 a severe shortage sheds in 20 s
+  struct Entry {
+    uint64_t hash;  // 0: free
+    int64_t at_ns;
+    int again;
+  };
+  static uint64_t hash(const char* path);
+  Entry entries_[kCap] = {};
+};
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);
 inline constexpr int kMaxProcs = 512;
@@ -315,6 +361,10 @@ struct NetSnapshot {
 };
 int snapshot_net(NetSnapshot* out, int max_out);
 uint64_t start_abstime_of(int32_t pid);
+// When a process started, on the wall clock (XNU's p_start: kinfo_proc's p_starttime and
+// proc_bsdinfo's pbi_start_tvsec/usec, from which ps reckons ELAPSED and STARTED).
+// false: no such process.
+bool start_time_of(int32_t pid, int64_t* sec, int32_t* usec);
 
 // This process's credentials (XNU keeps them per process, across fork and exec).
 struct Cred {
@@ -439,7 +489,8 @@ bool update_dyld_info(uint64_t addr, uint64_t size);
 bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint64_t* size);
 // A targeted sandbox container extension takes effect only when the recipient consumes it.
 void issue_container(int32_t pid, const char* path);
-void consume_container(const char* path);
+// True if it is the process's own container now (or it has none); false if it keeps another.
+bool consume_container(const char* path);
 // Another process's credentials (false: no such process).
 bool cred_of_pid(int32_t pid, Cred* out);
 // RUSAGE_CHILDREN: the usage of the guest children this process's wait4 collected (Linux

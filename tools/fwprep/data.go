@@ -809,7 +809,11 @@ func dataCmd(args []string) error {
 	}
 	if b, err := os.ReadFile(filepath.Join(*root, "System/Library/CoreServices/SystemVersion.plist")); err == nil &&
 		bytes.Contains(b, []byte("macOS")) {
-		return prepareMacOSData(*root)
+		if err := prepareMacOSData(*root); err != nil {
+			return err
+		}
+		clearSetAside(*root)
+		return nil
 	}
 	if *ikernel == "" {
 		usage()

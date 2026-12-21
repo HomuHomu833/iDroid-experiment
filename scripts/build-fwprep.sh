@@ -7,22 +7,50 @@
 #   scripts/build-fwprep.sh [android|host]   (both by default)
 set -e
 cd "$(dirname "$0")/.."
+usage() { echo "usage: $0 [android|host]" >&2; exit 2; }
+[ "$#" -le 1 ] || usage
+if [ "$#" -eq 1 ]; then
+  case "$1" in android|host) ;; *) usage ;; esac
+fi
 command -v go >/dev/null || { echo "build-fwprep.sh: needs Go (tools/fwprep/go.mod)" >&2; exit 1; }
-ROOT="$(pwd)"
-mkdir -p build/android build/host
-# lzfse's headers warn under clang; the warnings are not ours.
-quiet() { grep -v -e "__packed" -e "cdefs.h" -e "^# github.com/blacktop/lzfse-cgo" || true; }
+# Keep the log and the new binary on the same filesystem as the final output.
+# In particular, filtering warnings must not replace the build's exit status.
+work=
+trap 'if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
+trap 'exit 1' HUP INT TERM
+build() {
+  target=$1
+  shift
+  out="build/$target"
+  mkdir -p "$out"
+  work=$(mktemp -d "$PWD/$out/.fwprep.XXXXXX")
+  if (cd tools/fwprep && "$@" -o "$work/fwprep" .) >"$work/build.log" 2>&1; then
+    grep -v -e "__packed" -e "cdefs.h" -e "^# github.com/blacktop/lzfse-cgo" "$work/build.log" || true
+    if [ ! -s "$work/fwprep" ]; then
+      echo "build-fwprep.sh: the $target build did not produce a binary" >&2
+      exit 1
+    fi
+    if [ -d "$out/fwprep" ]; then
+      echo "build-fwprep.sh: output path is a directory: $out/fwprep" >&2
+      exit 1
+    fi
+    mv -f "$work/fwprep" "$out/fwprep"
+    rm -rf "$work"
+    work=
+  else
+    status=$?
+    cat "$work/build.log" >&2
+    echo "build-fwprep.sh: the $target build failed" >&2
+    exit "$status"
+  fi
+}
 if [ "${1:-android}" = android ]; then
   SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
   NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
   CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
-  rm -f build/android/fwprep
-  (cd tools/fwprep && CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC" ./with-apfs.sh build -trimpath -ldflags="-s -w" \
-    -o "$ROOT/build/android/fwprep" . 2>&1 | quiet)
-  [ -f build/android/fwprep ] || { echo "build-fwprep.sh: the Android build failed" >&2; exit 1; }
+  build android env CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC" \
+    ./with-apfs.sh build -trimpath -ldflags="-s -w"
 fi
 if [ "${1:-host}" = host ]; then
-  rm -f build/host/fwprep
-  (cd tools/fwprep && CGO_ENABLED=1 ./with-apfs.sh build -trimpath -o "$ROOT/build/host/fwprep" . 2>&1 | quiet)
-  [ -f build/host/fwprep ] || { echo "build-fwprep.sh: the host build failed" >&2; exit 1; }
+  build host env CGO_ENABLED=1 ./with-apfs.sh build -trimpath
 fi

@@ -5,7 +5,11 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
+#include <mutex>
 #include <fcntl.h>
+#if __has_include(<linux/openat2.h>)
+#include <linux/openat2.h>
+#endif
 #include <string>
 #include <string_view>
 #include <sys/file.h>
@@ -19,6 +23,7 @@
 
 #include "darwin.h"
 #include "log.h"
+#include "open_guard.h"
 
 namespace idroid::path {
 namespace {
@@ -161,17 +166,6 @@ const char* shm_dir() { return g_shm; }
 const char* cwd() { return t_cwd.empty() ? g_cwd : t_cwd.c_str(); }
 const char* process_cwd() { return g_cwd; }
 
-int chdir(const char* guest, bool thread) {
-  char host[kMax], resolved[kMax];
-  if (int e = resolve(guest, true, host, resolved)) return e;
-  struct stat st;
-  if (stat(host, &st) != 0) return darwin::err(errno);
-  if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
-  if (thread) t_cwd = resolved;
-  else strcpy(g_cwd, resolved);
-  return 0;
-}
-
 void thread_cwd_clear() { t_cwd.clear(); }
 
 void fork_child() {
@@ -179,6 +173,44 @@ void fork_child() {
   if (t_cwd.empty()) return;
   strcpy(g_cwd, t_cwd.c_str());
   t_cwd.clear();
+}
+
+// Use only on hosts known to allow openat2 (some Android syscall filters
+// predate it). Check the entire spelling on every lookup. In particular, no
+// cached assumption about a writable directory survives a rename or symlink
+// replacement. Resolving symlinks still requires the guest-root rules below.
+static bool direct_lookup(const char* path, size_t n, bool follow_last, char* host,
+                          struct stat* st_out, bool* have_st) {
+#if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
+  if (!darwin::g_macos_ssv || path[0] != '/' || n < 10 || path[n - 1] == '/') return false;
+  if (strncmp(path, "/Users/", 7) && strncmp(path, "/Applications/", 14) &&
+      strncmp(path, "/Library/", 9) && strncmp(path, "/private/var/", 13)) return false;
+  for (size_t i = 0; i < n; ++i) {
+    if (path[i] == 0) return false;
+    if (path[i] != '/') continue;
+    const char* s = path + i + 1;
+    if (*s == '/' || (*s == '.' && (!s[1] || s[1] == '/' ||
+        (s[1] == '.' && (!s[2] || s[2] == '/'))))) return false;
+  }
+  if (!to_host(path, host)) return false;
+  struct open_how how{};
+  how.flags = O_PATH | O_CLOEXEC;
+  // O_PATH | O_NOFOLLOW may pin a final symlink itself, never its target.
+  if (!follow_last) how.flags |= O_NOFOLLOW;
+  how.resolve = RESOLVE_NO_SYMLINKS;
+  // change_fd and fork may neither replace nor inherit the temporary
+  // descriptor. Never wait here: the caller can already hold a lock that
+  // fork takes after the open guard. The walker needs no descriptor.
+  std::unique_lock guard(trap::g_open_lock, std::try_to_lock);
+  if (!guard || trap::g_execing) return false;
+  int fd = static_cast<int>(syscall(SYS_openat2, AT_FDCWD, host, &how, sizeof how));
+  if (fd < 0) return false;
+  if (follow_last && st_out && have_st) *have_st = fstat(fd, st_out) == 0;
+  close(fd);
+  return true;
+#else
+  return false;
+#endif
 }
 
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
@@ -191,7 +223,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   size_t plen = strlen(guest);
   if (plen >= kMax) return darwin::ENAMETOOLONG_;
   if (plen == 0) return darwin::ENOENT_;
-  memcpy(pending, guest, plen + 1);
+  memcpy(pending, guest, plen);
+  pending[plen] = 0;
+  if (g_direct_lookup && !no_link_anywhere &&
+      direct_lookup(pending, plen, follow_last, tmp, st_out, have_st)) {
+    if (guest_out) memcpy(guest_out, pending, plen + 1);
+    memcpy(host_out, tmp, g_root_len + plen + 1);
+    ILOG(kPath, "path %s -> %s", pending, host_out);
+    return 0;
+  }
   // "/.nofollow/" (XNU vfs_lookup.c lookup_check_for_resolve_prefix) strips the prefix
   // and sets CN_NOFOLLOW_ANY: any symlink encountered during traversal fails with ELOOP
   // (including the final component when follow_last is true), while calls that do not
@@ -248,7 +288,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       uint8_t ckind = 0;
       size_t clen = 0;
       if (sys_cache_lookup(out, olen, ch, &ckind, link, &clen)) {
-        if (ckind == 1 && !last) continue;
+        if (ckind == 1 && (!last || !st_out)) continue;
         if (ckind == 2) {
           ln = static_cast<ssize_t>(clen);
           goto follow_link;
@@ -259,7 +299,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     struct stat st;
     if (lstat(tmp, &st) != 0) continue;
     if (!S_ISLNK(st.st_mode)) {
-      if (cacheable && !last && S_ISDIR(st.st_mode)) sys_cache_insert(out, olen, ch, 1, nullptr, 0);
+      if (cacheable && S_ISDIR(st.st_mode)) sys_cache_insert(out, olen, ch, 1, nullptr, 0);
       if (last && follow_last && st_out && have_st) {
         *st_out = st;
         *have_st = true;
@@ -313,6 +353,53 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   if (!to_host(out, host_out)) return darwin::ENAMETOOLONG_;
   ILOG(kPath, "path %s -> %s", guest, host_out);
   return 0;
+}
+
+int fd_guest_path(int fd, char* out, char* sealed_host) {
+  char proc[64], host[kMax];
+  format_proc_self_fd(proc, sizeof proc, fd);
+  ssize_t n = readlink(proc, host, sizeof host);
+  if (n <= 0) return darwin::EBADF_;
+  if (n == sizeof host) return darwin::ENAMETOOLONG_;
+  host[n] = 0;
+  const bool rooted = strip_root(host, out);
+  if (!rooted) strcpy(out, host);
+  if (sealed_host) {
+    // The kernel's path to an open directory is already canonical. Keep
+    // mutable paths, virtual devices and unlinked directories on the walk.
+    if (rooted && darwin::is_macos_sealed_guest_path(out) &&
+        is_cacheable_system_prefix(out, strlen(out)) && !std::string_view(host).ends_with(" (deleted)"))
+      memcpy(sealed_host, host, n + 1);
+    else
+      sealed_host[0] = 0;
+  }
+  return 0;
+}
+
+static int set_cwd(const char* resolved, const struct stat& st, bool thread) {
+  if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
+  if (thread) t_cwd = resolved;
+  else strcpy(g_cwd, resolved);
+  return 0;
+}
+
+int chdir_fd(int fd, bool thread) {
+  char guest[kMax], sealed[kMax];
+  if (int e = fd_guest_path(fd, guest, sealed)) return e;
+  if (!sealed[0]) return chdir(guest, thread);
+  struct stat st;
+  // The caller can replace fd after the path read. Check that same sealed path.
+  if (stat(sealed, &st) != 0) return darwin::err(errno);
+  return set_cwd(guest, st, thread);
+}
+
+int chdir(const char* guest, bool thread) {
+  char host[kMax], resolved[kMax];
+  struct stat st;
+  bool have_st;
+  if (int e = resolve_impl(guest, true, host, resolved, nullptr, false, &st, &have_st)) return e;
+  if (!have_st && stat(host, &st) != 0) return darwin::err(errno);
+  return set_cwd(resolved, st, thread);
 }
 
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out,

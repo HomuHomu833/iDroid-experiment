@@ -18,6 +18,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -85,13 +86,13 @@ final class SileoDownload {
             String[] f = line.split("\t");
             try {
                 if (f.length != 4 || f[0].isEmpty() || f[0].contains("/") || f[0].startsWith(".")
-                        || f[2].length() != 64 || !f[2].matches("[0-9a-fA-F]{64}")
+                        || !f[2].matches("[0-9a-fA-F]{64}")
                         || !f[3].startsWith("https://")) {
                     throw new IOException("unexpected line from fwprep: " + line);
                 }
                 long size = Long.parseLong(f[1]);
                 if (size < 0) throw new IOException("unexpected line from fwprep: " + line);
-                items.add(new Item(f[0], size, f[2], f[3]));
+                items.add(new Item(f[0], size, f[2].toLowerCase(Locale.ROOT), f[3]));
             } catch (NumberFormatException e) {
                 throw new IOException("unexpected line from fwprep: " + line);
             }

@@ -1,0 +1,12 @@
+execve: eof=1 wouldblock=0
+spawn: eof=1 wouldblock=0
+cleared: eof=0 wouldblock=1
+dup2 self: eof=1 wouldblock=0
+dup2 self with default: eof=1 wouldblock=0
+inherit: eof=0 wouldblock=1
+dup2 other: eof=0 wouldblock=1
+ioctl: eof=1 wouldblock=0
+duplicate: eof=1 wouldblock=0
+pipe2: eof=1 wouldblock=0
+dup3: eof=1 wouldblock=0
+end: reached

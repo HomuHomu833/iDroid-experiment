@@ -65,10 +65,17 @@
     <string name="phantom_off">Lifted</string>
     <string name="phantom_adb_confirmed">Lifted with ADB (as you said)</string>
     <string name="phantom_on">Limit unverified</string>
-    <string name="phantom_adb_verify">Already used ADB? Check the limit below. If it shows max_phantom_processes=2147483647, tap “%1$s” below even if the warning remains. Otherwise follow the steps to lift the limit.</string>
+    <string name="phantom_adb_verify">Already used ADB? Check the limit with the command below. If it shows max_phantom_processes=2147483647, tap “%1$s”, even if the warning remains.</string>
     <string name="phantom_not_needed">This Android version has no such limit.</string>
-    <string name="phantom_how_settings">Turn on <b>Disable child process restrictions</b> in Developer options, then come back.</string>
-    <string name="phantom_how_devoptions">Developer options are hidden. Open <b>About phone</b> and tap <b>Build number</b> (on some phones: the OS version) seven times, then come back.</string>
+    <string name="phantom_steps">Two steps in Android’s settings lift the limit, without a computer. The first step alone is not enough.</string>
+    <string name="phantom_step1">Step 1 of 2: show Developer options</string>
+    <string name="phantom_step2">Step 2 of 2: turn on the switch</string>
+    <string name="phantom_step_next">Do this now</string>
+    <string name="phantom_step_skip">Skip if already visible</string>
+    <string name="phantom_step_done">Done</string>
+    <string name="phantom_other_way">No such switch, or already done from a computer?</string>
+    <string name="phantom_how_settings">Tap the button below. Far down the list, turn on <b>Disable child process restrictions</b>. Then come back here.</string>
+    <string name="phantom_how_devoptions">Tap the button below. In <b>About phone</b>, find <b>Build number</b> (often at the bottom, on Samsung under Software information, on some phones: the OS version) and tap it seven times. Android may ask for your PIN. Then come back here for step 2.</string>
     <string name="phantom_how_adb">On this Android version the limit can only be lifted from a computer, with ADB (USB debugging on). Run:</string>
     <string name="phantom_how_adb_fallback">If your phone has no such switch, lift the limit from a computer with ADB instead:</string>
     <string name="phantom_open_devoptions">Open Developer options</string>

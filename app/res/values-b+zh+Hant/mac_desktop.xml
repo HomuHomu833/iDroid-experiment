@@ -110,4 +110,17 @@
     <string name="mac_desktop_restart_body_unknown">macOS 已在之前的會話中執行。是否立即重啟以應用 %1$s？</string>
     <string name="mac_desktop_restart_now">重啟並啟動</string>
     <string name="mac_desktop_open_without_restart">直接開啟當前會話</string>
+    <string name="settings_mac_mouse">觸控當作滑鼠</string>
+    <string name="settings_mac_mouse_detail">在「觸控當作滑鼠」模式下，輕點即可按一下，滑動即可拖曳。雙指輕點可開啟右鍵選單，雙指滑動可捲動。按住按鍵列上的指標按鈕可選擇模式。</string>
+    <string name="mac_command_key">Command 與 Mac 快捷鍵</string>
+    <string name="mac_shortcut_undo">復原</string>
+    <string name="mac_shortcut_redo">重做</string>
+    <string name="mac_shortcut_find">尋找</string>
+    <string name="mac_shortcut_save">儲存</string>
+    <string name="mac_shortcut_full_screen">全螢幕</string>
+    <string name="mac_unicode_input">使用 Android 輸入法輸入。Mac 會暫時改用 Unicode Hex Input。</string>
+    <string name="mac_unicode_unavailable">無法使用 Unicode 輸入。請先在 Mac 上登入，然後重試。</string>
+    <string name="mac_unicode_modifier">未傳送任何內容。請先放開修飾鍵，再輸入文字。</string>
+    <string name="mac_unicode_unsupported">未傳送任何內容。此文字含有不受支援的字元。請使用剪貼簿將其複製到 Mac。</string>
+    <string name="mac_unicode_retry">文字未傳送。請等輸入完成後，一次重試最多 256 個字元。</string>
 </resources>

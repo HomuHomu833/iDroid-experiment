@@ -177,6 +177,16 @@ inline constexpr char kMacCoreTypesData[] = "/System/Library/CoreServices/CoreTy
 bool is_macos_sealed_guest_path(const char* guest_path);
 bool is_macos_sealed_host_path(const char* host_path);
 bool is_macos_sealed_fd(int fd);
+// A Mac's sealed System volume has whole-second times (its files carry the build's, with no
+// nanoseconds); the host's copies carry the time of their unpacking, nanoseconds and all.
+// secinitd keeps an app's compiled sandbox profile with the modification times of the
+// profiles it was compiled from, and compiles it again when one differs: with the host's
+// nanoseconds it did at every launch. whole_second_times drops them from a stat;
+// sealed_volume_times does that for a file of the sealed volume and leaves any other alone.
+// Applied wherever a time of such a file reaches the guest (stat, fstat, getattrlist,
+// proc_info, clonefile's copy).
+void whole_second_times(struct ::stat& st);
+void sealed_volume_times(const char* host_path, struct ::stat& st);
 // True when a write to the file must fail with EROFS: one on the sealed System volume, or on
 // an attached disk image's volume (read-only: kernel/diskimage.h).
 bool is_read_only_host_path(const char* host_path);

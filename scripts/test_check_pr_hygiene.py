@@ -301,6 +301,22 @@ class PrHygieneTest(unittest.TestCase):
                 self.commit(f"bad spdx {path}", signoff=True)
                 self.assert_fails("--base", self.base, contains=expected_err)
 
+    def test_spdx_header_removed_from_an_existing_file_fails(self):
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
+        self.commit("add a file with its header", signoff=True)
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("kernel/headed.cpp", "int x;\nint y;\n")
+        self.commit("drop the header", signoff=True)
+        self.assert_fails("--base", self.base, contains="SPDX-License-Identifier header was removed")
+
+    def test_a_modified_file_that_keeps_its_header_is_fine(self):
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
+        self.commit("add a file with its header", signoff=True)
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\nint y;\n")
+        self.commit("keep the header and add a line", signoff=True)
+        self.assert_ok("--base", self.base)
+
     def test_spdx_renamed_legacy_file_not_flagged(self):
         self.git("mv", "kernel/legacy.cpp", "kernel/legacy_renamed.cpp")
         self.commit("rename legacy file", signoff=True)

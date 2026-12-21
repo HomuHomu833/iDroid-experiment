@@ -43,6 +43,10 @@ bool disk_node(const char* name, bool* raw, uint32_t* rdev);
 // boot-manifest-hash, ...). False if the node has no such property.
 bool chosen_data(const char* key, std::string* out);
 
+// The UUID of the system volume (the AppleAPFSVolume "Macintosh HD"), as kern.bootuuid gives it:
+// apfs_boot_util looks the boot device up by it. nullptr where there is none (iOS).
+const char* boot_volume_uuid();
+
 // iokit_user_client_trap(connect, index, p1..p6): a[0] is the connection's name.
 uint64_t user_client_trap(const uint64_t* a);
 

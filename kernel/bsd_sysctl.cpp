@@ -470,6 +470,8 @@ const Entry kEntries[] = {
     {"kern.prng.user_reseed_count", {0}, [] { return i64(0); }},
     {"vm.ecc.enabled", {0}, [] { return i32(0); }},
     // XNU kern_sysctl.c: what iBoot left in IODeviceTree:/chosen, ENOENT where it left nothing.
+    // The booted volume's UUID (/chosen boot-uuid): apfs_boot_util finds the boot device by
+    // it, and AppSSODaemon aborts where it is missing (+[NSString stringWithUTF8String:]).
     {"kern.bootuuid", {0}, [] { return str(""); }, [](const uint64_t* a) { return chosen_sysctl(a, Chosen::kBootUuid); }},
     {"kern.apfsprebootuuid", {0}, [] { return str(""); },
      [](const uint64_t* a) { return chosen_sysctl(a, Chosen::kPrebootUuid); }},
@@ -692,6 +694,8 @@ const Entry* by_oid(const int* oid, unsigned n) {
 
 Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
   Value v = e.get();
+  // A string with no value: the name is not there on this system (XNU answers ENOENT).
+  if (v.type == T::kStr && !v.s) return Sys::fail(d::ENOENT_);
   int32_t i32v = static_cast<int32_t>(v.i);
   const void* src;
   size_t len;
@@ -913,6 +917,13 @@ constexpr size_t kKinfoProcSize = 648;
 // One process's struct kinfo_proc into b (kKinfoProcSize bytes, zeroed by the caller).
 void fill_kinfo_proc(const proc::Info& info, uint8_t* b) {
   auto put = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
+  // p_un.__p_starttime (struct timeval): ps reckons ELAPSED and STARTED from it.
+  int64_t sec;
+  int32_t usec;
+  if (proc::start_time_of(info.pid, &sec, &usec)) {
+    memcpy(b, &sec, 8);
+    memcpy(b + 8, &usec, 4);
+  }
   put(32, 0x4);                   // p_flag: P_LP64
   b[36] = info.exited ? 5 : 2;    // p_stat: SZOMB until its parent reaps it, else SRUN
   put(40, static_cast<uint32_t>(info.pid));
@@ -1033,7 +1044,9 @@ Sys kern_proc_list(int op, uint32_t arg, uint64_t oldp, uint64_t oldlenp) {
   return short_of_room ? Sys::fail(d::ENOMEM_) : Sys::ok();
 }
 
-// KERN_PROCARGS2: int argc, executable path, NUL, argv[0], NUL, trailing NUL.
+// KERN_PROCARGS2: int argc, the executable path padded with NULs to a multiple of 8 bytes,
+// the arguments (each NUL-ended), trailing NUL. ps shows them and pkill -f matches them. The environment, which
+// XNU gives after them, is not kept.
 // Matches XNU's sysctl_procargsx: read-only, live process only, and caller must
 // be root or match the target's effective UID.
 Sys kern_procargs2(int32_t pid, uint64_t oldp, uint64_t oldlenp, uint64_t newp) {
@@ -1049,14 +1062,28 @@ Sys kern_procargs2(int32_t pid, uint64_t oldp, uint64_t oldlenp, uint64_t newp) 
   if (pid <= 0 || !proc::info_of_pid(pid, &info) || info.exited) return Sys::fail(d::EINVAL_);
   const proc::Cred& caller = proc::cred();
   if (caller.euid != 0 && info.cred.euid != caller.euid) return Sys::fail(d::EINVAL_);
-  char data[4 + path::kMax * 2 + 1];
-  if (!proc::path_of(pid, data + 4, path::kMax)) return Sys::fail(d::EINVAL_);
-  int32_t argc = 1;
+  // argc, the path and its padding, then the kept arguments (proc::exec_of: up to 1 KiB) or
+  // the path again, and the last NUL.
+  static_assert(path::kMax >= 1024);
+  char data[4 + path::kMax + 8 + path::kMax + 1] = {};
+  // The path and the arguments of one exec, read together: XNU's come from the one image.
+  char kept_args[1024];
+  uint32_t kept = 0;
+  size_t args = 0;
+  if (!proc::exec_of(pid, data + 4, path::kMax, &kept, kept_args, sizeof kept_args, &args))
+    return Sys::fail(d::EINVAL_);
+  // XNU pads the path with NULs to a multiple of 8 bytes (none where its NUL ends one).
+  const size_t at = 4 + ((strlen(data + 4) + 1 + 7) & ~size_t{7});
+  memcpy(data + at, kept_args, args);
+  int32_t argc = static_cast<int32_t>(kept);
+  if (!args) {
+    // None kept (a process that has not been through exec here): the path as argv[0].
+    args = strlen(data + 4) + 1;
+    memcpy(data + at, data + 4, args);
+    argc = 1;
+  }
   memcpy(data, &argc, sizeof argc);
-  size_t len = strlen(data + 4) + 1;
-  memcpy(data + 4 + len, data + 4, len);
-  uint64_t size = 4 + 2 * len + 1;
-  data[size - 1] = 0;
+  uint64_t size = at + args + 1;
   if (!oldp) return copy_out(oldlenp, &size, sizeof size) ? Sys::ok() : Sys::fail(d::EFAULT_);
   uint64_t out_len = cap < size ? cap : size;
   if (!copy_out(oldp, data, out_len)) return Sys::fail(d::EFAULT_);

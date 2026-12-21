@@ -1,0 +1,25 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="nav_wifi">Paramètres Wi-Fi</string>
+    <string name="nav_location">Paramètres de localisation</string>
+    <string name="nav_switch">Changer de système</string>
+    <string name="nav_restart">Maintiens pour redémarrer iOS</string>
+    <string name="nav_unavailable">Raccourci indisponible</string>
+    <string name="nav_control">Centre de contrôle</string>
+    <string name="nav_offline">Hors ligne</string>
+    <string name="nav_mobile">Cellulaire</string>
+    <string name="nav_ethernet">Ethernet</string>
+    <string name="nav_network">Réseau</string>
+    <string name="nav_online">En ligne</string>
+    <string name="nav_limited">Non vérifié</string>
+    <string name="nav_enable_assist">Activer AssistiveTouch d’iOS</string>
+    <string name="nav_control_hint">Appuie pour le Centre de contrôle, maintiens pour le Centre de notifications</string>
+    <string name="nav_title">Actions rapides de l’invité</string>
+    <string name="nav_detail">AssistiveTouch, Wi-Fi, localisation et contrôles de l’invité</string>
+    <string name="nav_button">Bouton flottant d’actions rapides</string>
+    <string name="nav_button_detail">Appuie pour ouvrir les actions rapides de l’invité. Maintiens pour revenir à l’écran d’accueil dans iOS. Fais glisser pour déplacer le bouton.</string>
+    <string name="nav_confirm_restart">Redémarrer l’invité iOS actuel ?</string>
+    <string name="nav_back">Retour</string>
+    <string name="nav_switcher">Sélecteur d’apps</string>
+    <string name="nav_output">Sortie multimédia Android</string>
+</resources>

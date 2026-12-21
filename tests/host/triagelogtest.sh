@@ -18,6 +18,7 @@ ikernel: guest fault (/x/Foo pid 12): signal 11 code 1 pc 0x1234 lr 0x1000 sp 0x
 ikernel: guest fault (/x/NullJump pid 13): signal 11 code 1 pc 0 lr 0x1000 sp 0x2000 fault 0
   libsystem_c.dylib's message: abort() called
   libsystem_c.dylib's message: helper ended without notice: host signal 9
+  libsystem_c.dylib's message: ikernel: pid 54 (/usr/libexec/helper, host 122) ended by pid 31 (gone): signal 9
 ikernel: abort_with_payload (pid 3 /x/bar) namespace 2 code 0x1: helper ended without notice: host signal 15
 ikernel: pid 9 (/x/baz, host 99) ended without notice: host signal 9
 ikernel: pid 52 (/System/Library/ExtensionKit/Extensions/Poster.appex/Poster, host 120) ended by pid 30 (runningboardd): signal 9
@@ -57,6 +58,16 @@ if "$TRIAGE" "$tmp/sample.log" >"$tmp/sample.out" 2>&1; then
 else
   bad "sample log: should exit 0"
 fi
+# Line endings must not change counts, descriptions or grouping.
+for format in crlf mixed; do
+  awk -v format="$format" '{ printf "%s%s\n", $0, (format == "crlf" || NR % 2 ? "\r" : "") }' \
+    "$tmp/sample.log" > "$tmp/$format.log"
+  if "$TRIAGE" "$tmp/$format.log" > "$tmp/$format.out" && cmp -s "$tmp/sample.out" "$tmp/$format.out"; then
+    ok "$format log: same report as LF"
+  else
+    bad "$format log: report differs from LF"
+  fi
+done
 for s in "display and GPU (empty or frozen screen, no crash)" "memory pressure (jetsam) and reboots" "firmware and links that did not come up"; do
   grep -qF "== $s" "$tmp/sample.out" && ok "sample log: section '$s'" || bad "sample log: no section '$s'"
 done

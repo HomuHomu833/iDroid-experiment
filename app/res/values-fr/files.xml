@@ -1,0 +1,33 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- iOS's files in Android's Files app (IosFiles), and files sent each way (SendActivity, SendToAndroid). -->
+<resources>
+    <string name="files_root_files">Sur mon iPhone</string>
+    <string name="files_mac_downloads">Téléchargements du Mac</string>
+    <string name="files_mac_downloads_summary">Le dossier Téléchargements dans le Finder</string>
+    <string name="mac_downloads_detail">Ouvre Téléchargements dans les fichiers Android pour déplacer des fichiers entre Android et le Finder</string>
+    <string name="mac_downloads_help">Après avoir configuré macOS, ouvre la liste des emplacements dans les fichiers Android et choisis Téléchargements du Mac.</string>
+    <string name="mac_dmg">Extraire des apps d’une image DMG</string>
+    <string name="mac_dmg_detail">Choisis une image disque dans Téléchargements du Mac. Les apps sont placées dans un nouveau dossier à côté de l’image.</string>
+    <string name="mac_dmg_pick">Choisis une image à extraire. Les apps restent dans Téléchargements jusqu’à ce que tu les déplaces ou les ouvres dans le Finder.</string>
+    <string name="mac_dmg_none">Enregistre un fichier .dmg dans Téléchargements sur le Mac, ou copie-le dans Téléchargements du Mac depuis les fichiers Android.</string>
+    <string name="mac_dmg_busy">Une image disque est en cours d’extraction. Réessaie quand c’est terminé.</string>
+    <string name="mac_dmg_working">Extraction des apps depuis %1$s…</string>
+    <string name="mac_dmg_done">Ouvre Téléchargements › %1$s dans le Finder et double-clique sur une app pour l’ouvrir.</string>
+    <string name="mac_dmg_exists">Téléchargements contient déjà « %1$s ». Renomme l’image disque ou déplace l’élément existant et réessaie.</string>
+    <string name="mac_dmg_no_apps">Aucun dossier .app au premier niveau de cette image disque. Les installeurs de paquets ne sont pas pris en charge.</string>
+    <string name="mac_dmg_unsupported">Cette image ou l’un de ses fichiers n’est pas pris en charge. Choisis une image disque HFS+ ou APFS non chiffrée avec des bundles d’apps au premier niveau.</string>
+    <string name="mac_dmg_space">Pas assez d’espace pour extraire les apps. Libère de l’espace sur Android et réessaie.</string>
+    <string name="mac_dmg_failed">Impossible d’extraire les apps. Vérifie que le téléchargement est terminé et que l’image disque est intacte.</string>
+    <string name="files_root_files_summary">Stockage de l’app Fichiers d’iOS</string>
+    <string name="files_root_mobile">Dossier utilisateur d’iOS</string>
+    <string name="files_root_mobile_summary">Toutes les données utilisateur d’iOS : modifier avec prudence</string>
+    <string name="send_target">Envoyer vers iOS</string>
+    <string name="send_no_files_app">Ouvre d’abord l’app Fichiers une fois dans iOS, puis renvoie.</string>
+    <string name="send_folder">Depuis Android</string>
+    <plurals name="send_files_done">
+        <item quantity="one">%1$d sur %2$d fichiers dans Sur mon iPhone › Depuis Android</item>
+        <item quantity="other">%1$d sur %2$d fichiers dans Sur mon iPhone › Depuis Android</item>
+    </plurals>
+    <string name="send_to_android_channel">Fichiers depuis iOS</string>
+    <string name="send_to_android_received">Reçus d’iOS (Download/iOS)</string>
+</resources>

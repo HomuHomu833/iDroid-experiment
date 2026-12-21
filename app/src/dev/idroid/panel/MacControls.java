@@ -17,6 +17,7 @@ import android.util.TypedValue;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -605,6 +606,19 @@ final class MacControls extends FrameLayout {
         if (usage != 0) {
             if (swapAltCmd) usage = MacKeyMap.swapAltCmdUsage(usage);
             boolean mod = MacKeyMap.isModifier(usage);
+            // A soft keyboard's Shift is in each key's meta state; its own Shift key events
+            // may come down without ever coming up, which left Shift held in macOS
+            // ("darwin" typed as "DARWIN"). Shift is held only around the key it changes.
+            boolean soft = (e.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0
+                    || e.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
+            if (soft && (usage == HID_LSHIFT || usage == MacKeyMap.HID_RSHIFT)) return true;
+            // A soft key is a whole tap at once: held between its down and up (the finger's
+            // time on the glass), macOS's own key repeat typed "dddddd" into password
+            // fields. The soft keyboard repeats a held key itself (repeat count > 0).
+            if (soft && !mod) {
+                if (down) tapHid(usage, e.isShiftPressed());
+                return true;
+            }
             if (mod && pressedKeys.get(usage) == down) return true;
             pressedKeys.set(usage, down);
             if (latched.get(usage) == null) sendHid(usage, down);
@@ -754,8 +768,6 @@ final class MacControls extends FrameLayout {
 
     /** Hidden focusable view receiving Android IME text commits and forwarding them to macOS. */
     private final class InputSink extends View {
-        private InputConnection current;
-
         InputSink(Context context) {
             super(context);
             setFocusable(true);
@@ -784,15 +796,12 @@ final class MacControls extends FrameLayout {
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                     | EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
-            return current = new BaseInputConnection(this, composing) {
+            // Only the connection the IME is served by gets its calls: typing is not tied to the
+            // last one made here, which once left the soft keyboard typing nothing into macOS
+            // (its open chip lit, key events still going through).
+            return new BaseInputConnection(this, composing) {
                 private boolean active() {
-                    return current == this && composing == unicode && keyboardOpen;
-                }
-
-                @Override
-                public void closeConnection() {
-                    if (current == this) current = null;
-                    super.closeConnection();
+                    return composing == unicode && keyboardOpen;
                 }
 
                 @Override

@@ -469,6 +469,59 @@ func TestClearSetAside(t *testing.T) {
 	}
 }
 
+// macOS sets aside its /tmp, /var/run and /var/boot at every boot too: both the app's
+// `fwprep job` before a boot and `fwprep data` delete what earlier boots left.
+func TestClearSetAsideMac(t *testing.T) {
+	for _, cmd := range []struct {
+		name string
+		run  func(root string) error
+	}{
+		{"job", func(root string) error { return jobCmd([]string{"-root", root}) }},
+		{"data", func(root string) error {
+			// The least of a sealed system volume fwprep data prepares a Data volume from.
+			for _, d := range []string{"System/Library/Templates/Data/private/etc", "System/Library/Templates/Data/private/var/db", "System/Library/xpc", "System/Library/LaunchDaemons", "System/Library/LaunchAgents"} {
+				if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+					return err
+				}
+			}
+			if err := writePlist(filepath.Join(root, "System/Library/xpc/launchd.plist"), map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+				return err
+			}
+			return dataCmd([]string{"-root", root})
+		}},
+	} {
+		t.Run(cmd.name, func(t *testing.T) {
+			root := t.TempDir()
+			sv := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+			if err := os.MkdirAll(filepath.Dir(sv), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sv, []byte(`<plist version="1.0"><dict><key>ProductName</key><string>macOS</string></dict></plist>`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			v := filepath.Join(root, "private/var")
+			for _, d := range []string{"dirs_cleaner/Ax/com.apple.launchd.wuaT3KeA9l", "dirs_cleaner/oP", "dirs_cleaner/ze", "folders/vb/T"} {
+				if err := os.MkdirAll(filepath.Join(v, d), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(v, "dirs_cleaner/oP/CalNotificationsAvailable"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.run(root); err != nil {
+				t.Fatalf("fwprep %s: %v", cmd.name, err)
+			}
+			left, err := os.ReadDir(filepath.Join(v, "dirs_cleaner"))
+			if err != nil || len(left) != 0 {
+				t.Errorf("dirs_cleaner: %d left, %v; want it there and empty", len(left), err)
+			}
+			if _, err := os.Stat(filepath.Join(v, "folders/vb/T")); err != nil {
+				t.Errorf("a live directory is gone: %v", err)
+			}
+		})
+	}
+}
+
 // A dirs_cleaner that is a link names a path of the guest's; nothing behind it is touched.
 func TestClearSetAsideLink(t *testing.T) {
 	root, other := t.TempDir(), t.TempDir()

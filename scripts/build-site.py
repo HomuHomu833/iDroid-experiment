@@ -372,7 +372,7 @@ def releases(raw):
                     "published": r["published_at"], "page": r["html_url"], "apk": apk,
                     "notes": {"en": tidy(en), "zh": tidy(zh) if zh else None}})
     out.sort(key=lambda r: r["published"], reverse=True)
-    if not out or not out[0]["apk"]:
+    if not any(r["apk"] for r in out):
         fail("no release with an APK")
     return out
 
@@ -486,11 +486,21 @@ def main():
     args = ap.parse_args()
     out = output(args.out)
 
-    raw = json.loads(Path(args.releases).read_text()) if args.releases else fetch_releases()
+    if args.releases:
+        try:
+            raw = json.loads(Path(args.releases).read_text())
+        except OSError as error:
+            fail(f"--releases {args.releases}: {error.strerror or error}")
+        except ValueError as error:
+            fail(f"--releases {args.releases}: not JSON: {error}")
+    else:
+        raw = fetch_releases()
     if args.save_releases:
         Path(args.save_releases).write_text(json.dumps(raw))
     rels = releases(raw)
-    latest = rels[0]
+    # A release published before its APK is attached has no APK yet: /download/ offers the newest
+    # release that has one, and the notes index still lists every release.
+    latest = next(r for r in rels if r["apk"])
     apk = latest["apk"]
     digest = apk.get("digest") or ""
     context = {
@@ -528,7 +538,7 @@ def main():
                       {lang: source for lang in LANGS}))
     index = releases_index_source(rels)
     pages.append(({"path": "/releases/", "langs": LANGS, "crumbs": [(HOME, "/"), (RELEASES, "/releases/")],
-                   "modified": max(latest["date"], git_date(Path(__file__), *shared))},
+                   "modified": max(rels[0]["date"], git_date(Path(__file__), *shared))},
                   {lang: index for lang in LANGS}))
     for r in rels:
         # The download and release index link here even when the release has no notes.

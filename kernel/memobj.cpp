@@ -119,6 +119,11 @@ struct LocalMap {
 };
 
 RegionNotes g_regions;
+// The same kind of notes for what vm::map_anon has just made readable and writable, which only
+// make_entry reads: Core Animation shares each new buffer it allocates (VM_SHARE), and a share
+// of memory noted here needs no walk of /proc/self/maps for its protections. Kept apart from
+// g_regions so mach_vm_region answers as before. Dropped wherever g_regions' notes are.
+RegionNotes g_fresh;
 
 constexpr int kLocalMaps = 512;
 LocalMap g_local[kLocalMaps];
@@ -250,6 +255,7 @@ bool insert_slot_locked(const LocalMap& m) {
 // is ever left write-protected without a LocalMap entry.
 void remove_overlap_locked(uint64_t lo, uint64_t hi) {
   g_regions.forget(lo, hi);  // (what comes there instead is mapped over it directly)
+  g_fresh.forget(lo, hi);
   if (hi <= lo || g_local_used == 0) return;
   for (int i = g_local_used - 1; i >= 0; --i) {
     if (i >= g_local_used) continue;
@@ -1815,12 +1821,17 @@ bool prepare_write(uint64_t addr, uint64_t len) {
 }
 
 void note_region(uint64_t addr, uint64_t len) { g_regions.add(addr, addr + vm::round_up(len)); }
-void forget_region(uint64_t addr, uint64_t len) { g_regions.forget(addr, addr + len); }
+void forget_region(uint64_t addr, uint64_t len) {
+  g_regions.forget(addr, addr + len);
+  g_fresh.forget(addr, addr + len);
+}
+void note_fresh(uint64_t addr, uint64_t len) { g_fresh.add(addr, addr + vm::round_up(len)); }
 
 void on_unmap(uint64_t addr, uint64_t len) {
   if (!len) return;
   bump_maps_gen(addr, addr + len);
   g_regions.forget(addr, addr + len);
+  g_fresh.forget(addr, addr + len);
   isa_compat::forget(addr, len);
   uint64_t u0 = addr, u1 = addr + len;
   if (g && u0 < kRemoteHi && u1 > kRemoteLo) {
@@ -1898,6 +1909,7 @@ void on_protect(uint64_t addr, uint64_t len, int new_prot) {
   if (!len) return;
   bump_maps_gen();
   g_regions.forget(addr, addr + len);  // (the host may yet refuse it: its map answers from now on)
+  g_fresh.forget(addr, addr + len);
   // write_code restores RX. Stop rewriting as soon as a mapping requests
   // any other protection, even if there are no CoW mappings to update.
   if (new_prot != (PROT_READ | PROT_EXEC)) isa_compat::forget(addr, len);
@@ -1951,6 +1963,7 @@ void reset_local() {
   // another parent thread held them at the moment of fork(), matching vm::reset().
   isa_compat::forget_all();
   g_regions.reset(false);
+  g_fresh.reset(false);
   g_copy_busy.clear(std::memory_order_relaxed);
   new (&g_local_lock) Lock();
   // Readers stop at g_local_used and insertion overwrites a whole slot.
@@ -1968,6 +1981,7 @@ void reset_local() {
 void reset_lock_after_fork() {
   isa_compat::reset_after_fork();
   g_regions.reset(true);
+  g_fresh.reset(true);
   g_copy_busy.clear(std::memory_order_relaxed);
   new (&g_local_lock) Lock();
   new (&g_completed_lock) Lock();
@@ -2208,10 +2222,29 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
       }
     }
 
+    // Memory vm::map_anon has just made readable and writable, unchanged since (g_fresh), and
+    // no memory entry's mapping: one private slice, without a walk of /proc/self/maps.
+    bool fresh = false;
+    if (!want_copy) {
+      uint64_t flo = 0, fhi = 0;
+      if (g_fresh.find(addr, &flo, &fhi) && addr + len <= fhi) {
+        fresh = true;
+        if (g_local_count.load(std::memory_order_relaxed)) {
+          LocalGuard lg;
+          for (int i = 0; i < g_local_used && fresh; ++i)
+            if (g_local[i].lo < addr + len && g_local[i].hi > addr) fresh = false;
+        }
+      }
+      if (fresh) {
+        prepare_write(addr, len);
+        slices.push_back({addr, addr + len, PROT_READ | PROT_WRITE});
+      }
+    }
+
     // Single /proc/self/maps pass for non-copy shared entries: simultaneously checks whether
     // [addr, addr + len) is already backed by a contiguous shared mem-* mapping (avoiding a
     // throwaway backing file) and collects VMA slices for the fallback share path.
-    if (!want_copy) {
+    if (!want_copy && !fresh) {
       prepare_write(addr, len);
       uint64_t cursor = addr;
       const uint64_t end = addr + len;

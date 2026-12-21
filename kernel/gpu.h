@@ -4,7 +4,7 @@
 // reims-vgpu's guest Metal bundle on it (/System/Library/Extensions/reims-graphics.bundle,
 // class RgfxMetalDevice), with ikernel in the place of that project's guest kext.
 //
-// Apple's IOGPU base's two calls are answered here. The bundle's own client is one of two:
+// Apple's IOGPU base's calls are answered here. The bundle's own client is one of two:
 //  - with a host (--gpu SOCKET), the process's client at the GPU's host process, which holds
 //    reims-vgpu's device and does the kext's part (kernel/gpu_link.h): its calls go there as
 //    they are, and the blocks of the device's region it is given are mapped here, in its window;
@@ -70,6 +70,8 @@ void reset_after_fork();
 int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
                const std::string& struct_in, uint64_t struct_out_max, std::span<uint64_t> out,
                std::vector<uint8_t>& struct_out);
+// iokit_user_client_trap on a connection of `type`: index and its arguments. Returns an IOReturn.
+int32_t trap(uint32_t type, uint32_t index, const uint64_t* args);
 
 // ---- shared events across processes (with a host) ------------------------------------------------
 //
@@ -138,13 +140,18 @@ gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t p
 // CPU's lock of the surface.
 //
 // The surface RAM's file, open in this process, and its size: false where the host has none.
-bool surface_ram(int* fd, uint64_t* size);
+bool surface_ram(int* fd, uint64_t* size, bool* polling = nullptr);
 // A CPU's lock of surface `id`, one a block in place was asked for: returns once its pages
 // hold what the GPU drew; a lock that writes has the GPU read them again.
 void surface_lock(uint32_t id, bool read_only);
 // Surface `id` is gone from every process. False where the host still uses its pages, which
 // then are no other surface's.
 bool surface_gone(uint32_t id);
+// A submitted surface registration lost its reply. Has this client finished teardown?
+bool surface_client_gone(uint64_t client);
+// On a host with polling, bit i set means the pixels of ids[i] may be reused.
+// A failed exchange releases nothing. No GPU completion wait on the calling thread.
+uint32_t released_surfaces(std::span<const uint32_t> ids);
 // The bytes IOSurface aligns the bytes per row and the plane offsets it works out to, so that the
 // host's GPU can lie a linear image over a surface's pages in place (kernel/iosurface.cpp). It is
 // the device info's linear_row_alignment, read as reims-vgpu's guest kext reads it: a power of two

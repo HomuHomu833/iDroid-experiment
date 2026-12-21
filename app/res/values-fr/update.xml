@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- The app's own update: GitHub's rate limit on the checks of an address (UpdateCheck). -->
+    <string name="update_rate_limited">GitHub a répondu à autant de vérifications depuis ce réseau qu’il n’en autorise par heure (partagé par beaucoup derrière une même adresse, comme sur un VPN). Réessaie plus tard.</string>
+</resources>

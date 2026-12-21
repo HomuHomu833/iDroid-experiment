@@ -49,10 +49,16 @@
     <string name="phantom_off">해제됨</string>
     <string name="phantom_adb_confirmed">ADB로 해제됨(알려 주신 대로)</string>
     <string name="phantom_on">제한 확인 필요</string>
-    <string name="phantom_adb_verify">이미 ADB를 사용하셨나요? 아래 명령어로 제한을 확인하세요. max_phantom_processes=2147483647이 표시되면 경고가 남아 있어도 아래의 “%1$s” 버튼을 탭하세요. 그렇지 않으면 안내에 따라 제한을 해제하세요.</string>
+    <string name="phantom_adb_verify">이미 ADB를 사용하셨나요? 아래 명령어로 제한을 확인하세요. max_phantom_processes=2147483647이 표시되면 경고가 남아 있어도 “%1$s” 버튼을 탭하세요.</string>
     <string name="phantom_not_needed">이 Android 버전에는 이런 제한이 없습니다.</string>
-    <string name="phantom_how_settings">개발자 옵션에서 <b>자식 프로세스 제한 비활성화</b>를 켠 뒤 돌아오세요.</string>
-    <string name="phantom_how_devoptions">개발자 옵션이 숨겨져 있습니다. <b>휴대전화 정보</b>를 열고 <b>빌드 번호</b>(일부 기기는 OS 버전)를 일곱 번 탭한 뒤 돌아오세요.</string>
+    <string name="phantom_steps">컴퓨터 없이 Android 설정의 두 단계로 제한을 해제할 수 있습니다. 첫 번째 단계만으로는 충분하지 않습니다.</string>
+    <string name="phantom_step1">2단계 중 1단계: 개발자 옵션 표시</string>
+    <string name="phantom_step2">2단계 중 2단계: 스위치 켜기</string>
+    <string name="phantom_step_next">지금 진행</string>
+    <string name="phantom_step_done">완료</string>
+    <string name="phantom_other_way">해당 스위치가 없거나 컴퓨터에서 이미 완료하셨나요?</string>
+    <string name="phantom_how_settings">아래 버튼을 탭하세요. 목록 훨씬 아래쪽에 있는 <b>하위 프로세스 제한 사용 중지</b>를 켠 뒤 여기로 돌아오세요.</string>
+    <string name="phantom_how_devoptions">아래 버튼을 탭하세요. <b>휴대전화 정보</b>에서 <b>빌드 번호</b>(보통 맨 아래에 있으며, Samsung 기기는 소프트웨어 정보 아래, 일부 기기는 OS 버전)를 찾아 일곱 번 탭하세요. Android에서 PIN을 물어볼 수 있습니다. 그런 다음 2단계를 위해 여기로 돌아오세요.</string>
     <string name="phantom_how_adb">이 Android 버전에서는 컴퓨터에서 ADB(USB 디버깅 켜짐)로만 제한을 풀 수 있습니다. 다음을 실행하세요:</string>
     <string name="phantom_how_adb_fallback">휴대전화에 이런 스위치가 없다면 컴퓨터에서 ADB로 제한을 푸세요:</string>
     <string name="phantom_open_devoptions">개발자 옵션 열기</string>

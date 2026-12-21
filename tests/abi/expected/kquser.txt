@@ -2,4 +2,26 @@ clear on registration: add 0 update 0 reads 1 0
 clear on update: add 0 update 0 reads 1 1
 both: add 0 update 0 reads 1 0
 neither: add 0 update 0 reads 1 1
+trigger two: 0
+pending: poll 1 readable 1 select 1
+first: 1
+partial batch: poll 1 readable 1 select 1
+second: 1
+drained: poll 0 readable 0 select 0
+retrigger: 0
+reactivated: poll 1 readable 1 select 1
+disable: 0
+disabled: poll 0 readable 0 select 0
+enable: 0
+enabled: poll 1 readable 1 select 1
+delete: 0
+deleted: poll 0 readable 0 select 0
+level delivery: 1
+still active: poll 1 readable 1 select 1
+watch inner: 0
+first edge: change 0 events 1
+second edge: change 0 events 0
+drain inner: 2
+refill inner: 0
+refill edge: 1
 end: reached

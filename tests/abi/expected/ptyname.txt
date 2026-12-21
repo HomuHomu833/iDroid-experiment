@@ -1,0 +1,15 @@
+posix_openpt: a descriptor
+grantpt: 0
+unlockpt: 0
+ptsname: /dev/ttys, three or more digits
+open far end: a descriptor
+isatty: 1
+ttyname: the name
+fstat: 0
+stat name: 0
+character device: 1
+same device: 1
+owner: the caller
+group: tty
+listed in /dev: 1
+end: reached

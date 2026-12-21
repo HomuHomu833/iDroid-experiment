@@ -1,0 +1,6 @@
+link remove: result -1 errno 93
+link get: result -1 errno 93
+dangling remove: result -1 errno 93
+followed remove: result -1 errno 93
+link fd remove: result -1 errno 93
+end: reached

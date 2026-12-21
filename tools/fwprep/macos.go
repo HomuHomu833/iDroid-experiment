@@ -32,7 +32,8 @@ func isMacTree(dt *dtNode) bool {
 func macVolumeUUID(bsd string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte("macos-" + bsd))
-	return fmt.Sprintf("%08X-0000-4000-8000-000000000001", h.Sum32())
+	sum := h.Sum32()
+	return fmt.Sprintf("DAC0%04X-0000-4000-8000-%012X", sum>>16, sum&0xFFFF)
 }
 
 // buildMacRegistry builds the IOKit registry for an Apple Silicon Mac firmware.
@@ -537,6 +538,34 @@ func copyTreeIfMissing(src, dst string) error {
 	})
 }
 
+// "Click wallpaper to reveal desktop": a click on the wallpaper slides every window off the
+// bottom of the screen. On a touch screen a tap beside a window does it, and the windows look
+// gone (Safari "opening below the screen"). Off unless the user has chosen (Desktop & Dock).
+// WindowManager writes its plist itself, so the key goes into the one there, at every boot
+// (cfprefsd reads it at login).
+func refreshMacClickToShowDesktop(root string) error {
+	path := filepath.Join(root, "Users/darwin/Library/Preferences/com.apple.WindowManager.plist")
+	const key = "EnableStandardClickToShowDesktop"
+	if raw, err := os.ReadFile(path); err == nil {
+		prefs := map[string]any{}
+		if _, err := plist.Unmarshal(raw, &prefs); err != nil {
+			return err
+		}
+		if _, ok := prefs[key]; ok {
+			return nil
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := os.Stat(filepath.Dir(path)); err != nil {
+		return nil // no user yet
+	}
+	if err := mergePlist(path, map[string]any{key: false}); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
 func writePlistIfMissing(path string, v any) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
@@ -730,11 +759,6 @@ var macCoreAgents = map[string]bool{
 // com.apple.chronod is deliberately absent: it is required by WidgetKit and lives in
 // macCoreAgents above.
 var macDisabledAgents = map[string]bool{
-	// On macOS 27.2.1, siriactionsd exits with status 1 during WFSandboxEnter
-	// before it can serve VoiceShortcuts. Publishing the on-demand endpoint
-	// makes launchd retry every 10 s and AppKit wait 3 s for Services on a
-	// Finder reveal. Keep this Mac-only until its sandbox is supported.
-	"com.apple.siriactionsd":                                 true,
 	"dev.idroid.macos.desktop":                               true,
 	"com.apple.Siri":                                         true,
 	"com.apple.Siri.agent":                                   true,
@@ -773,7 +797,6 @@ var macDisabledAgents = map[string]bool{
 	"com.apple.amsengagementd":                               true,
 	"com.apple.appleaccountd":                                true,
 	"com.apple.parsecd":                                      true,
-	"com.apple.linkd":                                        true,
 	"com.apple.transparencyd":                                true,
 	"com.apple.ScreenTimeAgent":                              true,
 	"com.apple.knowledge-agent":                              true,
@@ -832,7 +855,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-13\n"
+const macLaunchdPruneVersion = "mac-14\n"
 
 // enableMacMenuBarHost enables the macOS 27 MenuBarAgent.  Its LaunchAgent carries a
 // feature-flag Disabled condition for MenuBarQFA; with the flag off launchd keeps the job
@@ -2553,6 +2576,16 @@ func prepareMacOSData(root string) error {
 	for name, v := range map[string]map[string]any{
 		"com.apple.universalaccess.plist": {"reduceTransparency": true},
 		"com.apple.Accessibility.plist":   {"EnhancedBackgroundContrastEnabled": 1},
+		// New Finder windows on the home folder: Recents, the default, is a Spotlight query, and
+		// with mds pruned (macDisabledDaemons) it shows its "Loading..." spinner for ever, which
+		// WindowServer animates at 30 frames a second: on a Galaxy Z Fold 3 it took WindowServer
+		// from about 18% of a core to a whole one. Finder restores the windows it had at logout,
+		// so this keeps only a new user's first window off Recents.
+		"com.apple.finder.plist": {
+			"NewWindowTarget":       "PfHm",
+			"NewWindowTargetIsHome": true,
+			"NewWindowTargetPath":   "file:///Users/darwin/",
+		},
 	} {
 		p := filepath.Join(prefsDir, name)
 		if err := writePlistIfMissing(p, v); err != nil {

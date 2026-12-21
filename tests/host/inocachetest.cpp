@@ -6,6 +6,8 @@
 //   scripts/test-host.sh
 #include <dirent.h>
 #include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -771,6 +773,47 @@ int main() {
     check(!rename((root3_s + deep).c_str(), (root3_s + deep + ".old").c_str()) && touch(root3_s + deep) &&
               !trap::find_inode_path(kPreboot, prior.st_ino, out, sizeof out),
           "the Preboot index never returns a replacement under a stale name");
+    // Use a fresh empty directory on hosts that support per-directory casefold.
+    const std::string parent = "/Users/darwin/Documents", mount = parent + "/Games";
+    const std::string folder = root3_s + mount, doc = mount + "/tracked";
+    check(mkdir_p(folder), "create casefold fixture");
+    int dir = open(folder.c_str(), O_RDONLY | O_DIRECTORY);
+    int flags = 0;
+    if (dir >= 0 && !ioctl(dir, FS_IOC_GETFLAGS, &flags) &&
+        (flags |= FS_CASEFOLD_FL, !ioctl(dir, FS_IOC_SETFLAGS, &flags))) {
+      const auto nested = mount + "/Nested", temp = root3_s + "/private/var/tmp/staged";
+      check(mkdir_p(root3_s + nested) && !trap::set_casefold_volume(nested.c_str()),
+            "reject ambiguous spelling below a folded parent");
+      if (geteuid() != 0) {
+        const std::string ancestor = root3_s + parent;
+        struct stat prior{};
+        check(!stat(ancestor.c_str(), &prior) && !chmod(ancestor.c_str(), 0300) &&
+                  !trap::set_casefold_volume(mount.c_str()), "reject an unreadable mount ancestor");
+        check(!chmod(ancestor.c_str(), prior.st_mode & 0777), "restore fixture permissions");
+      }
+      check(trap::set_casefold_volume(mount.c_str()), "configure folded directory");
+      const auto dev = trap::volume_dev(folder.c_str());
+      check(dev != kSystem && touch(root3_s + doc) && recover(dev, doc) && !recover(kSystem, doc),
+            "cold bookmark on a folded volume nested under Documents");
+      int fd = open((root3_s + doc).c_str(), O_RDWR);
+      check(fd >= 0 && !darwin::set_guest_flags(nullptr, fd, darwin::UF_TRACKED_) && touch(temp),
+            "stage tracked cross-volume save");
+      uint32_t before = 0, after = 0;
+      darwin::get_guest_flags(nullptr, fd, true, &before);
+      for (unsigned op : {0u, 2u}) {
+        check(trap::rename_files(temp.c_str(), (root3_s + doc).c_str(), op).err == darwin::EXDEV_,
+              "rename and exchange respect casefold volume boundary");
+        check(trap::rename_files(folder.c_str(), temp.c_str(), op).err == darwin::EBUSY_ &&
+                  trap::rename_files(temp.c_str(), (root3_s + parent).c_str(), op).err == darwin::EBUSY_,
+              "cannot move or replace the mount or its ancestors");
+      }
+      darwin::get_guest_flags(nullptr, fd, true, &after);
+      check(before && before == after && recover(dev, doc), "cross-volume save leaves tracked file intact");
+      close(fd);
+    } else {
+      printf("skip: host has no writable casefold flag on test directory\n");
+    }
+    if (dir >= 0) close(dir);
     darwin::g_macos_ssv = false;
   }
   rm_rf(root3_s);

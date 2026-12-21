@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="clip_send">Envoyer du texte vers iOS</string>
+    <string name="clip_get">Copier du texte depuis iOS</string>
+    <string name="clip_send_mac">Copier le texte d’Android dans le presse-papiers du Mac</string>
+    <string name="clip_get_mac">Copier le texte du Mac dans le presse-papiers d’Android</string>
+    <string name="clip_ok">Texte copié</string>
+    <string name="clip_failed">Aucun texte ou presse-papiers indisponible</string>
+    <string name="clip_long">Le texte dépasse 4087 octets UTF-8</string>
+    <string name="clip_long_mac">Le texte dépasse 65 534 octets UTF-8</string>
+    <string name="clip_title">Presse-papiers</string>
+    <string name="clip_detail">Transférer du texte brut via iDroid Assistant</string>
+</resources>

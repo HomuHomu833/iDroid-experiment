@@ -16,7 +16,9 @@
 //   its own (the kernel intersects it with what may run), but it is the wrong mask to log, and it
 //   is the whole mask that is refused when nothing of it may run (EINVAL, e.g. Android gives an
 //   app a cpuset). So the plan is the policies' CPUs, intersected with the CPUs that are online
-//   and with those this process may run on at all (/proc/self/status's Cpus_allowed_list).
+//   and with the process's allowed CPUs (the union of live threads' affinity masks in
+//   /proc/self/task, falling back to /proc/self/status's Cpus_allowed_list, because
+//   /proc/self/status reflects only the thread-group leader's affinity).
 // - A "P set" of every CPU is no placement: pinning to all of them is a no-op with the cost of
 //   two syscalls a thread and a mask that goes stale as the CPU goes offline. A symmetric CPU has
 //   no P set at all, and neither has a CPU whose one faster cluster is offline.
@@ -102,6 +104,20 @@ inline std::vector<int> gpu_online(const std::vector<int>& cpuset,
   for (int c : cpuset)
     if (up.count(c)) both.push_back(c);
   return both;
+}
+
+// Process-wide allowed CPUs: the union of per-thread affinity masks across the process's threads,
+// intersected with the currently online CPUs. Linux clamps every thread's mask on cpuset changes,
+// while vendor schedulers/PowerHAL can narrow only the thread-group leader (/proc/self/status)
+// to one core.
+inline std::vector<int> gpu_process_allowed(const std::vector<std::vector<int>>& thread_masks,
+                                            const std::vector<int>& online) {
+  std::vector<int> cpus;
+  for (const std::vector<int>& mask : thread_masks)
+    cpus.insert(cpus.end(), mask.begin(), mask.end());
+  std::sort(cpus.begin(), cpus.end());
+  cpus.erase(std::unique(cpus.begin(), cpus.end()), cpus.end());
+  return gpu_online(cpus, online);
 }
 
 // The plan from the CPU's hardware policies (`policies`) and the CPUs a thread of this process may
@@ -388,6 +404,63 @@ class GpuPerf {
 
   const GpuPlan& plan() const { return plan_; }
 
+  // The CPUs this process's threads may run on: the union of live threads' affinity masks from
+  // /proc/self/task intersected with /sys/devices/system/cpu/online (falling back to
+  // /proc/self/status's Cpus_allowed_list if /proc/self/task cannot be read). /proc/self/status
+  // reports only the thread-group leader's (tid == pid) affinity, which a vendor scheduler or
+  // PowerHAL boost targeting the PID can temporarily narrow to a single core while the rest of
+  // the process keeps the full cpuset. Because Linux clamps every thread's mask on cpuset
+  // changes, taking the union reflects real cpuset narrowing while ignoring single-thread pins on
+  // the thread-group leader, and stops once all online CPUs are covered.
+  static std::vector<int> self_allowed() {
+    std::string text = read_text("/sys/devices/system/cpu/online");
+    std::vector<int> online = gpu_parse_cpulist(text.c_str());
+    normalize_cpus(online);
+
+    cpu_set_t online_mask;
+    CPU_ZERO(&online_mask);
+    bool all_online_fit = !online.empty();
+    for (int c : online) {
+      if (c < 0 || c >= CPU_SETSIZE) {
+        all_online_fit = false;
+        continue;
+      }
+      CPU_SET(c, &online_mask);
+    }
+
+    std::vector<std::vector<int>> thread_masks;
+    cpu_set_t union_mask;
+    CPU_ZERO(&union_mask);
+    if (DIR* d = opendir("/proc/self/task")) {
+      while (dirent* e = readdir(d)) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char* end = nullptr;
+        long tid = strtol(e->d_name, &end, 10);
+        if (!end || *end != '\0' || tid <= 0 || tid > INT32_MAX) continue;
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        if (sched_getaffinity(static_cast<pid_t>(tid), sizeof mask, &mask) != 0) continue;
+        std::vector<int> one;
+        for (int c = 0; c < CPU_SETSIZE; ++c)
+          if (CPU_ISSET(c, &mask)) one.push_back(c);
+        thread_masks.push_back(std::move(one));
+        CPU_OR(&union_mask, &union_mask, &mask);
+        if (all_online_fit) {
+          cpu_set_t covered;
+          CPU_AND(&covered, &union_mask, &online_mask);
+          if (CPU_EQUAL(&covered, &online_mask)) break;
+        }
+      }
+      closedir(d);
+    }
+
+    if (thread_masks.empty()) {
+      std::vector<int> status = read_status_cpus();
+      if (!status.empty()) thread_masks.push_back(std::move(status));
+    }
+    return gpu_process_allowed(thread_masks, online);
+  }
+
  private:
   // One refusal line under lock, at most three for each of the two calls. They count their
   // refusals apart, so a thread whose render priority its process's ceiling refuses does not spend
@@ -627,10 +700,7 @@ class GpuPerf {
     return policies;
   }
 
-  // The CPUs this process's threads may run on: the online ones of its cpuset. /proc/self/status's
-  // Cpus_allowed_list is the cpuset, which Android's system server sets per app; the CPU's online
-  // set is /sys/devices/system/cpu/online. Either alone when the other cannot be read.
-  static std::vector<int> self_allowed() {
+  static std::vector<int> read_status_cpus() {
     std::vector<int> cpus;
     FILE* f = fopen("/proc/self/status", "r");
     if (f) {
@@ -642,8 +712,7 @@ class GpuPerf {
       }
       fclose(f);
     }
-    std::string text = read_text("/sys/devices/system/cpu/online");
-    return gpu_online(cpus, gpu_parse_cpulist(text.c_str()));
+    return cpus;
   }
 
   // This process's threads, by TID, comm and CPU ticks.

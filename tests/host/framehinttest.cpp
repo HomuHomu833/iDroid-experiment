@@ -47,11 +47,14 @@ struct Fake {
   std::vector<WorkloadIncrease> workload_increases;
   std::vector<size_t> asked;                        // each session's threads, as asked for
   std::vector<std::vector<int32_t>> made;           // each create attempt
+  std::vector<int64_t> made_targets;                // target passed to each create attempt
   std::vector<std::vector<int32_t>> set_to;         // each setThreads'
   std::vector<std::string> log;
   std::map<int32_t, std::string> guests;  // iOS's threads that stand, by id, with their names
   bool refuse_guests = false;             // a session with any of them in it is refused
   int guest_reads = 0;                    // names of iOS's threads read
+  std::map<int32_t, uint64_t> runtime;
+  std::vector<int32_t> runtime_reads;
 };
 
 Fake* g;
@@ -78,6 +81,13 @@ bool has_refused_tid(const int32_t* tids, size_t size) {
     if (tids[i] == g->refuse_tid) return true;
   return false;
 }
+bool seam_runtime(int32_t tid, uint64_t* ns, int*) {
+  g->runtime_reads.push_back(tid);
+  auto it = g->runtime.find(tid);
+  if (it == g->runtime.end()) return false;
+  *ns = it->second;
+  return true;
+}
 bool seam_guest_comm(int32_t tid, char (&comm)[64]) {
   ++g->guest_reads;
   auto it = g->guests.find(tid);
@@ -85,10 +95,11 @@ bool seam_guest_comm(int32_t tid, char (&comm)[64]) {
   snprintf(comm, sizeof comm, "%s\n", it->second.c_str());
   return true;
 }
-void* seam_create(void*, const int32_t* tids, size_t size, int64_t) {
+void* seam_create(void*, const int32_t* tids, size_t size, int64_t target) {
   ++g->creates;
   g->asked.push_back(size);
   g->made.emplace_back(tids, tids + size);
+  g->made_targets.push_back(target);
   if (has_refused_tid(tids, size)) {
     if (g->drop_refused_tid_on_next_scan) {
       g->threads.erase(std::remove(g->threads.begin(), g->threads.end(), g->refuse_tid),
@@ -685,6 +696,149 @@ void test_concurrent_rename_during_adpf_selection() {
   check(calls == 33, "thread_kind is queried once per thread per scan");
   check(fake.asked.size() == 1 && fake.asked[0] == 32 && fake.made[0].size() == 32,
         "ADPF session count matches ranked threads with no out-of-bounds read");
+}
+
+void test_guest_work() {
+  constexpr int64_t ms = 1000000, period = 1000000000 / 144;
+  uint64_t ns = 0;
+  auto parse = [&](const std::string& text) {
+    return GuestWork::parse_runtime(text.data(), text.size(), &ns);
+  };
+  check(parse("12345678901 987654 10\n") && ns == 12345678901ULL &&
+            parse("0 123 456\n") && ns == 0,
+        "schedstat counts only the first field, in nanoseconds");
+  check(!parse("") && !parse("123") && !parse("1x 0 0") && !parse("-1 0 0") &&
+            !parse("18446744073709551616 0 0"),
+        "a missing, truncated, signed or overflowing runtime is unavailable");
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  fake.guests = {{500, "SpringBoard"}, {501, "backboardd"}, {502, "AppA"}, {503, "AppB"}};
+  auto seams = test_seams();
+  seams.guest_runtime = seam_runtime;
+  FrameHint hint(seam_say, seams, &fake);
+  for (int id : {500, 501, 502, 503}) hint.add_guest(id, id == 501);
+  auto frame = [&](int64_t elapsed, int64_t cpu, bool drawn = true, int64_t p = period) {
+    fake.now += elapsed;
+    fake.runtime[502] += cpu;
+    fake.runtime[503] += ms / 3;
+    hint.report(700000, p, drawn);
+    return fake.reports.back();
+  };
+  bool bounded = true;
+  for (int i = 0; i < 80; ++i) {
+    const size_t reads = fake.runtime_reads.size();
+    frame(2 * period, 8 * ms);
+    bounded &= fake.runtime_reads.size() - reads <= 2 &&
+               fake.reports[fake.reports.size() - 2] == 700000;
+  }
+  check(bounded && fake.reports.back() == 8 * ms && logged("guest work:") == 1,
+        "app CPU time raises only the guest report, reading at most two counters per picture");
+  check(std::all_of(fake.runtime_reads.begin(), fake.runtime_reads.end(),
+                    [](int32_t tid) { return tid == 502 || tid == 503; }),
+        "neither the compositor nor the shell contributes app CPU time");
+  check(frame(period, 300000) == 700000 && frame(3 * period, 12 * ms) == 12 * ms,
+        "non-overlapping reports use the larger measurement without adding them");
+  check(frame(2 * period, 7 * ms, false) == 700000 &&
+            frame(5 * period, 21 * ms) == 700000 &&
+            frame(2 * period, 20 * ms) == 700000,
+        "failed copies, gaps and impossible deltas keep the original report");
+  check(frame(2 * period, 7 * ms, true, 8333333) == 700000 &&
+            frame(2 * period, 7 * ms, true, 8333333) == 7 * ms,
+        "changing refresh needs a new pair of readings");
+  fake.runtime.erase(502);
+  fake.now += 2 * period;
+  hint.report(700000, 8333333);
+  check(fake.reports.back() == 700000 && frame(2 * period, 7 * ms, true, 8333333) == 700000,
+        "missing and restarted counters cannot account for a prior interval");
+  for (int i = 0; i < 90; ++i) frame(2 * period, 7 * ms, true, 8333333);
+  check(fake.reports.back() == 7 * ms, "a recovered counter can supply a fresh interval");
+  fake.guests[502] = "Replacement";
+  hint.add_guest(502);
+  check(frame(2 * period, 7 * ms, true, 8333333) == 700000, "a reused id loses its old CPU history");
+
+  Fake capped;
+  g = &capped;
+  capped.threads = {101};
+  capped.guests = {{510, "App"}, {511, "Compositor"}};
+  capped.refuse_above = 1;
+  FrameHint narrow(seam_say, seams, &capped);
+  narrow.add_guest(510);
+  narrow.add_guest(511, true);
+  for (int i = 0; i < 100; ++i) {
+    capped.now += 2 * period;
+    narrow.report(ms, period);
+  }
+  check(capped.runtime_reads.empty() && capped.reports.back() == ms,
+        "a thread outside the accepted session is never sampled");
+
+  GuestWork selection;
+  selection.members({520, 521});
+  int64_t clock = 0;
+  auto sample = [&](int64_t a, int64_t b) {
+    capped.runtime[520] += a;
+    capped.runtime[521] += b;
+    clock += 2 * period;
+    return selection.sample(clock, period, seam_runtime);
+  };
+  for (int i = 0; i < 90; ++i) sample(8 * ms, 2 * ms);
+  check(sample(8 * ms, 2 * ms) == 8 * ms, "measure only the busiest main thread");
+  for (int i = 0; i < 90; ++i) sample(0, 6 * ms);
+  check(sample(0, 6 * ms) == 6 * ms, "an active app takes over from an idle one");
+  selection.members({520});
+  check(sample(0, 6 * ms) == 0, "a removed thread cannot keep a workload estimate alive");
+  selection.members({});
+  check(sample(0, 6 * ms) == 0, "an empty accepted list needs no counters");
+
+  GuestWork unavailable;
+  unavailable.members({530});
+  capped.runtime_reads.clear();
+  for (int i = 0; i < 144; ++i) {
+    if (i < 100) capped.runtime[530] += 4 * ms;
+    else capped.runtime.erase(530);
+    unavailable.sample(i * period, period, seam_runtime);
+    if (i == 100) capped.runtime_reads.clear();
+  }
+  check(capped.runtime_reads.size() <= 1, "a vanished active thread is not probed every frame");
+}
+
+void test_guest_work_scan() {
+  constexpr int64_t ms = 1000000;
+  Fake fake;
+  g = &fake;
+  fake.threads = {101};
+  auto seams = test_seams();
+  seams.guest_runtime = seam_runtime;
+  FrameHint hint(seam_say, seams, &fake);
+  fake.guests = {{500, "SpringBoard"}, {501, "backboardd"}};
+  hint.add_guest(500);
+  hint.add_guest(501, true);
+  for (int tid = 502; tid <= 531; ++tid) {
+    fake.guests[tid] = "App";
+    fake.runtime[tid] = 0;
+    hint.add_guest(tid);
+  }
+  // The roster refreshes every 48 reports (2.016 s), but a round takes 30
+  // (1.26 s). Restarting at the first app would always age out the last.
+  bool tracked = true;
+  for (int i = 0; i < 192; ++i) {
+    fake.now += 42 * ms;
+    fake.runtime[531] += 21 * ms;
+    hint.report(ms, 1000000000 / 60);
+    if (i >= 60) tracked &= fake.reports.back() == 21 * ms;
+  }
+  check(tracked, "periodic roster refreshes keep sampling the busy last app at low frame rates");
+
+  fake.runtime_reads.clear();
+  GuestWork scan;
+  scan.members({502, 503, 504, 505});
+  scan.sample(0, 10 * ms, seam_runtime);
+  scan.members({506, 502, 503, 504, 505});
+  scan.sample(10 * ms, 10 * ms, seam_runtime);
+  scan.members({506, 502, 503, 505});
+  scan.sample(20 * ms, 10 * ms, seam_runtime);
+  check(fake.runtime_reads == std::vector<int32_t>({502, 503, 505}),
+        "a changed roster continues at the next surviving app");
 }
 
 void test_guest_session() {
@@ -1572,6 +1726,25 @@ void test_guest_prioritizes_springboard_without_starving_apps() {
         "newest SpringBoard stays protected past 128-guest roster limit");
 }
 
+
+void test_session_creates_with_panel_target() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {10, 11};
+  fake.guests[200] = "backboardd";
+  fake.guests[201] = "Maps";
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.add_guest(200, true);
+  hint.add_guest(201, false);
+  // 120 Hz panel (8.333 ms period) -> 75% target = 6,249,999 ns passed directly to createSession.
+  const int64_t period_120hz = 8333333;
+  const int64_t want_target = (period_120hz * 3) / 4;
+  hint.report(4000000, period_120hz);
+  check(fake.made_targets.size() == 2 && fake.made_targets[0] == want_target &&
+            fake.made_targets[1] == want_target,
+        "host and guest sessions pass 75% panel refresh target to createSession");
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -1595,6 +1768,8 @@ int main() {
   test_library_threads_excluded_at_all_counts();
   test_live_tid_retry_on_transient_exit();
   test_concurrent_rename_during_adpf_selection();
+  test_guest_work();
+  test_guest_work_scan();
   test_guest_session();
   test_guest_with_placement_scans();
   test_guest_resume_and_refusal();
@@ -1609,6 +1784,7 @@ int main() {
   test_same_tid_activity_and_tier_precedence();
   test_refused_same_tid_rotation_keeps_session_size();
   test_reporter_handoff_with_vgpu_ticks();
+  test_session_creates_with_panel_target();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

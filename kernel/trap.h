@@ -49,6 +49,8 @@ uint64_t mach(Ctx& c, int num, const uint64_t* a);
 void reset_sync_after_fork();
 bool synthetic_device(const char* host_path);
 bool is_anonymous_pipe(int fd);
+int guest_pipe2(int* fds, int flags);
+void close_exec_pipes();
 
 // NECP result readiness and lifetime (bsd_net.cpp) and effective en0 IPv4 (bsd_if.cpp).
 uint32_t net_ipv4_source();
@@ -90,6 +92,8 @@ uint32_t security_config_of(int32_t pid);
 // Whether a process runs a platform binary (csproc_get_platform_binary).
 bool platform_binary_of(int32_t pid);
 const char* kernel_version();
+// Every string of a string or list-of-strings entitlement, each ending in NUL in out: how many.
+int entitlement_strings(const char* guest_path, const char* key, char* out, size_t cap);
 void codesign_before_fork();
 void codesign_after_fork(bool child);
 
@@ -106,13 +110,13 @@ void open_after_fork(bool child);
 // Serialize close and replacement against file range operations.
 void reset_fd_slots_after_fork();
 int close_guest_slot(int fd);
-int guest_pipe(int fds[2], int flags);
-void close_exec_pipes();
 int replace_guest_slot(int from, int to, int flags);
 
 // Shared (fsid, inode) -> guest path cache in shm (bsd_fs.cpp), used by fsgetpath /
 // openbyid_np to resolve file-reference URLs and bookmarks across processes.
 void init_ino_cache();
+// Optional Mac volume backed by an existing casefold directory. Set once at boot.
+bool set_casefold_volume(const char* guest);
 // Generate kern.bootsessionuuid once before the first fork so every guest process shares it.
 void init_boot_session_uuid();
 void record_inode_path(int32_t fsid, uint64_t ino, const char* guest_path, bool listed = false);

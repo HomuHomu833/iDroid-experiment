@@ -445,6 +445,50 @@ uint32_t security_config_of(int32_t pid) {
   return config;
 }
 
+// Every string of an entitlement that is a string or a list of strings, one after another in
+// out, each ending in NUL; how many there are (0 when it is absent or of another kind). A string
+// that does not fit whole ends the list.
+int entitlement_strings(const char* guest_path, const char* key, char* out, size_t cap) {
+  if (cap) out[0] = 0;
+  proc::ExecImage img;
+  char own[path::kMax];
+  const bool self = proc::image_of(proc::self_pid(), own, sizeof own, &img) && strcmp(own, guest_path) == 0;
+  Hold lock(g_sig_mu);
+  const Sig* s = sig_of(guest_path, self ? &img : nullptr);
+  if (!s) return 0;
+  const uint8_t* ents = sig_ents(g_state, *s);
+  if (!ents || s->parsed.ents_len <= 8) return 0;
+  char want[200];
+  int n = snprintf(want, sizeof want, "<key>%s</key>", key);
+  const char* p = static_cast<const char*>(memmem(ents + 8, s->parsed.ents_len - 8, want, static_cast<size_t>(n)));
+  if (!p) return 0;
+  const char* end = reinterpret_cast<const char*>(ents) + s->parsed.ents_len;
+  p += n;
+  auto skip = [&](const char* tag) {
+    while (p < end && (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r')) ++p;
+    size_t len = strlen(tag);
+    if (static_cast<size_t>(end - p) < len || memcmp(p, tag, len)) return false;
+    p += len;
+    return true;
+  };
+  const bool list = skip("<array>");
+  int count = 0;
+  size_t used = 0;
+  while (skip("<string>")) {
+    const char* e = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</string>", 9));
+    if (!e) break;
+    size_t len = static_cast<size_t>(e - p);
+    if (used + len + 1 > cap) break;
+    memcpy(out + used, p, len);
+    out[used + len] = 0;
+    used += len + 1;
+    ++count;
+    p = e + 9;
+    if (!list) break;
+  }
+  return count;
+}
+
 // csops(pid, ops, useraddr, usersize) / csops_audittoken(pid, ops, useraddr, usersize, token)
 Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
   int32_t pid = static_cast<int32_t>(a[0]);
@@ -463,8 +507,7 @@ Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
   if (!proc::image_of(target_pid, gpath, sizeof gpath, &img)) return Sys::fail(d::ESRCH_);
   switch (ops) {
     case 0: {  // STATUS: platform binaries report CS_PLATFORM_BINARY; third-party apps
-               // (non-empty developer/App Store/sideload Team ID outside immutable system
-               // paths) keep CS_VALID | CS_ENTITLEMENTS_VALIDATED | CS_DYLD_PLATFORM |
+               // keep CS_VALID | CS_ENTITLEMENTS_VALIDATED | CS_DYLD_PLATFORM |
                // CS_SIGNED so securityd/tccd still honor their signed entitlements without
                // granting Apple platform-binary privileges.
       uint32_t flags = codesign_parse::kCsBaseFlags | codesign_parse::kCsPlatformBinary;
@@ -571,8 +614,7 @@ Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
       return Sys::ok();
     }
     case 17: {  // VALIDATION_CATEGORY: platform (1) for OS/Apple binaries, development (3)
-                // or App Store (4) for third-party binaries carrying a Team ID outside
-                // immutable system paths.
+                // or App Store (4) for third-party binaries.
       uint32_t cat = codesign_parse::kValidationCategoryPlatform;
       if (!codesign_parse::is_system_binary_path(gpath)) {
         Hold lock(g_sig_mu);

@@ -34,6 +34,19 @@ public final class PhoneDisplayTest {
             throw new AssertionError("value --phone-display");
         if (!tall.effective(java.util.Arrays.asList("/bin/example", "--phone-display", "780x1688@2")).spec().equals(tall.spec()))
             throw new AssertionError("program argument");
+        // The kernel command must not suppress the app's own --phone-display for those.
+        if (PhoneDisplay.overrides(java.util.Arrays.asList("--only", "--phone-display", "/bin/example"))
+                || PhoneDisplay.overrides(java.util.Arrays.asList("/bin/example", "--phone-display", "780x1688@2"))
+                || PhoneDisplay.overrides(java.util.Arrays.asList("--only", "--panel")))
+            throw new AssertionError("non-option --phone-display");
+        if (!PhoneDisplay.overrides(java.util.Arrays.asList("--phone-display", "780x1688@2"))
+                || !PhoneDisplay.overrides(java.util.Arrays.asList("--keyboard", "0", "1", "2", "3", "u", "n",
+                        "--phone-display", "780x1688@2")))
+            throw new AssertionError("real --phone-display");
+        try {
+            tall.effective(java.util.Arrays.asList("--phone-display", "780x1688@2", "--phone-display"));
+            throw new AssertionError("trailing --phone-display without value");
+        } catch (IllegalArgumentException expected) { }
         if (!new PhoneDisplay(390, 3, false, 1600, 2400).standard()) throw new AssertionError("tablet fallback");
         if (!new PhoneDisplay(406, 3).spec().equals("1218x2634@3")) throw new AssertionError();
         if (!new PhoneDisplay(406, 2).spec().equals("812x1756@2")) throw new AssertionError();

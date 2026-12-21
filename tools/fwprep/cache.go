@@ -457,6 +457,9 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 	if uint64(count)*2+24 > uint64(len(s)) {
 		return 0, fmt.Errorf("slide info page table out of range (mapping at %#x)", m.addr)
 	}
+	if pageSize == 0 {
+		return 0, fmt.Errorf("slide info page size is zero (mapping at %#x)", m.addr)
+	}
 	valueAdd := le.Uint64(s[16:])
 	fixed := 0
 	for page := uint32(0); page < count; page++ {
@@ -464,26 +467,37 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 		if start == pageAttrNoRebase {
 			continue
 		}
-		loc := m.foff + uint64(page)*uint64(pageSize) + uint64(start)
+		if uint64(page) > m.size/uint64(pageSize) {
+			return fixed, fmt.Errorf("rebase page out of range (mapping at %#x)", m.addr)
+		}
+		offset := uint64(page)*uint64(pageSize) + uint64(start)
+		if offset > m.size || m.size-offset < 8 {
+			return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
+		}
+		loc := m.foff + offset
+		if loc > uint64(len(b)) || uint64(len(b))-loc < 8 {
+			return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
+		}
 		for {
-			if loc > uint64(len(b)) || uint64(len(b))-loc < 8 {
-				return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
-			}
 			raw := le.Uint64(b[loc:])
-			offset := raw & (1<<34 - 1)
+			target := raw & (1<<34 - 1)
 			next := (raw >> 52) & 0x7FF
 			var value uint64
 			if raw>>63 != 0 {
-				value = valueAdd + offset
+				value = valueAdd + target
 			} else {
-				value = (valueAdd + offset) | ((raw>>34)&0xFF)<<56
+				value = (valueAdd + target) | ((raw>>34)&0xFF)<<56
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
 			if next == 0 {
 				break
 			}
-			loc += next * 8
+			if next > (m.size-offset-8)/8 {
+				return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
+			}
+			offset += next * 8
+			loc = m.foff + offset
 		}
 	}
 	return fixed, nil

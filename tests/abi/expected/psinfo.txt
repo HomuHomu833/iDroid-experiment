@@ -1,0 +1,15 @@
+kinfo_proc: r=0 errno=0
+p_starttime: within ten minutes
+p_starttime usec: in range
+bsdinfo: whole
+pbi_start_tvsec: within ten minutes
+pbi_start_tvusec: in range
+pbi_start_tvsec is p_starttime: 1
+procargs2: r=0 errno=0
+argc: 3
+executable path: this program
+path padded to 8 bytes: 1
+argv[0]: as given
+argv[1]: as given
+argv[2]: as given
+end: reached

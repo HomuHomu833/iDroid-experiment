@@ -28,4 +28,6 @@
     <string name="ipa_bad_info">應用的 Info.plist 缺失或格式無效。</string>
     <string name="ipa_bad_payload">Payload 目錄必須包含且只包含一個應用。</string>
     <string name="ipa_no_receipt">未收到安裝結果，請在主螢幕確認。</string>
+    <string name="ipa_no_arm64">此 App 不支援 ARM64。請選擇 ARM64 版本。</string>
+    <string name="ipa_store_encrypted">App Store 已加密此 App。請選擇開發者提供的未加密版本。</string>
 </resources>

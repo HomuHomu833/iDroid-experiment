@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "../../kernel/darwin.h"
+#include "../../kernel/open_guard.h"
 #include "../../kernel/path.h"
 
 namespace idroid {
@@ -41,6 +42,60 @@ void logf(const char* fmt, ...) {
 using namespace idroid;
 
 static int failures;
+
+// Like openlock's probe_race, target the next free descriptor. Both
+// change_fd on an empty slot and open_before_fork take this guard. At
+// that point a temporary lookup fd must never be visible to either.
+static void lookup_race(const char* name, const struct stat& expected) {
+  const int source = open("/dev/null", O_RDONLY);
+  const int slot = dup(source);
+  if (slot < 0 || close(slot)) {
+    if (source >= 0) close(source);
+    ++failures;
+    return;
+  }
+  auto check = [&] {
+    char host[path::kMax];
+    struct stat st{};
+    bool have = false;
+    return !path::resolve_stat(name, true, host, &st, &have) && have &&
+           st.st_dev == expected.st_dev && st.st_ino == expected.st_ino;
+  };
+  {
+    Hold guard(trap::g_open_lock);
+    if (!check()) ++failures;  // fallback must also work with the guard held
+  }
+  std::atomic<bool> started{false}, stop{false};
+  bool lookup_ok = true, slot_ok = true;
+  std::thread reader([&] {
+    do {
+      if (!check()) lookup_ok = false;
+      started = true;
+    } while (!stop);
+  });
+  while (!started) std::this_thread::yield();
+  for (int i = 0; i < 1024; ++i) {
+    {
+      Hold guard(trap::g_open_lock);
+      if (fcntl(slot, F_GETFD) >= 0 || errno != EBADF || dup2(source, slot) != slot) {
+        slot_ok = false;
+        break;
+      }
+    }
+    struct stat st{};
+    if (fstat(slot, &st) || !S_ISCHR(st.st_mode) || close(slot)) {
+      slot_ok = false;
+      break;
+    }
+  }
+  stop = true;
+  reader.join();
+  close(source);
+  if (!lookup_ok || !slot_ok) {
+    fprintf(stderr, "FAIL direct lookup racing descriptor replacement\n");
+    ++failures;
+  }
+}
 
 // Resolves path; it has to fail with want (0: succeed), into host_want when given.
 static void expect(const char* path, int want, const char* host_want = nullptr, bool follow = true,
@@ -213,6 +268,55 @@ int main() {
   snprintf(want, sizeof want, "%s/", root);
   expect("/.nofollow/", 0, want);
 
+  // The optional single-lookup path must agree with the walk and must not
+  // reuse the previous identity of a writable directory.
+  {
+    at("/Users", p); mkdir(p, 0755);
+    at("/Users/app", p); mkdir(p, 0755);
+    at("/Users/app/cache", p); mkdir(p, 0755);
+    at("/Users/app/cache/.file", p); if (FILE* f = fopen(p, "w")) fclose(f);
+    darwin::g_macos_ssv = true;
+    // Match the kernel's opt-in on Android hosts with older syscall filters.
+#ifdef __ANDROID__
+    path::g_direct_lookup = getenv("IDROID_TEST_DIRECT_LOOKUP") != nullptr;
+#else
+    path::g_direct_lookup = true;
+#endif
+    const char* file = "/Users/app/cache/.file";
+    char host[path::kMax], guest[path::kMax];
+    struct stat st{}, expected{};
+    bool have = false;
+    if (stat(p, &expected) || path::resolve_stat(file, true, host, &st, &have) || !have ||
+        strcmp(host, p) || st.st_ino != expected.st_ino || st.st_dev != expected.st_dev ||
+        path::resolve(file, true, host, guest) || strcmp(host, p) || strcmp(guest, file)) {
+      fprintf(stderr, "FAIL mutable path spelling or metadata\n");
+      ++failures;
+    }
+    if (path::g_direct_lookup) lookup_race(file, expected);
+    expect("/Users/app//cache/./.file", 0, p);
+    expect("/Users/app/cache/../cache/.file", 0, p);
+    expect("/Users/app/cache/.file/..", darwin::ENOTDIR_);
+    at("/Users/app/cache/new", want);
+    expect("/Users/app/cache/new", 0, want);
+    unlink(p);
+    at("/Users/app/cache", p); rmdir(p);
+    if (symlink("/dir", p)) { perror("symlink"); ++failures; }
+    expect("/Users/app/cache", 0, p, false);
+    expect("/Users/app/cache/file", darwin::ELOOP_, nullptr, true, true);
+    expect("/.nofollow/Users/app/cache/file", darwin::ELOOP_);
+    at("/dir/file", want);
+    expect("/Users/app/cache/file", 0, want);
+    unlink(p);
+    if (symlink("../../other", p)) { perror("symlink"); ++failures; }
+    at("/other", want);
+    expect("/Users/app/cache", 0, want);
+    unlink(p);
+    at("/Users/app", p); rmdir(p);
+    at("/Users", p); rmdir(p);
+    path::g_direct_lookup = false;
+    darwin::g_macos_ssv = false;
+  }
+
   // System path cache: writable iOS roots (g_macos_ssv == false) must never cache
   // symlinks across mutations, while sealed macOS roots cache eligible entries, reuse
   // final lstat metadata in resolve_stat, and stay race-free on slot collisions.
@@ -267,6 +371,35 @@ int main() {
     } else {
       printf("ok resolve_stat metadata reuse\n");
     }
+    // fchdir may use the host's canonical directory only inside the sealed
+    // tree. Neither a file nor an invalid fd may change the caller's cwd.
+    for (const char* dir : {"/usr/lib", "/usr/local", "/System/Library/Caches", "/System/Volumes/Data"}) {
+      const std::string old = path::process_cwd();
+      at(dir, p);
+      int fd = open(p, O_RDONLY | O_DIRECTORY);
+      char guest[path::kMax], sealed[path::kMax];
+      const bool immutable = !strcmp(dir, "/usr/lib");
+      if (fd < 0 || path::fd_guest_path(fd, guest, sealed) || strcmp(guest, dir) ||
+          strcmp(sealed, immutable ? p : "") || path::chdir_fd(fd, true) ||
+          strcmp(path::cwd(), dir) || old != path::process_cwd()) {
+        fprintf(stderr, "FAIL fchdir for %s\n", dir);
+        ++failures;
+      }
+      if (fd >= 0) close(fd);
+      path::thread_cwd_clear();
+    }
+    {
+      const std::string old = path::cwd();
+      at("/usr/lib/a", p);
+      int fd = open(p, O_RDONLY);
+      if (fd < 0 || path::chdir_fd(fd) != darwin::ENOTDIR_ || path::chdir_fd(-1) != darwin::EBADF_ ||
+          old != path::cwd()) {
+        fprintf(stderr, "FAIL fchdir invalid or non-directory fd\n");
+        ++failures;
+      }
+      if (fd >= 0) close(fd);
+    }
+
     // Excluded writable subtree (/usr/local) must reflect symlink replacement even when ssv=true.
     at("/usr/local/a", want);
     expect("/usr/local/link", 0, want);

@@ -66,10 +66,16 @@
     <string name="phantom_off">مرفوع</string>
     <string name="phantom_adb_confirmed">رُفع باستخدام ADB (حسب قولك)</string>
     <string name="phantom_on">لم يُتحقق من الحد</string>
-    <string name="phantom_adb_verify">هل استخدمت ADB بالفعل؟ تحقّق من الحد أدناه. إذا ظهر max_phantom_processes=2147483647، فانقر «%1$s» أدناه حتى لو بقي التحذير. وإلا فاتبع الخطوات لرفع الحد.</string>
+    <string name="phantom_adb_verify">هل استخدمت ADB بالفعل؟ تحقّق من الحد بالأمر أدناه. إذا ظهر max_phantom_processes=2147483647، فانقر «%1$s» حتى لو بقي التحذير.</string>
     <string name="phantom_not_needed">لا يوجد هذا الحد في إصدار Android هذا.</string>
-    <string name="phantom_how_settings">شغّل <b>تعطيل قيود العمليات الفرعية</b> في خيارات المطورين، ثم عُد إلى هنا.</string>
-    <string name="phantom_how_devoptions">خيارات المطورين مخفية. افتح <b>حول الهاتف</b> وانقر <b>رقم الإصدار</b> (في بعض الهواتف: إصدار النظام) سبع مرات، ثم عُد إلى هنا.</string>
+    <string name="phantom_steps">خطوتان في إعدادات Android ترفعان الحد، من دون حاسوب. الخطوة الأولى وحدها لا تكفي.</string>
+    <string name="phantom_step1">الخطوة 1 من 2: إظهار خيارات المطورين</string>
+    <string name="phantom_step2">الخطوة 2 من 2: تشغيل المفتاح</string>
+    <string name="phantom_step_next">نفّذ هذا الآن</string>
+    <string name="phantom_step_done">تم</string>
+    <string name="phantom_other_way">لا يوجد هذا المفتاح، أو أنجزته من حاسوب بالفعل؟</string>
+    <string name="phantom_how_settings">انقر الزر أدناه. في أسفل القائمة تقريبًا، شغّل <b>إيقاف القيود المفروضة على العمليات الثانوية</b>، ثم عُد إلى هنا.</string>
+    <string name="phantom_how_devoptions">انقر الزر أدناه. في <b>حول الهاتف</b>، ابحث عن <b>رقم الإصدار</b> (غالبًا في الأسفل، وفي Samsung ضمن معلومات البرنامج، وفي بعض الهواتف: إصدار النظام) وانقر عليه سبع مرات. قد يطلب Android رمز PIN الخاص بك. ثم عُد إلى هنا للخطوة 2.</string>
     <string name="phantom_how_adb">في إصدار Android هذا لا يمكن رفع الحد إلا من حاسوب باستخدام ADB (مع تشغيل تصحيح أخطاء USB). نفّذ:</string>
     <string name="phantom_how_adb_fallback">إذا لم يكن في هاتفك هذا المفتاح، فارفع الحد من حاسوب باستخدام ADB بدلًا من ذلك:</string>
     <string name="phantom_open_devoptions">فتح خيارات المطورين</string>

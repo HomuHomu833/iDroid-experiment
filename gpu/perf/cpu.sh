@@ -15,13 +15,24 @@ S=${1:-5}
 # owner's: the two at once.
 WHOLE=$(mktemp)
 adb shell "head -1 /proc/stat; sleep $S; head -1 /proc/stat" > "$WHOLE" &
-dsh "snap() { for p in \$(pidof ikernel libikernel.so) \$(pidof gpu-host libgpuhost.so); do echo \"\$p \$(cut -d' ' -f14,15 /proc/\$p/stat 2>/dev/null) \$(cat /proc/\$p/comm 2>/dev/null)\"; done; }; snap; echo ====; sleep $S; snap" 2>/dev/null > "$WHOLE.snap"
+dsh "snap() { for p in \$(pidof ikernel libikernel.so) \$(pidof gpu-host libgpuhost.so); do
+  cat /proc/\$p/stat 2>/dev/null && printf '\0'
+done; }; snap; printf '====\0'; sleep $S; snap" 2>/dev/null > "$WHOLE.snap"
 wait
 python3 - "$WHOLE" "$WHOLE.snap" <<PY
 import sys,collections
-a,b=open(sys.argv[2]).read().split('====')
+a,b=open(sys.argv[2]).read().split('====\0')
 m=open(sys.argv[1]).read()
-def rows(t): return {l.split()[0]:(int(l.split()[1])+int(l.split()[2]),l.split()[3]) for l in t.strip().splitlines() if len(l.split())==4}
+def rows(snapshot):
+    result = {}
+    for record in snapshot.split('\0'):
+        if not record: continue
+        # /proc/pid/stat puts comm in parentheses; it can itself contain spaces and ')'.
+        pid, rest = record.split(' (', 1)
+        name, tail = rest.rsplit(') ', 1)
+        fields = tail.split()  # starts at stat field 3 (state)
+        result[pid] = (int(fields[11]) + int(fields[12]), name)
+    return result
 A,B=rows(a),rows(b)
 S=$S
 use=collections.Counter(); new=collections.Counter()

@@ -65,10 +65,16 @@
     <string name="phantom_off">Quitado</string>
     <string name="phantom_adb_confirmed">Quitado con ADB (según indicaste)</string>
     <string name="phantom_on">Límite sin verificar</string>
-    <string name="phantom_adb_verify">¿Ya usaste ADB? Comprueba el límite abajo. Si muestra max_phantom_processes=2147483647, toca «%1$s» abajo aunque la advertencia siga ahí. Si no, sigue los pasos para quitar el límite.</string>
+    <string name="phantom_adb_verify">¿Ya usaste ADB? Comprueba el límite con el comando de abajo. Si muestra max_phantom_processes=2147483647, toca «%1$s» aunque la advertencia siga ahí.</string>
     <string name="phantom_not_needed">Esta versión de Android no tiene ese límite.</string>
-    <string name="phantom_how_settings">Activa <b>Inhabilitar restricciones de procesos secundarios</b> en Opciones para desarrolladores y vuelve aquí.</string>
-    <string name="phantom_how_devoptions">Las opciones para desarrolladores están ocultas. Abre <b>Acerca del teléfono</b>, toca <b>Número de compilación</b> (en algunos teléfonos, la versión del sistema) siete veces y vuelve aquí.</string>
+    <string name="phantom_steps">Dos pasos en los ajustes de Android quitan el límite, sin necesidad de computadora. El primer paso por sí solo no basta.</string>
+    <string name="phantom_step1">Paso 1 de 2: mostrar Opciones para desarrolladores</string>
+    <string name="phantom_step2">Paso 2 de 2: activar el interruptor</string>
+    <string name="phantom_step_next">Hazlo ahora</string>
+    <string name="phantom_step_done">Hecho</string>
+    <string name="phantom_other_way">¿No aparece esa opción o ya lo hiciste desde una computadora?</string>
+    <string name="phantom_how_settings">Toca el botón de abajo. Muy abajo en la lista, activa <b>Inhabilitar restricciones de procesos secundarios</b> y vuelve aquí.</string>
+    <string name="phantom_how_devoptions">Toca el botón de abajo. En <b>Acerca del teléfono</b>, busca <b>Número de compilación</b> (a menudo abajo del todo, en Samsung dentro de Información de software, y en algunos teléfonos es la versión del sistema) y tócalo siete veces. Android puede pedirte tu PIN. Después vuelve aquí para el paso 2.</string>
     <string name="phantom_how_adb">En esta versión de Android, el límite solo se puede quitar desde una computadora, con ADB (y la depuración por USB activada). Ejecuta:</string>
     <string name="phantom_how_adb_fallback">Si tu teléfono no tiene esa opción, quita el límite desde una computadora con ADB:</string>
     <string name="phantom_open_devoptions">Abrir Opciones para desarrolladores</string>

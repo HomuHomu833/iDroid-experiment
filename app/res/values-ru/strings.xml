@@ -59,10 +59,16 @@
     <string name="phantom_off">Снято</string>
     <string name="phantom_adb_confirmed">Снято через ADB (с ваших слов)</string>
     <string name="phantom_on">Лимит не проверен</string>
-    <string name="phantom_adb_verify">Уже использовали ADB? Проверьте лимит ниже. Если там указано max_phantom_processes=2147483647, нажмите «%1$s» ниже, даже если предупреждение остаётся. В противном случае выполните шаги для снятия лимита.</string>
+    <string name="phantom_adb_verify">Уже использовали ADB? Проверьте лимит командой ниже. Если там указано max_phantom_processes=2147483647, нажмите «%1$s», даже если предупреждение остаётся.</string>
     <string name="phantom_not_needed">В этой версии Android такого ограничения нет.</string>
-    <string name="phantom_how_settings">Включите <b>Отключить ограничения дочерних процессов</b> в настройках разработчика, затем вернитесь.</string>
-    <string name="phantom_how_devoptions">Настройки разработчика скрыты. Откройте <b>О телефоне</b> и нажмите <b>Номер сборки</b> (на некоторых телефонах: версия ОС) семь раз, затем вернитесь.</string>
+    <string name="phantom_steps">Два шага в настройках Android снимают ограничение без компьютера. Одного первого шага недостаточно.</string>
+    <string name="phantom_step1">Шаг 1 из 2: показать настройки разработчика</string>
+    <string name="phantom_step2">Шаг 2 из 2: включить переключатель</string>
+    <string name="phantom_step_next">Сделать сейчас</string>
+    <string name="phantom_step_done">Готово</string>
+    <string name="phantom_other_way">Нет такого переключателя или уже сделано с компьютера?</string>
+    <string name="phantom_how_settings">Нажмите кнопку ниже. Далеко внизу списка включите <b>Отключить ограничения для дочерних процессов</b>, затем вернитесь сюда.</string>
+    <string name="phantom_how_devoptions">Нажмите кнопку ниже. В разделе <b>О телефоне</b> найдите <b>Номер сборки</b> (часто в самом низу, на Samsung — в «Сведения о ПО», на некоторых телефонах — версия ОС) и нажмите на него семь раз. Android может запросить PIN-код. Затем вернитесь сюда для шага 2.</string>
     <string name="phantom_how_adb">На этой версии Android лимит можно снять только с компьютера через ADB (включите отладку по USB). Выполните:</string>
     <string name="phantom_how_adb_fallback">Если на вашем телефоне нет такого переключателя, снимите лимит с компьютера через ADB:</string>
     <string name="phantom_open_devoptions">Открыть настройки разработчика</string>

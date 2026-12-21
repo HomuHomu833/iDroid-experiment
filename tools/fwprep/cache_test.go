@@ -428,6 +428,39 @@ func TestMalformedCacheHeader(t *testing.T) {
 			le.PutUint64(b[0x40+24:], 0x2000) // slide info offset
 			le.PutUint64(b[0x40+32:], 0x100)  // slide info size
 		}},
+		{"rebase chain out of its mapping", func(b []byte) {
+			le.PutUint32(b[0x138:], 0x80)
+			le.PutUint32(b[0x13c:], 1)
+			le.PutUint64(b[0x80+8:], 0x100)   // mapping size
+			le.PutUint64(b[0x80+24:], 0x180)  // slide info offset
+			le.PutUint64(b[0x80+32:], 0x40)   // slide info size
+			le.PutUint32(b[0x180:], 5)        // version
+			le.PutUint32(b[0x180+4:], 0x1000) // page size
+			le.PutUint32(b[0x180+8:], 1)      // pages
+			le.PutUint16(b[0x180+24:], 0x120) // inside the file, past the mapping's 0x100 bytes
+			le.PutUint64(b[0x120:], 1<<63)    // a plain rebase entry
+		}},
+		{"rebase chain link out of its mapping", func(b []byte) {
+			le.PutUint32(b[0x138:], 0x80)
+			le.PutUint32(b[0x13c:], 1)
+			le.PutUint64(b[0x80+8:], 0x100)   // mapping size
+			le.PutUint64(b[0x80+24:], 0x180)  // slide info offset
+			le.PutUint64(b[0x80+32:], 0x40)   // slide info size
+			le.PutUint32(b[0x180:], 5)        // version
+			le.PutUint32(b[0x180+4:], 0x100)  // page size
+			le.PutUint32(b[0x180+8:], 1)      // pages
+			le.PutUint16(b[0x180+24:], 0x20)  // first pointer inside the mapping
+			le.PutUint64(b[0x20:], 32<<52)    // next link 256 bytes past the mapping
+		}},
+		{"slide info zero page size", func(b []byte) {
+			le.PutUint32(b[0x138:], 0x80)
+			le.PutUint32(b[0x13c:], 1)
+			le.PutUint64(b[0x80+8:], 0x100)
+			le.PutUint64(b[0x80+24:], 0x180)
+			le.PutUint64(b[0x80+32:], 0x40)
+			le.PutUint32(b[0x180:], 5)
+			le.PutUint32(b[0x180+8:], 1)
+		}},
 		{"rebase chain out of the file", func(b []byte) {
 			le.PutUint32(b[0x138:], 0x80)
 			le.PutUint32(b[0x13c:], 1)

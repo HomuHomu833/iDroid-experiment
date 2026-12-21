@@ -21,6 +21,11 @@ inline long futex_call(void* addr, int op, int val, const struct timespec* ts = 
 
 class Lock {
  public:
+  bool try_lock() {
+    int c = 0;
+    return s_.compare_exchange_strong(c, 1, std::memory_order_acquire);
+  }
+
   void lock() {
     int c = 0;
     if (__builtin_expect(s_.compare_exchange_strong(c, 1, std::memory_order_acquire), 1)) return;

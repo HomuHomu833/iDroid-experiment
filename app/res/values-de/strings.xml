@@ -66,14 +66,21 @@
     <string name="phantom_off">Aufgehoben</string>
     <string name="phantom_adb_confirmed">Mit ADB aufgehoben (wie angegeben)</string>
     <string name="phantom_on">Grenze nicht verifiziert</string>
-    <string name="phantom_adb_verify">ADB schon verwendet? Prüfe die Grenze unten. Steht dort max_phantom_processes=2147483647, tippe unten auf „%1$s“, auch wenn die Warnung bleibt. Andernfalls befolge die Schritte zum Aufheben der Grenze.</string>
+    <string name="phantom_adb_verify">ADB schon benutzt? Prüfe die Grenze mit dem Befehl unten. Steht dort max_phantom_processes=2147483647, tippe auf „%1$s“, auch wenn die Warnung bleibt.</string>
     <string name="phantom_not_needed">Diese Android-Version hat keine solche Grenze.</string>
-    <string name="phantom_how_settings">Aktiviere in den Entwickleroptionen <b>Untergeordnete Prozesse nicht einschränken</b> und komm dann zurück.</string>
-    <string name="phantom_how_devoptions">Die Entwickleroptionen sind ausgeblendet. Öffne <b>Über das Telefon</b> und tippe siebenmal auf <b>Build-Nummer</b> (bei manchen Telefonen: die OS-Version), dann komm zurück.</string>
+    <string name="phantom_steps">Zwei Schritte in den Android-Einstellungen heben die Grenze auf, ganz ohne Computer. Der erste Schritt allein reicht nicht.</string>
+    <string name="phantom_step1">Schritt 1 von 2: Entwickleroptionen einblenden</string>
+    <string name="phantom_step2">Schritt 2 von 2: Schalter einschalten</string>
+    <string name="phantom_step_next">Jetzt erledigen</string>
+    <string name="phantom_step_skip">Überspringen, falls schon sichtbar</string>
+    <string name="phantom_step_done">Erledigt</string>
+    <string name="phantom_other_way">Kein solcher Schalter oder schon am Computer erledigt?</string>
+    <string name="phantom_how_settings">Tippe auf den Knopf unten. Schalte weit unten in der Liste <b>Beschränkungen für Unterprozesse deaktivieren</b> ein. Komm danach hierher zurück.</string>
+    <string name="phantom_how_devoptions">Tippe auf den Knopf unten. Suche dort <b>Build-Nummer</b> (oft ganz unten, bei Samsung unter Softwareinformationen, auf manchen Geräten: OS-Version) und tippe siebenmal darauf. Android fragt eventuell nach deiner PIN. Komm danach für Schritt 2 hierher zurück.</string>
     <string name="phantom_how_adb">In dieser Android-Version lässt sich die Grenze nur von einem Computer aus mit ADB aufheben (USB-Debugging an). Führe aus:</string>
     <string name="phantom_how_adb_fallback">Wenn dein Telefon keinen solchen Schalter hat, hebe die Grenze stattdessen von einem Computer aus mit ADB auf:</string>
     <string name="phantom_open_devoptions">Entwickleroptionen öffnen</string>
-    <string name="phantom_open_about">Über das Telefon öffnen</string>
+    <string name="phantom_open_about">Über das Smartphone öffnen</string>
     <string name="phantom_copy">Befehle kopieren</string>
     <string name="phantom_copied">Kopiert</string>
     <string name="phantom_did_adb">Ich habe es mit ADB gemacht</string>

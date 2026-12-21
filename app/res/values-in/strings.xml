@@ -66,10 +66,16 @@
     <string name="phantom_off">Dicabut</string>
     <string name="phantom_adb_confirmed">Dicabut lewat ADB (sesuai konfirmasi Anda)</string>
     <string name="phantom_on">Batas belum terverifikasi</string>
-    <string name="phantom_adb_verify">Sudah menggunakan ADB? Periksa batasnya di bawah. Jika muncul max_phantom_processes=2147483647, ketuk “%1$s” di bawah meskipun peringatan masih tampil. Jika tidak, ikuti langkah untuk mencabut batasnya.</string>
+    <string name="phantom_adb_verify">Sudah menggunakan ADB? Periksa batasnya dengan perintah di bawah. Jika muncul max_phantom_processes=2147483647, ketuk “%1$s” meskipun peringatan masih tampil.</string>
     <string name="phantom_not_needed">Versi Android ini tidak memiliki batas tersebut.</string>
-    <string name="phantom_how_settings">Aktifkan <b>Nonaktifkan pembatasan proses turunan</b> di Opsi pengembang, lalu kembali ke sini.</string>
-    <string name="phantom_how_devoptions">Opsi pengembang tersembunyi. Buka <b>Tentang ponsel</b> dan ketuk <b>Nomor build</b> (pada beberapa ponsel: versi OS) tujuh kali, lalu kembali ke sini.</string>
+    <string name="phantom_steps">Dua langkah di setelan Android mencabut batas ini, tanpa komputer. Langkah pertama saja tidak cukup.</string>
+    <string name="phantom_step1">Langkah 1 dari 2: tampilkan Opsi pengembang</string>
+    <string name="phantom_step2">Langkah 2 dari 2: aktifkan tombolnya</string>
+    <string name="phantom_step_next">Lakukan sekarang</string>
+    <string name="phantom_step_done">Selesai</string>
+    <string name="phantom_other_way">Tidak ada tombol itu, atau sudah selesai lewat komputer?</string>
+    <string name="phantom_how_settings">Ketuk tombol di bawah. Jauh di bawah daftar, aktifkan <b>Nonaktifkan batasan proses turunan</b>. Lalu kembali ke sini.</string>
+    <string name="phantom_how_devoptions">Ketuk tombol di bawah. Di <b>Tentang ponsel</b>, cari <b>Nomor build</b> (sering kali di bagian bawah, pada Samsung di bawah Informasi perangkat lunak, pada beberapa ponsel: versi OS) dan ketuk tujuh kali. Android mungkin meminta PIN Anda. Lalu kembali ke sini untuk langkah 2.</string>
     <string name="phantom_how_adb">Pada versi Android ini, batas hanya dapat dicabut dari komputer melalui ADB (dengan Debugging USB aktif). Jalankan:</string>
     <string name="phantom_how_adb_fallback">Jika ponsel Anda tidak memiliki tombol tersebut, cabut batasnya dari komputer melalui ADB:</string>
     <string name="phantom_open_devoptions">Buka Opsi pengembang</string>
