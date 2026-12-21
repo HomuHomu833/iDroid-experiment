@@ -163,6 +163,20 @@ class Reply {
     return finish();
   }
 
+  // Complex reply with `count` empty out-of-line arrays, then NDR and payload (their counts).
+  uint32_t empty_ools(uint32_t count, const void* data, uint32_t len) {
+    header(true);
+    put(&count, 4);
+    for (uint32_t i = 0; i < count; ++i) {
+      uint8_t d[16] = {};
+      d[11] = 1;  // MACH_MSG_OOL_DESCRIPTOR: no address, no bytes
+      put(d, 16);
+    }
+    put_ndr();
+    put(data, len);
+    return finish();
+  }
+
   // Complex reply with port descriptors, then payload.
   uint32_t ports(const uint32_t* names, const uint32_t* dispositions, uint32_t n,
                  const void* data = nullptr, uint32_t len = 0) {
@@ -725,10 +739,10 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics &&
        rq.id != gen::MIG_processor_set_info && rq.id != gen::MIG_processor_set_tasks &&
        rq.id != gen::MIG_processor_set_tasks_with_flavor) ||
-      // shortcut: processor_start/exit/control/assign are not answered (they power CPUs
-      // up and down on a real kernel); answer them if a tool needs them.
       (kind == Kobj::kProcessor && rq.id != gen::MIG_processor_info &&
-       rq.id != gen::MIG_processor_get_assignment)) {
+       rq.id != gen::MIG_processor_get_assignment && rq.id != gen::MIG_processor_start_from_user &&
+       rq.id != gen::MIG_processor_exit_from_user && rq.id != gen::MIG_processor_control &&
+       rq.id != gen::MIG_processor_assign)) {
     n = r.simple(MIG_BAD_ID);
     return 0;
   }
@@ -996,6 +1010,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.spec(sp);
       return 0;
     }
+    case gen::MIG_host_priv_statistics:  // host.c: host_statistics, on the control port
+      if (kind != Kobj::kHostPriv) {
+        n = r.simple(22 /*KERN_INVALID_HOST*/);
+        return 0;
+      }
+      [[fallthrough]];
     case gen::MIG_host_info: case gen::MIG_host_statistics64_from_user: case gen::MIG_host_statistics_from_user: {
       int32_t flavor = arg<int32_t>(rq, 0);
       uint32_t cnt = arg<uint32_t>(rq, 4);
@@ -1549,6 +1569,229 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(ok ? KERN_SUCCESS : KERN_INVALID_ARGUMENT);
       return 0;
     }
+    // Host routines (XNU osfmk/mach/mach_host.defs, host_priv.defs). A host_t argument takes
+    // the host or the host control port, a host_priv_t only the control port: anything else
+    // is HOST_NULL, which most answer KERN_INVALID_HOST (22).
+    case gen::MIG_mach_memory_object_memory_entry:
+    case gen::MIG_mach_memory_object_memory_entry_64: {
+      // vm_memory_entry.c (host, internal, size, permission, pager) -> entry_handle: no pager
+      // and internal is a new anonymous object; a pager names a VM object, and no port here
+      // is one; no pager and external is no object either (KERN_INVALID_ARGUMENT).
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(22 /*KERN_INVALID_HOST*/);
+        return 0;
+      }
+      const uint32_t internal = arg<uint32_t>(rq, 0), perm = arg<uint32_t>(rq, 12);
+      uint64_t size = arg<uint64_t>(rq, 4);
+      uint32_t name = 0;
+      int kr = rq.nports && rq.ports[0] ? KERN_INVALID_ARGUMENT
+               : !internal              ? KERN_INVALID_ARGUMENT
+                                        : memobj::make_entry(&size, 0, (perm & 7) | 0x20000 /*MAP_MEM_NAMED_CREATE*/, 0, &name);
+      uint32_t disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = kr ? r.simple(kr) : r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_host_virtual_physical_table_info:  // vm_debug.c: no MACH_VM_DEBUG in a release kernel
+      n = r.simple(5 /*KERN_FAILURE*/);
+      return 0;
+    case gen::MIG_host_lockgroup_info: {
+      // lock_group.c (host) -> lockgroup_info array.
+      // shortcut: ikernel's locks are no lock groups, so the list is empty; describe its
+      // locks if a tool (lockstat) needs them.
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(22 /*KERN_INVALID_HOST*/);
+        return 0;
+      }
+      const uint32_t none = 0;
+      n = r.empty_ools(1, &none, 4);
+      return 0;
+    }
+    case gen::MIG_mach_zone_info:
+    case gen::MIG_mach_memory_info:
+    case gen::MIG_mach_memory_info_redacted: {
+      // zalloc.c mach_memory_info_internal: the host control port gives the full answer, the
+      // host port the redacted one (mach_memory_info_redacted always); the full answer is the
+      // superuser's (KERN_NO_ACCESS), and either needs com.apple.private.memoryinfo
+      // (CONFIG_DEBUGGER_FOR_ZONE_INFO: KERN_DENIED).
+      // shortcut: ikernel has no zones, so the arrays are empty; fill them from its heaps if
+      // a tool reads them.
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(22 /*KERN_INVALID_HOST*/);
+        return 0;
+      }
+      const bool redact = kind == Kobj::kHost || rq.id == gen::MIG_mach_memory_info_redacted;
+      char value[16];
+      if (!redact && proc::cred().euid != 0) {
+        n = r.simple(8 /*KERN_NO_ACCESS*/);
+        return 0;
+      }
+      if (!trap::entitlement(g_exe_path, "com.apple.private.memoryinfo", value, sizeof value)) {
+        n = r.simple(53 /*KERN_DENIED*/);
+        return 0;
+      }
+      const uint32_t counts[3] = {};
+      const uint32_t arrays = rq.id == gen::MIG_mach_zone_info ? 2 : 3;
+      n = r.empty_ools(arrays, counts, arrays * 4);
+      return 0;
+    }
+    case gen::MIG_mach_zone_force_gc:  // zalloc.c: draining is DEBUG/DEVELOPMENT only
+      n = r.simple(kind == Kobj::kHost || kind == Kobj::kHostPriv ? KERN_SUCCESS : 22 /*KERN_INVALID_HOST*/);
+      return 0;
+    case gen::MIG_mach_zone_info_for_zone:
+    case gen::MIG_mach_zone_info_for_largest_zone:
+      // zalloc.c (host_priv, ...): the control port, then CONFIG_DEBUGGER_FOR_ZONE_INFO
+      // wants a debugger, which a release device has not: KERN_INVALID_HOST either way.
+      n = r.simple(22 /*KERN_INVALID_HOST*/);
+      return 0;
+    case gen::MIG_mach_zone_get_zlog_zones:
+    case gen::MIG_mach_zone_get_btlog_records:
+      // zalloc.c: zone logging is DEBUG/DEVELOPMENT only (ZALLOC_ENABLE_LOGGING 0).
+      n = r.simple(5 /*KERN_FAILURE*/);
+      return 0;
+    case gen::MIG__kernelrpc_host_create_mach_voucher: {
+      // ipc_voucher.c host_create_mach_voucher (host, recipes[inline]) -> voucher: as the trap.
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint32_t size = arg<uint32_t>(rq, 0);
+      if (size > 5120 || size > rq.data_size - 4) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint32_t name = 0;
+      const uint64_t args[4] = {0, reinterpret_cast<uint64_t>(rq.data + 4), size, reinterpret_cast<uint64_t>(&name)};
+      const int kr = static_cast<int>(trap::mach(c, 70 /*host_create_mach_voucher_trap*/, args));
+      uint32_t disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = kr ? r.simple(kr) : r.ports(&name, &disp, 1);
+      return 0;
+    }
+    // Skipped in the kernel's mach_host server (Libsyscall reads the commpage instead), and
+    // subsystems the kernel does not serve at all (osfmk/mach/Makefile MIG_KSSRC has no
+    // host_security or clock_priv server): no routine, MIG_BAD_ID.
+    case gen::MIG_host_get_atm_diagnostic_flag:
+    case gen::MIG_host_get_multiuser_config_flags:
+    case gen::MIG_host_check_multiuser_mode:
+    case gen::MIG_host_security_create_task_token:
+    case gen::MIG_host_security_set_task_token:
+    case gen::MIG_clock_set_time:
+    case gen::MIG_clock_set_attributes:
+      n = r.simple(MIG_BAD_ID);
+      return 0;
+    case gen::MIG_host_set_multiuser_config_flags:
+      // host.c: macOS answers KERN_NOT_SUPPORTED; iOS takes the control port and writes the
+      // flags to the commpage. shortcut: the commpage keeps no multiuser word here; keep it
+      // when a guest reads it back.
+      n = r.simple(identity::mac() ? KERN_NOT_SUPPORTED : kind == Kobj::kHostPriv ? KERN_SUCCESS : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_host_get_boot_info: {
+      // machine.c (host_priv) -> kernel_boot_info_t (c_string[*:4096]): the boot arguments,
+      // as offset, count (with the NUL) and the bytes. There are none: kern.bootargs is empty.
+      if (kind != Kobj::kHostPriv) {
+        n = r.simple(22 /*KERN_INVALID_HOST*/);
+        return 0;
+      }
+      const uint32_t info[3] = {0, 1, 0};
+      n = r.simple(KERN_SUCCESS, info, sizeof info);
+      return 0;
+    }
+    case gen::MIG_host_reboot:
+      // machine.c (host_priv, options): halts or restarts the machine.
+      // shortcut: the system ends only through launchd's reboot(2) here (bsd_misc.cpp), so
+      // this asks nothing of the app and fails; route it there if a guest reboots this way.
+      n = r.simple(kind == Kobj::kHostPriv ? 5 /*KERN_FAILURE*/ : 22 /*KERN_INVALID_HOST*/);
+      return 0;
+    case gen::MIG_host_default_memory_manager: {
+      // memory_object.c (host_priv, default_manager in/out, cluster_size): a null manager asks
+      // for the current one, which is none (the compressor is no memory manager port); only
+      // the kernel may set one (KERN_NO_ACCESS).
+      if (kind != Kobj::kHostPriv) {
+        n = r.simple(22 /*KERN_INVALID_HOST*/);
+        return 0;
+      }
+      if (rq.nports && rq.ports[0]) {
+        n = r.simple(8 /*KERN_NO_ACCESS*/);
+        return 0;
+      }
+      uint32_t none = 0, disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&none, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_vm_wire:
+    case gen::MIG_mach_vm_wire: {
+      // vm_user.c mach_vm_wire_external (host_priv, task, address, size, access): no access
+      // unwires, any other wires (mlock: the pages stay resident). A range not mapped is
+      // KERN_INVALID_ADDRESS.
+      // shortcut: only the caller's own map; another task's is KERN_INVALID_ARGUMENT, and a
+      // range past Android's lock limit is left unlocked, its pages swappable.
+      if (kind != Kobj::kHostPriv) {
+        n = r.simple(22 /*KERN_INVALID_HOST*/);
+        return 0;
+      }
+      uint64_t od = 0;
+      const Kobj task = rq.nports ? ipc::kobject_of(rq.ports[0], &od) : Kobj::kNone;
+      if (task != Kobj::kTask) {
+        n = r.simple(27 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      if (static_cast<int>(od) != ipc::current_task()) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint64_t start = vm::round_down(arg<uint64_t>(rq, 0));
+      const uint64_t end = vm::round_up(arg<uint64_t>(rq, 0) + arg<uint64_t>(rq, 8));
+      const uint32_t access = arg<uint32_t>(rq, 16);
+      if (end < start || (end > start && msync(reinterpret_cast<void*>(start), end - start, MS_ASYNC) != 0)) {
+        n = r.simple(1 /*KERN_INVALID_ADDRESS*/);
+        return 0;
+      }
+      if (end > start) {
+        void* p = reinterpret_cast<void*>(start);
+        access ? (void)mlock(p, end - start) : (void)munlock(p, end - start);
+      }
+      n = r.simple(KERN_SUCCESS);
+      return 0;
+    }
+    case gen::MIG_host_set_UNDServer:
+      // KUNCUserNotifications.c: CONFIG_USER_NOTIFICATION keeps the server as the host's
+      // special port HOST_USER_NOTIFICATION_PORT (3 + HOST_MAX_SPECIAL_KERNEL_PORT, 10).
+      n = r.simple(kind != Kobj::kHostPriv ? 22 /*KERN_INVALID_HOST*/
+                                           : ipc::host_special_set(10, rq.nports ? rq.ports[0] : 0));
+      return 0;
+    case gen::MIG_host_get_UNDServer: {
+      uint32_t name = 0, disp = MACH_MSG_TYPE_MOVE_SEND;
+      const int kr = kind != Kobj::kHostPriv ? 22 /*KERN_INVALID_HOST*/ : ipc::host_special_get(10, &name);
+      n = kr ? r.simple(kr) : r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_clock_get_attributes: {
+      // clock_oldops.c (clock, flavor, clock_attrCnt) -> clock_attr: one value; the system
+      // clock's resolutions are all 10 ms, the calendar clock's are left unset (0).
+      // CLOCK_GET_TIME_RES 1, CLOCK_ALARM_CURRES 3, MINRES 4, MAXRES 5; else KERN_INVALID_VALUE.
+      const int32_t flavor = arg<int32_t>(rq, 0);
+      const uint32_t count = arg<uint32_t>(rq, 4);
+      if (count != 1) {
+        n = r.simple(5 /*KERN_FAILURE*/);
+        return 0;
+      }
+      if (flavor != 1 && (flavor < 3 || flavor > 5)) {
+        n = r.simple(18 /*KERN_INVALID_VALUE*/);
+        return 0;
+      }
+      const uint32_t out[2] = {1, rq.kobj_data == 1 /*CALENDAR_CLOCK*/ ? 0u : 10000000u};
+      n = r.simple(KERN_SUCCESS, out, sizeof out);
+      return 0;
+    }
+    case gen::MIG_processor_start_from_user:
+    case gen::MIG_processor_exit_from_user:
+      // processor.c sched_processor_start_user / exit_user: arm64 has no processor_exit
+      // (enable_processor_exit is off without XNU_ENABLE_PROCESSOR_EXIT).
+      n = r.simple(KERN_NOT_SUPPORTED);
+      return 0;
+    case gen::MIG_processor_control:  // arm cpu_common.c cpu_control
+    case gen::MIG_processor_assign:   // machine.c
+      n = r.simple(5 /*KERN_FAILURE*/);
+      return 0;
     default:
       break;
   }

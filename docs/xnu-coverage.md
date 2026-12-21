@@ -16,24 +16,9 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-231 of 345 handled, 114 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+265 of 345 handled, 80 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
-203:mach_host.mach_memory_object_memory_entry 209:mach_host.host_virtual_physical_table_info
-215:mach_host.mach_memory_object_memory_entry_64 218:mach_host.host_lockgroup_info
-220:mach_host.mach_zone_info 221:mach_host.mach_zone_force_gc
-222:mach_host._kernelrpc_host_create_mach_voucher 226:mach_host.host_get_atm_diagnostic_flag
-227:mach_host.mach_memory_info 228:mach_host.host_set_multiuser_config_flags
-229:mach_host.host_get_multiuser_config_flags 230:mach_host.host_check_multiuser_mode
-231:mach_host.mach_zone_info_for_zone 232:mach_host.mach_zone_info_for_largest_zone
-233:mach_host.mach_zone_get_zlog_zones 234:mach_host.mach_zone_get_btlog_records
-235:mach_host.mach_memory_info_redacted 400:host_priv.host_get_boot_info 401:host_priv.host_reboot
-402:host_priv.host_priv_statistics 403:host_priv.host_default_memory_manager 404:host_priv.vm_wire
-418:host_priv.mach_vm_wire 423:host_priv.host_set_UNDServer 424:host_priv.host_get_UNDServer
-600:host_security.host_security_create_task_token 601:host_security.host_security_set_task_token
-1001:clock.clock_get_attributes 1200:clock_priv.clock_set_time 1201:clock_priv.clock_set_attributes
-3000:processor.processor_start_from_user 3001:processor.processor_exit_from_user
-3003:processor.processor_control 3004:processor.processor_assign
 3203:mach_port.mach_port_allocate_name 3210:mach_port.mach_port_set_mscount
 3211:mach_port.mach_port_get_set_status_from_user 3216:mach_port.mach_port_set_seqno
 3219:mach_port.mach_port_allocate_qos 3220:mach_port.mach_port_allocate_full
@@ -1083,13 +1068,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 ### MIG routines (osfmk/mach/*.defs, device.defs)
 
 ```
-220:mach_host.mach_zone_info: system_cmds
-227:mach_host.mach_memory_info: system_cmds
-229:mach_host.host_get_multiuser_config_flags: configd Libinfo
-231:mach_host.mach_zone_info_for_zone: system_cmds
-233:mach_host.mach_zone_get_zlog_zones: system_cmds
-234:mach_host.mach_zone_get_btlog_records: system_cmds
-401:host_priv.host_reboot: Libc
 3224:mach_port.mach_port_dnrequest_info: libdispatch
 3444:task.task_register_dyld_image_infos: dyld
 3445:task.task_unregister_dyld_image_infos: dyld

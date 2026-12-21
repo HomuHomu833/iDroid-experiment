@@ -318,6 +318,18 @@ registers). `__nexus_get_opt` and `__channel_get_opt` are `ENODEV` on any open d
 (no Skywalk objects). The calls `compiled_out` and `ios_enosys` answer are now named, not
 numbered.
 
+**Done: host, clock and processor MIG routines** (`tests/guest/hostmig.c`), as a release
+kernel answers them: zone and memory info need `com.apple.private.memoryinfo` (and root for
+the full answer) and list no zones (shortcut); zone info by name or largest wants a
+debugger, zone logging is off; lock groups are none (shortcut); anonymous memory objects
+come from `mach_memory_object_memory_entry(_64)`; boot info is empty; `host_priv_statistics`
+is `host_statistics` on the control port; there is no default memory manager to give;
+`vm_wire`/`mach_vm_wire` lock the caller's own pages; the UND server is the host's special
+port 10; clock attributes are the system clock's 10 ms; arm64 cannot start or stop CPUs;
+`host_reboot` fails (shortcut: only launchd's `reboot(2)` ends the system).
+`host_create_mach_voucher` by message is the trap's. The user-space-only routines and the
+`host_security` and `clock_priv` subsystems, which the kernel does not serve, stay MIG_BAD_ID.
+
 **Done: the dyld shared-region calls** (`tests/guest/rarecalls.c`).
 `shared_region_map_and_slide_2_np` makes XNU's count, copyin and per-file checks; the
 cache is mapped at exec here, so a valid request ends as XNU's does on a mapped region
