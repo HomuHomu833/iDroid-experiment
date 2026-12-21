@@ -16,14 +16,10 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-295 of 345 handled, 50 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+302 of 345 handled, 43 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
-3211:mach_port.mach_port_get_set_status_from_user 3223:mach_port.mach_port_space_info_from_user
-3230:mach_port.mach_port_kobject_from_user 3236:mach_port.mach_port_special_reply_port_reset_link
-3237:mach_port.mach_port_guard_with_flags 3238:mach_port.mach_port_swap_guard
-3239:mach_port.mach_port_kobject_description_from_user
-3241:mach_port.mach_port_get_service_port_info 3401:task.task_terminate 3406:task.task_set_info
+3223:mach_port.mach_port_space_info_from_user 3401:task.task_terminate 3406:task.task_set_info
 3411:task.thread_create_from_user 3433:task.task_get_state 3434:task.task_set_state
 3435:task.task_set_phys_footprint_limit 3439:task.task_get_mach_voucher
 3440:task.task_set_mach_voucher 3441:task.task_swap_mach_voucher

@@ -4080,6 +4080,49 @@ int port_receive_op(int task, int32_t expected_pid, uint32_t name, PortReceiveOp
   return 0;
 }
 
+int port_guard_op(int task, int32_t expected_pid, uint32_t name, bool swap, uint64_t old_guard, uint64_t guard) {
+  IpcHold h;
+  if (task < 0 || task >= kMaxTasks || !g->tasks[task].used || (expected_pid >= 0 && !task_matches(task, expected_pid)))
+    return 16;  // KERN_INVALID_TASK
+  if (!name || name == ~0u) return 15;  // !MACH_PORT_VALID: KERN_INVALID_NAME
+  Entry* e = entry_in(task, name);
+  if (!e) return 15;
+  if (!e->recv || e->pset || e->port == kDead || !port_alive(e->port, e->port_gen)) return 17;
+  Port& p = g->ports[e->port];
+  // XNU mach_port.c mach_port_guard_locked / mach_port_swap_guard. shortcut: the guard is the
+  // port's context, as the guard traps keep it, so a port counts as guarded while its context
+  // is not 0 and no guard is strict; keep ip_guarded / ip_strict_guard when a program relies
+  // on a strict guard refusing a swap.
+  if (swap ? (!p.context || p.context != old_guard) : p.context != 0) return 4 /*KERN_INVALID_ARGUMENT*/;
+  p.context = guard;
+  return 0;
+}
+
+int port_set_members(int task, int32_t expected_pid, uint32_t name, std::vector<uint32_t>& members) {
+  IpcHold h;
+  if (task < 0 || task >= kMaxTasks || !g->tasks[task].used || (expected_pid >= 0 && !task_matches(task, expected_pid)))
+    return 16;
+  // XNU mach_port_get_set_status: ipc_object_translate for a port set.
+  Entry* e = entry_in(task, name);
+  if (!e) return 15;
+  if (!e->pset) return 17;
+  for (SetLink* l = g->ports[e->port].members; l; l = l->set_next)
+    if (uint32_t idx = rev(task)[l->port]) members.push_back(name_of(idx));
+  return 0;
+}
+
+int port_send_or_receive(int task, int32_t expected_pid, uint32_t name) {
+  IpcHold h;
+  if (task < 0 || task >= kMaxTasks || !g->tasks[task].used || (expected_pid >= 0 && !task_matches(task, expected_pid)))
+    return 16;
+  // XNU mach_debug.c mach_port_kobject_description: ipc_right_lookup_read, then a send or
+  // receive right.
+  Entry* e = entry_in(task, name);
+  if (!e) return 15;
+  if (e->pset || e->port == kDead || !port_alive(e->port, e->port_gen) || (!e->recv && !e->send_urefs)) return 17;
+  return 0;
+}
+
 int port_peek(int task, int32_t expected_pid, uint32_t name, uint32_t trailer_type, uint32_t* seqno,
               uint32_t* size, int32_t* id, uint8_t trailer[68], uint32_t* trailer_bytes) {
   IpcHold h;

@@ -797,6 +797,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_vm_map_page_query && rq.id != gen::MIG_vm_region_recurse &&
        rq.id != gen::MIG_task_get_exception_ports_info && rq.id != gen::MIG_mach_vm_page_info &&
        rq.id != gen::MIG_task_purgable_info &&
+       rq.id != gen::MIG_mach_port_get_set_status_from_user && rq.id != gen::MIG_mach_port_kobject_from_user &&
+       rq.id != gen::MIG_mach_port_kobject_description_from_user && rq.id != gen::MIG_mach_port_get_service_port_info &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
       (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics &&
        rq.id != gen::MIG_processor_set_info && rq.id != gen::MIG_processor_set_tasks &&
@@ -2785,6 +2787,110 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_task_set_port_space:  // (table_entries): the table grows on its own
       n = r.simple(kind == Kobj::kTask ? KERN_SUCCESS : 16 /*KERN_INVALID_TASK*/);
+      return 0;
+    case gen::MIG_mach_port_guard_with_flags:  // (name, guard u64, flags u64)
+    case gen::MIG_mach_port_swap_guard: {      // (name, old_guard u64, new_guard u64)
+      if (kind != Kobj::kTask) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      if (rq.data_size < 20) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      const bool swap = rq.id == gen::MIG_mach_port_swap_guard;
+      const uint64_t a = arg<uint64_t>(rq, 4), b = arg<uint64_t>(rq, 12);
+      // flags (MPG_STRICT, MPG_IMMOVABLE_RECEIVE) are not kept: see port_guard_op.
+      n = r.simple(ipc::port_guard_op(static_cast<int>(rq.kobj_data), rq.kobj_pid, arg<uint32_t>(rq, 0), swap,
+                                      swap ? a : 0, swap ? b : a));
+      return 0;
+    }
+    case gen::MIG_mach_port_get_set_status_from_user: {
+      // (name) -> OOL members, count. A read port names a space too; else KERN_INVALID_ARGUMENT.
+      const int task = resolve_task();
+      static thread_local std::vector<uint32_t> members;
+      members.clear();
+      int kr = task < 0 ? KERN_INVALID_ARGUMENT
+                        : ipc::port_set_members(task, kind == Kobj::kTask ? rq.kobj_pid : -1, arg<uint32_t>(rq, 0), members);
+      if (kr) {
+        n = r.simple(kr);
+        return 0;
+      }
+      ReplySpec sp;
+      sp.has_ool = true;
+      sp.ool = members.data();
+      sp.ool_len = static_cast<uint32_t>(members.size() * 4);
+      sp.u32(static_cast<uint32_t>(members.size()));
+      n = r.spec(sp);
+      return 0;
+    }
+    case gen::MIG_mach_port_kobject_from_user:
+    case gen::MIG_mach_port_kobject_description_from_user: {
+      // (name) -> object_type, object_addr[, description]: XNU osfmk/ipc/mach_debug.c. A release
+      // kernel gives the address 0. ipc_info_object_type_t numbers: osfmk/mach_debug/ipc_info.h.
+      const int task = resolve_task();
+      const uint32_t name = arg<uint32_t>(rq, 0);
+      int kr = task < 0 ? KERN_INVALID_ARGUMENT
+                        : ipc::port_send_or_receive(task, kind == Kobj::kTask ? rq.kobj_pid : -1, name);
+      if (kr) {
+        n = r.simple(kr);
+        return 0;
+      }
+      uint32_t type = ~0u;  // IPC_OTYPE_UNKNOWN: a port of no kernel object
+      // shortcut: only names in the caller's own space are looked up as kernel objects (the
+      // table of another task's names is not consulted); upgrade if a debugger inspects others.
+      uint64_t data = 0;
+      if (task == ipc::current_task()) {
+        switch (ipc::kobject_of(name, &data)) {
+          case Kobj::kTask: type = 2; break;
+          case Kobj::kHost: type = 3; break;
+          case Kobj::kHostPriv: type = 4; break;
+          case Kobj::kThread: type = 1; break;
+          case Kobj::kClock: type = 25; break;
+          case Kobj::kSemaphore: type = 23; break;
+          case Kobj::kIoMain: type = 19; break;
+          case Kobj::kMemEntry: type = 28; break;
+          case Kobj::kIoObject: case Kobj::kIoIterator: case Kobj::kIoSurface: type = 30; break;
+          case Kobj::kIoConnect: type = 29; break;
+          case Kobj::kFileport: type = 34; break;
+          case Kobj::kVoucher: type = 37; break;
+          case Kobj::kWorkInterval: type = 39; break;
+          case Kobj::kEventlink: type = 43; break;
+          case Kobj::kTaskIdentityToken: type = 50; break;
+          case Kobj::kAuditSession: type = 33; break;
+          case Kobj::kTaskInfo: type = 45; break;  // the task read port
+          case Kobj::kProcessorSet: type = data ? 6 : 7; break;
+          case Kobj::kTaskName: type = 20; break;
+          case Kobj::kProcessor: type = 5; break;
+          default: break;
+        }
+      }
+      struct __attribute__((packed)) {
+        uint32_t type;
+        uint64_t addr;
+        uint32_t desc_offset, desc_count;
+        char desc[4];
+      } out{type, 0, 0, 1, {}};
+      // shortcut: the description is empty (XNU fills it for IOKit objects, identity tokens,
+      // named entries and thread resume ports); fill it when a tool shows it.
+      n = r.simple(KERN_SUCCESS, &out, rq.id == gen::MIG_mach_port_kobject_from_user ? 12 : sizeof out);
+      return 0;
+    }
+    case gen::MIG_mach_port_get_service_port_info: {
+      // (name) -> mach_service_port_info: CONFIG_SERVICE_PORT_INFO is in the iOS release kernel.
+      const int task = resolve_task();
+      const uint32_t name = arg<uint32_t>(rq, 0);
+      int kr = task < 0 ? 16 : (!name || name == ~0u) ? 17 : 0;
+      uint32_t unused = 0;
+      if (!kr) kr = ipc::port_receive_op(task, kind == Kobj::kTask ? rq.kobj_pid : -1, name,
+                                         ipc::PortReceiveOp::kGetSrights, 0, &unused);
+      // shortcut: no port here carries a service or bootstrap label (launchd's
+      // MPO_SERVICE_PORT is not kept), so a live receive right is KERN_INVALID_CAPABILITY.
+      n = r.simple(kr ? kr : 20 /*KERN_INVALID_CAPABILITY*/);
+      return 0;
+    }
+    case gen::MIG_mach_port_special_reply_port_reset_link:  // DEVELOPMENT || DEBUG only
+      n = r.simple(46 /*KERN_NOT_SUPPORTED*/);
       return 0;
     case gen::MIG_mach_port_peek: {
       // (name, trailer_type, request_seqnop, trailer_infopCnt) -> request_seqnop, msg_sizep,

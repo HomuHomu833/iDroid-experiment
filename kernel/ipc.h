@@ -181,6 +181,12 @@ int port_allocate_full(int task, int32_t expected_pid, uint32_t right, uint32_t 
 enum class PortReceiveOp { kSetMscount, kSetSeqno, kGetSrights };
 int port_receive_op(int task, int32_t expected_pid, uint32_t name, PortReceiveOp op, uint32_t value,
                     uint32_t* out);
+// mach_port_guard_with_flags (swap false) and mach_port_swap_guard on the receive right `name`.
+int port_guard_op(int task, int32_t expected_pid, uint32_t name, bool swap, uint64_t old_guard, uint64_t guard);
+// The names, in task index `task`'s space, of the members of its port set `name`.
+int port_set_members(int task, int32_t expected_pid, uint32_t name, std::vector<uint32_t>& members);
+// KERN_SUCCESS when `name` is a send or receive right in task index `task`'s space.
+int port_send_or_receive(int task, int32_t expected_pid, uint32_t name);
 // mach_port_extract_right: the checks XNU's ipc_right_copyin makes first, then, for another
 // task's port, the right leaves task's space as a message would take it (copyin with
 // `disposition`) and arrives in this one as *out_name, to be handed on with *out_disposition

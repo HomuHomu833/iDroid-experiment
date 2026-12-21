@@ -355,7 +355,14 @@ shortcut: names here all have generation 3, so one of another generation is
 `KERN_INVALID_VALUE`. `set_mscount`, `set_seqno` and `get_srights` work on a receive right
 (`KERN_INVALID_NAME` / `KERN_INVALID_RIGHT` as `ipc_port_translate_receive` answers);
 `dnrequest_info` checks the right and counts no requests (shortcut); `task_set_port_space`
-succeeds on a task.
+succeeds on a task. `mach_port_guard_with_flags` and `mach_port_swap_guard` keep the
+guard in the port's context, as the guard traps do (shortcut: no strict guard, flags not
+kept); `mach_port_get_set_status` lists a port set's members; `mach_port_kobject` and
+`_kobject_description` give `ipc_info_object_type_t` for this task's names with address 0 and
+an empty description, as a release kernel does (shortcut: no description; another task's
+names are `IPC_OTYPE_UNKNOWN`); `mach_port_get_service_port_info` answers
+`KERN_INVALID_CAPABILITY` (shortcut: no port carries a service label);
+`mach_port_special_reply_port_reset_link` is `KERN_NOT_SUPPORTED` (DEVELOPMENT/DEBUG only).
 
 **Done: the dyld shared-region calls** (`tests/guest/rarecalls.c`).
 `shared_region_map_and_slide_2_np` makes XNU's count, copyin and per-file checks; the

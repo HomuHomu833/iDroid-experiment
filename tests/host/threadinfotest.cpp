@@ -155,6 +155,9 @@ int port_get_refs(int, uint32_t, uint32_t, uint32_t*) { return 4; }
 int port_get_context(uint32_t, uint64_t*) { return 4; }
 int port_allocate_full(int, int32_t, uint32_t, uint32_t, uint32_t*) { return 16; }
 int port_receive_op(int, int32_t, uint32_t, PortReceiveOp, uint32_t, uint32_t*) { return 16; }
+int port_guard_op(int, int32_t, uint32_t, bool, uint64_t, uint64_t) { return 16; }
+int port_set_members(int, int32_t, uint32_t, std::vector<uint32_t>&) { return 16; }
+int port_send_or_receive(int, int32_t, uint32_t) { return 16; }
 int port_set_context(uint32_t, uint64_t) { return 0; }
 int port_peek(int, int32_t, uint32_t, uint32_t, uint32_t*, uint32_t*, int32_t*, uint8_t*, uint32_t*) { return 5; }
 static int set_attr_calls = 0;
