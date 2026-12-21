@@ -347,6 +347,16 @@ entries: purgeable control only for a `MAP_MEM_PURGABLE` object, access tracking
 kernel's, page counts are the pages written. An error reply is now the RetCode alone, so a
 caller's in-out arguments stay as they were, as MIG's.
 
+**Done: port space routines** (`tests/guest/portmig.c`). `mach_port_allocate_name`,
+`_qos` and `_full` make a receive right or port set at the name asked (`KERN_NAME_EXISTS`
+where one is) or at one picked, with XNU's order of checks (a name given to `_qos`, a proto
+port, prealloc only for a receive right and taken back); a dead name takes any name.
+shortcut: names here all have generation 3, so one of another generation is
+`KERN_INVALID_VALUE`. `set_mscount`, `set_seqno` and `get_srights` work on a receive right
+(`KERN_INVALID_NAME` / `KERN_INVALID_RIGHT` as `ipc_port_translate_receive` answers);
+`dnrequest_info` checks the right and counts no requests (shortcut); `task_set_port_space`
+succeeds on a task.
+
 **Done: the dyld shared-region calls** (`tests/guest/rarecalls.c`).
 `shared_region_map_and_slide_2_np` makes XNU's count, copyin and per-file checks; the
 cache is mapped at exec here, so a valid request ends as XNU's does on a mapped region

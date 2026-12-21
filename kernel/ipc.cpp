@@ -3250,14 +3250,14 @@ uint32_t bind_new_recv_port(int t, uint32_t id, uint32_t n) {
 
 // A new right of kind `right` in task t's space, under the IPC lock; writes *kr_out (0 on
 // success, KERN_NO_SPACE or KERN_INVALID_ARGUMENT on failure).
-uint32_t port_allocate_locked(int t, uint32_t right, int* kr_out) {
+uint32_t port_allocate_locked(int t, uint32_t right, int* kr_out, uint32_t want = 0) {
   auto fail = [&](int kr) -> uint32_t {
     if (kr_out) *kr_out = kr;
     return 0;
   };
   if (right == 1) {
     if (!check_recv_port_limit(t)) return fail(3 /*KERN_NO_SPACE*/);
-    uint32_t n = try_alloc_name_in(t);
+    uint32_t n = try_alloc_name_in(t, want);
     if (!n) return fail(3 /*KERN_NO_SPACE*/);
     uint32_t id = try_alloc_port(Kind::kNormal);
     if (!id) {
@@ -3268,7 +3268,7 @@ uint32_t port_allocate_locked(int t, uint32_t right, int* kr_out) {
     return bind_new_recv_port(t, id, n);
   }
   if (right == 3) {
-    uint32_t n = try_alloc_name_in(t);
+    uint32_t n = try_alloc_name_in(t, want);
     if (!n) return fail(3 /*KERN_NO_SPACE*/);
     uint32_t id = try_alloc_port(Kind::kSet);
     if (!id) {
@@ -4041,6 +4041,45 @@ int port_set_attributes(uint32_t name, int32_t flavor, const int32_t* info, uint
 // is the kernel's: the user's with the header's 8 more bytes and each port descriptor's 4.
 // The trailer is the one the message was queued with (trailer size 8, no context), with the
 // sequence number; only up to the audit trailer, and only into a buffer that holds it.
+int port_allocate_full(int task, int32_t expected_pid, uint32_t right, uint32_t name, uint32_t* out) {
+  IpcHold h;
+  if (task < 0 || task >= kMaxTasks || !g->tasks[task].used || (expected_pid >= 0 && !task_matches(task, expected_pid)))
+    return 16;  // KERN_INVALID_TASK
+  if (right != 1 && right != 3 && right != 4) return 18;  // KERN_INVALID_VALUE
+  if (name && right != 4) {  // a dead name takes any name (ipc_object_alloc_dead)
+    // XNU ipc_entry.c ipc_entry_alloc_name. shortcut: this table's names all have generation
+    // 3, so a name of another generation is refused as XNU refuses an invalid one; keep a
+    // generation per entry if a program picks its own names.
+    if ((name & 0xFF) != 3) return 18;  // KERN_INVALID_VALUE
+    const uint32_t idx = index_of(name);
+    if (!idx) return 5;                 // KERN_FAILURE: index 0 is reserved
+    if (idx >= kMaxNames) return 3;     // KERN_NO_SPACE
+    if (names(task)[idx].used) return 13;  // KERN_NAME_EXISTS
+  }
+  int kr = 0;
+  *out = port_allocate_locked(task, right, &kr, right == 4 ? 0 : name);
+  return kr;
+}
+
+int port_receive_op(int task, int32_t expected_pid, uint32_t name, PortReceiveOp op, uint32_t value,
+                    uint32_t* out) {
+  IpcHold h;
+  if (task < 0 || task >= kMaxTasks || !g->tasks[task].used || (expected_pid >= 0 && !task_matches(task, expected_pid)))
+    return 16;  // KERN_INVALID_TASK
+  // ipc_port_translate_receive: a name of nothing is KERN_INVALID_NAME, of anything other
+  // than a live receive right KERN_INVALID_RIGHT.
+  Entry* e = entry_in(task, name);
+  if (!e) return 15;
+  if (!e->recv || e->pset || e->port == kDead || !port_alive(e->port, e->port_gen)) return 17;
+  Port& p = g->ports[e->port];
+  switch (op) {
+    case PortReceiveOp::kSetMscount: p.mscount = value; break;
+    case PortReceiveOp::kSetSeqno: p.seqno = value; break;
+    case PortReceiveOp::kGetSrights: *out = static_cast<uint32_t>(p.srights > 0 ? p.srights : 0); break;
+  }
+  return 0;
+}
+
 int port_peek(int task, int32_t expected_pid, uint32_t name, uint32_t trailer_type, uint32_t* seqno,
               uint32_t* size, int32_t* id, uint8_t trailer[68], uint32_t* trailer_bytes) {
   IpcHold h;

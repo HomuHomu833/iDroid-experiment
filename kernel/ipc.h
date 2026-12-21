@@ -172,6 +172,15 @@ uint32_t port_allocate(uint32_t right, int* kr_out = nullptr);  // MACH_PORT_RIG
 // mach_port_allocate in the space `task` (a name in this task's space) stands for: another
 // task's through its task port, else this task's. A kern_return_t; *name is in that space.
 int port_allocate_task(uint32_t task, uint32_t right, uint32_t* name);
+// mach_port_allocate_full in the space of task index `task` (XNU osfmk/ipc/mach_port.c):
+// right RECEIVE (1), PORT_SET (3) or DEAD_NAME (4), at `name` when not 0 (KERN_NAME_EXISTS
+// where something is), else at a name picked. The name in *out; a kern_return_t.
+int port_allocate_full(int task, int32_t expected_pid, uint32_t right, uint32_t name, uint32_t* out);
+// mach_port_set_mscount, mach_port_set_seqno and mach_port_get_srights on the receive right
+// `name` in task index `task`'s space.
+enum class PortReceiveOp { kSetMscount, kSetSeqno, kGetSrights };
+int port_receive_op(int task, int32_t expected_pid, uint32_t name, PortReceiveOp op, uint32_t value,
+                    uint32_t* out);
 // mach_port_extract_right: the checks XNU's ipc_right_copyin makes first, then, for another
 // task's port, the right leaves task's space as a message would take it (copyin with
 // `disposition`) and arrives in this one as *out_name, to be handed on with *out_disposition

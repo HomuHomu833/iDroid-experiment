@@ -16,14 +16,10 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-287 of 345 handled, 58 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+295 of 345 handled, 50 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
-3203:mach_port.mach_port_allocate_name 3210:mach_port.mach_port_set_mscount
-3211:mach_port.mach_port_get_set_status_from_user 3216:mach_port.mach_port_set_seqno
-3219:mach_port.mach_port_allocate_qos 3220:mach_port.mach_port_allocate_full
-3221:mach_port.task_set_port_space 3222:mach_port.mach_port_get_srights
-3223:mach_port.mach_port_space_info_from_user 3224:mach_port.mach_port_dnrequest_info
+3211:mach_port.mach_port_get_set_status_from_user 3223:mach_port.mach_port_space_info_from_user
 3230:mach_port.mach_port_kobject_from_user 3236:mach_port.mach_port_special_reply_port_reset_link
 3237:mach_port.mach_port_guard_with_flags 3238:mach_port.mach_port_swap_guard
 3239:mach_port.mach_port_kobject_description_from_user
@@ -1058,7 +1054,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 ### MIG routines (osfmk/mach/*.defs, device.defs)
 
 ```
-3224:mach_port.mach_port_dnrequest_info: libdispatch
 3444:task.task_register_dyld_image_infos: dyld
 3445:task.task_unregister_dyld_image_infos: dyld
 3446:task.task_get_dyld_image_infos: dyld

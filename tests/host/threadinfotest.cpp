@@ -153,6 +153,8 @@ int port_destroy(int task, uint32_t name, int32_t expected_pid) {
 }
 int port_get_refs(int, uint32_t, uint32_t, uint32_t*) { return 4; }
 int port_get_context(uint32_t, uint64_t*) { return 4; }
+int port_allocate_full(int, int32_t, uint32_t, uint32_t, uint32_t*) { return 16; }
+int port_receive_op(int, int32_t, uint32_t, PortReceiveOp, uint32_t, uint32_t*) { return 16; }
 int port_set_context(uint32_t, uint64_t) { return 0; }
 int port_peek(int, int32_t, uint32_t, uint32_t, uint32_t*, uint32_t*, int32_t*, uint8_t*, uint32_t*) { return 5; }
 static int set_attr_calls = 0;

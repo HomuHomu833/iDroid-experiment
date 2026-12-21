@@ -2704,6 +2704,88 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.spec(sp);
       return 0;
     }
+    // XNU osfmk/ipc/mach_port.c, mach_debug.c: routines on a task's port space (ipc_space_t:
+    // its control port; any other is IS_NULL, KERN_INVALID_TASK).
+    case gen::MIG_mach_port_allocate_name:
+    case gen::MIG_mach_port_allocate_qos:
+    case gen::MIG_mach_port_allocate_full: {
+      // allocate_name (right, name); allocate_qos (right, qos) -> qos, name;
+      // allocate_full (proto, right, qos, name) -> qos, name. qos: {name:1, prealloc:1}, len.
+      const bool full = rq.id == gen::MIG_mach_port_allocate_full, qos_form = rq.id != gen::MIG_mach_port_allocate_name;
+      if (rq.data_size < (qos_form ? (full ? 16u : 12u) : 8u)) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      const uint32_t right = arg<uint32_t>(rq, 0);
+      uint32_t qos[2] = {1, 0}, name = 0;
+      if (qos_form) memcpy(qos, rq.data + 4, 8);
+      if (full) name = arg<uint32_t>(rq, 12);
+      if (!qos_form) name = arg<uint32_t>(rq, 4);
+      const bool named = qos[0] & 1, valid = name && name != ~0u;
+      int kr = -1;
+      if (!qos_form && !valid) kr = 18;                          // KERN_INVALID_VALUE
+      else if (rq.id == gen::MIG_mach_port_allocate_qos && named) kr = KERN_INVALID_ARGUMENT;
+      else if (kind != Kobj::kTask) kr = 16;                     // KERN_INVALID_TASK
+      else if (full && rq.nports && rq.ports[0]) kr = 18;        // a proto port: KERN_INVALID_VALUE
+      else if (named && !valid) kr = 18;
+      else if (qos[0] & 2) {                                     // prealloc
+        if (qos[1] > ~0u - 68 /*MACH_MSG_SIZE_MAX - MAX_TRAILER_SIZE*/) kr = 6;  // KERN_RESOURCE_SHORTAGE
+        else if (right != 1) kr = 18;
+        qos[0] &= ~2u;
+      }
+      if (kr < 0) {
+        uint32_t made = 0;
+        kr = ipc::port_allocate_full(static_cast<int>(rq.kobj_data), rq.kobj_pid, right, named ? name : 0, &made);
+        name = made;
+      }
+      if (kr || !qos_form) {
+        n = r.simple(kr);
+        return 0;
+      }
+      struct {
+        uint32_t qos[2], name;
+      } out{{qos[0], qos[1]}, name};
+      n = r.simple(KERN_SUCCESS, &out, sizeof out);
+      return 0;
+    }
+    case gen::MIG_mach_port_set_mscount:
+    case gen::MIG_mach_port_set_seqno:
+    case gen::MIG_mach_port_get_srights:
+    case gen::MIG_mach_port_dnrequest_info: {
+      // set_mscount (name, mscount), set_seqno (name, seqno), get_srights (name) -> srights,
+      // dnrequest_info (name) -> total, used: on a receive right. The setters check the name
+      // first (KERN_INVALID_RIGHT for MACH_PORT_NULL or DEAD).
+      const uint32_t name = rq.data_size >= 4 ? arg<uint32_t>(rq, 0) : 0;
+      const bool setter = rq.id == gen::MIG_mach_port_set_mscount || rq.id == gen::MIG_mach_port_set_seqno;
+      if (kind != Kobj::kTask) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      if (setter && (!name || name == ~0u)) {
+        n = r.simple(17 /*KERN_INVALID_RIGHT*/);
+        return 0;
+      }
+      const ipc::PortReceiveOp op = rq.id == gen::MIG_mach_port_set_mscount ? ipc::PortReceiveOp::kSetMscount
+                                    : rq.id == gen::MIG_mach_port_set_seqno ? ipc::PortReceiveOp::kSetSeqno
+                                                                            : ipc::PortReceiveOp::kGetSrights;
+      uint32_t value = 0;
+      int kr = ipc::port_receive_op(static_cast<int>(rq.kobj_data), rq.kobj_pid, name, op,
+                                    setter && rq.data_size >= 8 ? arg<uint32_t>(rq, 4) : 0, &value);
+      if (kr || setter) {
+        n = r.simple(kr);
+      } else if (rq.id == gen::MIG_mach_port_get_srights) {
+        n = r.simple(KERN_SUCCESS, &value, 4);
+      } else {
+        // shortcut: the dead-name requests of a port are not counted here (a request table
+        // XNU grows on demand); report one when a debugging tool needs it.
+        const uint32_t counts[2] = {0, 0};
+        n = r.simple(KERN_SUCCESS, counts, sizeof counts);
+      }
+      return 0;
+    }
+    case gen::MIG_task_set_port_space:  // (table_entries): the table grows on its own
+      n = r.simple(kind == Kobj::kTask ? KERN_SUCCESS : 16 /*KERN_INVALID_TASK*/);
+      return 0;
     case gen::MIG_mach_port_peek: {
       // (name, trailer_type, request_seqnop, trailer_infopCnt) -> request_seqnop, msg_sizep,
       // msg_idp, trailer_infopCnt, trailer_infop[cnt]: what a receive would get, left queued.
