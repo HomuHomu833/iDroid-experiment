@@ -127,6 +127,19 @@ uint64_t own_space_only(uint64_t task) {
 
 }  // namespace
 
+int bank_recipe(uint8_t* out, uint32_t* size) {
+  uint32_t header[] = {3, 0, 0, 0};
+  if (*size < sizeof header || (*size > sizeof header && *size < sizeof header + 500)) return 3;  // KERN_NO_SPACE
+  if (*size > sizeof header) {
+    header[1] = 601;
+    header[3] = static_cast<uint32_t>(snprintf(reinterpret_cast<char*>(out + sizeof header), 500,
+                                               " Bank Context for a pid %d\n", proc::self_pid()) + 1);
+  }
+  memcpy(out, header, sizeof header);
+  *size = sizeof header + header[3];
+  return 0;
+}
+
 uint64_t mach(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case M_task_self_trap: return ipc::kTaskName;
@@ -409,15 +422,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       if (static_cast<uint32_t>(a[1]) != 3) {
         size = 0;
       } else {
-        uint32_t header[] = {3, 0, 0, 0};
-        if (size < sizeof header || (size > sizeof header && size < sizeof header + 500)) return 3;
-        if (size > sizeof header) {
-          header[1] = 601;
-          header[3] = snprintf(reinterpret_cast<char*>(buffer + sizeof header), 500,
-                               " Bank Context for a pid %d\n", proc::self_pid()) + 1;
-        }
-        memcpy(buffer, header, sizeof header);
-        size = sizeof header + header[3];
+        if (int kr = bank_recipe(buffer, &size)) return static_cast<uint64_t>(kr);
         if (!copy_out(a[2], buffer, size)) return 1;
       }
       return copy_out(a[3], &size, sizeof size) ? KERN_SUCCESS : 1;

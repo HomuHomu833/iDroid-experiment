@@ -347,6 +347,15 @@ entries: purgeable control only for a `MAP_MEM_PURGABLE` object, access tracking
 kernel's, page counts are the pages written. An error reply is now the RetCode alone, so a
 caller's in-out arguments stay as they were, as MIG's.
 
+**Done: task state, footprint limit and voucher routines** (`tests/guest/taskmig2.c`).
+`task_terminate` of a process is `KERN_FAILURE`; `task_set_info` has no flavor
+(`TASK_TRACE_MEMORY_INFO` is `KERN_NOT_SUPPORTED`). `task_get_state` gives an empty
+`ARM_DEBUG_STATE64`; `task_set_state` takes one that enables nothing (shortcut: one that does
+is `KERN_NOT_SUPPORTED` where XNU keeps it). `task_set_phys_footprint_limit` is root's and
+exchanges the limit (shortcut: kept, not enforced). A task has no voucher, as in XNU: get is
+null, set succeeds, swap is `KERN_NOT_SUPPORTED`. `mach_voucher_extract_attr_content`,
+`_attr_recipe` and `_all_attr_recipes` give the bank attribute, the only one kept.
+
 **Done: thread_act routines** (`tests/guest/threadmig.c`). `thread_set_state` (and
 `act_set_state`, `act_get_state`, which refuse the caller's own thread) writes
 `ARM_THREAD_STATE64`, the unified `ARM_THREAD_STATE` or `ARM_NEON_STATE64` into a thread of

@@ -982,7 +982,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_vm_map_page_query && rq.id != gen::MIG_vm_region_recurse &&
        rq.id != gen::MIG_task_get_exception_ports_info && rq.id != gen::MIG_mach_vm_page_info &&
        rq.id != gen::MIG_task_purgable_info &&
-       rq.id != gen::MIG_task_inspect &&
+       rq.id != gen::MIG_task_inspect && rq.id != gen::MIG_task_get_state &&
+       rq.id != gen::MIG_task_get_mach_voucher && rq.id != gen::MIG_mach_voucher_debug_info &&
        rq.id != gen::MIG_mach_port_get_set_status_from_user && rq.id != gen::MIG_mach_port_kobject_from_user &&
        rq.id != gen::MIG_mach_port_kobject_description_from_user && rq.id != gen::MIG_mach_port_get_service_port_info &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
@@ -1512,6 +1513,54 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(KERN_SUCCESS, payload, 8);
       return 0;
     }
+    // XNU osfmk/ipc/ipc_voucher.c: (voucher, key, size) -> bytes[*:size]. The bank attribute is
+    // the one a voucher has here; any other key has the default value, no bytes.
+    case gen::MIG_mach_voucher_extract_attr_content:
+    case gen::MIG__kernelrpc_mach_voucher_extract_attr_recipe:
+    case gen::MIG_mach_voucher_extract_all_attr_recipes: {  // (voucher, size)
+      constexpr uint32_t kBank = 3, kHeader = 16, kBankContent = 500;  // MACH_VOUCHER_BANK_CONTENT_SIZE
+      const bool all = rq.id == gen::MIG_mach_voucher_extract_all_attr_recipes;
+      const bool content = rq.id == gen::MIG_mach_voucher_extract_attr_content;
+      if (kind != Kobj::kVoucher) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (rq.data_size < (all ? 4u : 8u)) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      const uint32_t key = all ? kBank : arg<uint32_t>(rq, 0);
+      uint32_t size = arg<uint32_t>(rq, all ? 0 : 4);
+      const uint32_t max = content ? 4096 : 5120;
+      if (size > max) size = max;  // MIG bounds the reply array
+      struct {
+        uint32_t size;
+        uint8_t bytes[kHeader + kBankContent];
+      } out{};
+      if (content && key == kBank && size && size < kBankContent) {
+        n = r.simple(3 /*KERN_NO_SPACE*/);
+        return 0;
+      }
+      if (key == kBank && (!content || size)) {
+        // The content is what follows the recipe's header.
+        out.size = content ? kHeader + kBankContent : size < sizeof out.bytes ? size : sizeof out.bytes;
+        if (int kr = trap::bank_recipe(out.bytes, &out.size)) {
+          n = r.simple(kr);
+          return 0;
+        }
+        if (content) {
+          out.size -= kHeader;
+          memmove(out.bytes, out.bytes + kHeader, out.size);
+        }
+      }
+      const uint32_t padded = (out.size + 3) & ~3u;
+      memset(out.bytes + out.size, 0, padded - out.size);
+      n = r.simple(KERN_SUCCESS, &out, 4 + padded);
+      return 0;
+    }
+    case gen::MIG_mach_voucher_debug_info:
+      n = r.simple(46 /*KERN_NOT_SUPPORTED*/);
+      return 0;
     case gen::MIG_semaphore_destroy:
       // (task) semaphore: a port descriptor
       n = r.simple(rq.nports ? static_cast<int>(ipc::semaphore_destroy(rq.ports[0])) : KERN_INVALID_ARGUMENT);
@@ -2372,6 +2421,68 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(KERN_SUCCESS, &out, sizeof out);
       return 0;
     }
+    case gen::MIG_task_terminate:  // a BSD process ends by its signals, not by this
+      n = r.simple(kind == Kobj::kTask ? 5 /*KERN_FAILURE*/ : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_task_set_info:  // (flavor, ...): TASK_TRACE_MEMORY_INFO (24) is CONFIG_ATM's
+      n = r.simple(kind == Kobj::kTask && arg<uint32_t>(rq, 0) == 24 ? 46 /*KERN_NOT_SUPPORTED*/ : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_task_get_state:
+    case gen::MIG_task_set_state: {
+      // (flavor, count[, state]): osfmk/arm64/machine_task.c takes ARM_DEBUG_STATE64 (15: bvr,
+      // bcr, wvr, wcr [16] and mdscr_el1) for a 64-bit task, and to set, THREAD_STATE_NONE (5)
+      // to drop it. shortcut: no debug state is kept, so one that enables a breakpoint, a
+      // watchpoint or single step is refused; keep it once threads can be given one (ptrace).
+      constexpr uint32_t kWords = 130;
+      const bool set = rq.id == gen::MIG_task_set_state;
+      const uint32_t flavor = arg<uint32_t>(rq, 0), count = arg<uint32_t>(rq, 4);
+      if ((set && kind != Kobj::kTask) || resolve_task() < 0) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+      } else if (set && flavor == 5) {
+        n = r.simple(5 /*KERN_FAILURE*/);  // there is none
+      } else if (flavor != 15 || count != kWords) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+      } else if (!set) {
+        const uint32_t out[1 + kWords] = {kWords};
+        n = r.simple(KERN_SUCCESS, out, sizeof out);
+      } else if (rq.data_size < 8 + 4 * kWords) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+      } else {
+        uint64_t st[kWords / 2];
+        memcpy(st, rq.data + 8, sizeof st);
+        bool enables = st[64] & 1;
+        for (int i = 0; i < 16; ++i) enables |= (st[16 + i] | st[48 + i]) != 0;
+        n = r.simple(enables ? 46 /*KERN_NOT_SUPPORTED*/ : KERN_SUCCESS);
+      }
+      return 0;
+    }
+    case gen::MIG_task_set_phys_footprint_limit: {  // (new_limit MB) -> old_limit
+      // PRIV_VM_FOOTPRINT_LIMIT is root's.
+      int32_t old = -1;
+      if (proc::cred().euid != 0) {
+        n = r.simple(8 /*KERN_NO_ACCESS*/);
+      } else if (kind != Kobj::kTask || !proc::swap_footprint_limit(rq.kobj_pid, arg<int32_t>(rq, 0), &old)) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+      } else {
+        n = r.simple(KERN_SUCCESS, &old, 4);
+      }
+      return 0;
+    }
+    // A task has no voucher of its own in XNU either: get answers the null one, set drops it.
+    case gen::MIG_task_get_mach_voucher:
+      if (resolve_task() < 0) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+      } else {
+        uint32_t name = 0, disp = MACH_MSG_TYPE_MOVE_SEND;
+        n = r.ports(&name, &disp, 1);
+      }
+      return 0;
+    case gen::MIG_task_set_mach_voucher:
+      n = r.simple(kind == Kobj::kTask ? KERN_SUCCESS : 16 /*KERN_INVALID_TASK*/);
+      return 0;
+    case gen::MIG_task_swap_mach_voucher:
+      n = r.simple(46 /*KERN_NOT_SUPPORTED*/);
+      return 0;
     case gen::MIG_task_get_exc_guard_behavior:
     case gen::MIG_task_set_exc_guard_behavior: {
       // task_exc_guard_behavior_t (osfmk/mach/task_info.h): the default at exec is

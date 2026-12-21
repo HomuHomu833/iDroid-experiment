@@ -235,6 +235,7 @@ int spawn_state(const GuestState&, uint32_t) { return EAGAIN; }
 }  // namespace threads
 
 namespace proc {
+bool swap_footprint_limit(int32_t, int32_t, int32_t*) { return false; }
 int32_t self_pid() { return getpid(); }
 void stay_if_ending() {}
 int32_t asid_of_pid(int32_t) { return 100000; }
@@ -375,6 +376,7 @@ AuditIdentity audit_identity_of_pid(int32_t pid) { return {proc::asid_of_pid(pid
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
 uint32_t security_config_of(int32_t) { return 0; }
 bool platform_binary_of(int32_t) { return false; }
+int bank_recipe(uint8_t*, uint32_t*) { return 4; }
 const char* kernel_version() { return ""; }
 }  // namespace trap
 

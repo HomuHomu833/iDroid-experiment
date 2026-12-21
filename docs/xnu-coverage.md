@@ -16,20 +16,14 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-322 of 345 handled, 23 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+334 of 345 handled, 11 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
-3223:mach_port.mach_port_space_info_from_user 3401:task.task_terminate 3406:task.task_set_info
-3411:task.thread_create_from_user 3433:task.task_get_state 3434:task.task_set_state
-3435:task.task_set_phys_footprint_limit 3439:task.task_get_mach_voucher
-3440:task.task_set_mach_voucher 3441:task.task_swap_mach_voucher
+3223:mach_port.mach_port_space_info_from_user 3411:task.thread_create_from_user
 3456:task.task_dyld_process_info_notify_register 3459:task.task_dyld_process_info_notify_deregister
 3464:task.task_map_kcdata_object_64 3465:task.task_register_hardened_exception_handler
 3628:thread_act.thread_convert_thread_state 3631:thread_act.thread_adopt_exception_handler
 3632:thread_act.thread_suspend2 3633:thread_act.thread_resume2
-5400:mach_voucher.mach_voucher_extract_attr_content
-5401:mach_voucher._kernelrpc_mach_voucher_extract_attr_recipe
-5402:mach_voucher.mach_voucher_extract_all_attr_recipes 5404:mach_voucher.mach_voucher_debug_info
 51471:arcade_register.arcade_register_new_upcall
 ```
 
@@ -1043,7 +1037,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 ```
 3456:task.task_dyld_process_info_notify_register: dyld
 3459:task.task_dyld_process_info_notify_deregister: dyld
-5404:mach_voucher.mach_voucher_debug_info: libdispatch system_cmds
 ```
 
 ### fcntl commands (bsd/sys/fcntl.h)

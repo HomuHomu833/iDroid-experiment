@@ -44,6 +44,9 @@ bool copy_out(uint64_t dst, const void* src, size_t n);
 Sys bsd(Ctx& c, int num, const uint64_t* a);
 void task_counters(int host_pid, uint8_t (&task)[96], bool want_vsize = true);
 uint64_t mach(Ctx& c, int num, const uint64_t* a);
+// A voucher's bank attribute as a recipe {key, command, previous_voucher, content_size; content}
+// into the `*size` bytes at `out`; *size becomes what it takes. A kern_return_t.
+int bank_recipe(uint8_t* out, uint32_t* size);
 
 // In a forked child: forget the parent's psynch mutex handoffs.
 void reset_sync_after_fork();

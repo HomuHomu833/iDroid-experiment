@@ -208,6 +208,8 @@ struct Proc {
   int32_t jetsam_priority;        // memorystatus band (JETSAM_PRIORITY_DEFAULT, 180, until one is set)
   uint64_t jetsam_user_data;      // what SET_PRIORITY_PROPERTIES gave with it
   int32_t memlimit[2];            // active and inactive memory limit in MB, from spawn (0: default)
+  bool footprint_limit_set;       // task_set_phys_footprint_limit gave footprint_limit (MB, -1: none)
+  int32_t footprint_limit;
   uint32_t memstat_flags;         // kMemlimit*Fatal, and the kMemorystatusRelaunch* bits
   uint32_t pcaction;              // p_pcaction: process control state (from spawn or PCONTROL)
   bool sigchld_posted;            // SIGCHLD for this child has been posted (once per child)
@@ -1837,6 +1839,17 @@ bool memlimits_of(int32_t pid, int32_t out[4]) {
   out[1] = p->memstat_flags & kMemlimitActiveFatal ? 1 : 0;  // MEMORYSTATUS_MEMLIMIT_ATTR_FATAL
   out[2] = p->memlimit[1];
   out[3] = p->memstat_flags & kMemlimitInactiveFatal ? 1 : 0;
+  return true;
+}
+
+bool swap_footprint_limit(int32_t pid, int32_t limit_mb, int32_t* old_mb) {
+  if (!g) return false;
+  shm::Hold h(g->lock);
+  Proc* p = pid > 0 ? by_pid(pid) : nullptr;
+  if (!p || p->exited) return false;
+  *old_mb = p->footprint_limit_set ? p->footprint_limit : p->memlimit[0] ? p->memlimit[0] : -1;
+  p->footprint_limit = limit_mb;
+  p->footprint_limit_set = true;
   return true;
 }
 
@@ -4461,6 +4474,7 @@ void apply_spawn_policy(Proc& p, const SpawnPolicy& sp, uint32_t proc_type) {
   // shortcut: the limits are kept and reported, not enforced (footprint here is RSS, which
   // counts shared pages XNU's phys_footprint does not); enforce them once footprint is XNU's.
   p.memlimit[0] = active, p.memlimit[1] = inactive;
+  p.footprint_limit_set = false;
   p.memstat_flags = (p.memstat_flags & ~(kMemlimitActiveFatal | kMemlimitInactiveFatal)) | fatal;
 }
 }  // namespace

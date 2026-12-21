@@ -231,6 +231,9 @@ static_assert(sizeof(MemstatEntry) == 24);
 int memstat_entries(int32_t pid, MemstatEntry* out, int cap);
 // memorystatus_memlimit_properties_t of `pid` (0 for a default limit). False if there is none.
 bool memlimits_of(int32_t pid, int32_t out[4]);
+// The phys_footprint ledger's limit of `pid` in MB (-1: none), exchanged. shortcut: kept and
+// reported, not enforced, as the spawn's limits. False if there is no such process.
+bool swap_footprint_limit(int32_t pid, int32_t limit_mb, int32_t* old_mb);
 // proc_info SETCONTROL PROC_SELFSET_PCONTROL: EINVAL past P_PCMAX (3). The process control
 // state of `pid` as proc_bsdinfo's pbi_flags show it (PROC_FLAG_PC_THROTTLE 0x200, _SUSP 0x400,
 // _KILL 0x600).
