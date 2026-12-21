@@ -16,27 +16,22 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-302 of 345 handled, 43 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+314 of 345 handled, 31 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
 3223:mach_port.mach_port_space_info_from_user 3401:task.task_terminate 3406:task.task_set_info
 3411:task.thread_create_from_user 3433:task.task_get_state 3434:task.task_set_state
 3435:task.task_set_phys_footprint_limit 3439:task.task_get_mach_voucher
 3440:task.task_set_mach_voucher 3441:task.task_swap_mach_voucher
-3444:task.task_register_dyld_image_infos 3445:task.task_unregister_dyld_image_infos
-3446:task.task_get_dyld_image_infos 3447:task.task_register_dyld_shared_cache_image_info
-3448:task.task_register_dyld_set_dyld_state 3449:task.task_register_dyld_get_process_state
-3451:task.task_inspect 3452:task.task_get_exc_guard_behavior 3453:task.task_set_exc_guard_behavior
 3456:task.task_dyld_process_info_notify_register 3459:task.task_dyld_process_info_notify_deregister
-3461:task.task_test_sync_upcall 3462:task.task_set_corpse_forking_behavior
-3463:task.task_test_async_upcall_propagation 3464:task.task_map_kcdata_object_64
-3465:task.task_register_hardened_exception_handler 3601:thread_act.act_get_state_to_user
-3602:thread_act.act_set_state_from_user 3604:thread_act.thread_set_state_from_user
-3607:thread_act.thread_abort 3608:thread_act.thread_abort_safely
-3610:thread_act.thread_get_special_port_from_user 3611:thread_act.thread_set_special_port
-3628:thread_act.thread_convert_thread_state 3629:thread_act.thread_raise_exception
-3631:thread_act.thread_adopt_exception_handler 3632:thread_act.thread_suspend2
-3633:thread_act.thread_resume2 5400:mach_voucher.mach_voucher_extract_attr_content
+3464:task.task_map_kcdata_object_64 3465:task.task_register_hardened_exception_handler
+3601:thread_act.act_get_state_to_user 3602:thread_act.act_set_state_from_user
+3604:thread_act.thread_set_state_from_user 3607:thread_act.thread_abort
+3608:thread_act.thread_abort_safely 3610:thread_act.thread_get_special_port_from_user
+3611:thread_act.thread_set_special_port 3628:thread_act.thread_convert_thread_state
+3629:thread_act.thread_raise_exception 3631:thread_act.thread_adopt_exception_handler
+3632:thread_act.thread_suspend2 3633:thread_act.thread_resume2
+5400:mach_voucher.mach_voucher_extract_attr_content
 5401:mach_voucher._kernelrpc_mach_voucher_extract_attr_recipe
 5402:mach_voucher.mach_voucher_extract_all_attr_recipes 5404:mach_voucher.mach_voucher_debug_info
 51471:arcade_register.arcade_register_new_upcall
@@ -1050,12 +1045,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 ### MIG routines (osfmk/mach/*.defs, device.defs)
 
 ```
-3444:task.task_register_dyld_image_infos: dyld
-3445:task.task_unregister_dyld_image_infos: dyld
-3446:task.task_get_dyld_image_infos: dyld
-3447:task.task_register_dyld_shared_cache_image_info: dyld
-3448:task.task_register_dyld_set_dyld_state: dyld
-3449:task.task_register_dyld_get_process_state: dyld
 3456:task.task_dyld_process_info_notify_register: dyld
 3459:task.task_dyld_process_info_notify_deregister: dyld
 5404:mach_voucher.mach_voucher_debug_info: libdispatch system_cmds

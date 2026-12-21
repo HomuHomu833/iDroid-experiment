@@ -52,6 +52,9 @@ void task_destroy(int task, int32_t pid);
 uint32_t task_port_name(int task, int32_t pid = -1);
 // Published deferred reclamation ring range per task (for mach_vm_deferred_reclamation_buffer_query).
 void set_reclaim_buffer(uint64_t addr, uint64_t size);
+// task_exc_guard_behavior_t a task index set since its exec (*set false: none, the default).
+bool task_exc_guard(int task, int32_t pid, bool* set, uint8_t* value);
+bool store_task_exc_guard(int task, int32_t pid, uint8_t value);
 bool get_reclaim_buffer(int task, uint64_t* addr, uint64_t* size);
 // A send right to the restricted task_name port.
 uint32_t task_name_port_name(int task, int32_t expected_pid);

@@ -158,6 +158,8 @@ int port_receive_op(int, int32_t, uint32_t, PortReceiveOp, uint32_t, uint32_t*) 
 int port_guard_op(int, int32_t, uint32_t, bool, uint64_t, uint64_t) { return 16; }
 int port_set_members(int, int32_t, uint32_t, std::vector<uint32_t>&) { return 16; }
 int port_send_or_receive(int, int32_t, uint32_t) { return 16; }
+bool task_exc_guard(int, int32_t, bool*, uint8_t*) { return false; }
+bool store_task_exc_guard(int, int32_t, uint8_t) { return false; }
 int port_set_context(uint32_t, uint64_t) { return 0; }
 int port_peek(int, int32_t, uint32_t, uint32_t, uint32_t*, uint32_t*, int32_t*, uint8_t*, uint32_t*) { return 5; }
 static int set_attr_calls = 0;
@@ -372,6 +374,7 @@ bool deliver_signal(int, const siginfo_t*, ucontext_t*) { return false; }
 AuditIdentity audit_identity_of_pid(int32_t pid) { return {proc::asid_of_pid(pid), -1}; }
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
 uint32_t security_config_of(int32_t) { return 0; }
+bool platform_binary_of(int32_t) { return false; }
 const char* kernel_version() { return ""; }
 }  // namespace trap
 

@@ -253,6 +253,8 @@ struct Task {
   uint64_t reclaim_addr;        // guest VA of deferred reclamation ring (0 if none)
   uint64_t reclaim_size;        // mapped byte size of deferred reclamation ring
   bool ever_used;               // slot has been allocated at least once
+  bool exc_guard_set;           // task_set_exc_guard_behavior since its exec (else the default)
+  uint8_t exc_guard;            // task_exc_guard_behavior_t, when exc_guard_set
 };
 
 // Registry entries that have one port each. A node id is an index into the registry, and
@@ -2323,6 +2325,8 @@ int task_create_for_spawn(int32_t pid, int parent, bool inherit_vm) {
   if (t < 0) return -1;
   if (parent >= 0 && parent < kMaxTasks) {
     memcpy(g->tasks[t].comm, g->tasks[parent].comm, sizeof g->tasks[t].comm);
+    g->tasks[t].exc_guard_set = g->tasks[parent].exc_guard_set;  // task_create_internal inherits it
+    g->tasks[t].exc_guard = g->tasks[parent].exc_guard;
     // Special and registered ports are inherited: each copy holds a send right.
     for (int i = 0; i < 3; ++i) {
       uint32_t id = g->tasks[parent].registered[i];
@@ -2499,6 +2503,27 @@ void set_task_comm(int task, const char* path_or_comm) {
   if (!tk.used) return;
   snprintf(tk.comm, sizeof tk.comm, "%s", s);
   tk.recv_limit_logged = false;
+  tk.exc_guard_set = false;  // exec sets the default again (task_set_exc_guard_default)
+}
+
+bool task_exc_guard(int t, int32_t pid, bool* set, uint8_t* value) {
+  if (!g || t < 0 || t >= kMaxTasks) return false;
+  IpcHold h;
+  const Task& tk = g->tasks[t];
+  if (!tk.used || (pid >= 0 && tk.pid != pid)) return false;
+  *set = tk.exc_guard_set;
+  *value = tk.exc_guard;
+  return true;
+}
+
+bool store_task_exc_guard(int t, int32_t pid, uint8_t value) {
+  if (!g || t < 0 || t >= kMaxTasks) return false;
+  IpcHold h;
+  Task& tk = g->tasks[t];
+  if (!tk.used || (pid >= 0 && tk.pid != pid)) return false;
+  tk.exc_guard_set = true;
+  tk.exc_guard = value;
+  return true;
 }
 
 uint32_t task_port_name(int t, int32_t pid) {

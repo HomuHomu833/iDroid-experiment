@@ -982,6 +982,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_vm_map_page_query && rq.id != gen::MIG_vm_region_recurse &&
        rq.id != gen::MIG_task_get_exception_ports_info && rq.id != gen::MIG_mach_vm_page_info &&
        rq.id != gen::MIG_task_purgable_info &&
+       rq.id != gen::MIG_task_inspect &&
        rq.id != gen::MIG_mach_port_get_set_status_from_user && rq.id != gen::MIG_mach_port_kobject_from_user &&
        rq.id != gen::MIG_mach_port_kobject_description_from_user && rq.id != gen::MIG_mach_port_get_service_port_info &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
@@ -2321,6 +2322,82 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       sp.u32(cnt);
       sp.append(info, cnt * 4);
       n = r.spec(sp);
+      return 0;
+    }
+    // XNU osfmk/kern/task.c: the dyld routines. kdebug_trace_dyld succeeds without looking
+    // at the task while kdebug does not trace DBG_DYLD (it never does here), after
+    // KERN_INVALID_ADDRESS for no infos.
+    case gen::MIG_task_register_dyld_image_infos:      // (infos[OOL], infosCnt)
+    case gen::MIG_task_unregister_dyld_image_infos: {
+      uint32_t count = 0;
+      uint64_t addr = 0;
+      if (rq.bits & MACH_MSGH_BITS_COMPLEX) memcpy(&count, rq.body, 4);
+      if (count != 1 || rq.size < 24 + 4 + 16 || rq.body[4 + 11] != 1 /*MACH_MSG_OOL_DESCRIPTOR*/) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      memcpy(&addr, rq.body + 4, 8);
+      n = r.simple(addr ? KERN_SUCCESS : 1 /*KERN_INVALID_ADDRESS*/);
+      return 0;
+    }
+    case gen::MIG_task_register_dyld_shared_cache_image_info:  // (cache_img, no_cache, private_cache)
+      n = r.simple(kind == Kobj::kTask && static_cast<int>(rq.kobj_data) == ipc::current_task() ? KERN_SUCCESS
+                                                                                            : 16 /*KERN_INVALID_TASK*/);
+      return 0;
+    case gen::MIG_task_get_dyld_image_infos:
+    case gen::MIG_task_register_dyld_set_dyld_state:
+    case gen::MIG_task_register_dyld_get_process_state:
+    // DEVELOPMENT || DEBUG only:
+    case gen::MIG_task_test_sync_upcall:
+    case gen::MIG_task_test_async_upcall_propagation:
+    case gen::MIG_task_set_corpse_forking_behavior:
+      n = r.simple(46 /*KERN_NOT_SUPPORTED*/);
+      return 0;
+    case gen::MIG_task_inspect: {
+      // (flavor, info_outCnt) -> info_out[*:4]: CONFIG_PERVASIVE_CPI. Any task port but a name
+      // port (task_inspect_t); else TASK_NULL, KERN_INVALID_ARGUMENT.
+      const uint32_t flavor = rq.data_size >= 4 ? arg<uint32_t>(rq, 0) : 0;
+      uint32_t cnt = rq.data_size >= 8 ? arg<uint32_t>(rq, 4) : 0;
+      if (cnt > 4) cnt = 4;  // MIG bounds the reply array
+      if (resolve_task() < 0 || flavor != 1 /*TASK_INSPECT_BASIC_COUNTS*/ || cnt < 4) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      // shortcut: instructions and cycles are 0 (recount reads the PMU; Android gives no
+      // app its counters); read perf_event counters per thread if a profiler needs them.
+      struct {
+        uint32_t count;
+        uint64_t instructions, cycles;
+      } __attribute__((packed)) out{4, 0, 0};
+      n = r.simple(KERN_SUCCESS, &out, sizeof out);
+      return 0;
+    }
+    case gen::MIG_task_get_exc_guard_behavior:
+    case gen::MIG_task_set_exc_guard_behavior: {
+      // task_exc_guard_behavior_t (osfmk/mach/task_info.h): the default at exec is
+      // task_set_exc_guard_default's: launchd's MP_CORPSE | VM_FATAL, a platform binary's
+      // _TASK_EXC_GUARD_ALL_FATAL, other code's none.
+      const int task = kind == Kobj::kTask ? static_cast<int>(rq.kobj_data) : -1;
+      bool set = false;
+      uint8_t cur = 0;
+      if (task < 0 || !ipc::task_exc_guard(task, rq.kobj_pid, &set, &cur)) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      if (!set) cur = rq.kobj_pid == 1 ? 0x59 : trap::platform_binary_of(rq.kobj_pid) ? 0x99 : 0;
+      if (rq.id == gen::MIG_task_get_exc_guard_behavior) {
+        uint32_t v = cur;
+        n = r.simple(KERN_SUCCESS, &v, 4);
+        return 0;
+      }
+      const uint32_t want = rq.data_size >= 4 ? arg<uint32_t>(rq, 0) : 0;
+      int kr = 0;
+      if (want & ~0xffu) kr = 18;  // KERN_INVALID_VALUE
+      // A release kernel only upgrades: DELIVER and FATAL stay once set, ONCE is not added.
+      else if ((cur & 0x99u) & ~(want & 0x99u)) kr = 53;  // KERN_DENIED
+      else if ((want & 0x22u) & ~(cur & 0x22u)) kr = 53;
+      else ipc::store_task_exc_guard(task, rq.kobj_pid, static_cast<uint8_t>(want));
+      n = r.simple(kr);
       return 0;
     }
     case gen::MIG_task_purgable_info: {

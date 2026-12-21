@@ -347,6 +347,18 @@ entries: purgeable control only for a `MAP_MEM_PURGABLE` object, access tracking
 kernel's, page counts are the pages written. An error reply is now the RetCode alone, so a
 caller's in-out arguments stay as they were, as MIG's.
 
+**Done: task routines of the release kernel** (`tests/guest/taskmig.c`). The dyld
+registration routines succeed as `kdebug_trace_dyld` does while kdebug does not trace dyld
+(`KERN_INVALID_ADDRESS` for no infos); the shared-cache one wants the caller's own task;
+`task_get_dyld_image_infos`, `_set_dyld_state`, `_get_process_state` and the routines only
+DEVELOPMENT/DEBUG kernels have (`task_test_sync_upcall`, `_async_upcall_propagation`,
+`task_set_corpse_forking_behavior`) are `KERN_NOT_SUPPORTED`. `task_inspect` answers
+`TASK_INSPECT_BASIC_COUNTS` (shortcut: instructions and cycles 0, no PMU). The exc-guard
+behavior is kept per task, inherited by fork and reset by exec to
+`task_set_exc_guard_default`'s (launchd `MP_CORPSE | VM_FATAL`, a platform binary all fatal,
+other code none; shortcut: the platform-restrictions entitlements are not read), and a set
+may only upgrade it (`KERN_DENIED`).
+
 **Done: port space routines** (`tests/guest/portmig.c`). `mach_port_allocate_name`,
 `_qos` and `_full` make a receive right or port set at the name asked (`KERN_NAME_EXISTS`
 where one is) or at one picked, with XNU's order of checks (a name given to `_qos`, a proto
