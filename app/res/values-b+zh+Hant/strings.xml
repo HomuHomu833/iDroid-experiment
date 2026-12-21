@@ -5,6 +5,7 @@
     <string name="status_first_boot_detail">大約需要一分鐘，以後啟動會更快。</string>
     <string name="status_failed">iOS 沒有啟動</string>
     <string name="status_failed_detail">日誌在 files/ikernel.log</string>
+    <string name="status_failed_phantom">可能被 Android 的 32 子程序限制終止。請在開發者選項或用 ADB 解除限制。</string>
 
     <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
     <string name="next">下一步</string>

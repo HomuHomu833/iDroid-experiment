@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v36\n"
+const launchdPruneVersion = "p1-2-v37\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -209,15 +209,13 @@ var launchdDisabledLabels = []string{
 	"com.apple.findmy.findmybeaconingd",
 	"com.apple.pipelined",
 
-	// Screen Time / Family Controls / MDM / Device Configuration.
+	// Screen Time / Family Controls / MDM.
 	"com.apple.ScreenTimeSettingsAgent",
 	"com.apple.UsageTrackingAgent",
 	"com.apple.FamilyControlsAgent",
 	"com.apple.ManagedSettingsAgent",
 	"com.apple.familycircled",
 	"com.apple.askpermissiond",
-	"com.apple.deviceconfigurationd",
-	"com.apple.DeviceConfigurationAgent",
 	"com.apple.appmanagedfeaturesd",
 
 	// Continuity / CarPlay / External Accessories / OTA Assets / Telemetry / Indexers.
@@ -414,6 +412,10 @@ var launchdReenabledLabels = append([]string{
 	"com.apple.financed",
 	"com.apple.ScreenTimeAgent",
 	"com.apple.dmd",
+	// Keep the system and user configuration providers available to profile clients
+	// through their Mach services. They need no eager startup (#3820).
+	"com.apple.deviceconfigurationd",
+	"com.apple.DeviceConfigurationAgent",
 }, accountServiceLabels...)
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -716,6 +718,8 @@ var watchOwnLabels = map[string]bool{
 // registry has no motion sensors to serve (registry.go), and it was never run there, nor
 // was passd.
 var watchDisabledLabels = []string{
+	"com.apple.deviceconfigurationd",
+	"com.apple.DeviceConfigurationAgent",
 	"com.apple.accessoryd",
 	"com.apple.biomed",
 	"com.apple.searchd",
@@ -1070,6 +1074,7 @@ func jobCmd(args []string) (result error) {
 		if err := seedAirPlayClock(*root); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set AirPlay's network clock: %v\n", err)
 		}
+		seedScreenRecording(*root)
 		if err := seedManagedGlobalPrefs(*root, false); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set managed global preferences: %v\n", err)
 		}

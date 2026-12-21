@@ -674,20 +674,21 @@ if [ "$TARGET" = local ] && [ ! -x build/host/stacklayouttest ]; then
     tests/host/stacklayouttest.cpp -o build/host/stacklayouttest
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
-if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
+build_workqtest() {
   WQOBJ="$OBJ/workq"
   mkdir -p "$WQOBJ"
-  wq_objs=""
   for src in tests/host/workqtest.cpp kernel/entry.S kernel/*.cpp; do
     [ "$src" = kernel/main.cpp ] && continue
     o="$WQOBJ/$(basename "$src").o"
-    wq_objs="$wq_objs $o"
+    set -- "$@" "$o"
     spawn "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -fno-stack-protector -c "$src" -o "$o"
   done
   wait_pool
-  # shellcheck disable=SC2086
-  "${CXX_HOST:-c++}" -static $wq_objs -o build/host/workqtest
+  "${CXX_HOST:-c++}" -static "$@" -o build/host/workqtest
   rm -rf "$WQOBJ"
+}
+if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
+  build_workqtest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/tsdtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -static -pthread \

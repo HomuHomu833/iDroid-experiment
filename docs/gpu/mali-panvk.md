@@ -10,10 +10,10 @@ the user chooses PanVK over a working vendor driver.
 1. **Selectable Mesa PanVK (`libvulkan_panfrost.so`) via `libadrenotools`:**
    A package that carries the driver offers **PanVK** in Settings → Display and graphics →
    GPU Driver. **Auto** detects Mali's kbase (`/dev/mali0` or `/dev/mali`) and, on a first
-   boot or after the package or system changes, tries the device's own driver first: a usable
+   boot or after the package, system or driver mode changes, tries the device's own driver first: a usable
    system driver keeps drawing, and PanVK is selected only as its fallback (or when the user
    chooses PanVK explicitly). As with other drivers, the driver and reduced mode that last
-   took the device are remembered for the same package and system. The driver runs with
+   took the device are remembered for the same package, system and driver mode. The driver runs with
    `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` and, at the small floor, `M2V_SMALL_FLOOR=1`
    (512-thread compute workgroups and optional `shaderOutputLayer`;
    `shaderOutputViewportIndex` is already optional in `metal2vulkan`'s floor). When PanVK

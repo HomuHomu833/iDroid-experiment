@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// What Finder's copy asks of the kernel (DesktopServicesHelper, copyfile): mkdir_extended
-// (mkdirx_np) makes each folder of the copy; accessx_np's read rights (_RATTR_OK, _REXT_OK,
-// _RPERM_OK) are read rights, granted on a folder its owner cannot write; and a symbolic
-// link opened with O_SYMLINK is on the same device lstat names, which copyfile checks before
-// it copies the link.
-#include <errno.h>
+// What Finder's copy (DesktopServicesHelper, copyfile) asks of the kernel besides
+// mkdir_extended (extended.c): accessx_np's read rights (_RATTR_OK, _REXT_OK, _RPERM_OK) are
+// read rights, granted on a folder its owner cannot write; and a symbolic link opened with
+// O_SYMLINK is on the same device lstat names, which copyfile checks before it copies the link.
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/acl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -39,24 +36,6 @@ int main(void) {
   char dir[PATH_MAX];
   if (!realpath(raw_dir, dir)) return 1;
 
-  // mkdir_extended with a mode and no owner or ACL: what mkdirx_np sends.
-  char made[PATH_MAX];
-  snprintf(made, sizeof made, "%s/made", dir);
-  filesec_t fsec = filesec_init();
-  mode_t mode = 0755;
-  if (!fsec || filesec_set_property(fsec, FILESEC_MODE, &mode) != 0) return 1;
-  errno = 0;
-  int r = mkdirx_np(made, fsec);
-  REC("mkdirx_np", "r=%d errno=%d", r, r ? errno : 0);
-  struct stat st;
-  r = stat(made, &st);
-  REC("mkdirx_np made", "r=%d dir=%d mode=%o mine=%d", r, r == 0 && S_ISDIR(st.st_mode),
-      r == 0 ? (unsigned)(st.st_mode & 07777) : 0u, r == 0 && st.st_uid == geteuid());
-  errno = 0;
-  r = mkdirx_np(made, fsec);
-  REC("mkdirx_np again", "r=%d errno=%d", r, r ? errno : 0);
-  filesec_free(fsec);
-
   // A folder its owner may read and search but not write.
   char ro[PATH_MAX];
   snprintf(ro, sizeof ro, "%s/ro", dir);
@@ -71,7 +50,7 @@ int main(void) {
   // A symbolic link: fstat of its O_SYMLINK descriptor and lstat of its name agree.
   char lnk[PATH_MAX];
   snprintf(lnk, sizeof lnk, "%s/lnk", dir);
-  if (symlink("made", lnk) != 0) return 1;
+  if (symlink("ro", lnk) != 0) return 1;
   struct stat by_name, by_fd;
   int lr = lstat(lnk, &by_name);
   int fd = open(lnk, O_RDONLY | O_SYMLINK);
@@ -84,7 +63,6 @@ int main(void) {
   unlink(lnk);
   chmod(ro, 0755);
   rmdir(ro);
-  rmdir(made);
   rmdir(dir);
   ABI_END();
   return 0;

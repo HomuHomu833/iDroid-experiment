@@ -72,6 +72,11 @@ final class PhoneDisplay {
 
     String spec() { return mode() + "@" + scale; }
 
+    /** View pixels to drawing pixels on one axis, including a surface still at its old size. */
+    static float surfaceScale(int view, int surface) {
+        return view > 0 && surface > 0 && view != surface ? (float) surface / view : 1f;
+    }
+
     /** Snap an initial contact at the host rim to the corresponding edge of a 1:1 frame. */
     static float snapToHostRim(float y, int hostHeight, float top, float bottom, float band) {
         if (y >= hostHeight - band) return bottom;

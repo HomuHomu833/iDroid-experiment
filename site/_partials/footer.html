@@ -20,9 +20,20 @@
 (function () {
   // A language picked here is kept: the redirect in the head reads it.
   var l = document.querySelector('a.lang');
-  if (l) l.addEventListener('click', function () {
-    try { localStorage.setItem('lang', l.getAttribute('data-lang-to')); } catch (e) {}
-  });
+  if (l) {
+    // Keep the section of a translated page, not a fragment on the fallback home page.
+    if (l.origin === location.origin && document.querySelector('link[rel="alternate"][hreflang]')) {
+      function keepSection() {
+        l.search = location.search;
+        l.hash = location.hash;
+      }
+      keepSection();
+      window.addEventListener('hashchange', keepSection);
+    }
+    l.addEventListener('click', function () {
+      try { localStorage.setItem('lang', l.getAttribute('data-lang-to')); } catch (e) {}
+    });
+  }
   var els = document.querySelectorAll('.reveal');
   if (!('IntersectionObserver' in window)) { els.forEach(function (e) { e.classList.add('in'); }); return; }
   var io = new IntersectionObserver(function (entries) {

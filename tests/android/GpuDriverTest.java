@@ -259,6 +259,96 @@ public class GpuDriverTest {
         if (Gpu.includePanvk(false, true, Gpu.DriverMode.AUTO)) throw new AssertionError("unpackaged PanVK");
     }
 
+    private static void checkDriverModeStamp(File home, File driver, File log) throws Exception {
+        String base = "1700000000000 build/fingerprint";
+        java.util.Set<String> stamps = new java.util.HashSet<>();
+        for (Gpu.DriverMode mode : Gpu.DriverMode.values()) {
+            if (!stamps.add(Gpu.driverStamp(base, mode)))
+                throw new AssertionError("duplicate driver stamp for " + mode);
+        }
+
+        String autoStamp = Gpu.driverStamp(base, Gpu.DriverMode.AUTO);
+        String panvkStamp = Gpu.driverStamp(base, Gpu.DriverMode.PANVK);
+        String turnipStamp = Gpu.driverStamp(base, Gpu.DriverMode.TURNIP);
+        String systemStamp = Gpu.driverStamp(base, Gpu.DriverMode.SYSTEM);
+
+        // Switching Auto -> PanVK -> Auto on Mali-G78 must not leave Auto stuck on PanVK.
+        List<Gpu.Driver> mali = Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.PANVK);
+        Gpu.Attempt panvkSmall = new Gpu.Attempt(Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL);
+        List<String> panvkSaved = Arrays.asList(Gpu.formatRecord(panvkSmall, panvkStamp, true).trim().split("\n"));
+
+        // Staying in explicit PanVK still promotes its remembered small-floor attempt.
+        List<Gpu.Attempt> stillPanvk = Gpu.attempts(Device.PHONE,
+                Gpu.orderDrivers(mali, Gpu.DriverMode.PANVK, false, panvkSaved, panvkStamp),
+                true, false);
+        Gpu.promoteRemembered(stillPanvk, panvkSaved, panvkStamp);
+        checkAttempt(stillPanvk.get(0), Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL);
+
+        // Returning to Auto ignores the PanVK-mode record and restores the system-first order
+        // with the phone adapter ahead of PanVK's small floor.
+        List<Gpu.Driver> backToAutoDrivers = Gpu.orderDrivers(mali, Gpu.DriverMode.AUTO, false, panvkSaved, autoStamp);
+        if (!backToAutoDrivers.equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.PANVK)))
+            throw new AssertionError("Auto stayed on explicit PanVK: " + backToAutoDrivers);
+        List<Gpu.Attempt> backToAuto = Gpu.attempts(Device.PHONE, backToAutoDrivers, true, false);
+        Gpu.promoteRemembered(backToAuto, panvkSaved, autoStamp);
+        checkAttempt(backToAuto.get(0), Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
+        checkAttempt(backToAuto.get(3), Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS);
+        checkAttempt(backToAuto.get(4), Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL);
+
+        // A PanVK fallback discovered under Auto is still remembered on the next Auto boot.
+        List<String> autoPanvkSaved = Arrays.asList(Gpu.formatRecord(panvkSmall, autoStamp, true).trim().split("\n"));
+        List<Gpu.Attempt> autoPanvk = Gpu.attempts(Device.PHONE,
+                Gpu.orderDrivers(mali, Gpu.DriverMode.AUTO, false, autoPanvkSaved, autoStamp),
+                true, false);
+        Gpu.promoteRemembered(autoPanvk, autoPanvkSaved, autoStamp);
+        checkAttempt(autoPanvk.get(0), Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL);
+
+        // Pre-fix records stamped without a driver mode do not match Auto after an upgrade.
+        List<String> legacyPanvk = Arrays.asList("panvk", base, "small");
+        if (!Gpu.orderDrivers(mali, Gpu.DriverMode.AUTO, false, legacyPanvk, autoStamp)
+                .equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.PANVK)))
+            throw new AssertionError("legacy unstamped-mode PanVK record matched Auto");
+
+        // Switching Auto -> Turnip -> Auto must not leave Auto stuck on Turnip.
+        List<Gpu.Driver> adreno = Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP);
+        Files.write(driver.toPath(), Arrays.asList("turnip", turnipStamp));
+        boolean preferAfterTurnip = Gpu.preferTurnip(home, autoStamp, Device.PHONE, false);
+        if (preferAfterTurnip) throw new AssertionError("explicit Turnip stuck in preferTurnip");
+        if (!Gpu.orderDrivers(adreno, Gpu.DriverMode.AUTO, preferAfterTurnip,
+                Arrays.asList("turnip", turnipStamp), autoStamp)
+                .equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP)))
+            throw new AssertionError("Auto stayed on explicit Turnip");
+
+        // Switching Auto -> System -> Auto on a Turnip-preferred SoC restores the SoC preference,
+        // while a system fallback recorded under Auto still sticks in Auto.
+        Files.write(driver.toPath(), Arrays.asList("system", systemStamp));
+        if (!Gpu.preferTurnip(home, autoStamp, Device.PHONE, true))
+            throw new AssertionError("explicit System suppressed SoC Turnip preference after returning to Auto");
+        Files.write(driver.toPath(), Arrays.asList("system", autoStamp));
+        if (Gpu.preferTurnip(home, autoStamp, Device.PHONE, true))
+            throw new AssertionError("Auto system fallback did not suppress SoC Turnip preference");
+
+        // On Mac, rt-device-lost falls back to Turnip under Auto, while a System-mode record
+        // does not carry across into a fresh Auto boot.
+        Files.write(log.toPath(), Arrays.asList("reims-vgpu: device lost (rt-device-lost)"));
+        if (!Gpu.preferTurnip(home, autoStamp, Device.MAC, false))
+            throw new AssertionError("Mac rt-device-lost did not prefer Turnip under Auto");
+        Files.write(driver.toPath(), Arrays.asList("system", systemStamp));
+        if (Gpu.preferTurnip(home, autoStamp, Device.MAC, false))
+            throw new AssertionError("Mac System-mode record carried into Auto");
+
+        // Passing a snapshotted record into preferTurnip() must not re-read gpu-driver from disk.
+        List<String> snapshottedTurnip = Arrays.asList("turnip", autoStamp);
+        List<String> snapshottedSystem = Arrays.asList("system", autoStamp);
+        Files.write(driver.toPath(), Arrays.asList("panvk", panvkStamp));
+        if (!Gpu.preferTurnip(home, snapshottedTurnip, autoStamp, Device.PHONE, false))
+            throw new AssertionError("snapshotted Turnip record ignored in preferTurnip");
+        if (!Gpu.preferTurnip(home, snapshottedSystem, autoStamp, Device.MAC, false))
+            throw new AssertionError("snapshotted Mac system record ignored in preferTurnip");
+        Files.deleteIfExists(log.toPath());
+        Files.deleteIfExists(driver.toPath());
+    }
+
     private static void checkDriverCache(File home) throws Exception {
         File cache = new File(home, ".cache"), marker = new File(home, ".cache-version");
         File rt = new File(cache, "reims-vgpu-rt"), mesa = new File(cache, "mesa");
@@ -429,6 +519,7 @@ public class GpuDriverTest {
             checkDriverCache(home);
             checkAdapterCompositor(home, log);
             checkHostIsolation(log);
+            checkDriverModeStamp(home, driver, log);
             String socket = Gpu.newSocket(false);
             List<String> expected = new java.util.ArrayList<>(Arrays.asList(
                     "--gpu", socket, "--gpu-only", "MercuryPosterExtension",

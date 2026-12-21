@@ -822,7 +822,8 @@ void add_virtual_services() {
                   {"MetalPluginClassName", str("RgfxMetalDevice")},
                   {"IOGLESBundleName", str("AppleMetalGLRenderer")},
                   {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")},
-                  {"IOGLESDefaultUseMetal", flag(true)}};
+                  {"IOGLESDefaultUseMetal", flag(true)},
+                  {"model", str("GPU")}};
   n.id = ++top;
   n.planes = 1;
   n.props.t = Value::kDict;
@@ -1769,7 +1770,45 @@ void input_properties(const Node& node, Value& props, const uint32_t* generation
 bool motion_sensor_rate_override(int node, uint32_t* out_us);
 bool motion_sensor_is_fastpath(int node);
 
-const Value& node_properties(int node, Value& snapshot, const uint32_t* generation = nullptr) {
+struct GpuBusyCache {
+  shm::Lock lock;
+  uint64_t last_ns;
+  uint64_t last_util;
+};
+GpuBusyCache* g_gpu_busy;
+
+uint64_t read_gpu_utilization(bool allow_sample) {
+  static constexpr uint64_t kMinSampleIntervalNs = 200'000'000ULL;  // 200 ms
+  if (!g_gpu_busy) return 0;
+  shm::Hold hold(g_gpu_busy->lock);
+  if (!allow_sample) return g_gpu_busy->last_util;
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  const uint64_t now_ns =
+      static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL + static_cast<uint64_t>(ts.tv_nsec);
+  if (g_gpu_busy->last_ns != 0 && now_ns >= g_gpu_busy->last_ns &&
+      now_ns - g_gpu_busy->last_ns < kMinSampleIntervalNs) {
+    return g_gpu_busy->last_util;
+  }
+  if (int fd = ::open("/sys/class/kgsl/kgsl-3d0/gpubusy", O_RDONLY | O_CLOEXEC); fd >= 0) {
+    char buf[64] = {};
+    ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+    ::close(fd);
+    if (n > 0) {
+      unsigned long long busy = 0, total = 0;
+      if (sscanf(buf, "%llu %llu", &busy, &total) == 2 && total > 0) {
+        uint64_t util = static_cast<uint64_t>((busy * 100ULL + total / 2ULL) / total);
+        if (util > 100) util = 100;
+        g_gpu_busy->last_util = util;
+      }
+    }
+  }
+  g_gpu_busy->last_ns = now_ns;
+  return g_gpu_busy->last_util;
+}
+
+const Value& node_properties(int node, Value& snapshot, const uint32_t* generation = nullptr,
+                             bool sample_gpu = true) {
   const Value& props = g_nodes[node].props;
   uint32_t rate_us = 0;
   const bool has_rate = motion_sensor_rate_override(node, &rate_us);
@@ -1780,6 +1819,20 @@ const Value& node_properties(int node, Value& snapshot, const uint32_t* generati
     // Expose kHidQueueSize (0x10000 - 12 - 28 = 65496) so CoreMotion / locationd CLCompass7
     // sees the same usable ring capacity as IODataQueueMemory::getQueueSize.
     if (is_fastpath) set_prop(snapshot, "QueueSize", make_num(0x10000 - 12 - 28, 32));
+    return snapshot;
+  }
+  if (g_nodes[node].cls == "RgfxAccelerator") {
+    // Expose aggregate hardware GPU utilization from Qualcomm KGSL when readable so
+    // macOS Activity Monitor's GPU History graph renders live load.
+    const uint64_t util = read_gpu_utilization(sample_gpu);
+    Value stats;
+    stats.t = Value::kDict;
+    Value v;
+    v.t = Value::kNumber;
+    v.num = util;
+    stats.dict.emplace_back("Device Utilization %", std::move(v));
+    snapshot = props;
+    snapshot.dict.emplace_back("PerformanceStatistics", std::move(stats));
     return snapshot;
   }
   if (g_nodes[node].cls == "IOBlockStorageDriver") {
@@ -1940,7 +1993,7 @@ bool matches(int i, const Value& m) {
     if (!any) return false;
   }
   Value snapshot;
-  const Value& props = node_properties(i, snapshot);
+  const Value& props = node_properties(i, snapshot, nullptr, /*sample_gpu=*/false);
   if (const Value* v = m.get("IOPropertyMatch")) {
     if (v->t == Value::kDict && !prop_match(props, *v)) return false;
     if (v->t == Value::kArray) {
@@ -5013,6 +5066,7 @@ bool surface_props(const std::string& ser, iosurface::Props* p) {
 void init_input() {
   g_buttons = shm::make<ButtonReports>();
   g_inputs = shm::make<InputRegistry>();
+  g_gpu_busy = shm::make<GpuBusyCache>();
   // shm::make supplies zeroed storage, not C++ member initializers.
   for (auto& settings : g_inputs->settings) settings = {};
   std::copy_n(hostlink::boot_mice, hostlink::kMice, g_inputs->mice);
@@ -5308,7 +5362,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       std::string nm = rd.cstr();
       uint32_t cap = rd.u32();
       Value snapshot;
-      const Value* v = node_properties(node, snapshot, &object_generation).get(nm.c_str());
+      const Value* v = node_properties(node, snapshot, &object_generation,
+                                       nm == "PerformanceStatistics")
+                           .get(nm.c_str());
       if (!v) { out.ret = kIOReturnNoResources; return true; }
       std::string bytes;
       if (!prop_bytes(*v, &bytes)) { out.ret = kIOReturnBadArgument; return true; }
@@ -5331,10 +5387,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         options = rd.u32();
       }
       Value snapshot;
-      const Value* v = node_properties(node, snapshot, &object_generation).get(nm.c_str());
+      const Value* v = node_properties(node, snapshot, &object_generation,
+                                       nm == "PerformanceStatistics")
+                           .get(nm.c_str());
       if (options & 2) {
         for (int c = g_nodes[node].parent; c >= 0 && !v; c = g_nodes[c].parent)
-          v = node_properties(c, snapshot).get(nm.c_str());
+          v = node_properties(c, snapshot, nullptr, nm == "PerformanceStatistics").get(nm.c_str());
       } else if (options & 1) {
         const int bit = registered_plane_bit(plane);
         if (!v && bit && (g_nodes[node].planes & bit)) {
@@ -5348,7 +5406,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             for (int ch : children_in(c, bit)) {
               if (visited[static_cast<size_t>(ch)]) continue;
               visited[static_cast<size_t>(ch)] = 1;
-              v = node_properties(ch, snapshot).get(nm.c_str());
+              v = node_properties(ch, snapshot, nullptr, nm == "PerformanceStatistics")
+                      .get(nm.c_str());
               if (v) break;
               q.push_back(ch);
             }

@@ -112,7 +112,7 @@ Where the package carries bundled Mesa drivers (`scripts/build-gpu.sh driver`: T
 Adreno 6xx and 7xx and PanVK for ARM Mali's kbase, with libadrenotools' hooks and
 `libidroid_vulkan.so`, which `build-apk.sh` packs as native libraries), Settings offers
 **GPU Driver**: Auto, a bundled driver, or the system driver. On a first boot or after the
-package or system changes, Auto tries the device's own driver first; a usable system driver
+package, system or driver mode changes, Auto tries the device's own driver first; a usable system driver
 keeps drawing, and a bundled driver is the fallback. A chosen bundled driver is tried first.
 Turnip is preferred on the SoCs that need it (the Adreno 740's case,
 [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)), and in Auto PanVK is
@@ -120,9 +120,10 @@ considered only on Mali's kbase
 ([docs/gpu/mali-panvk.md](../docs/gpu/mali-panvk.md)). The host is started with `--driver`
 on the package's library directory. `files/gpu-driver` keeps which driver the last host took
 a device with (and an optional third line, `adapt` or `small`, when the winning attempt used
-a reduced mode after a capability refusal), tried first at the next boot while the package
-and the system are the same (an update of either tries the device's own driver at the normal
-floor first again). The `driver` part builds Turnip from the pinned Mesa and PanVK from the
+a reduced mode after a capability refusal), tried first at the next boot while the package,
+the system and the selected driver mode are the same (changing any of them ignores the
+remembered winner and restores the selected mode's normal attempt order at the normal floor).
+The `driver` part builds Turnip from the pinned Mesa and PanVK from the
 pinned JimVulkan/mali-panvk tree. It needs Meson, Python's mako, packaging and pyyaml, flex,
 bison, glslangValidator and CMake; PanVK additionally needs Linux, Ninja, pkg-config, clang,
 LLVM, libclc and the SPIR-V LLVM translator of one major version, and SPIRV-Tools 2024.1 or
@@ -171,8 +172,8 @@ scripts/build-gpu.sh lib bundle host shim
 ```
 
 For a phone or iPad, setup and boot try each driver at the normal floor first (unless
-`files/gpu-driver` remembers an earlier `adapt` or `small` winner for the current package
-and system build). If none qualifies, the system driver next tries `M2V_SMALL_FLOOR=1`
+`files/gpu-driver` remembers an earlier `adapt` or `small` winner for the current package,
+system build and driver mode). If none qualifies, the system driver next tries `M2V_SMALL_FLOOR=1`
 without `--adapt`: native Vulkan 1.3+ drivers that only lack `shaderOutputLayer` or
 1024-thread compute workgroups (such as ARM Mali-G57/G68) qualify for full GPU composition
 (capped at 60 Hz). When PanVK precedes the system driver in the attempt order (explicit
@@ -340,6 +341,15 @@ scripts/test-gpu.sh /usr/local/bin/metalfetch 256 256 80 4 3 0 1 1 0 0 1 0 1 0 1
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 2 0 1 1 0 0 1 0 1 0 1 0 30        # DRAWS: long pass over colour 0
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 8 0 1 1 0 0 0 0 1 0 1 0 1 0 1   # SMALL: load colour 0 under a tight scissor
 ```
+
+Run `scripts/test-gpu.sh /usr/local/bin/metalroute` for the Maps route case (#3709).
+The first draw reads a pair of bytes as floats and varies blue by sample. The second
+reads the colour attachment and swaps red and green. Check all 32 × 32 pixels at
+one and four samples. The resolved BGRA bytes should be 0/37/211/255 and
+96/37/211/255 respectively (blue within one). On PowerVR DXT 26.1@6967606 the
+four-sample fetch used to fail pipeline creation and leave 96/211/37/255. Only
+that driver build uses the feedback loop in place of multisample tile reads.
+Where scaled vertex formats are missing the vertex shader reads the bytes itself.
 
 `SMALL` draws into 1/8 of each cell on both axes. With `READ0` and `NOSEED`, the first
 round clears the stored output and subsequent rounds load it, with no full-frame seed draw.

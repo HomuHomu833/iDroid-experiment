@@ -35,6 +35,11 @@ constexpr uint64_t scale_ticks(uint64_t elapsed, Scale s) {
 }
 uint64_t frequency();
 uint64_t absolute_time();
+// Sleeps until `deadline`, an absolute time as absolute_time() counts it (the mach_wait_until
+// trap). 0 if the time has come or is not after now (a deadline of 0 included); 14
+// (KERN_ABORTED) if a signal ended the sleep first, which is not restarted. A deadline too far
+// away to count, such as UINT64_MAX, waits until a signal ends it.
+uint64_t wait_until(uint64_t deadline);
 void update_fast_time(bool allow);
 // Moves the CPU quiescent counter on when its time has come. Called on guest traps (trap.cpp).
 void quiescent_tick();

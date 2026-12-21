@@ -41,9 +41,10 @@ compile helpers, processes of their own that open a device too, have it preloade
 No change in reims-vgpu or in the runtime's loading.
 
 The app tries the driver the last host that took a device had first (`files/gpu-driver`, stamped
-with the package's install and the system's build: after an update of either, the device's own
-first again), then the other, once the first host has ended and freed the socket: on a device
-whose own driver is above the floor nothing changes.
+with the package's install, the system's build and the selected driver mode: changing any of them
+ignores the remembered winner and restores the selected mode's normal attempt order), then the
+other, once the first host has ended and freed the socket: on a device whose own driver is above
+the floor nothing changes.
 
 ## Built without Mesa's Android extension filter
 

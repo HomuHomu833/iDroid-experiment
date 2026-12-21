@@ -113,5 +113,22 @@ fi
 [ "$(section_lines 'display and GPU (empty or frozen screen, no crash)' "$tmp/gpu-only.out")" = 1 ] &&
   ok "one-line log: 1 display/GPU line" || bad "one-line log: display/GPU line"
 
+# Thirty twice-seen groups fill the normal table, hiding the one-off crash.
+awk 'BEGIN {
+  for (i = 1; i <= 61; ++i) {
+    group = (i == 61) ? "rare" : sprintf("common%02d", (i - 1) % 30)
+    print "ikernel: guest fault (/" group " pid " i "): signal 11 code 1 pc 0x1"
+  }
+}' >"$tmp/many.log"
+"$TRIAGE" "$tmp/many.log" >"$tmp/limited"
+"$TRIAGE" --all-crashes "$tmp/many.log" >"$tmp/unlimited"
+if ! grep -qF '/rare' "$tmp/limited" &&
+   grep -qE '^ *1 /rare  signal 11  pc 0x1$' "$tmp/unlimited" &&
+   grep -vF '/rare' "$tmp/unlimited" | cmp -s - "$tmp/limited"; then
+  ok "all-crashes adds only the rare crash row"
+else
+  bad "all-crashes did not preserve the default report and reveal the rare row"
+fi
+
 [ $fail -eq 0 ] || exit 1
 echo "triagelogtest: all ok"

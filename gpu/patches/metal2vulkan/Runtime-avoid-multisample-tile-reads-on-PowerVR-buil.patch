@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sun, 20 Dec 2026 12:31:45 -0800
+Subject: [PATCH] Runtime: avoid multisample tile reads on PowerVR build
+ 6967606
+
+Pixel 10 Pro aborts creating pipelines with SampleId and OpColorAttachmentReadEXT. The iDroid metalroute guest test shows the missing four-sample draw. Keep coherent single-sample reads for the compositor. Use the sampled path for MSAA on the affected driver build and separate the render records across driver changes. Bump RUNTIME_VERSION to 2641 for the change in attachment tracking.
+
+Upstream-Status: Pending
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/metal2vulkan-runtime/src/device.rs     | 12 +++++++++-
+ .../metal2vulkan-runtime/src/driver_bugs.rs   | 10 +++++++++
+ crates/metal2vulkan-runtime/src/floor.rs      |  3 +++
+ crates/metal2vulkan-runtime/src/render.rs     | 22 ++++++++++++++++---
+ .../src/render_encoder.rs                     |  4 ++--
+ .../src/tests/driver_bugs.rs                  | 12 ++++++++++
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 7 files changed, 58 insertions(+), 7 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 906b9a1cf9cd701353267a2113a24a8752b43561..1f1c0033a47a0042756b735ca2110d9bd61cdd79 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -314,11 +314,13 @@ pub(crate) struct Core {
+     /// enable through it where it changes (`crate::command::Building::loop_needed`).
+     pub(crate) loop_enable: Option<ash::ext::attachment_feedback_loop_dynamic_state::Device>,
+     /// Device creation enabled the tile image's colour read (`floor::Capabilities::
+-    /// tile_image_color_read`): every render content is lowered under
++    /// tile_image_color_read`): eligible render content is lowered under
+     /// `VariantKey::tile_image_attachments`, and a draw reads a colour attachment its fragment
+     /// function fetches in place through its tile image where the attachment allows it
+     /// (`crate::render_encoder`'s attachment reads), with no barrier.
+     pub(crate) tile_image_color_read: bool,
++    /// Whether per-sample tile reads must follow the feedback path.
++    avoid_multisample_tile_read: bool,
+     /// Device creation enabled unified image layouts (`floor::Capabilities::unified_layouts`):
+     /// every image's home is the general layout, and a pass, blit, copy or staging write uses an
+     /// image there with no move ([`home`](Self::home)).
+@@ -1338,6 +1340,9 @@ impl Device {
+             render_pass_inputs: capabilities.render_pass_inputs(),
+             loop_enable,
+             tile_image_color_read: capabilities.tile_image_color_read,
++            avoid_multisample_tile_read: capabilities
++                .driver_bugs
++                .contains(&floor::DriverBug::MultisampleTileRead),
+             unified_layouts: capabilities.unified_layouts,
+             raster_order: capabilities.raster_order,
+             raster_order_all: capabilities.raster_order && arm_proprietary,
+@@ -2385,6 +2390,11 @@ pub(crate) struct EncoderLimits {
+ }
+ 
+ impl Core {
++    /// Lowering and attachment tracking must choose the same source for a colour.
++    pub(crate) fn tile_reads(&self, samples: u32) -> bool {
++        self.tile_image_color_read && (samples == 1 || !self.avoid_multisample_tile_read)
++    }
++
+     /// The home layout of an image whose use's own layout is `wanted`: the general layout where
+     /// device creation enabled unified image layouts ([`unified_layouts`](Self::unified_layouts)),
+     /// in which every use of the image is as fast as in its own (Vulkan's `unifiedImageLayouts`);
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index f5d9bcf0d27e6e0033ad0a87f322134e1177b84d..0d2d9aa011cea3eae9d2919b066aff7c5d59ff29 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -63,6 +63,16 @@ macro_rules! rows {
+ 
+ /// The table.
+ const ROWS: &[Row] = rows! {
++    // PowerVR DXT 26.1@6967606 aborts in vkCreateGraphicsPipelines for a fragment
++    // reading its colour with OpColorAttachmentReadEXT and SampleId. The same
++    // shaders compile using the sampled attachment path. Only this build verified.
++    DriverBug {
++        bug: DriverBug::MultisampleTileRead,
++        driver: vk::DriverId::IMAGINATION_PROPRIETARY,
++        versions: 0x006a_5136..0x006a_5137,
++        repro: "https://github.com/tiann/iDroid/pull/4083",
++        dies: "multisample_tile_read_bug_range",
++    },
+     // AMD's open-source driver (AMDVLK): a `VkPipeline` linked from graphics pipeline libraries
+     // writes the colour of the fragments its fragment shader demoted where the shader needs the
+     // quad (a derivative, an interpolation at an offset) and a neighbour in the quad lives, and a
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index f1affea99ed24dee9b2fb47f385a820d554a416c..8da3a0d2825e44c433ac0d17aa3ae9dfa7c435d9 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1349,6 +1349,9 @@ pub enum DriverBug {
+     /// maintenance during rapid compositing/scrolling; direct host-pointer imports keep
+     /// declaration tracking unchanged.
+     DeclaredSharedHeapCoherence,
++    /// The driver aborts compiling a per-sample colour tile read. Keep single-sample
++    /// tile reads and use the attachment feedback path on multisampled passes.
++    MultisampleTileRead,
+ }
+ 
+ /// No Metal counterpart: one item of the floor that a device lacks.
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index ee2e9b0bc7234bf099c035ca2c6d7aa4f32feb97..6aba1929f01abb774b67c29bb11693165c66bf18 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1562,7 +1562,23 @@ impl crate::Device {
+                 }
+                 let made = (|| -> Result<Arc<RenderCompiled>, Error> {
+                     let budget = Budget::standard();
+-                    let content = key.pipeline.digest();
++                    // A persisted record bypasses lowered_content. A driver update can
++                    // change the tile-read choice without changing the device profile.
++                    let digest = key.pipeline.digest();
++                    let alternate: Hash256;
++                    let content = if core.tile_image_color_read
++                        && !core.tile_reads(descriptor.raster_sample_count)
++                    {
++                        use sha2::{Digest, Sha256};
++                        alternate = Sha256::new()
++                            .chain_update(b"multisample-feedback")
++                            .chain_update(digest)
++                            .finalize()
++                            .into();
++                        &alternate
++                    } else {
++                        digest
++                    };
+                     // A content for a pass's 2D arrays or for its draws' bindings has no record of
+                     // its own.
+                     let own = (arrays, words, aliases.any(), chroma.any()) == (0, 0, false, false);
+@@ -2418,7 +2434,7 @@ fn lower_stages(
+ /// fragment function reading its colours in place through the input attachments of a render pass
+ /// object of the own inputs form (`VariantKey::input_attachments`, `crate::render_pass`), and
+ /// else not, for the no inputs form ([`Bare`]); on a device with coherent tile-image reads
+-/// (`Core::tile_image_color_read`), every content's fragment function reading the colours it
++/// (`Core::tile_reads`), the content's fragment function reading the colours it
+ /// fetches in place through their tile images (`VariantKey::tile_image_attachments`).
+ fn lowered_content(
+     core: &Core,
+@@ -2431,7 +2447,7 @@ fn lowered_content(
+     let mut variant = VariantKey::new();
+     variant.depth_range_fold = fold;
+     variant.input_attachments = inputs && core.render_pass_inputs;
+-    variant.tile_image_attachments = core.tile_image_color_read;
++    variant.tile_image_attachments = core.tile_reads(descriptor.raster_sample_count);
+     let mut keys = translating(core, TranslatorCall::Render, || {
+         (core.translator).render_variant_key(descriptor, &variant, budget, entries)
+     })
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 7f217a22139d03c2f61f9337e2ea6ced260ec199..ad47f3680dc9e79d9119a60c069269e976cc09c8 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -5033,7 +5033,7 @@ impl RenderCommandEncoder {
+         // The first input-attachment barrier belongs to the subpass, after the load.
+         self.rendering()?;
+         if self.in_place.reads() || (inputs && in_place_colors) {
+-            if self.core.tile_image_color_read {
++            if self.core.tile_reads(self.pass.samples.as_raw()) {
+                 // A coherent tile-image read is already ordered after earlier colour writes.
+                 self.building().count(Metric::AttachmentInPlaceReads);
+             } else {
+@@ -5994,7 +5994,7 @@ impl RenderCommandEncoder {
+                     | FormatEmulation::ExtendedRangeUnorm
+             );
+             let in_place_pass = (self.own_inputs() && crate::render_pass::own_input(target))
+-                || (self.core.tile_image_color_read
++                || (self.core.tile_reads(self.pass.samples.as_raw())
+                     && target.stand_in.is_none()
+                     && target.attachment.aspects == vk::ImageAspectFlags::COLOR
+                     && draws.planes_fetched.binary_search(&color).is_err());
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index 36be1fe17ed50466fa5f55e3c7cf56f861204987..fef9fb236286b60be43c93432f8e2291f0e9d131 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -8,6 +8,18 @@ use ash::vk;
+ use crate::driver_bugs::{applying, applying_to};
+ use crate::floor::DriverBug;
+ 
++#[test]
++fn multisample_tile_read_bug_range() {
++    let driver = vk::DriverId::IMAGINATION_PROPRIETARY;
++    let affected = |id, version| {
++        applying_to(id, version, b"").contains(&DriverBug::MultisampleTileRead)
++    };
++    assert!(!affected(driver, 0x006a_5135));
++    assert!(affected(driver, 0x006a_5136));
++    assert!(!affected(driver, 0x006a_5137));
++    assert!(!affected(vk::DriverId::IMAGINATION_OPEN_SOURCE_MESA, 0x006a_5136));
++}
++
+ /// Verified-clean ARM Mali r49p1 DDK `driverInfo` builds captured on MediaTek MT6991
+ /// (Mali-G925 MC11) and MediaTek MT6899 (Mali-G720 MC7).
+ const MALI_R49P1_03BET0_VERIFIED: &[&[u8]] = &[
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index a3d0fa1ee0abc53c2967f3eb7acac02686f5744e..cd8c41f8cba9e28af01d1d733035bf066e7a611c 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 637;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2640;
++pub const RUNTIME_VERSION: u32 = 2641;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

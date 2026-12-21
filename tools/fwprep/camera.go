@@ -59,8 +59,9 @@ func profileLensName(unique string) string {
 }
 
 func cameraCmd(args []string) error {
-	if len(args) != 3 {
-		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json")
+	withMic := len(args) == 4 && args[3] == "-microphone"
+	if len(args) != 3 && !withMic {
+		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json [-microphone]")
 	}
 	var lenses map[string]cameraLens
 	inventory, err := os.ReadFile(args[2])
@@ -93,7 +94,7 @@ func cameraCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	profile, err := configureCameraProfile(source, lenses)
+	profile, err := configureCameraProfile(source, lenses, withMic)
 	if err != nil {
 		return err
 	}
@@ -136,13 +137,14 @@ func cameraCmd(args []string) error {
 	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
 }
 
-func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte, error) {
+func configureCameraProfile(source []byte, lenses map[string]cameraLens, withMic bool) ([]byte, error) {
 	var profile map[string]any
 	if _, err := plist.Unmarshal(source, &profile); err != nil {
 		return nil, err
 	}
 	devices, _ := profile["AVCaptureDevices"].([]any)
 	var active []any
+	var microphone map[string]any
 	seen := map[string]bool{}
 	// The back camera's preset names, which the ultra wide device takes where it has none.
 	backPresets := map[string]any{}
@@ -150,6 +152,8 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 	for _, entry := range devices {
 		device, _ := entry.(map[string]any)
 		switch unique, _ := device["uniqueName"].(string); unique {
+		case "Microphone":
+			microphone = device
 		case "Back Camera":
 			multi, _ := device["MultiStream"].(map[string]any)
 			backPresets, _ = multi["AVCaptureSessionPresets"].(map[string]any)
@@ -222,6 +226,31 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 			}
 			presets[p] = map[string]any{"DeviceFormat": f, "MinFrameRate": 15, "MaxFrameRate": 30}
 		}
+		// ARKit world tracking selects a 4:3 MultiCam-capable back-camera format
+		// (1920x1440 or 1440x1080 at 30 fps) from AVCaptureDeviceFormats.
+		if name == "Back Camera" {
+			for _, size := range [][2]int{{1920, 1440}, {1440, 1080}} {
+				w, h := size[0], size[1]
+				if lens.Width < w || lens.Height < h {
+					continue
+				}
+				key := fmt.Sprintf("%dx%d", w, h)
+				if existing, ok := formats[key].(map[string]any); ok {
+					existing["MultiCamSupported"] = true
+				} else {
+					formats[key] = map[string]any{
+						"Width":                w,
+						"Height":               h,
+						"CaptureStreamFormat":  format,
+						"MaxFrameRateOverride": 30,
+						"MultiCamSupported":    true,
+					}
+				}
+			}
+		}
+		if _, ok := device["visionDataDeliverySupported"]; ok {
+			device["visionDataDeliverySupported"] = false
+		}
 		device["stillImageNoiseReductionAndFusionScheme"] = 0
 		device["MultiStream"] = map[string]any{"AVCaptureSessionPresets": presets, "AVCaptureDeviceFormats": formats,
 			"FigCaptureStreamFormats": map[string]any{format: map[string]any{"SensorWidth": lens.Width, "SensorHeight": lens.Height, "MaxFrameRate": 30}}}
@@ -252,6 +281,11 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 	if len(active) == 0 || len(active) != want {
 		return nil, fmt.Errorf("no matching D27 profile for the available lenses")
 	}
+	// Camera needs the firmware audio presets to create its AVCaptureDeviceInput.
+	// With no HAL input, advertising it stalls video capture at audio session startup.
+	if withMic && microphone != nil {
+		active = append(active, microphone)
+	}
 	profile["AVCaptureDevices"] = active
 	// Trim the firmware's large initial camera memory pools and turn off Apple-ISP/Neural
 	// effects (Portrait blur/lighting, SemanticRendering, SoftISP, SmartCamera) that the
@@ -268,7 +302,7 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 			"ReactionEffectsSupported", "StudioLightingSupported",
 			"smartCameraSupported", "softISPSupported",
 			"livePhotoVitalityScoringSupported", "objectDetectionSupported",
-			"faceTrackingSupported",
+			"faceTrackingSupported", "visionDataDeliverySupported",
 		} {
 			if _, ok := common[k]; ok {
 				common[k] = false
