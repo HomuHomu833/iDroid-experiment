@@ -347,6 +347,16 @@ entries: purgeable control only for a `MAP_MEM_PURGABLE` object, access tracking
 kernel's, page counts are the pages written. An error reply is now the RetCode alone, so a
 caller's in-out arguments stay as they were, as MIG's.
 
+**Done: thread_act routines** (`tests/guest/threadmig.c`). `thread_set_state` (and
+`act_set_state`, `act_get_state`, which refuse the caller's own thread) writes
+`ARM_THREAD_STATE64`, the unified `ARM_THREAD_STATE` or `ARM_NEON_STATE64` into a thread of
+this process, stopping another thread meanwhile; only the condition flags of `cpsr` are
+taken. `thread_get_special_port` gives the thread's port (shortcut: the read and inspect
+flavors are that control port too); `thread_set_special_port` is `KERN_NO_ACCESS` for
+`THREAD_KERNEL_PORT` without `CSR_ALLOW_KERNEL_DEBUGGER`; `thread_raise_exception` is a
+Rosetta routine: `MIG_BAD_ID` on iOS, `KERN_FAILURE` on macOS (nothing is translated).
+`thread_abort` and `_safely` check the thread (shortcut: its wait is not interrupted).
+
 **Done: task routines of the release kernel** (`tests/guest/taskmig.c`). The dyld
 registration routines succeed as `kdebug_trace_dyld` does while kdebug does not trace dyld
 (`KERN_INVALID_ADDRESS` for no infos); the shared-cache one wants the caller's own task;

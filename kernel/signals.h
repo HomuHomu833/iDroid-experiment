@@ -192,6 +192,11 @@ bool stop_exec_siblings();
 // ARM_THREAD_STATE64 (flavor 6, 68 words) or ARM_THREAD_STATE (1, unified: 70 words) into
 // `out` (room for `*count` words); `*count` becomes the words written.
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);
+// Mach thread_set_state: ARM_THREAD_STATE64 (6), ARM_THREAD_STATE (1, unified) or
+// ARM_NEON_STATE64 (17) from `in` (`count` words) into a thread of this process.
+int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count);
+// Whether a thread port of this process names the calling thread.
+bool thread_port_is_current(uint32_t port);
 // Mach thread_info on a thread of this process named by its thread port:
 // THREAD_BASIC_INFO (3, 10 words), THREAD_IDENTIFIER_INFO (4, 6 words; leaves *count
 // unchanged when >= 6, matching XNU), THREAD_EXTENDED_INFO (5, 28 words), or

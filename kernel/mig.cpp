@@ -3245,6 +3245,66 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       if ((rq.bits & 0x1f) == 17 /*MACH_MSG_TYPE_MOVE_SEND*/) ipc::port_deallocate(rq.remote);
       return 0;
     }
+    case gen::MIG_act_get_state_to_user:  // as thread_get_state, never on the caller's own thread
+    case gen::MIG_act_set_state_from_user:
+    case gen::MIG_thread_set_state_from_user: {
+      // set: (flavor, new_stateCnt, new_state[...]); get: (flavor, old_stateCnt) -> state
+      if (kind != Kobj::kThread || rq.data_size < 8) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (rq.id != gen::MIG_thread_set_state_from_user && thread_port_is_current(rq.remote)) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint32_t flavor = arg<uint32_t>(rq, 0);
+      uint32_t count = arg<uint32_t>(rq, 4);
+      if (rq.id == gen::MIG_act_get_state_to_user) {
+        uint32_t reply[1 + 132] = {};
+        if (count > 132) count = 132;
+        int kr = thread_get_state_port(rq.remote, flavor, reply + 1, &count);
+        reply[0] = count;
+        n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, reply, 4 * (1 + count));
+        return 0;
+      }
+      if (count > 1296 /*THREAD_STATE_MAX*/ || rq.data_size < 8 + 4 * count) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      n = r.simple(thread_set_state_port(rq.remote, flavor, reinterpret_cast<const uint32_t*>(rq.data + 8), count));
+      return 0;
+    }
+    case gen::MIG_thread_abort:
+    case gen::MIG_thread_abort_safely:
+      // shortcut: the thread is looked up but its wait is not interrupted (clear_wait
+      // THREAD_INTERRUPTED); send it an interrupting signal when a program relies on it.
+      n = r.simple(kind == Kobj::kThread && ipc::kobject_key(rq.remote, Kobj::kThread) ? KERN_SUCCESS
+                                                                                   : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_thread_get_special_port_from_user: {  // (which) -> special_port
+      // XNU osfmk/kern/ipc_tt.c: THREAD_KERNEL_PORT 1, THREAD_INSPECT_PORT 2, THREAD_READ_PORT 3.
+      const int32_t which = rq.data_size >= 4 ? arg<int32_t>(rq, 0) : 0;
+      if (kind != Kobj::kThread || which < 1 || which > 3) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      // shortcut: a thread here has its control port only, so the read and inspect flavors
+      // are that port too; make them ports of their own if a program compares them.
+      uint32_t name = rq.remote, disp = MACH_MSG_TYPE_COPY_SEND;
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_thread_set_special_port:  // (which, special_port)
+      // Only THREAD_KERNEL_PORT, and only with CSR_ALLOW_KERNEL_DEBUGGER (never here).
+      n = r.simple(kind != Kobj::kThread ? KERN_INVALID_ARGUMENT
+                   : rq.data_size >= 4 && arg<int32_t>(rq, 0) == 1 ? 8 /*KERN_NO_ACCESS*/
+                                                                    : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_thread_raise_exception:
+      // CONFIG_ROSETTA, macOS only (iOS's server has no such routine); no task here is
+      // translated, so KERN_FAILURE.
+      n = r.simple(!identity::mac() ? MIG_BAD_ID : kind == Kobj::kThread ? 5 /*KERN_FAILURE*/ : KERN_INVALID_ARGUMENT);
+      return 0;
     case gen::MIG_thread_get_state_to_user: {
       // (flavor, old_stateCnt) -> old_stateCnt, old_state[old_stateCnt]
       uint32_t flavor = arg<uint32_t>(rq, 0), count = arg<uint32_t>(rq, 4);

@@ -877,6 +877,58 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
   return 0;
 }
 
+bool thread_port_is_current(uint32_t port) { return g_tls_th && live_find(port) == g_tls_th; }
+
+int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count) {
+  // XNU osfmk/kern/thread_act.c thread_set_state_internal, arm machine_thread_set_state:
+  // another thread is stopped while its registers change; the caller's own change at once.
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;  // KERN_INVALID_ARGUMENT
+  constexpr uint32_t kWords = 68, kNeonWords = 132;
+  const uint32_t head = flavor == 1 ? 2 : 0;
+  if (flavor == 1 && (count < 2 || in[0] != 6 || in[1] != kWords)) return 4;
+  if (flavor == 17 ? count < kNeonWords : ((flavor != 6 && flavor != 1) || count < head + kWords)) return 4;
+  bool temp_suspended = false;
+  ucontext_t* uc = nullptr;
+  if (th == g_tls_th) {
+    uc = th->in_call;
+  } else {
+    if (load(&th->suspend_count) <= 0) {
+      if (thread_suspend_port(port) != 0) return 5;
+      temp_suspended = true;
+    }
+    uc = load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
+  }
+  int kr = 0;
+  if (!uc) {
+    kr = 5;  // KERN_FAILURE
+  } else if (flavor == 17) {
+    auto& m = uc->uc_mcontext;
+    if (uc == &th->fast_uc) {
+      memcpy(th->fast_q, in, sizeof th->fast_q);
+    } else if (fpsimd_context* fp = find_fpsimd(m)) {
+      memcpy(fp->vregs, in, sizeof fp->vregs);
+      fp->fpsr = in[128];
+      fp->fpcr = in[129];
+    } else {
+      kr = 5;
+    }
+  } else {
+    uint64_t st[34];
+    memcpy(st, in + head, sizeof st);
+    auto& m = uc->uc_mcontext;
+    for (int i = 0; i < 31; ++i) m.regs[i] = st[i];
+    m.sp = st[31];
+    m.pc = st[32];
+    uint32_t cpsr;
+    memcpy(&cpsr, &st[33], 4);
+    // Only the condition flags: the state is user mode's whatever the caller asks.
+    m.pstate = (m.pstate & ~0xf0000000ull) | (cpsr & 0xf0000000u);
+  }
+  if (temp_suspended) thread_resume_port(port);
+  return kr;
+}
+
 namespace {
 
 enum class ProcStat { kOk, kGone, kError };
