@@ -121,6 +121,20 @@ using PrepareMapping = int (*)(void* context, void** staged);
 int map_prepared(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags, int prot,
                  PrepareMapping prepare, void* context);
 int protect(uint64_t addr, uint64_t size, int prot);
+// vm_map_exec_lockdown (XNU vm_user.c): from now on no new executable mapping, and no write
+// added to one already executable (vm_map.c vm_map_enter, vm_map_protect: KERN_PROTECTION_FAILURE).
+// A new map has none: exec and a forked child clear it.
+void set_exec_lockdown(bool on);
+// mach_vm_purgable_control of this task (XNU vm_user.c, vm_map.c vm_map_purgable_control):
+// the control and state checked, then the entry at addr (KERN_INVALID_ADDRESS without one;
+// KERN_PROTECTION_FAILURE to change one that cannot be written). Returns a kern_return_t
+// and the state in *state.
+// shortcut: no object's purgeability is kept, so every one is purgeable and stays
+// nonvolatile (XNU refuses one made without VM_FLAGS_PURGABLE); record the flag per
+// mapping if a caller depends on the refusal or on volatile memory being reclaimed.
+int purgable_control(uint64_t addr, int control, int* state);
+// Whether the lockdown refuses giving [addr, addr + len) the host protection `prot`.
+bool exec_lockdown_denies(uint64_t addr, uint64_t len, int prot);
 int deallocate(uint64_t addr, uint64_t size);
 
 // Per-process deferred reclamation ring buffer (mach_vm_deferred_reclamation_buffer_* and

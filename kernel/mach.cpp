@@ -239,9 +239,22 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
     case M__kernelrpc_mach_vm_protect_trap:
       if (a[3]) return KERN_SUCCESS;  // set_maximum: no maximum protections kept
       return static_cast<uint64_t>(vm::protect(a[1], a[2], host_prot(a[4])));
-    case M__kernelrpc_mach_vm_purgable_control_trap:
-      if (a[3]) put<int32_t>(a[3], 0);
+    case M__kernelrpc_mach_vm_purgable_control_trap: {
+      // (target, address, control, state*): XNU vm_user.c, SET_STATE_FROM_KERNEL refused
+      uint64_t data = 0;
+      if (ipc::kobject_of(static_cast<uint32_t>(a[0]), &data) != mig::Kobj::kTask) return 4;
+      int32_t state = 0;
+      if (a[3] && !copy_in(&state, a[3], sizeof state)) return 1;  // KERN_INVALID_ADDRESS
+      if (static_cast<int>(data) != ipc::current_task()) {
+        if (a[2] != 0 && a[2] != 1 && a[2] != 2) return 4;
+        // shortcut: another task's map is not looked at; its memory answers as nonvolatile.
+        state = 0;
+      } else if (int kr = vm::purgable_control(a[1], static_cast<int>(a[2]), &state)) {
+        return static_cast<uint64_t>(kr);
+      }
+      if (a[3] && !copy_out(a[3], &state, sizeof state)) return 1;
       return KERN_SUCCESS;
+    }
     case M_mach_vm_reclaim_update_kernel_accounting_trap: {
       // (target_task, uint64_t* bytes_reclaimed_out, uint64_t* timestamp_out)
       uint64_t data = 0;

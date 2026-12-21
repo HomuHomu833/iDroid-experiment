@@ -2426,6 +2426,37 @@ Ledger ledger_of(uint64_t data) {
   return g->entries[index].ledger;
 }
 
+bool page_counts(uint64_t data, uint64_t* resident, uint64_t* dirty, uint64_t* swapped) {
+  const uint64_t index = entry_index(data);
+  ensure_table();
+  EntrySnapshot e{};
+  {
+    shm::Hold h(g->lock);
+    if (index == 0 || index >= kEntries) return false;
+    e = snapshot_entry_locked(static_cast<int>(index));
+  }
+  if (!e.used) return false;
+  *resident = *dirty = *swapped = 0;
+  int fd = fd_for(static_cast<int>(index), true);
+  if (fd < 0) return true;
+  // XNU vm_memory_entry.c: the entry's range widened to whole pages of its object.
+  const off_t lo = static_cast<off_t>(e.base & ~(vm::kPage - 1));
+  const off_t hi = static_cast<off_t>(vm::round_up(e.base + e.size));
+  uint64_t pages = 0;
+  for (off_t at = lo; at < hi;) {
+    off_t data_at = lseek(fd, at, SEEK_DATA);
+    if (data_at < 0 || data_at >= hi) break;
+    off_t hole = lseek(fd, data_at, SEEK_HOLE);
+    if (hole < 0 || hole > hi) hole = hi;
+    const uint64_t first = static_cast<uint64_t>(data_at) & ~(vm::kPage - 1);
+    pages += (vm::round_up(static_cast<uint64_t>(hole)) - first) / vm::kPage;
+    at = static_cast<off_t>(vm::round_up(static_cast<uint64_t>(hole)));
+  }
+  close(fd);
+  *resident = *dirty = pages;
+  return true;
+}
+
 int map_entry(uint64_t index, uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags,
               uint64_t offset, bool copy, int cur_prot) {
   ensure_table();

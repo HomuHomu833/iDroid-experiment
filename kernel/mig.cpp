@@ -733,6 +733,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_mach_port_space_basic_info && rq.id != gen::MIG_mach_vm_region_recurse &&
        rq.id != gen::MIG_vm_region_recurse_64 && rq.id != gen::MIG_mach_task_is_self &&
        rq.id != gen::MIG_mach_vm_page_query && rq.id != gen::MIG_mach_vm_page_range_query &&
+       rq.id != gen::MIG_vm_map_page_query && rq.id != gen::MIG_vm_region_recurse &&
        rq.id != gen::MIG_task_get_exception_ports_info && rq.id != gen::MIG_mach_vm_page_info &&
        rq.id != gen::MIG_task_purgable_info &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
@@ -1731,7 +1732,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint64_t od = 0;
       const Kobj task = rq.nports ? ipc::kobject_of(rq.ports[0], &od) : Kobj::kNone;
       if (task != Kobj::kTask) {
-        n = r.simple(27 /*KERN_INVALID_TASK*/);
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
         return 0;
       }
       if (static_cast<int>(od) != ipc::current_task()) {
@@ -2071,6 +2072,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(KERN_SUCCESS, stats, sizeof stats);
       return 0;
     }
+    case gen::MIG_vm_map_page_query:  // XNU vm_user.c: mach_vm_page_query by another name
     case gen::MIG_mach_vm_page_query:
     case gen::MIG_mach_vm_page_range_query: {
       // XNU osfmk/vm/vm_user.c. page_query: (offset) -> disposition, ref_count.
@@ -2122,6 +2124,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_mach_vm_region_recurse:
     case gen::MIG_vm_region_recurse_64:  // XNU vm_user.c: the same routine on LP64
+    case gen::MIG_vm_region_recurse:     // vm_region_submap_info: the 64-bit one, offset cut to 32 bits
     case gen::MIG_vm_region:             // flavor 10 is its 32-bit-offset basic info
     case gen::MIG_vm_region_64:
     case gen::MIG_mach_vm_region: {
@@ -2131,7 +2134,10 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint64_t want = arg<uint64_t>(rq, 0);
       int32_t flavor = arg<int32_t>(rq, 8);
       uint32_t cnt = arg<uint32_t>(rq, 12);
-      bool recurse = rq.id == gen::MIG_mach_vm_region_recurse || rq.id == gen::MIG_vm_region_recurse_64;
+      const bool recurse32 = rq.id == gen::MIG_vm_region_recurse;
+      bool recurse = recurse32 || rq.id == gen::MIG_mach_vm_region_recurse || rq.id == gen::MIG_vm_region_recurse_64;
+      if (recurse32 && cnt < 15) cnt = 0;  // VM_REGION_SUBMAP_INFO_COUNT
+      if (recurse32 && cnt) cnt = 16;      // filled as the 64-bit info, then narrowed
       if (recurse && ((kind != Kobj::kTask && kind != Kobj::kTaskInfo) || rq.data_size < 16 || cnt < 12)) {
         n = r.simple(KERN_INVALID_ARGUMENT);
         return 0;
@@ -2219,6 +2225,10 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
           }
         }
         info[words - 5] = (shared ? 4u : 2u) << 24;  // SM_SHARED / SM_PRIVATE
+        if (recurse32) {  // osfmk/mach/vm_region.h vm_region_submap_info: offset is 32 bits
+          memmove(info + 4, info + 5, 11 * 4);
+          words = 15;
+        }
         sp.u64(lo);
         sp.u64(hi - lo);
         sp.u32(0);
@@ -2298,6 +2308,268 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         return 0;
       }
       n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    // XNU osfmk/vm/vm_user.c, vm_map.c, vm_debug.c, vm_memory_entry.c: the rest of the VM
+    // routines. A vm_map_t is a task's control port; any other port is VM_MAP_NULL.
+    case gen::MIG_vm_read_list:
+    case gen::MIG_mach_vm_read_list: {
+      // (data_list[512 words: address, size pairs], count) -> data_list: each range copied
+      // into new memory of the caller's, at the same offset in its page; a range that fails
+      // (or is empty) becomes {0, 0}. The last non-empty range's result is the result, and
+      // MIG gives the list back only with KERN_SUCCESS.
+      if (kind != Kobj::kTask || rq.data_size < 4100 || arg<uint32_t>(rq, 4096) > 256) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint64_t list[512];
+      memcpy(list, rq.data, sizeof list);
+      const uint32_t count = arg<uint32_t>(rq, 4096);
+      const int32_t hp = proc::host_pid_of(ipc::pid_of_task(static_cast<int>(rq.kobj_data)));
+      int error = KERN_SUCCESS;
+      for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t addr = list[2 * i], size = list[2 * i + 1], off = addr & (vm::kPage - 1);
+        uint64_t dst = 0, len = 0;
+        if (size) {
+          // Read first: the new memory may be put where the range was (copyin before copyout).
+          static thread_local std::vector<uint8_t> stage;
+          error = 1;  // KERN_INVALID_ADDRESS
+          if (hp > 0 && !__builtin_add_overflow(size, off, &len) && len <= (1ull << 30)) {
+            stage.resize(size);
+            struct iovec l{stage.data(), size}, rm{reinterpret_cast<void*>(addr), size};
+            if (process_vm_readv(hp, &l, 1, &rm, 1, 0) == static_cast<ssize_t>(size) &&
+                (error = vm::map_anon(&dst, len, 0, 1 /*VM_FLAGS_ANYWHERE*/, PROT_READ | PROT_WRITE)) == 0) {
+              memcpy(reinterpret_cast<void*>(dst + off), stage.data(), size);
+              list[2 * i] = dst + off;
+              continue;
+            }
+          }
+        }
+        list[2 * i] = list[2 * i + 1] = 0;
+      }
+      n = error ? r.simple(error) : r.simple(KERN_SUCCESS, list, sizeof list);
+      return 0;
+    }
+    case gen::MIG_vm_write:
+    case gen::MIG_mach_vm_write: {
+      // (address, data[OOL], dataCnt): the bytes written over the task's memory, which must
+      // be mapped (KERN_INVALID_ADDRESS) and writable (KERN_PROTECTION_FAILURE).
+      uint64_t src = 0;
+      uint32_t count = 0, len = 0;
+      if (rq.bits & MACH_MSGH_BITS_COMPLEX) memcpy(&count, rq.body, 4);
+      if (count != 1 || rq.size < 24 + 4 + 16 || rq.body[4 + 11] != 1 /*MACH_MSG_OOL_DESCRIPTOR*/ ||
+          rq.data_size < 12) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      memcpy(&src, rq.body + 4, 8);
+      memcpy(&len, rq.body + 4 + 12, 4);
+      if (kind != Kobj::kTask) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint64_t addr = arg<uint64_t>(rq, 0);
+      const int32_t hp = proc::host_pid_of(ipc::pid_of_task(static_cast<int>(rq.kobj_data)));
+      int kr = KERN_SUCCESS;
+      if (len) {
+        struct iovec l{reinterpret_cast<void*>(src), len}, rm{reinterpret_cast<void*>(addr), len};
+        if (hp <= 0 || !vm::range_in_guest(src, len)) {
+          kr = 1;
+        } else if (process_vm_writev(hp, &l, 1, &rm, 1, 0) != static_cast<ssize_t>(len)) {
+          // shortcut: only this task's map tells a read-only page from a hole; another
+          // task's failure is KERN_INVALID_ADDRESS. Upgrade through /proc/PID/maps if needed.
+          memobj::Region reg{};
+          kr = resolve_task() == ipc::current_task() && memobj::region(addr, &reg) && reg.lo <= addr ? 2 : 1;
+        }
+      }
+      n = r.simple(kr);
+      return 0;
+    }
+    case gen::MIG_vm_msync:
+    case gen::MIG_mach_vm_msync: {
+      // (address, size, sync_flags): ASYNCHRONOUS with SYNCHRONOUS is invalid; a hole is
+      // KERN_INVALID_ADDRESS only with VM_SYNC_CONTIGUOUS, and skipped otherwise.
+      const uint64_t addr = arg<uint64_t>(rq, 0), size = arg<uint64_t>(rq, 8);
+      const int32_t flags = arg<int32_t>(rq, 16);
+      uint64_t end = 0;
+      int kr = KERN_SUCCESS;
+      if ((flags & 3) == 3)
+        kr = KERN_INVALID_ARGUMENT;
+      else if (kind != Kobj::kTask)
+        kr = 16;  // KERN_INVALID_TASK
+      else if (size && (__builtin_add_overflow(addr, size, &end) || vm::round_up(end) < end))
+        kr = KERN_INVALID_ARGUMENT;
+      if (!kr && size && resolve_task() == ipc::current_task()) {
+        const uint64_t lo = vm::round_down(addr), hi = vm::round_up(end);
+        bool hole = !vm::range_in_guest(lo, hi - lo);
+        for (uint64_t at = lo; !hole && at < hi; at += vm::kPage) hole = vm::is_free(at, vm::kPage);
+        if (hole && (flags & 0x20 /*VM_SYNC_CONTIGUOUS*/)) {
+          kr = 1;  // KERN_INVALID_ADDRESS
+        } else if (!hole) {
+          // shortcut: KILLPAGES, DEACTIVATE and REUSABLEPAGES are hints left untaken.
+          int how = (flags & 1) ? MS_ASYNC : MS_SYNC;
+          if (flags & 4 /*VM_SYNC_INVALIDATE*/) how |= MS_INVALIDATE;
+          ::msync(reinterpret_cast<void*>(lo), hi - lo, how);
+        }
+      }
+      n = r.simple(kr);
+      return 0;
+    }
+    case gen::MIG_vm_machine_attribute:
+    case gen::MIG_mach_vm_machine_attribute: {
+      // (address, size, attribute, value) -> value: only MATTR_CACHE; the range must be
+      // mapped throughout (KERN_FAILURE); the caches are kept coherent.
+      if (kind != Kobj::kTask) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint64_t addr = arg<uint64_t>(rq, 0), size = arg<uint64_t>(rq, 8);
+      const int32_t attribute = arg<int32_t>(rq, 16), value = arg<int32_t>(rq, 20);
+      uint64_t end = 0;
+      int kr = KERN_SUCCESS;
+      if (size) {
+        if (__builtin_add_overflow(addr, size, &end) || vm::round_up(end) < end) {
+          kr = KERN_INVALID_ARGUMENT;
+        } else if (!vm::range_in_guest(vm::round_down(addr), vm::round_up(end) - vm::round_down(addr)) ||
+                   attribute != 1 /*MATTR_CACHE*/) {
+          kr = 1;  // KERN_INVALID_ADDRESS
+        } else if (resolve_task() == ipc::current_task()) {
+          for (uint64_t at = vm::round_down(addr); !kr && at < end; at += vm::kPage)
+            if (vm::is_free(at, vm::kPage)) kr = 5;  // KERN_FAILURE
+          if (!kr && (value == 8 /*ICACHE_FLUSH*/ || value == 9 /*CACHE_SYNC*/))
+            __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(end));
+        }
+      }
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &value, 4);
+      return 0;
+    }
+    case gen::MIG_task_wire:  // (must_wire): vm_user.c no longer wires a whole map
+      n = r.simple(kind == Kobj::kTask ? 46 /*KERN_NOT_SUPPORTED*/ : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_mach_vm_region_info:  // vm_debug.c: no MACH_VM_DEBUG in a release kernel
+    case gen::MIG_mach_vm_region_info_64:
+    case gen::MIG_vm_mapped_pages_info:
+      n = r.simple(5 /*KERN_FAILURE*/);
+      return 0;
+    case gen::MIG_vm_map_exec_lockdown: {
+      if (kind != Kobj::kTask) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (resolve_task() == ipc::current_task())
+        vm::set_exec_lockdown(true);
+      else  // shortcut: another task's map is another process's; send it there if a caller asks
+        ILOG(kMissing, "vm_map_exec_lockdown of another task");
+      n = r.simple(KERN_SUCCESS);
+      return 0;
+    }
+    case gen::MIG_vm_purgable_control: {
+      // (address, control, state) -> state, as the mach_vm_purgable_control trap answers.
+      const int32_t control = arg<int32_t>(rq, 8);
+      int32_t state = arg<int32_t>(rq, 12);
+      int kr = kind != Kobj::kTask ? KERN_INVALID_ARGUMENT
+               : resolve_task() == ipc::current_task()
+                   ? vm::purgable_control(arg<uint64_t>(rq, 0), control, &state)
+                   : (control >= 0 && control <= 2 ? (state = 0, KERN_SUCCESS) : KERN_INVALID_ARGUMENT);
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &state, 4);
+      return 0;
+    }
+    case gen::MIG_mach_vm_update_pointers_with_remote_tags: {
+      // (in_pointer_list[cnt], out_pointer_listCnt) -> out_pointer_list: without MTE (no
+      // HAS_MTE on this SoC) every valid request is KERN_FAILURE.
+      const uint32_t in = rq.data_size >= 4 ? arg<uint32_t>(rq, 0) : ~0u;
+      const uint64_t outcnt_at = 4 + uint64_t{in} * 8;
+      const bool bad = in > 1024 || rq.data_size < outcnt_at + 4 ||
+                       arg<uint32_t>(rq, static_cast<uint32_t>(outcnt_at)) != in || kind != Kobj::kTask;
+      n = r.simple(bad ? KERN_INVALID_ARGUMENT : 5 /*KERN_FAILURE*/);
+      return 0;
+    }
+    case gen::MIG_vm_reallocate:
+    case gen::MIG_mach_vm_reallocate: {
+      // (src, src_size, dst, dst_size, align_mask, options, flags) -> dst: vm_map.c
+      // vm_map_reallocate moves [src, src + src_size) to a range of dst_size (equal or
+      // greater), its pages first, then zero fill; the source is unmapped, or with
+      // VM_REALLOCATE_ZERO_FILL_SOURCE left as zero fill.
+      const uint64_t src = arg<uint64_t>(rq, 0), src_size = arg<uint64_t>(rq, 8);
+      uint64_t dst = arg<uint64_t>(rq, 16);
+      const uint64_t dst_size = arg<uint64_t>(rq, 24), align = arg<uint64_t>(rq, 32);
+      const int32_t options = arg<int32_t>(rq, 40), flags = arg<int32_t>(rq, 44);
+      const bool anywhere = flags & 1, overwrite = flags & 0x4000;
+      const uint64_t pmask = vm::kPage - 1;
+      auto reply = [&](int kr) {  // MIG: an error is the RetCode alone, dst left to the caller
+        n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &dst, 8);
+        return 0;
+      };
+      if (kind != Kobj::kTask) return reply(KERN_INVALID_ARGUMENT);
+      uint64_t ignored;
+      if ((flags & ~(1 | 0x4000 | static_cast<int32_t>(0xff000000u))) || (options & ~1) || !dst_size ||
+          (dst_size & pmask) || (!anywhere && (dst & pmask)) || __builtin_add_overflow(dst, dst_size, &ignored))
+        return reply(KERN_INVALID_ARGUMENT);
+      if (!anywhere && (dst & align)) return reply(1 /*KERN_INVALID_ADDRESS*/);
+      if ((src & pmask) || !src_size || (src_size & pmask) || __builtin_add_overflow(src, src_size, &ignored))
+        return reply(KERN_INVALID_ARGUMENT);
+      if (dst_size < src_size) return reply(KERN_INVALID_ARGUMENT);
+      const uint64_t dmask = align | pmask;
+      const bool src_aligned = !(src & dmask);
+      if (!anywhere && overwrite) {
+        if (dst + dst_size > src && src + src_size > dst) return reply(1 /*KERN_INVALID_ADDRESS*/);
+      } else if (dst_size == src_size && src_aligned && anywhere) {
+        return reply(KERN_SUCCESS);
+      }
+      if (resolve_task() != ipc::current_task()) {
+        // shortcut: another task's map is another process's; move it there if a caller asks.
+        ILOG(kMissing, "vm_reallocate of another task");
+        return reply(KERN_INVALID_ARGUMENT);
+      }
+      // The source must be mapped throughout; its first entry's protection is the new range's.
+      memobj::Region reg{};
+      if (!vm::range_in_guest(src, src_size) || !memobj::region(src, &reg) || reg.lo > src)
+        return reply(1 /*KERN_INVALID_ADDRESS*/);
+      for (uint64_t at = src; at < src + src_size; at += vm::kPage)
+        if (vm::is_free(at, vm::kPage)) return reply(1 /*KERN_INVALID_ADDRESS*/);
+      const int prot = reg.prot;
+      if (anywhere && src_aligned) {  // grow in place when the pages after it are free
+        uint64_t tail = src + src_size;
+        if (vm::map_anon(&tail, dst_size - src_size, 0, 0 /*VM_FLAGS_FIXED*/, prot) == KERN_SUCCESS)
+          return reply(KERN_SUCCESS);
+      }
+      // shortcut: the pages are copied, not moved, so a shared source mapping is not
+      // shared at the new range; move the host mappings (mremap) if a caller needs that.
+      int kr = vm::map_anon(&dst, dst_size, dmask, static_cast<uint32_t>(flags & (1 | 0x4000)),
+                            PROT_READ | PROT_WRITE);
+      if (kr) return reply(kr == 3 /*KERN_NO_SPACE*/ ? 3 : 46 /*KERN_NOT_SUPPORTED*/);
+      memcpy(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), src_size);
+      if (prot != (PROT_READ | PROT_WRITE)) vm::protect(dst, dst_size, prot);
+      uint64_t at = src;
+      if (options & 1 /*VM_REALLOCATE_ZERO_FILL_SOURCE*/)
+        vm::map_anon(&at, src_size, 0, 0x4000 /*VM_FLAGS_OVERWRITE*/, prot);
+      else
+        vm::deallocate(src, src_size);
+      return reply(KERN_SUCCESS);
+    }
+    // memory_entry.defs: an entry port names a VM object here, never a submap or a copy.
+    case gen::MIG_mach_memory_entry_purgable_control: {
+      // (control, state) -> state: an object made without MAP_MEM_PURGABLE is not
+      // purgeable (VM_PURGABLE_DENY: KERN_INVALID_ARGUMENT); a purgeable one stays
+      // nonvolatile, as the purgable_control trap keeps every object.
+      const int32_t control = arg<int32_t>(rq, 0), state = arg<int32_t>(rq, 4);
+      const bool bad = kind != Kobj::kMemEntry || (control != 0 && control != 1) ||
+                       (control == 0 && (state & ~0x13773 /*VM_PURGABLE_ALL_MASKS*/)) ||
+                       memobj::ledger_of(rq.kobj_data) != memobj::Ledger::kPurgeable;
+      const int32_t now = 0;  // VM_PURGABLE_NONVOLATILE
+      n = bad ? r.simple(KERN_INVALID_ARGUMENT) : r.simple(KERN_SUCCESS, &now, 4);
+      return 0;
+    }
+    case gen::MIG_mach_memory_entry_access_tracking:  // VM_OBJECT_ACCESS_TRACKING: debug kernels only
+      n = r.simple(kind == Kobj::kMemEntry ? 46 /*KERN_NOT_SUPPORTED*/ : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_mach_memory_entry_get_page_counts: {
+      uint64_t counts[3] = {};
+      if (kind != Kobj::kMemEntry || !memobj::page_counts(rq.kobj_data, &counts[0], &counts[1], &counts[2])) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      n = r.simple(KERN_SUCCESS, counts, sizeof counts);
       return 0;
     }
     case gen::MIG_mach_vm_read_overwrite:

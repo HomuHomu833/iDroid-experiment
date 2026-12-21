@@ -3159,6 +3159,7 @@ trap::Sys fork() {
     __atomic_store_n(&th->thread_port_key, ipc::kobject_key(th->thread_port, mig::Kobj::kThread),
                      __ATOMIC_RELEASE);
   }
+  vm::set_exec_lockdown(false);  // vm_map_fork: a new map has no exec lockdown
   trap::necp_reset(trap::NecpReset::Fork);
   return trap::Sys::ok(static_cast<uint64_t>(pid), 1);
 }

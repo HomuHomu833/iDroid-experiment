@@ -16,7 +16,7 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-265 of 345 handled, 80 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+287 of 345 handled, 58 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
 ```
 3203:mach_port.mach_port_allocate_name 3210:mach_port.mach_port_set_mscount
@@ -44,17 +44,7 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 3610:thread_act.thread_get_special_port_from_user 3611:thread_act.thread_set_special_port
 3628:thread_act.thread_convert_thread_state 3629:thread_act.thread_raise_exception
 3631:thread_act.thread_adopt_exception_handler 3632:thread_act.thread_suspend2
-3633:thread_act.thread_resume2 3806:vm_map.vm_read_list 3807:vm_map.vm_write 3810:vm_map.vm_msync
-3813:vm_map.vm_machine_attribute 3815:vm_map.task_wire 3817:vm_map.vm_map_page_query
-3818:vm_map.mach_vm_region_info 3819:vm_map.vm_mapped_pages_info 3821:vm_map.vm_region_recurse
-3823:vm_map.mach_vm_region_info_64 3830:vm_map.vm_purgable_control 3831:vm_map.vm_map_exec_lockdown
-3833:vm_map.vm_reallocate 4805:mach_vm.mach_vm_read_list 4806:mach_vm.mach_vm_write
-4809:mach_vm.mach_vm_msync 4812:mach_vm.mach_vm_machine_attribute
-4827:mach_vm.mach_vm_update_pointers_with_remote_tags 4829:mach_vm.mach_vm_reallocate
-4900:memory_entry.mach_memory_entry_purgable_control
-4901:memory_entry.mach_memory_entry_access_tracking
-4903:memory_entry.mach_memory_entry_get_page_counts
-5400:mach_voucher.mach_voucher_extract_attr_content
+3633:thread_act.thread_resume2 5400:mach_voucher.mach_voucher_extract_attr_content
 5401:mach_voucher._kernelrpc_mach_voucher_extract_attr_recipe
 5402:mach_voucher.mach_voucher_extract_all_attr_recipes 5404:mach_voucher.mach_voucher_debug_info
 51471:arcade_register.arcade_register_new_upcall
@@ -1077,7 +1067,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 3449:task.task_register_dyld_get_process_state: dyld
 3456:task.task_dyld_process_info_notify_register: dyld
 3459:task.task_dyld_process_info_notify_deregister: dyld
-3830:vm_map.vm_purgable_control: libmalloc
 5404:mach_voucher.mach_voucher_debug_info: libdispatch system_cmds
 ```
 

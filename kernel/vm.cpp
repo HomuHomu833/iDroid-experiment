@@ -189,7 +189,11 @@ void reserve_all() {
   memobj::bump_maps_gen();
 }
 
+// vm_map_exec_lockdown of this process's map (vm.h).
+std::atomic<bool> g_exec_lockdown{false};
+
 void reset() {
+  g_exec_lockdown = false;
   memobj::reset_local();
   mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
@@ -205,6 +209,7 @@ void reset() {
 }
 
 void reset_keeping(const Range* kept, int nkept) {
+  g_exec_lockdown = false;
   memobj::reset_local();
   uint64_t cur = kGuestLo;
   for (int i = 0; i < nkept; ++i) {
@@ -471,6 +476,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
   if (size == 0 || size > UINT64_MAX - (kPage - 1)) return 4;  // KERN_INVALID_ARGUMENT
   uint64_t len = round_up(size);
   if (!len) return 4;
+  if ((prot & PROT_EXEC) && g_exec_lockdown.load(std::memory_order_relaxed)) return 2;  // KERN_PROTECTION_FAILURE
   uint64_t addr = *addr_io;
   uint64_t align = kPage;
   if ((flags & 1) && mask >= kPage) {  // only the allocator needs an alignment
@@ -584,8 +590,37 @@ bool promote_private_exec_anon(void* at, uint64_t addr, uint64_t len, int target
 
 }  // namespace
 
+void set_exec_lockdown(bool on) { g_exec_lockdown.store(on, std::memory_order_relaxed); }
+
+bool exec_lockdown_denies(uint64_t addr, uint64_t len, int prot) {
+  if (!g_exec_lockdown.load(std::memory_order_relaxed)) return false;
+  if (prot & PROT_EXEC) return true;
+  if (!(prot & PROT_WRITE)) return false;
+  for (uint64_t at = addr; at < addr + len;) {
+    memobj::Region reg{};
+    if (!memobj::region(at, &reg) || reg.lo >= addr + len) break;
+    if (reg.prot & PROT_EXEC) return true;
+    at = reg.hi;
+  }
+  return false;
+}
+
+int purgable_control(uint64_t addr, int control, int* state) {
+  if (control != 0 /*SET_STATE*/ && control != 1 /*GET_STATE*/ && control != 2 /*PURGE_ALL*/) return 4;
+  if (control == 2) return 0;
+  if (control == 0 && (*state & ~0x13773 /*VM_PURGABLE_ALL_MASKS*/)) return 4;
+  memobj::Region reg{};
+  if (!range_in_guest(round_down(addr), kPage) || is_free(round_down(addr), kPage) || !memobj::region(addr, &reg) ||
+      reg.lo > addr)
+    return 1;  // KERN_INVALID_ADDRESS
+  if (control == 0 && !(reg.prot & PROT_WRITE)) return 2;  // KERN_PROTECTION_FAILURE
+  *state = 0;  // VM_PURGABLE_NONVOLATILE, the state now (GET) or before (SET)
+  return 0;
+}
+
 int protect(uint64_t a, uint64_t size, int prot) {
   if (size == 0) return 0;
+  if (exec_lockdown_denies(round_down(a), size, prot)) return 2;  // KERN_PROTECTION_FAILURE
   uint64_t end;
   if (__builtin_add_overflow(a, size, &end) || end > UINT64_MAX - (kPage - 1)) return 1;
   uint64_t addr = round_down(a), len = round_up(end) - addr;

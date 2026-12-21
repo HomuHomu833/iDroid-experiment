@@ -64,6 +64,8 @@ int reclaim_allocate(uint32_t, uint32_t, uint64_t*, uint64_t*) { return 4; }
 int reclaim_flush(uint32_t, uint64_t*, uint64_t*) { return 4; }
 int reclaim_resize(uint32_t, uint64_t*, uint64_t*) { return 4; }
 int reclaim_query(uint64_t*, uint64_t*) { return 4; }
+void set_exec_lockdown(bool) {}
+int purgable_control(uint64_t, int, int*) { return 4; }
 }  // namespace vm
 
 namespace ipc {
@@ -299,6 +301,7 @@ bool cow_fault(uint64_t) { return false; }
 bool prepare_write(uint64_t, uint64_t) { return false; }
 bool region(uint64_t, Region*) { return false; }
 bool region_from_maps_fd(int, uint64_t, Region*) { return false; }
+bool page_counts(uint64_t, uint64_t*, uint64_t*, uint64_t*) { return false; }
 }  // namespace memobj
 
 namespace identity {
@@ -334,6 +337,7 @@ void dump_state() {}
 
 namespace trap {
 void dispatch(Ctx&, int) {}
+uint64_t mach(Ctx&, int, const uint64_t*) { return 46; }
 void task_counters(int, uint8_t (&)[96], bool) {}
 bool copy_out(uint64_t dst, const void* src, size_t n) {
   if (!vm::range_in_guest(dst, n)) return false;

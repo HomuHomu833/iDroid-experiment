@@ -37,6 +37,11 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
 // give them as XNU's cannot (tests/abi/deviations.txt).
 enum class Ledger : uint8_t { kNone, kTagged, kPurgeable };
 Ledger ledger_of(uint64_t index);
+// mach_memory_entry_get_page_counts: the pages of the entry's range its object has data in
+// (written to at least once), as resident and dirty; none swapped. False when `data` names
+// no entry. shortcut: pages written and later discarded still count; upgrade with
+// mincore of a mapping of the file if a caller needs it exact.
+bool page_counts(uint64_t data, uint64_t* resident, uint64_t* dirty, uint64_t* swapped);
 
 // A port naming entry `index` is gone (its last send right was released).
 void port_gone(uint64_t index);

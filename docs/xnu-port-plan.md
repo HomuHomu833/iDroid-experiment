@@ -330,6 +330,23 @@ port 10; clock attributes are the system clock's 10 ms; arm64 cannot start or st
 `host_create_mach_voucher` by message is the trap's. The user-space-only routines and the
 `host_security` and `clock_priv` subsystems, which the kernel does not serve, stay MIG_BAD_ID.
 
+**Done: the rest of the VM MIG routines** (`tests/guest/vmmig.c`). `read_list` copies
+each range into new memory at the same page offset, the last non-empty range's result is
+the call's; `write` overwrites (`KERN_INVALID_ADDRESS` for a hole, `KERN_PROTECTION_FAILURE`
+for a page that cannot be written); `msync` refuses ASYNC with SYNC and a hole only with
+`VM_SYNC_CONTIGUOUS` (the reuse hints are not taken: shortcut); `machine_attribute` knows
+only `MATTR_CACHE`; `task_wire` is `KERN_NOT_SUPPORTED`; the `vm_debug.c` region and page
+info is `KERN_FAILURE` in a release kernel; the 32-bit `vm_region_recurse` narrows the 64-bit
+submap info; there is no MTE, so pointer tags are `KERN_FAILURE`. `vm_map_exec_lockdown`
+refuses every later executable mapping or protection, and write on an executable one
+(`EACCES` from `mmap`/`mprotect`), until exec or in a fork child. `vm_reallocate` checks as
+XNU does, grows in place where it can and otherwise copies the pages (shortcut: a shared
+source is not shared after). `vm_purgable_control` (trap and message) checks the control,
+state and entry; every object still answers as purgeable and nonvolatile (shortcut). Memory
+entries: purgeable control only for a `MAP_MEM_PURGABLE` object, access tracking is a debug
+kernel's, page counts are the pages written. An error reply is now the RetCode alone, so a
+caller's in-out arguments stay as they were, as MIG's.
+
 **Done: the dyld shared-region calls** (`tests/guest/rarecalls.c`).
 `shared_region_map_and_slide_2_np` makes XNU's count, copyin and per-file checks; the
 cache is mapped at exec here, so a valid request ends as XNU's does on a mapped region

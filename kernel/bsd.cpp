@@ -1218,6 +1218,7 @@ void* map_file(void* addr, size_t len, int prot, int flags, int fd, off_t off,
 Sys do_mmap(const uint64_t* a) {
   uint64_t addr = a[0], len = vm::round_up(a[1]);
   int prot = linux_prot(a[2]);
+  if ((prot & PROT_EXEC) && vm::exec_lockdown_denies(addr, len, prot)) return Sys::fail(d::EACCES_);
   int flags = static_cast<int>(a[3]);
   int fd = static_cast<int>(a[4]);
   int64_t off = static_cast<int64_t>(a[5]);
@@ -4165,6 +4166,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       uint64_t addr = a[0], len = 0;
       if (!vm::mprotect_range(addr, a[1], &len)) return Sys::fail(d::EINVAL_);
       int prot = linux_prot(a[2]);
+      if (vm::exec_lockdown_denies(addr, len, prot)) return Sys::fail(d::EACCES_);  // KERN_PROTECTION_FAILURE
       if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
       memobj::on_protect(addr, len, prot);
       Sys r = host(mprotect(reinterpret_cast<void*>(addr), len, prot));
