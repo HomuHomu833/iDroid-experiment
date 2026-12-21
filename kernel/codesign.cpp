@@ -388,6 +388,18 @@ bool entitlement(const char* guest_path, const char* key, char* out, size_t cap)
 // shortcut: tpro, the browser engines' platform restrictions (level 1, entitlement names not
 // published) and an entitlement given both its legacy and new name (XNU fails exec) are not
 // looked at; upgrade when a firmware binary is seen to carry them.
+// csproc_get_platform_binary and cs_valid of a process: a system binary, or a signature that
+// makes it one.
+bool platform_binary_of(int32_t pid) {
+  char gpath[path::kMax];
+  proc::ExecImage img;
+  if (!proc::image_of(pid, gpath, sizeof gpath, &img)) return false;
+  if (codesign_parse::is_system_binary_path(gpath)) return true;
+  Hold lock(g_sig_mu);
+  const Sig* s = sig_of(gpath, &img);
+  return s && codesign_parse::is_platform_binary(gpath, s->parsed);
+}
+
 uint32_t security_config_of(int32_t pid) {
   char gpath[path::kMax];
   proc::ExecImage img;

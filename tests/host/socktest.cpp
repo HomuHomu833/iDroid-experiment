@@ -134,6 +134,7 @@ Cred& cred() {
 int32_t self_pid() { return 10; }
 int32_t guest_pid_of(int32_t host_pid) { return host_pid == getpid() ? self_pid() : -1; }
 uint64_t start_abstime_of(int32_t) { return 500; }
+bool info_of_pid(int32_t, Info*) { return false; }  // no other process here
 int snapshot_net(NetSnapshot* out, int max_out) {
   if (!out || max_out < 1) return 0;
   NetSnapshot s{};
@@ -159,6 +160,8 @@ void sweep() {}  // no table: systm::init is not called here
 namespace idroid::trap {
 static int pending_receiver = -1;
 bool is_open_receiver(int fd) { return fd >= 0 && fd == pending_receiver; }
+bool platform_binary_of(int32_t) { return false; }  // NECP sessions are not tested here
+bool entitlement(const char*, const char*, char*, size_t) { return false; }
 bool net_call(int n, const uint64_t* a, Sys* out);
 Sys dns4(const uint64_t* a);
 Sys resolve4(const uint64_t* a);

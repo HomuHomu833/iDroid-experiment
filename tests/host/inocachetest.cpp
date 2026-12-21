@@ -781,3 +781,6 @@ int main() {
   printf("inocachetest: ok\n");
   return 0;
 }
+
+// bsd_fs answers per platform (loader::is_macos): these tests are iOS.
+namespace idroid::loader { uint32_t g_platform = 2; }

@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <sys/syscall.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <linux/errqueue.h>
@@ -3914,6 +3915,369 @@ Sys necp_open() {
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 
+// NECP policy sessions (XNU bsd/net/necp.c necp_session_open, necp_session_action). A
+// session is a descriptor of its own (DTYPE_NETPOLICY): here a memfd named for it, which
+// holds the session's state, so a duplicate shares it and the last close frees it.
+// Numbers from XNU bsd/net/necp.h and necp.c: the actions (POLICY_ADD 1 .. TRIE_DUMP_ALL
+// 18), the TLVs (POLICY_ORDER 2, POLICY_CONDITION 3, POLICY_RESULT 4, POLICY_ID 5,
+// ROUTE_RULE 10), the results (PASS 1 .. REMOVE_NETAGENT_TYPE 19), the priorities, and
+// the limits (a policy 1024 + 512 + 4096 bytes, its result 512, its conditions 4096, its
+// route rules 1024, 1024 policies listed, a domain filter 64 KiB, a trie 512 KiB).
+// shortcut: policies are kept, listed and applied but never enforced, and no kernel policy
+// is dumped (POLICY_DUMP_ALL reports none); conditions and route rules are checked for
+// size and for a default condition alone, not field by field; domain filter and trie ids
+// are per session. Enforce them if a guest ever relies on a policy taking effect.
+constexpr char kNecpSessionName[] = "necp-session";
+struct NecpPolicy {
+  uint32_t id = 0, order = 0;
+  bool pending_deletion = false;
+  std::vector<uint8_t> result, conditions, route_rules;
+};
+struct NecpSession {
+  uint32_t last_policy = 0, priority = 0, locked = 0, last_filter = 0, last_trie = 0;
+  std::vector<NecpPolicy> policies;  // ascending order, as XNU's LIST_INSERT_SORTED_ASCENDING
+  std::vector<uint32_t> filters;
+  std::vector<std::vector<uint8_t>> tries;  // each request's 40-byte header, id set
+};
+std::mutex g_necp_session_lock;
+std::atomic<bool> g_had_necp_session{false};
+
+bool is_necp_session(int fd) {
+  char link[64], want[64];
+  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+  char target[96];
+  ssize_t n = readlink(link, target, sizeof target - 1);
+  if (n < 0) return false;
+  target[n] = 0;
+  snprintf(want, sizeof want, "/memfd:%s", kNecpSessionName);
+  return !strncmp(target, want, strlen(want));
+}
+
+void put32(std::vector<uint8_t>& out, uint32_t v) {
+  out.insert(out.end(), reinterpret_cast<uint8_t*>(&v), reinterpret_cast<uint8_t*>(&v) + 4);
+}
+void put_bytes(std::vector<uint8_t>& out, const std::vector<uint8_t>& b) {
+  put32(out, static_cast<uint32_t>(b.size()));
+  out.insert(out.end(), b.begin(), b.end());
+}
+
+bool necp_session_load(int fd, NecpSession& s) {
+  struct stat st;
+  if (fstat(fd, &st)) return false;
+  std::vector<uint8_t> raw(static_cast<size_t>(st.st_size));
+  if (!raw.empty() && pread(fd, raw.data(), raw.size(), 0) != static_cast<ssize_t>(raw.size())) return false;
+  size_t at = 0;
+  auto get32 = [&](uint32_t& v) {
+    if (at + 4 > raw.size()) return false;
+    memcpy(&v, raw.data() + at, 4);
+    at += 4;
+    return true;
+  };
+  auto get_bytes = [&](std::vector<uint8_t>& b) {
+    uint32_t n;
+    if (!get32(n) || at + n > raw.size()) return false;
+    b.assign(raw.begin() + at, raw.begin() + at + n);
+    at += n;
+    return true;
+  };
+  if (raw.empty()) return true;
+  uint32_t np, nf, nt;
+  if (!get32(s.last_policy) || !get32(s.priority) || !get32(s.locked) || !get32(s.last_filter) ||
+      !get32(s.last_trie) || !get32(np) || !get32(nf) || !get32(nt))
+    return false;
+  s.policies.resize(np);
+  for (auto& p : s.policies) {
+    uint32_t pending;
+    if (!get32(p.id) || !get32(p.order) || !get32(pending) || !get_bytes(p.result) ||
+        !get_bytes(p.conditions) || !get_bytes(p.route_rules))
+      return false;
+    p.pending_deletion = pending;
+  }
+  s.filters.resize(nf);
+  for (auto& f : s.filters)
+    if (!get32(f)) return false;
+  s.tries.resize(nt);
+  for (auto& t : s.tries)
+    if (!get_bytes(t)) return false;
+  return true;
+}
+
+bool necp_session_save(int fd, const NecpSession& s) {
+  std::vector<uint8_t> raw;
+  for (uint32_t v : {s.last_policy, s.priority, s.locked, s.last_filter, s.last_trie,
+                     static_cast<uint32_t>(s.policies.size()), static_cast<uint32_t>(s.filters.size()),
+                     static_cast<uint32_t>(s.tries.size())})
+    put32(raw, v);
+  for (const auto& p : s.policies) {
+    put32(raw, p.id);
+    put32(raw, p.order);
+    put32(raw, p.pending_deletion);
+    put_bytes(raw, p.result);
+    put_bytes(raw, p.conditions);
+    put_bytes(raw, p.route_rules);
+  }
+  for (uint32_t f : s.filters) put32(raw, f);
+  for (const auto& t : s.tries) put_bytes(raw, t);
+  return ftruncate(fd, 0) == 0 && pwrite(fd, raw.data(), raw.size(), 0) == static_cast<ssize_t>(raw.size());
+}
+
+Sys necp_session_open() {
+  // necp_is_platform_binary, then root or PRIV_NET_PRIVILEGED_NECP_POLICIES, which
+  // Sandbox grants with the entitlement com.apple.private.necp.policies.
+  if (!platform_binary_of(proc::self_pid())) return Sys::fail(d::EACCES_);
+  char v[16];
+  if (proc::cred().euid != 0 && !entitlement(g_exe_path, "com.apple.private.necp.policies", v, sizeof v))
+    return Sys::fail(d::EACCES_);
+  int fd = static_cast<int>(syscall(SYS_memfd_create, kNecpSessionName, 1 /*MFD_CLOEXEC*/));
+  if (fd < 0) return Sys::fail(d::err(errno));
+  g_had_necp_session = true;  // its FP_CLOFORK: necp_reset closes it in a child
+  return Sys::ok(static_cast<uint64_t>(fd));
+}
+
+// One TLV (type u8, length u32, value) at `at`, inside `n` bytes: its value's length, or -1.
+long necp_tlv_at(const uint8_t* b, size_t n, size_t at) {
+  if (at + 5 > n) return -1;
+  uint32_t len;
+  memcpy(&len, b + at + 1, 4);
+  return len > n - (at + 5) ? -1 : static_cast<long>(len);
+}
+// necp_buffer_find_tlv: the offset of the first TLV of `type` from `at`, or -1.
+long necp_find(const uint8_t* b, size_t n, size_t at, uint8_t type) {
+  for (;;) {
+    long len = necp_tlv_at(b, n, at);
+    if (len < 0) return -1;
+    if (b[at] == type) return static_cast<long>(at);
+    at += 5 + static_cast<size_t>(len);
+  }
+}
+
+bool necp_result_valid(const std::vector<uint8_t>& r) {
+  const size_t param = r.size() > 1 ? r.size() - 1 : 0;
+  switch (r[0]) {
+    case 1: case 3: return param == 0 || param == 4;     // PASS, DROP
+    case 13: case 16: case 17: return true;               // ROUTE_RULES, SCOPED_DIRECT, ALLOW_UNENTITLED
+    case 2: case 4: case 5: return param >= 4;            // SKIP, SOCKET_DIVERT, SOCKET_FILTER
+    case 6: return param > 4;                             // IP_TUNNEL
+    case 12: return param > 0;                            // SOCKET_SCOPED
+    case 14: case 15: case 18: return param >= 16;        // USE_NETAGENT, NETAGENT_SCOPED, REMOVE_NETAGENT
+    case 19: return param >= 64;                          // REMOVE_NETAGENT_TYPE
+    default: return false;
+  }
+}
+
+// necp_handle_policy_add: returns the new id, or 0 with *error set.
+uint32_t necp_policy_add(NecpSession& s, const std::vector<uint8_t>& tlv, int* error) {
+  const uint8_t* b = tlv.data();
+  const size_t n = tlv.size();
+  *error = d::EINVAL_;
+  NecpPolicy p;
+  long at = necp_find(b, n, 0, 2);
+  if (at < 0 || necp_tlv_at(b, n, at) > 4) return 0;
+  memcpy(&p.order, b + at + 5, static_cast<size_t>(necp_tlv_at(b, n, at)));
+  at = necp_find(b, n, 0, 4);
+  long len = at < 0 ? -1 : necp_tlv_at(b, n, at);
+  if (len <= 0 || len > 512) return 0;
+  p.result.assign(b + at + 5, b + at + 5 + len);
+  if (!necp_result_valid(p.result)) return 0;
+  // Route rules and conditions are kept TLVs, as XNU keeps them.
+  auto gather = [&](uint8_t type, std::vector<uint8_t>& out) {
+    for (long c = necp_find(b, n, 0, type); c >= 0; c = necp_find(b, n, c + 5 + necp_tlv_at(b, n, c), type)) {
+      long l = necp_tlv_at(b, n, c);
+      if (l > 0) out.insert(out.end(), b + c, b + c + 5 + l);
+    }
+  };
+  if (p.result[0] == 13) {
+    gather(10, p.route_rules);
+    if (p.route_rules.empty() || p.route_rules.size() > 1024) return 0;
+  }
+  gather(3, p.conditions);
+  if (p.conditions.empty() || p.conditions.size() > 4096) return 0;
+  bool has_default = false, has_other = false;
+  for (size_t c = 0; c < p.conditions.size(); c += 5 + static_cast<size_t>(necp_tlv_at(p.conditions.data(), p.conditions.size(), c)))
+    (p.conditions[c + 5] == 0 ? has_default : has_other) = true;  // NECP_POLICY_CONDITION_DEFAULT
+  if (has_default && has_other) return 0;
+  if (++s.last_policy < 1) s.last_policy = 1;
+  p.id = s.last_policy;
+  auto it = std::find_if(s.policies.begin(), s.policies.end(), [&](const auto& q) { return q.order > p.order; });
+  s.policies.insert(it, std::move(p));
+  *error = 0;
+  return s.last_policy;
+}
+
+Sys necp_session_action(const uint64_t* a) {
+  const int fd = static_cast<int>(a[0]);
+  const uint32_t action = static_cast<uint32_t>(a[1]);
+  const uint64_t in = a[2], out = a[4];
+  const size_t in_len = a[3], out_len = a[5];
+  if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
+  if (!is_necp_session(fd)) {
+    std::lock_guard<std::mutex> lock(g_necp_lock);
+    return Sys::fail(necp_descriptor(fd) ? d::EINVAL_ : d::ENODEV_);  // a client: necp_fd_type
+  }
+  std::lock_guard<std::mutex> lock(g_necp_session_lock);
+  NecpSession s;
+  if (!necp_session_load(fd, s)) return Sys::fail(d::ENOMEM_);
+  // shortcut: a session locked to its process (LOCK_SESSION_TO_PROC) is checked by the
+  // executable's uuid, which no descriptor here can change: it is CLOEXEC and CLOFORK.
+  auto live = [&](uint32_t id) -> NecpPolicy* {
+    for (auto& p : s.policies)
+      if (p.id == id && !p.pending_deletion) return &p;
+    return nullptr;
+  };
+  auto read32 = [&](uint32_t* v) -> int {
+    if (in_len < 4 || !in) return d::EINVAL_;
+    return copy_in(v, in, 4) ? 0 : d::EFAULT_;
+  };
+  int e = 0;
+  bool changed = false;
+  switch (action) {
+    case 1: {  // POLICY_ADD
+      if (!in_len || in_len > 1024 + 512 + 4096 || !in || out_len < 4 || !out) return Sys::fail(d::EINVAL_);
+      std::vector<uint8_t> tlv(in_len);
+      if (!copy_in(tlv.data(), in, in_len)) return Sys::fail(d::EFAULT_);
+      uint32_t id = necp_policy_add(s, tlv, &e);
+      if (e) return Sys::fail(e);
+      if (!copy_out(out, &id, 4)) e = d::EFAULT_;
+      changed = true;
+      break;
+    }
+    case 2: {  // POLICY_GET: its order, its result, then its conditions
+      uint32_t id;
+      if ((e = read32(&id))) return Sys::fail(e);
+      auto* p = live(id);
+      if (!p) return Sys::fail(d::ENOENT_);
+      std::vector<uint8_t> r{2};
+      put32(r, 4);
+      put32(r, p->order);
+      r.push_back(4);
+      put_bytes(r, p->result);
+      r.insert(r.end(), p->conditions.begin(), p->conditions.end());
+      if (out_len < r.size() || !out || r.size() > 1024 + 512 + 4096) return Sys::fail(d::EINVAL_);
+      if (!copy_out(out, r.data(), r.size())) return Sys::fail(d::EFAULT_);
+      break;
+    }
+    case 3: {  // POLICY_DELETE
+      uint32_t id;
+      if ((e = read32(&id))) return Sys::fail(e);
+      auto* p = live(id);
+      if (!p) return Sys::fail(d::ENOENT_);
+      p->pending_deletion = changed = true;
+      break;
+    }
+    case 4:  // POLICY_APPLY_ALL
+      std::erase_if(s.policies, [](const auto& p) { return p.pending_deletion; });
+      changed = true;
+      break;
+    case 5: {  // POLICY_LIST_ALL: a POLICY_ID TLV for each
+      std::vector<uint8_t> r;
+      for (const auto& p : s.policies)
+        if (!p.pending_deletion) {
+          r.push_back(5);
+          put32(r, 4);
+          put32(r, p.id);
+        }
+      if (r.size() / 9 > 1024 || out_len < r.size() || !out) return Sys::fail(d::EINVAL_);
+      if (!r.empty() && !copy_out(out, r.data(), r.size())) return Sys::fail(d::EFAULT_);
+      break;
+    }
+    case 6:  // POLICY_DELETE_ALL
+      for (auto& p : s.policies) p.pending_deletion = true;
+      changed = true;
+      break;
+    case 7: {  // SET_SESSION_PRIORITY: CONTROL, CONTROL_1, PRIVILEGED_TUNNEL, HIGH_RESTRICTED need the privilege
+      uint32_t prio;
+      if ((e = read32(&prio))) return Sys::fail(e);
+      char v[16];
+      if ((prio == 1 || prio == 2 || prio == 3 || prio == 9) && proc::cred().euid != 0 &&
+          !entitlement(g_exe_path, "com.apple.private.necp.policies", v, sizeof v))
+        return Sys::fail(d::EPERM_);
+      changed = s.priority != prio;
+      s.priority = prio;
+      break;
+    }
+    case 8: s.locked = changed = true; break;  // LOCK_SESSION_TO_PROC
+    case 9: case 10: break;                    // REGISTER_SERVICE, UNREGISTER_SERVICE: ignored
+    case 11: {  // POLICY_DUMP_ALL: the privilege, then a length, then each kernel policy
+      char v[16];
+      if (proc::cred().euid != 0 && !entitlement(g_exe_path, "com.apple.private.necp.policies", v, sizeof v))
+        return Sys::fail(d::ENOMEM_);  // NECP_ERROR_INTERNAL
+      if (!out || !out_len) return Sys::fail(d::EINVAL_);
+      const uint32_t none = 0;
+      if (out_len >= 4 && !copy_out(out, &none, 4)) return Sys::fail(d::ENOMEM_);
+      break;
+    }
+    case 12: {  // ADD_DOMAIN_FILTER: a struct net_bloom_filter of exactly its size
+      if (in_len < 4 || in_len > 65536 || !in || out_len < 4 || !out) return Sys::fail(d::EINVAL_);
+      uint32_t bits;
+      if (!copy_in(&bits, in, 4)) return Sys::fail(d::EFAULT_);
+      if (!bits || 4 + 4 * ((bits + 31) / 32ull) != in_len) return Sys::fail(d::EINVAL_);
+      uint32_t id = ++s.last_filter ? s.last_filter : ++s.last_filter;
+      s.filters.push_back(id);
+      if (!copy_out(out, &id, 4)) e = d::EFAULT_;
+      changed = true;
+      break;
+    }
+    case 13: case 16: {  // REMOVE_DOMAIN_FILTER, REMOVE_DOMAIN_TRIE
+      uint32_t id;
+      if ((e = read32(&id))) return Sys::fail(e);
+      bool removed = action == 13 ? std::erase(s.filters, id) != 0
+                                  : std::erase_if(s.tries, [&](const auto& t) {
+                                      uint32_t tid;
+                                      memcpy(&tid, t.data(), 4);
+                                      return tid == id;
+                                    }) != 0;
+      if (!removed) return Sys::fail(d::ENOENT_);
+      changed = true;
+      break;
+    }
+    case 14: s.filters.clear(); changed = true; break;  // REMOVE_ALL_DOMAIN_FILTERS
+    case 15: {  // ADD_DOMAIN_TRIE: a struct necp_domain_trie_request (40 bytes) and its data
+      if (in_len < 40 || in_len > 512 * 1024 || !in || out_len < 4 || !out) return Sys::fail(d::EINVAL_);
+      std::vector<uint8_t> req(40);
+      if (!copy_in(req.data(), in, 40)) return Sys::fail(d::EFAULT_);
+      uint32_t f[10];
+      memcpy(f, req.data(), 40);
+      // net_trie_init_with_mem: the parts make up the whole, inside what was given.
+      if (uint64_t{f[2]} + f[3] + f[4] != f[1] || 40 + uint64_t{f[1]} > in_len) return Sys::fail(d::ENOMEM_);
+      uint32_t id = ++s.last_trie ? s.last_trie : ++s.last_trie;
+      memcpy(req.data(), &id, 4);
+      s.tries.push_back(std::move(req));
+      if (!copy_out(out, &id, 4)) e = d::EFAULT_;
+      changed = true;
+      break;
+    }
+    case 17: s.tries.clear(); changed = true; break;  // REMOVE_ALL_DOMAIN_TRIES
+    case 18: {  // TRIE_DUMP_ALL: a count, then each request's header
+      if (s.tries.empty()) return Sys::fail(d::ENOENT_);
+      std::vector<uint8_t> r;
+      put32(r, static_cast<uint32_t>(s.tries.size()));
+      for (const auto& t : s.tries) r.insert(r.end(), t.begin(), t.end());
+      if (r.size() > out_len || r.size() > 2000) return Sys::fail(d::EINVAL_);
+      if (!copy_out(out, r.data(), r.size())) return Sys::fail(d::EFAULT_);
+      break;
+    }
+    default: return Sys::fail(d::EINVAL_);
+  }
+  if (changed && !necp_session_save(fd, s)) return Sys::fail(d::ENOMEM_);
+  return e ? Sys::fail(e) : Sys::ok();
+}
+
+// necp_client.c necp_match_policy(parameters, size, returned_result*): parameters of 1 to
+// 1024 bytes and a result to fill (EINVAL), then the match. No policy is enforced here, so
+// the match is the routing table's: no result (NECP_KERNEL_POLICY_RESULT_NONE) and the
+// interface of the default route, when there is one. struct necp_aggregate_result is
+// 688 bytes; routed_interface_index at 16.
+Sys necp_match_policy(const uint64_t* a) {
+  if (!a[0] || !a[1] || a[1] > 1024 || !a[2]) return Sys::fail(d::EINVAL_);
+  std::vector<uint8_t> params(a[1]);
+  if (!copy_in(params.data(), a[0], params.size())) return Sys::fail(d::EFAULT_);
+  uint8_t result[688] = {};
+  const uint32_t ifindex = network_route().routed() ? kInterfaceIndex : 0;
+  memcpy(result + 16, &ifindex, 4);
+  if (!copy_out(a[2], result, sizeof result)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+
 // A client's result in XNU's order (necp_update_client_result): its flags, its id, the
 // policy result, then, with a route, the interface it routes through, the effective MTU and
 // that interface again, as its generation and index. TLVs have a one-byte type and a 32-bit length.
@@ -4426,6 +4790,19 @@ void necp_reset(NecpReset how) {
       g_has_nstat.store(false, std::memory_order_release);
     }
   }
+  if (how != NecpReset::Exec && g_had_necp_session.load()) {
+    // shortcut: every descriptor of a session is FP_CLOFORK here, a duplicate's included
+    // (XNU clears it on dup); keep a per-descriptor flag if a guest forks with one.
+    if (DIR* dir = opendir("/proc/self/fd")) {
+      std::vector<int> sessions;
+      while (dirent* e = readdir(dir)) {
+        int fd = atoi(e->d_name);
+        if (e->d_name[0] != '.' && fd != dirfd(dir) && is_necp_session(fd)) sessions.push_back(fd);
+      }
+      closedir(dir);
+      for (int fd : sessions) close(fd);
+    }
+  }
   if (!g_has_necp) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);
   if (g_route_source >= 0) close(g_route_source);
@@ -4917,6 +5294,9 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       return true;
     case B_necp_open: *out = necp_open(); return true;
     case B_necp_client_action: *out = necp_action(a); return true;
+    case B_necp_session_open: *out = necp_session_open(); return true;
+    case B_necp_session_action: *out = necp_session_action(a); return true;
+    case B_necp_match_policy: *out = necp_match_policy(a); return true;
     default: return false;
   }
 }

@@ -318,6 +318,17 @@ registers). `__nexus_get_opt` and `__channel_get_opt` are `ENODEV` on any open d
 (no Skywalk objects). The calls `compiled_out` and `ios_enosys` answer are now named, not
 numbered.
 
+**Done: NECP policy sessions** (`tests/guest/necpsession.c`). `necp_session_open` needs a
+platform binary and root or `com.apple.private.necp.policies` (`EACCES`), and gives a
+close-on-exec, close-on-fork descriptor whose state lives in a memfd, so duplicates share
+it. `necp_session_action` answers all 18 actions: policies are added with XNU's TLV and
+result checks, ordered, got, listed, deleted and applied; priority, lock, domain filters
+and tries are kept. A client descriptor is `EINVAL`, any other `ENODEV`.
+`necp_match_policy` checks its buffers and answers the routing table: no policy result and
+the default route's interface. Shortcuts: no policy is enforced, `POLICY_DUMP_ALL` lists
+no kernel policy, conditions are checked only for size and the default condition, filter
+and trie ids are per session.
+
 **Open: `openlock` is intermittent on a loaded phone.** While a macOS session ran beside
 it, it failed at `redirect_last_slot` (line 606, before this work too: `68ce777`) or died of
 SIGPIPE in `independent_close`; with the same build it later passed every run. The SIGPIPE
