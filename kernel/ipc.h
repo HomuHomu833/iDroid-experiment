@@ -35,6 +35,8 @@ struct NameInfo {  // ipc_info_name_t (osfmk/mach_debug/ipc_info.h)
   uint32_t name, collision, type, urefs, object, next, hash;
 };
 bool port_space_table(int t, std::vector<NameInfo>& table);
+// The file ports named in task t's space: each name with its fileport key.
+bool fileport_names(int t, std::vector<std::pair<uint32_t, uint64_t>>& out);
 // The ports dyld's process-info notifications of a task go to (XNU's itk_dyld_notify).
 // `active`: how many are left, which the caller shows in the task's dyld_all_image_infos.
 int dyld_notify_register(int t, int32_t pid, uint32_t name, uint32_t* active);

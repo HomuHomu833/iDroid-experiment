@@ -397,6 +397,14 @@ const Entry kEntries[] = {
     {"kern.securelevel", {1, 9}, [] { return i32(0); }},
     {"kern.hostname", {1, 10}, [] { return str(loader::is_macos() ? "Mac" : identity::get().hostname); }},
     {"kern.hostid", {1, 11}, [] { return i32(0); }},
+    {"vm.loadavg", {2, 2}, [] {  // XNU kern_sysctl.c struct user64_loadavg: in 1/2048, then that scale
+      static thread_local struct { uint32_t average[3], pad; int64_t scale; } load;
+      load.scale = 2048;  // FSCALE
+      struct sysinfo si = {};
+      sysinfo(&si);
+      for (int i = 0; i < 3; ++i) load.average[i] = static_cast<uint32_t>(si.loads[i] >> (SI_LOAD_SHIFT - 11));
+      return Value{T::kOpaque, nullptr, 0, &load, sizeof load};
+    }},
     {"kern.boottime", {1, 21}, [] {
        static thread_local timeval32x boot;
        const int64_t us = commpage::boot_us();

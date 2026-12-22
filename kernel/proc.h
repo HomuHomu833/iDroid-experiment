@@ -155,6 +155,20 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a);
 // memorystatus clean-process path) and wake its parent's child-event waiters.
 // Returns 0 or a Darwin errno.
 int terminate_process(int32_t pid);
+// Why a process ended (XNU's p_exit_reason): OS_REASON_* namespace (0: none known), code, flags.
+struct ExitReason {
+  uint32_t space;
+  uint64_t code, flags;
+};
+void set_exit_reason(int32_t pid, const ExitReason& reason);
+// A process in the table, a zombie included (false: no such process). `status` is its wait
+// status and `reason` its reason, both 0 while it runs.
+struct ExitRecord {
+  bool exited, jetsam;
+  int32_t ppid, status;
+  ExitReason reason;
+};
+bool exit_record(int32_t pid, ExitRecord* out);
 trap::Sys getppid();
 // The canonical guest path of a process's executable (false: no such process).
 bool path_of(int32_t pid, char* out, size_t cap);
@@ -218,6 +232,7 @@ bool host_mem_available_bytes(uint64_t* out);
 // (0, or below 0, for the caller) and its user data. ESRCH where there is no such process,
 // EINVAL for a band XNU refuses.
 int set_jetsam_priority(int32_t pid, int32_t priority, uint64_t user_data);
+int move_jetsam_priority(int32_t pid, int32_t priority);  // the same, its user data kept
 // memorystatus_control's reads (XNU bsd/sys/kern_memorystatus.h): a memorystatus_priority_entry_t
 // for `pid`, or for each live process when it is 0 (at most `cap` written; returns how many
 // there are, or -1 if there is no `pid`), with a limit of 0 for the default one.
@@ -231,6 +246,14 @@ static_assert(sizeof(MemstatEntry) == 24);
 int memstat_entries(int32_t pid, MemstatEntry* out, int cap);
 // memorystatus_memlimit_properties_t of `pid` (0 for a default limit). False if there is none.
 bool memlimits_of(int32_t pid, int32_t out[4]);
+// Sets both limits in MB (0 or less: the default, which is always fatal). False if there is no `pid`.
+bool set_memlimits(int32_t pid, int32_t active, int32_t inactive, bool active_fatal, bool inactive_fatal);
+// The P_MEMSTAT_* states memorystatus_control keeps for a process, as this kernel numbers them:
+// `clear`ed, then `set`. The state before in `was`; false if there is no live `pid`.
+enum : uint32_t { kMemstatManaged = 0x4, kMemstatFreezable = 0x8, kMemstatElevated = 0x10 };
+bool memstat_state(int32_t pid, uint32_t clear, uint32_t set, uint32_t* was, int32_t* priority = nullptr);
+// memorystatus_aggressive_jetsam_lenient: read, or exchanged for `set` (0 or 1).
+bool jetsam_lenient(int set = -1);
 // The phys_footprint ledger's limit of `pid` in MB (-1: none), exchanged. shortcut: kept and
 // reported, not enforced, as the spawn's limits. False if there is no such process.
 bool swap_footprint_limit(int32_t pid, int32_t limit_mb, int32_t* old_mb);

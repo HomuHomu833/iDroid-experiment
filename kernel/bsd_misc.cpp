@@ -356,7 +356,19 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_memorystatus_control: {
       // (command, pid, flags, buffer, buffersize)
-      uint32_t cmd = static_cast<uint32_t>(a[0]);
+      const uint32_t cmd = static_cast<uint32_t>(a[0]);
+      const int32_t target = static_cast<int32_t>(a[1]);
+      const uint32_t mflags = static_cast<uint32_t>(a[2]);
+      // XNU kern_memorystatus.c: the superuser's or an entitled program's, but for a process's
+      // own freeze preference (18, 19, 24); and no buffer over MEMORYSTATUS_BUFFERSIZE_MAX, but
+      // for snapshots and the second priority list.
+      char value[8];
+      const bool privileged = proc::cred().euid == 0 ||
+                              trap::entitlement(g_exe_path, "com.apple.private.memorystatus", value, sizeof value);
+      if (!privileged && cmd != 18 && cmd != 19 && cmd != 24) { *out = Sys::fail(d::EPERM_); return true; }
+      if (a[4] > 65536 && cmd != 3 && cmd != 35 && (cmd < 32 || cmd > 34)) { *out = Sys::fail(d::EINVAL_); return true; }
+      // macOS is built without CONFIG_JETSAM and CONFIG_FREEZE (config/MASTER.arm64.MacOSX).
+      const bool ios = !loader::is_macos();
       switch (cmd) {
         case 1:     // GET_PRIORITY_LIST: memorystatus_priority_entry_t
         case 35: {  // GET_PRIORITY_LIST_V2: memorystatus_priority_entry_v2_t (128 bytes)
@@ -390,16 +402,23 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           *out = copy_out(a[3], bytes.data(), bytes.size()) ? Sys::ok(esize * count) : Sys::fail(d::EFAULT_);
           return true;
         }
-        case 3:   // GET_SNAPSHOT
-          *out = Sys::ok(0);
+        case 3:   // GET_JETSAM_SNAPSHOT: one of ON_DEMAND 1, AT_BOOT 2 and, with the freezer, FREEZER 0x80
+          // shortcut: always empty, as XNU's is until something is killed; the on-demand and boot
+          // ones never are there. Fill them when a jetsam report is wanted.
+          *out = (mflags & ~0x83u) || (mflags & (mflags - 1)) || (mflags == 0x80 && !ios) ? Sys::fail(d::EINVAL_)
+                                                                                         : Sys::ok(0);
           return true;
         case 2: {  // SET_PRIORITY_PROPERTIES: memorystatus_priority_properties {int32 priority; uint64 user_data}
           uint8_t props[16] = {};
-          const uint64_t bsize = a[4];
-          if (bsize < 4 || !copy_in(props, a[3], bsize < sizeof props ? 4 : sizeof props)) {
+          if (!target || !a[3] || a[4] != sizeof props || (mflags & ~1u)) {
             *out = Sys::fail(d::EINVAL_);
             return true;
           }
+          if (!copy_in(props, a[3], sizeof props)) { *out = Sys::fail(d::EFAULT_); return true; }
+          uint32_t state = 0;
+          if (!proc::memstat_state(target, 0, 0, &state)) { *out = Sys::fail(d::ESRCH_); return true; }
+          // MEMORYSTATUS_SET_PRIORITY_ASSERTION is for a managed process.
+          if ((mflags & 1) && !(state & proc::kMemstatManaged)) { *out = Sys::fail(d::EPERM_); return true; }
           int32_t priority;
           uint64_t user_data;
           memcpy(&priority, props, 4);
@@ -427,11 +446,180 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           *out = copy_out(a[3], props, a[4]) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
           return true;
         }
-        default:
-          ILOG(kTrap, "  memorystatus_control cmd %u pid %d", cmd, static_cast<int>(a[1]));
+        case 4:  // GET_PRESSURE_STATUS, with PRIV_VM_PRESSURE
+          *out = proc::cred().euid ? Sys::fail(d::EPERM_) : Sys::ok(proc::memorystatus_pressure() != 0x1);
+          return true;
+        case 5:    // SET_JETSAM_HIGH_WATER_MARK: both limits, not fatal
+        case 6:    // SET_JETSAM_TASK_LIMIT: both limits, fatal
+        case 7: {  // SET_MEMLIMIT_PROPERTIES: memorystatus_memlimit_properties_t
+          struct { int32_t active; uint32_t active_attr; int32_t inactive; uint32_t inactive_attr; } m;
+          if (cmd == 7) {
+            if (!target || !a[3] || a[4] != sizeof m) { *out = Sys::fail(d::EINVAL_); return true; }
+            if (!copy_in(&m, a[3], sizeof m)) { *out = Sys::fail(d::EFAULT_); return true; }
+          } else {
+            if (!ios) break;
+            const int32_t limit = static_cast<int32_t>(mflags);
+            m = {limit, cmd == 6, limit, cmd == 6};
+          }
+          uint32_t state;
+          if (!proc::memstat_state(target, 0, 0, &state)) *out = Sys::fail(d::ESRCH_);
+          else if ((m.active_attr | m.inactive_attr) & ~1u) *out = Sys::fail(d::EINVAL_);  // _ATTR_FATAL
+          else *out = proc::set_memlimits(target, m.active, m.inactive, m.active_attr, m.inactive_attr)
+                          ? Sys::ok(0) : Sys::fail(d::ESRCH_);
+          return true;
+        }
+        case 9: case 10:  // PRIVILEGED_LISTENER_ENABLE, _DISABLE
           *out = Sys::ok(0);
           return true;
+        case 11:  // AGGRESSIVE_JETSAM_LENIENT_MODE_ENABLE: once
+          *out = proc::jetsam_lenient(1) ? Sys::fail(d::EINVAL_) : Sys::ok(0);
+          return true;
+        case 12:  // _DISABLE
+          proc::jetsam_lenient(0);
+          *out = Sys::ok(0);
+          return true;
+        case 21:  // GET_AGGRESSIVE_JETSAM_LENIENT_MODE
+          *out = Sys::ok(proc::jetsam_lenient());
+          return true;
+        case 13: {  // GET_MEMLIMIT_EXCESS: what the footprint is over the inactive limit
+          if (!target || !a[3] || a[4] != 8 || mflags) { *out = Sys::fail(d::EINVAL_); return true; }
+          int32_t limits[4];
+          if (!proc::memlimits_of(target, limits)) { *out = Sys::fail(d::ESRCH_); return true; }
+          proc::Memory m{};
+          proc::memory(proc::host_pid_of(target), m);
+          const uint64_t limit = limits[2] ? static_cast<uint64_t>(limits[2]) << 20 : mig::task_limit_bytes();
+          const uint64_t excess = m.footprint() > limit ? m.footprint() - limit : 0;
+          *out = copy_out(a[3], &excess, 8) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
+          return true;
+        }
+        case 14: case 15: {  // ELEVATED_INACTIVEJETSAMPRIORITY_ENABLE, _DISABLE
+          if (!target) { *out = Sys::fail(d::EINVAL_); return true; }
+          const bool on = cmd == 14;
+          uint32_t was = 0;
+          int32_t priority = 0;
+          if (!proc::memstat_state(target, on ? 0 : proc::kMemstatElevated, on ? proc::kMemstatElevated : 0, &was,
+                                   &priority)) {
+            *out = Sys::fail(d::ESRCH_);
+            return true;
+          }
+          // With a flag the change is made now: up to JETSAM_PRIORITY_ELEVATED_INACTIVE (40), or
+          // from it to idle.
+          if (mflags && on != !!(was & proc::kMemstatElevated)) {
+            if (on ? priority < 40 : priority == 40) proc::move_jetsam_priority(target, on ? 40 : 0);
+          }
+          *out = Sys::ok(0);
+          return true;
+        }
+        case 16:    // SET_PROCESS_IS_MANAGED, which lets it be frozen
+        case 17: {  // GET_PROCESS_IS_MANAGED
+          if (!target) { *out = Sys::fail(d::EINVAL_); return true; }
+          uint32_t was = 0;
+          const uint32_t set = cmd == 16 && mflags == 1 ? proc::kMemstatManaged | proc::kMemstatFreezable : 0;
+          const uint32_t clear = cmd == 16 && mflags != 1 ? +proc::kMemstatManaged : 0;
+          if (!proc::memstat_state(target, clear, set, &was)) *out = Sys::fail(d::ESRCH_);
+          else *out = Sys::ok(cmd == 17 && (was & proc::kMemstatManaged));
+          return true;
+        }
+        case 18:    // SET_PROCESS_IS_FREEZABLE
+        case 19:    // GET_PROCESS_IS_FREEZABLE
+        case 24: {  // GET_PROCESS_IS_FROZEN
+          if (!ios) break;
+          if (!target) { *out = Sys::fail(d::EINVAL_); return true; }
+          const bool own = target == proc::self_pid();
+          uint32_t was = 0;
+          if (cmd == 24) { *out = own ? Sys::ok(0) : Sys::fail(d::EPERM_); return true; }
+          if (cmd == 18 && mflags && !privileged) { *out = Sys::fail(d::EPERM_); return true; }
+          if (!proc::memstat_state(target, 0, 0, &was)) { *out = Sys::fail(d::ESRCH_); return true; }
+          // shortcut: XNU also lets a coalition's leader set its members'; do so when one asks.
+          if (!own && (cmd == 19 || !privileged)) { *out = Sys::fail(d::EPERM_); return true; }
+          if (cmd == 18)
+            proc::memstat_state(target, mflags ? 0 : proc::kMemstatFreezable, mflags ? proc::kMemstatFreezable : 0, &was);
+          // A process nobody manages is a system one, not frozen unless it asks to be.
+          *out = Sys::ok(cmd == 19 && (was & proc::kMemstatFreezable));
+          return true;
+        }
+        case 20:  // FREEZER_CONTROL: no swap for the freezer, so only SET_DASD_TRIAL_IDENTIFIERS (3)
+          if (!ios) break;
+          if (mflags == 3) {
+            uint8_t ids[84];  // memorystatus_freezer_trial_identifiers_v1
+            int32_t version = 0;
+            if (a[4] != sizeof ids) { *out = Sys::fail(d::EINVAL_); return true; }
+            if (!copy_in(ids, a[3], sizeof ids)) { *out = Sys::fail(d::EFAULT_); return true; }
+            memcpy(&version, ids, 4);
+            *out = version == 1 ? Sys::ok(0) : Sys::fail(d::EINVAL_);
+            return true;
+          }
+          *out = Sys::fail(d::ENOTSUP_);
+          return true;
+        case 25: case 26:  // {MARK,GET}_PROCESS_COALITION_(IS_)SWAPPABLE: kern.memorystatus_swap_all_apps is 0
+          if (!ios) break;
+          *out = Sys::fail(d::ENOTSUP_);
+          return true;
+        case 28:    // CONVERT_MEMLIMIT_MB: a limit of 0 or less is the default one
+        case 36: {  // REARM_MEMLIMIT: of one process or, with -1, all
+          if (!ios) break;
+          uint32_t was;
+          if (cmd == 36 && target == -1) *out = Sys::ok(0);
+          else if (!proc::memstat_state(target, 0, 0, &was)) *out = Sys::fail(d::ESRCH_);
+          else if (cmd == 36) *out = Sys::ok(0);
+          else *out = Sys::ok(static_cast<int32_t>(mflags) > 0 ? mflags : mig::task_limit_bytes() >> 20);
+          return true;
+        }
+        case 37: {  // GET_KILL_COUNTS of a band (in the pid's place), by JETSAM_REASON_* up to 17
+          // shortcut: zero, as the low-memory kills here are not counted; count them if one asks.
+          const uint32_t counts[18] = {};
+          if (a[4] % 4 || target < 0 || target > 210 /*JETSAM_PRIORITY_MAX*/) { *out = Sys::fail(d::EINVAL_); return true; }
+          *out = copy_out(a[3], counts, a[4] < sizeof counts ? a[4] : sizeof counts) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
+          return true;
+        }
+        case 38: {  // GET_CONCLAVE_LIMIT
+          uint32_t was;
+          // No limit is LEDGER_LIMIT_INFINITY, whose low half XNU rounds up to MB in 32 bits: 0.
+          *out = proc::memstat_state(target, 0, 0, &was) ? Sys::ok(0) : Sys::fail(d::ESRCH_);
+          return true;
+        }
+        case 100: {  // GRP_SET_PROPERTIES
+          // memorystatus_properties_entry_v1_t (56 bytes), or for the freezer's two lists
+          // memorystatus_properties_freeze_entry_v1 (48).
+          struct Entry {
+            int32_t version, pid, priority;
+            uint32_t use_probability;
+            uint64_t user_data;
+            uint8_t rest[32];
+          };
+          static_assert(sizeof(Entry) == 56);
+          const bool priorities = mflags & 0x8, probabilities = mflags & 0x10, freezer = ios && (mflags & 0x300);
+          if (!(priorities || probabilities || freezer) || !a[3] || !a[4]) { *out = Sys::fail(d::EINVAL_); return true; }
+          if (!priorities && !probabilities) {
+            // Nothing is frozen here, so the candidates are only read.
+            std::vector<uint8_t> list(a[4]);
+            *out = a[4] % 48 ? Sys::fail(d::EINVAL_) : copy_in(list.data(), a[3], a[4]) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
+            return true;
+          }
+          const size_t n = a[4] / sizeof(Entry);
+          std::vector<Entry> list(n);
+          if (!n) { *out = Sys::fail(d::EINVAL_); return true; }
+          if (!copy_in(list.data(), a[3], n * sizeof(Entry))) { *out = Sys::fail(d::EFAULT_); return true; }
+          bool good = list[0].version == 1 && a[4] % sizeof(Entry) == 0;
+          for (const Entry& e : list)
+            good = good && (priorities ? e.priority >= -2 && e.priority <= 210 : e.use_probability <= 1);
+          if (!good) { *out = Sys::fail(d::EINVAL_); return true; }
+          // A process that is not there is passed over. The probabilities only order kills.
+          for (const Entry& e : list)
+            if (priorities && e.pid > 0) proc::move_jetsam_priority(e.pid, e.priority);
+          *out = Sys::ok(0);
+          return true;
+        }
+        // The rest are a development kernel's: SET_TESTING_PID 23, INCREASE_JETSAM_TASK_LIMIT 22,
+        // {SET,GET}_DIAG_LIMIT 30 and 31, GET_JETSAM_ZPRINT_{NAMES,INFO,MEMINFO} 32 to 34,
+        // TEST_JETSAM 1000 and TEST_JETSAM_SORT 1001.
+        case 22: case 23: case 30: case 31: case 32: case 33: case 34: case 1000: case 1001:
+        default:
+          break;
       }
+      ILOG(kTrap, "  memorystatus_control cmd %u pid %d", cmd, target);
+      *out = Sys::fail(d::EINVAL_);
+      return true;
     }
     case B_memorystatus_get_level:
       if (a[0]) {

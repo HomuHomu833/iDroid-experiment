@@ -103,6 +103,8 @@ int validate_sigevent(const DarwinSigevent& ev) {
     }
     return 0;
   }
+  // XNU also takes a number past the descriptors there can be as EINVAL; it is EBADF later here.
+  if (ev.notify == kSigevKevent) return ev.signo <= 0 ? d::EINVAL_ : 0;
   return d::EINVAL_;
 }
 
@@ -208,7 +210,11 @@ void wait_prior_ops(int fd, const FdMeta& meta, uint64_t my_gen) {
 // (with I/O result stored in the completion table), or EAGAIN if duplicate/full.
 // When io_err_out is non-null, receives the completed I/O error (0 on success).
 int execute_validated(uint64_t uaiocbp, const DarwinAiocb& cb, Kind kind, const FdMeta& meta,
-                      bool notify, const Ops& ops, int* io_err_out = nullptr) {
+                      bool notify, const Ops& ops, int* io_err_out = nullptr, bool kevents = true) {
+  // The kqueue is looked up before the request is queued (aio_register_kevent).
+  const bool event = kevents && cb.sigevent.notify == kSigevKevent && ops.deliver_event;
+  if (event)
+    if (int e = ops.deliver_event(cb.sigevent.signo, uaiocbp, cb.sigevent.value, nullptr)) return e;
   uint64_t gen = 0;
   int slot = reserve_slot(uaiocbp, cb.fildes, meta, &gen);
   if (slot < 0) return d::EAGAIN_;
@@ -275,6 +281,10 @@ int execute_validated(uint64_t uaiocbp, const DarwinAiocb& cb, Kind kind, const 
 
   complete_slot(slot, gen, io_err, static_cast<int64_t>(r));
   if (io_err_out) *io_err_out = io_err;
+  if (event) {
+    const int64_t result[2] = {io_err, static_cast<int64_t>(r)};
+    ops.deliver_event(cb.sigevent.signo, uaiocbp, cb.sigevent.value, result);
+  }
   if (notify && cb.sigevent.notify == kSigevSignal && ops.deliver_signal) {
     ops.deliver_signal(cb.sigevent.signo);
   }
@@ -321,7 +331,7 @@ Sys do_aio_error(uint64_t uaiocbp) {
   return Sys::fail(d::EINVAL_);
 }
 
-Sys do_aio_return(uint64_t uaiocbp) {
+Sys take_result(uint64_t uaiocbp) {
   if (!uaiocbp) return Sys::fail(d::EINVAL_);
   shm::Hold h(g_lock);
   for (auto& e : entries()) {
@@ -470,14 +480,14 @@ Sys do_lio_listio(int mode, uint64_t list_addr, int nent, uint64_t sig_addr, con
 
   // Execute validated entries. Per-entry signals are suppressed for lio_listio (both
   // LIO_WAIT and LIO_NOWAIT), matching XNU kern_aio.c which delivers only the single
-  // list-level notification for LIO_NOWAIT.
+  // list-level notification for LIO_NOWAIT. An entry's kevent is its own, unless with LIO_WAIT.
   bool had_error = false;
   bool had_again = false;
   int submitted = 0;
   for (int i = 0; i < count; ++i) {
     int io_err = 0;
     int e = execute_validated(items[i].uaiocbp, items[i].cb, items[i].kind, items[i].meta,
-                              /*notify=*/false, ops, &io_err);
+                              /*notify=*/false, ops, &io_err, /*kevents=*/mode == kLioNoWait);
     if (e == d::EAGAIN_) {
       had_again = true;
     } else if (e != 0) {
@@ -505,7 +515,7 @@ bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
       *out = do_aio_fsync(static_cast<int>(a[0]), a[1], ops);
       return true;
     case B_aio_return:
-      *out = do_aio_return(a[0]);
+      *out = take_result(a[0]);
       return true;
     case B_aio_suspend:
     case B_aio_suspend_nocancel:
@@ -536,6 +546,8 @@ bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
       return false;
   }
 }
+
+void collected(uint64_t uaiocbp) { take_result(uaiocbp); }
 
 void reset() {
   g_lock.s_.store(0, std::memory_order_relaxed);

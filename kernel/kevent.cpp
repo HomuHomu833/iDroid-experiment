@@ -44,7 +44,7 @@ namespace {
 namespace d = idroid::darwin;
 
 enum : int16_t {
-  EVFILT_READ = -1, EVFILT_WRITE = -2, EVFILT_VNODE = -4, EVFILT_PROC = -5, EVFILT_SIGNAL = -6,
+  EVFILT_READ = -1, EVFILT_WRITE = -2, EVFILT_AIO = -3, EVFILT_VNODE = -4, EVFILT_PROC = -5, EVFILT_SIGNAL = -6,
   EVFILT_TIMER = -7, EVFILT_MACHPORT = -8, EVFILT_FS = -9, EVFILT_USER = -10, EVFILT_VM = -12,
   EVFILT_SOCK = -13, EVFILT_MEMORYSTATUS = -14, EVFILT_EXCEPT = -15, EVFILT_WORKLOOP = -17,
 };
@@ -128,6 +128,7 @@ struct Kq {
   uint32_t owner;    // NOTE_WL_DISCOVER_OWNER: the thread holding the queue (no servicer
                      // is started for the thread request while another thread owns it)
   bool held;         // made by kqueue_workloop_ctl and not destroyed yet
+  uint32_t kev_state;  // KQ_KEV32, KQ_KEV64 or KQ_KEV_QOS: the form its first kevent call used
 };
 
 constexpr int kMaxKnotes = 16384;
@@ -1232,6 +1233,8 @@ int apply(int kq, const Kev& c) {
     for (int fd : g_replacing)
       if (c.ident == static_cast<uint64_t>(fd)) return d::EBADF_;
   }
+  // XNU kern_event.c kevent_register: a filter past EVFILT_SYSCOUNT (18) is none.
+  if (c.filter >= 0 || c.filter < -18) return d::EINVAL_;
   bool udata_specific = c.flags & EV_UDATA_SPECIFIC;
   int i = find(kq, c.ident, c.filter, c.udata, udata_specific);
   record((c.flags & EV_DELETE) ? (i < 0 ? 'd' : 'D') : 'C', kq, c, i < 0 && (c.flags & EV_DELETE) ? 2 : 0);
@@ -1304,8 +1307,12 @@ int apply(int kq, const Kev& c) {
     uint32_t units = c.fflags & (0x1 | 0x2 | 0x4 | 0x100);
     if (units & (units - 1)) return d::EINVAL_;
   }
+  if (c.filter == EVFILT_AIO && (i >= 0 || (c.flags & EV_ADD)))
+    return i < 0 ? d::EPERM_ : d::ENOTSUP_;  // only the kernel adds these, and nobody changes them
   if (i < 0) {
     if (!(c.flags & EV_ADD)) return d::ENOENT_;
+    // XNU's bad_filtops: the unused -11, EVFILT_VM, and EVFILT_EXCLAVES_NOTIFICATION without any.
+    if (c.filter == -11 || c.filter == EVFILT_VM || c.filter == -18) return d::ENOTSUP_;
     i = free_knote();
     if (i < 0) return d::ENOMEM_;
     Knote& k = g_knotes[i];
@@ -1536,6 +1543,8 @@ int send_space(int fd) {
 }
 
 // Called with g_lock held; may drop it to receive a message.
+void (*g_aio_taken)(uint64_t aiocb);  // post_aio's `taken`
+
 bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool stack_data) {
   Knote& k = g_knotes[i];
   *out = k.kev;
@@ -1552,6 +1561,10 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       // SOCKEV_CONNECTED remains set after a peer FIN (XNU get_sockev_state).
       out->data = (k.sock_state & kDisconnected) ? 2 : 1;
       k.active = false;
+      break;
+    case EVFILT_AIO:  // ext: the request's error and return value; the request is done with
+      k.active = false;
+      if (g_aio_taken) g_aio_taken(k.kev.ident);
       break;
     case EVFILT_USER:
       out->data = k.kev.data;
@@ -2532,9 +2545,114 @@ bool watch_network(int fd) {
   return epoll_ctl(g_epoll, EPOLL_CTL_ADD, fd, &ev) == 0;
 }
 
+int post_aio(int kqfd, uint64_t aiocb, uint64_t udata, const int64_t* result, void (*taken)(uint64_t)) {
+  KevHold h;
+  const int kq = kq_from_fd(kqfd);
+  if (kq < 0) return d::EBADF_;
+  if (find(kq, aiocb, EVFILT_AIO, 0, false) >= 0) return d::ENOTSUP_;
+  if (!result) return 0;
+  const int i = free_knote();
+  if (i < 0) return d::ENOMEM_;
+  g_aio_taken = taken;
+  Knote& k = g_knotes[i];
+  k = {};
+  attach_knote(i, kq);
+  k.kev.ident = aiocb;
+  k.kev.filter = EVFILT_AIO;
+  k.kev.flags = EV_ADD | EV_ENABLE | EV_CLEAR | EV_ONESHOT;
+  k.kev.fflags = 1;  // the only event there is: completed or canceled
+  k.kev.udata = udata;
+  k.kev.ext[0] = static_cast<uint64_t>(result[0]);
+  k.kev.ext[1] = static_cast<uint64_t>(result[1]);
+  k.enabled = true;
+  activate(i);
+  return 0;
+}
+
 bool is_kqueue(int fd) {
   KevHold h;
   return kq_from_fd(fd) >= 0;
+}
+
+namespace {
+int queue_index(bool workloop, uint64_t which) {
+  if (workloop) return find_workloop(which, false);
+  return static_cast<int>(which) == -1 ? g_workq_kq : kq_from_fd(static_cast<int>(which));
+}
+
+// Whether slot i is a workloop that something still refers to (reclaim_workloops takes the rest).
+bool live_workloop(int i) {
+  const Kq& q = g_kqs[i];
+  return q.used && !q.workq && q.fd == -1 && i != g_workq_kq &&
+         (q.held || q.servicing || q.requested || q.owner || q.knote_head || q.active_refs);
+}
+}  // namespace
+
+bool queue_info(bool workloop, uint64_t which, QueueInfo* out) {
+  KevHold h;
+  const int i = queue_index(workloop, which);
+  if (i < 0) return false;
+  const Kq& q = g_kqs[i];
+  uint32_t ready = 0;
+  for (uint16_t cur = q.knote_head; cur; cur = g_knotes[cur - 1].kq_next) ready += g_knotes[cur - 1].in_active;
+  const uint32_t form = q.workq || workloop ? 0x20 : q.kev_state;
+  // KQ_SLEEP 0x2, KQ_WORKQ 0x40, KQ_WORKLOOP 0x80
+  const uint32_t state = form | (q.waiters.load(std::memory_order_relaxed) ? 0x2 : 0) | (q.workq ? 0x40 : 0) |
+                         (workloop ? 0x80 : 0);
+  *out = {ready, form == 0x20 ? 72u : form == 0x10 ? 48u : 32u, state, workloop ? q.wl_id : 0,
+          workloop && q.servicing ? q.servicer : 0, workloop ? q.owner : 0, workloop ? q.wl_qos : 0,
+          workloop && q.requested};
+  return true;
+}
+
+int queue_knotes(bool workloop, uint64_t which, uint8_t* out, int cap) {
+  KevHold h;
+  const int i = queue_index(workloop, which);
+  if (i < 0) return -1;
+  int n = 0;
+  for (uint16_t cur = g_kqs[i].knote_head; cur; cur = g_knotes[cur - 1].kq_next, ++n) {
+    if (n >= cap) continue;
+    const Knote& k = g_knotes[cur - 1];
+    Kev kev = k.kev;  // as XNU: data and the filter's own flags are told apart below
+    kev.qos = __builtin_ffs((k.kev.qos >> 8) & 0x3f);  // thread_qos_t of a pthread priority
+    kev.fflags = k.p_pending;
+    kev.xflags = 0;
+    kev.data = 0;
+    // KN_ACTIVE 1, KN_QUEUED 2, KN_DISABLED 4, KN_DROPPING 8, KN_DEFERDELETE 0x80
+    const int32_t status[2] = {(k.active ? 1 : 0) | (k.in_active ? 2 : 0) | (k.enabled ? 0 : 4) |
+                                   (k.dying ? 8 : 0) | (k.defer_delete ? 0x80 : 0),
+                               static_cast<int32_t>(k.kev.fflags)};
+    uint8_t* p = out + static_cast<size_t>(n) * kExtInfoSize;
+    memset(p, 0, kExtInfoSize);
+    memcpy(p, &kev, sizeof kev);
+    memcpy(p + 72, &k.kev.data, 8);
+    memcpy(p + 80, status, sizeof status);
+  }
+  return n;
+}
+
+int workloop_ids(uint64_t* out, int cap) {
+  KevHold h;
+  int n = 0;
+  for (int i = 0; i < g_kq_end; ++i) {
+    if (!live_workloop(i)) continue;
+    if (n < cap) out[n] = g_kqs[i].wl_id;
+    ++n;
+  }
+  return n;
+}
+
+int user_pointers(uint64_t* out, int cap) {
+  int n = 0;
+  {
+    KevHold h;
+    for (int i = 0; i < g_knote_end; ++i) {
+      if (!g_knotes[i].used) continue;
+      if (n < cap) out[n] = g_knotes[i].kev.udata;
+      ++n;
+    }
+  }
+  return n + workloop_ids(out ? out + (n < cap ? n : cap) : nullptr, n < cap ? cap - n : 0);
 }
 
 trap::Sys kqueue_create() {
@@ -2549,6 +2667,7 @@ trap::Sys kqueue_create() {
       g_kqs[i].used = true;
       g_kqs[i].workq = false;
       g_kqs[i].fd = fd;
+      g_kqs[i].kev_state = 0;
       g_queue_fds.push_back({fd, i});
       g_kqs[i].knote_head = 0;
       g_kqs[i].active_head = 0;
@@ -2646,6 +2765,7 @@ trap::Sys kevent(trap::Ctx&, int which, const uint64_t* a) {
     else kq = kq_from_fd(static_cast<int>(a[0]));
     if (kq < 0) return trap::Sys::fail(d::EBADF_);
     is_workq = g_kqs[kq].workq;
+    if (!g_kqs[kq].kev_state) g_kqs[kq].kev_state = which == 363 ? 0x8 : which == 369 ? 0x10 : 0x20;
     ++g_kqs[kq].active_refs;
     for (int i = 0; i < nchanges; ++i) {
       if (!is_workq && g_kqs[kq].fd == -2) {

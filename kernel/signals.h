@@ -95,6 +95,7 @@ struct ThreadHost {
   uint32_t cancel_flags;
   // How many of suspend_count are thread_suspend2's, which only its token takes back.
   int32_t token_count;
+  char name[64];  // pthread_setname_np's (XNU uthread pth_name, MAXTHREADNAMESIZE)
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -123,6 +124,8 @@ bool thread_registered(const ThreadHost* th);
 struct LiveThread {
   uint32_t port;  // the name the thread knows its port by
   uint64_t key;   // the stable IPC key of that port
+  int32_t tid;     // its thread id
+  uint64_t handle;  // its pthread (XNU's cthread_self)
 };
 // The threads of this process that can run guest code and have a port, at most `max`, for Mach
 // task_threads. The caller makes the send rights from the keys; a thread that ended since is
@@ -215,6 +218,9 @@ bool thread_port_is_current(uint32_t port);
 // sampled from the host thread; cpu_usage and sleep_time are currently zero placeholders
 // and THREAD_EXTENDED_INFO priorities are fixed timeshare defaults (31/31/63).
 int thread_info_port(uint32_t port, int32_t flavor, uint32_t* out, uint32_t* count);
+// THREAD_EXTENDED_INFO's 112 bytes for a thread of another process, by its host ids.
+bool thread_info_of(int32_t host_pid, int32_t tid, uint8_t (&out)[112]);
+void set_thread_name(const char* name);  // the calling thread's
 void set_dispatchqueue_offset(uint64_t off);
 bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd);
 // Where a system call returns to guest code: stops there while the thread is suspended.

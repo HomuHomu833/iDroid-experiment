@@ -618,7 +618,7 @@ uint32_t vm_stats(int32_t* out, uint32_t cap, bool* have_occupancy = nullptr) {
   return n;
 }
 
-// HOST_VM_INFO is the legacy ABI of host_statistics, not a host_info flavor.
+// HOST_VM_INFO is the legacy ABI of host_statistics.
 // Its four occupancy counters agree with HOST_VM_INFO64 and use guest pages.
 // Unlike that struct, its event counters use one natural_t word each. Linux
 // has no equivalent for several Darwin-specific counters; report none rather
@@ -649,48 +649,100 @@ uint32_t vm_stats_revised64(int32_t* out, uint32_t cap) {
   return n;
 }
 
-// host_info / host_statistics flavors, as integer_t arrays.
-uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
+// XNU osfmk/kern/host.c host_info, as integer_t arrays: KERN_FAILURE where they do not fit in `cap`.
+int host_info(int32_t flavor, int32_t* out, uint32_t cap, uint32_t* got) {
+  auto answer = [&](const int32_t* v, uint32_t n) {
+    if (cap < n) return KERN_FAILURE;
+    if (v) memcpy(out, v, n * 4);
+    else memset(out, 0, n * 4);
+    *got = n;
+    return KERN_SUCCESS;
+  };
   switch (flavor) {
-    case 1: {  // HOST_BASIC_INFO
+    case 1: {  // HOST_BASIC_INFO, of which HOST_BASIC_INFO_OLD_COUNT (5) will do
       int32_t v[12] = {ncpu(), ncpu(), static_cast<int32_t>(memsize() > 0x80000000ull ? 0x80000000u : memsize()),
                        0x0100000C, 2, 0, ncpu(), ncpu(), ncpu(), ncpu(), 0, 0};
       uint64_t mm = memsize();
       memcpy(&v[10], &mm, 8);
-      uint32_t n = cap < 12 ? cap : 12;
-      memcpy(out, v, n * 4);
-      return n;
+      return answer(v, cap < 5 || cap >= 12 ? 12 : 5);
     }
     case 3: {  // HOST_SCHED_INFO: min_timeout, min_quantum (ms)
-      if (cap < 2) return 0;
-      int32_t v[2] = {1, 1};
-      memcpy(out, v, 8);
-      return 2;
+      const int32_t v[2] = {1, 1};
+      return answer(v, 2);
     }
-    case 5: {  // HOST_PRIORITY_INFO
-      int32_t v[8] = {31, 47, 31, 0, 4, 63, 80, 127};
-      uint32_t n = cap < 8 ? cap : 8;
-      memcpy(out, v, n * 4);
-      return n;
+    case 5: {  // HOST_PRIORITY_INFO: kernel, system, server, user, depress, idle, minimum, maximum
+      const int32_t v[8] = {80, 80, 64, 31, 0, 0, 0, 79};
+      return answer(v, 8);
     }
-    case 11: {  // HOST_CAN_HAS_DEBUGGER
-      if (cap < 1) return 0;
-      out[0] = 0;
-      return 1;
-    }
+    case 7: case 8:  // HOST_SEMAPHORE_TRAPS, HOST_MACH_MSG_TRAP: there are, and that is all
+      return answer(nullptr, 0);
+    case 9:  // HOST_VM_PURGABLE: vm_purgeable_info, 17 pairs of a count and a size
+      // shortcut: none counted, as purgeable memory is not queued here; count it if a tool asks.
+      return answer(nullptr, 68);
+    case 10:  // HOST_DEBUG_INFO_INTERNAL, a development kernel's
+      return KERN_NOT_SUPPORTED;
+    case 11:  // HOST_CAN_HAS_DEBUGGER
+      return answer(nullptr, 1);
     case 12: {  // HOST_PREFERRED_USER_ARCH
-      if (cap < 2) return 0;
-      out[0] = 0x0100000C;
-      out[1] = 2;
-      return 2;
+      const int32_t v[2] = {0x0100000C, 2};
+      return answer(v, 2);
     }
-    default: {
-      // Statistics flavors: zeroes of the requested size.
-      uint32_t n = cap > 64 ? 64 : cap;
+    default:  // HOST_RESOURCE_SIZES (4) too
+      ILOG(kMissing, "host_info flavor %d: invalid", flavor);
+      return KERN_INVALID_ARGUMENT;
+  }
+}
+
+// XNU osfmk/kern/host.c host_statistics and, with `wide`, host_statistics64, whose numbers are their own.
+int host_statistics(bool wide, int32_t flavor, int32_t* out, uint32_t cap, uint32_t* got) {
+  switch (flavor) {
+    case 1: {  // HOST_LOAD_INFO: avenrun and mach_factor of 5, 30 and 60 s, scaled by LOAD_SCALE (1000)
+      if (cap < 6) return KERN_FAILURE;
+      struct sysinfo si = {};
+      sysinfo(&si);
+      const int64_t cpus = ncpu();
+      for (int i = 0; i < 3; ++i) {
+        // shortcut: Linux's averages are of 1, 5 and 15 minutes; sample the load if one minds.
+        const int64_t load = static_cast<int64_t>(si.loads[i]) * 1000 >> SI_LOAD_SHIFT;
+        out[i] = static_cast<int32_t>(load);
+        // compute_mach_factor: the processors left idle, or each thread's share of them.
+        out[3 + i] = static_cast<int32_t>(load < cpus * 1000 ? cpus * 1000 - load : cpus * 1000000 / (load + 1000));
+      }
+      *got = 6;
+      return KERN_SUCCESS;
+    }
+    case 2:  // HOST_VM_INFO
+      *got = vm_stats_legacy(out, cap);
+      return *got ? KERN_SUCCESS : KERN_FAILURE;
+    case 3: {  // HOST_CPU_LOAD_INFO: every processor's user, system, idle and nice ticks
+      if (cap < 4) return KERN_FAILURE;
+      const int cpus = ncpu();
+      std::vector<uint32_t> ticks(cpus * 4);
+      processor_load(ticks.data(), cpus);
+      uint32_t sum[4] = {};
+      for (int i = 0; i < cpus * 4; ++i) sum[i % 4] += ticks[i];
+      memcpy(out, sum, sizeof sum);
+      *got = 4;
+      return KERN_SUCCESS;
+    }
+    case 4:  // HOST_VM_INFO64
+      if (!wide) return KERN_INVALID_ARGUMENT;
+      *got = vm_stats_revised64(out, cap);
+      return *got ? KERN_SUCCESS : KERN_FAILURE;
+    case 5:    // HOST_EXTMOD_INFO64: six counts of one task changing another
+    case 6: {  // HOST_EXPIRED_TASK_INFO: task_power_info, or _v2, of the tasks that are gone
+      if (flavor == 5 && !wide) return KERN_INVALID_ARGUMENT;
+      // shortcut: zero, as neither is counted; add up a task's times when it ends if a tool asks.
+      const uint32_t n = flavor == 5 ? 12 : cap >= 26 ? 26 : 12;
+      if (cap < n) return KERN_FAILURE;
       memset(out, 0, n * 4);
-      ILOG(kMissing, "host_info flavor %d: zeroes", flavor);
-      return n;
+      *got = n;
+      return KERN_SUCCESS;
     }
+    case 7:  // HOST_VM_COMPRESSOR_Q_LENS, a development kernel's
+      return wide ? KERN_NOT_SUPPORTED : KERN_INVALID_ARGUMENT;
+    default:
+      return KERN_INVALID_ARGUMENT;
   }
 }
 
@@ -870,9 +922,21 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
       out[0] = 0x3;  // TF_LP64 | TF_64B_DATA
       return 1;
     }
+    case 33: {  // TASK_IPC_SPACE_POLICY_INFO (1 word): ipc_types.h's IPC_SPACE_POLICY_*, as ipc_policy_for_task
+      if (cap < 1 || pid < 0) return 0;
+      bool platform = false;
+      const uint32_t config = trap::security_config_of(pid, &platform), restrictions = config >> 3 & 7;
+      uint32_t policy = 0x1;  // DEFAULT
+      if (platform) policy |= 0x4 | 0x402;  // PLATFORM, ENHANCED_V3
+      if (restrictions) policy |= restrictions >= 3 ? 0x402 : restrictions == 2 ? 0x302 : 0x202;
+      if (config & 1u << 7) policy |= 0x8;  // CONTAINED
+      // shortcut: macOS's ENHANCED_V0 of a hardened runtime is left out; add it if one asks.
+      out[0] = static_cast<int32_t>(policy);
+      return 1;
+    }
     default:
-      ILOG(kMissing, "task_info flavor %d: zeroes", flavor);
-      return cap > 128 ? 128 : cap;
+      ILOG(kMissing, "task_info flavor %d: invalid", flavor);
+      return 0;
   }
 }
 
@@ -1295,25 +1359,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       int32_t flavor = arg<int32_t>(rq, 0);
       uint32_t cnt = arg<uint32_t>(rq, 4);
       if (cnt > 128) cnt = 128;
-      uint32_t got;
-      if (rq.id != gen::MIG_host_info && flavor == 2 /* HOST_VM_INFO */) {
-        // XNU's host_statistics64 also supports the legacy flavors.
-        got = vm_stats_legacy(buf, cnt);
-      } else if (rq.id == gen::MIG_host_statistics64_from_user && flavor == 4 /* HOST_VM_INFO64 */) {
-        got = vm_stats_revised64(buf, cnt);
-      } else if ((rq.id == gen::MIG_host_info && flavor == 2) ||
-                 (rq.id == gen::MIG_host_statistics_from_user && flavor == 4)) {
-        n = r.simple(KERN_INVALID_ARGUMENT);
-        return 0;
-      } else {
-        got = host_info(flavor, buf, cnt);
-      }
-      if (!got && rq.id != gen::MIG_host_info && (flavor == 2 || flavor == 4)) {
-        n = r.simple(KERN_FAILURE);
-        return 0;
-      }
-      if (!got && rq.id == gen::MIG_host_info && (flavor == 3 || flavor == 11 || flavor == 12)) {
-        n = r.simple(KERN_INVALID_ARGUMENT);
+      uint32_t got = 0;
+      const int kr = rq.id == gen::MIG_host_info
+                         ? host_info(flavor, buf, cnt, &got)
+                         : host_statistics(rq.id == gen::MIG_host_statistics64_from_user, flavor, buf, cnt, &got);
+      if (kr) {
+        n = r.simple(kr);
         return 0;
       }
       // reply: NDR, RetCode, count, data
@@ -1571,7 +1622,9 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         }
         pid = static_cast<int32_t>(rq.kobj_data >> 32);
       }
-      if (flavor == 24) {  // TASK_TRACE_MEMORY_INFO (obsolete in XNU -> KERN_NOT_SUPPORTED)
+      // TASK_TRACE_MEMORY_INFO is obsolete; TASK_VM_INFO_PURGEABLE_ACCOUNT, TASK_DEBUG_INFO_INTERNAL
+      // and TASK_SUSPEND_{STATS,SOURCES}_INFO are a development kernel's.
+      if (flavor == 24 || flavor == 27 || flavor == 29 || flavor == 30 || flavor == 31) {
         n = r.simple(KERN_NOT_SUPPORTED);
         return 0;
       }

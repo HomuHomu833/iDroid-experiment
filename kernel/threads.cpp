@@ -700,6 +700,18 @@ void workloop_request(uint64_t id, int32_t qos) {
 
 int active_constrained_count() { return g_active_constrained.load(std::memory_order_seq_cst); }
 
+void workqueue_info(uint32_t (&out)[4]) {
+  Hold h(g_wq_lock);
+  int parked = 0;
+  for (Worker* w = g_idle; w; w = w->next_idle) ++parked;
+  // shortcut: a worker blocked in a call counts as running; tell them apart by g_blocking_enter's
+  // counts if a tool needs it.
+  out[0] = static_cast<uint32_t>(g_nworkers);
+  out[1] = static_cast<uint32_t>(g_nworkers - parked);
+  out[2] = 0;
+  out[3] = (g_constrained >= kMaxConstrained ? 0x1u : 0) | (g_nworkers >= kMaxThreads ? 0x2u : 0);
+}
+
 int worker_count() {
   Hold h(g_wq_lock);
   return g_nworkers;

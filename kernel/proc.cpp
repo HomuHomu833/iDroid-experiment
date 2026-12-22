@@ -173,6 +173,7 @@ struct Proc {
   bool defer_release;            // teardown began before host death was confirmed
   bool exit_ready;               // on_exit can hand off to a surviving process
   bool exit_reported;             // on_exit ran; host death is confirmed separately by the parent
+  ExitReason exit_reason;         // given with the call that ends it (terminate_with_payload)
   int32_t killed_by;              // who sent the SIGKILL ending it: a guest pid, kKilledByJetsam, 0 none
   int32_t pid;
   int32_t ppid;
@@ -213,7 +214,7 @@ struct Proc {
   int32_t memlimit[2];            // active and inactive memory limit in MB, from spawn (0: default)
   bool footprint_limit_set;       // task_set_phys_footprint_limit gave footprint_limit (MB, -1: none)
   int32_t footprint_limit;
-  uint32_t memstat_flags;         // kMemlimit*Fatal, and the kMemorystatusRelaunch* bits
+  uint32_t memstat_flags;         // kMemlimit*Fatal, kMemstat*, and the kMemorystatusRelaunch* bits
   uint32_t pcaction;              // p_pcaction: process control state (from spawn or PCONTROL)
   bool sigchld_posted;            // SIGCHLD for this child has been posted (once per child)
   uint32_t sig_posted[32];        // EVFILT_SIGNAL: signals posted to it, by number
@@ -267,6 +268,7 @@ struct Table {
   void* slots[8];                // shared kernel objects other modules keep (by name below)
   int32_t next_pid;
   std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
+  std::atomic<bool> jetsam_lenient;    // memorystatus_control's lenient mode for aggressive jetsam
   std::atomic<uint32_t> mem_pressure;  // that level as XNU's pressure level (memorystatus_pressure)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
@@ -1836,7 +1838,7 @@ constexpr uint32_t kMemorystatusActive = 0x80, kMemorystatusRelaunch = 0x700;
 
 }  // namespace
 
-int set_jetsam_priority(int32_t pid, int32_t requested, uint64_t user_data) {
+static int set_jetsam_band(int32_t pid, int32_t requested, const uint64_t* user_data) {
   if (!g) return d::ESRCH_;
   const int32_t priority = jetsam_band(requested);
   if (priority < 0) return d::EINVAL_;
@@ -1846,7 +1848,7 @@ int set_jetsam_priority(int32_t pid, int32_t requested, uint64_t user_data) {
     Proc* p = pid > 0 ? by_pid(pid) : &self();
     if (!p || p->exited) return d::ESRCH_;
     p->jetsam_priority = priority;
-    p->jetsam_user_data = user_data;
+    if (user_data) p->jetsam_user_data = *user_data;
     host = p->host_pid;
   }
   // Android's low-memory killer orders processes by oom_score_adj, and every guest process starts
@@ -1869,6 +1871,11 @@ int set_jetsam_priority(int32_t pid, int32_t requested, uint64_t user_data) {
   return 0;
 }
 
+int set_jetsam_priority(int32_t pid, int32_t priority, uint64_t user_data) {
+  return set_jetsam_band(pid, priority, &user_data);
+}
+int move_jetsam_priority(int32_t pid, int32_t priority) { return set_jetsam_band(pid, priority, nullptr); }
+
 int memstat_entries(int32_t pid, MemstatEntry* out, int cap) {
   if (!g) return pid ? -1 : 0;
   shm::Hold h(g->lock);
@@ -1886,6 +1893,43 @@ int memstat_entries(int32_t pid, MemstatEntry* out, int cap) {
     ++n;
   }
   return pid && !n ? -1 : n;
+}
+
+bool memstat_state(int32_t pid, uint32_t clear, uint32_t set, uint32_t* was, int32_t* priority) {
+  if (!g) return false;
+  shm::Hold h(g->lock);
+  Proc* p = pid > 0 ? by_pid(pid) : nullptr;
+  if (!p || p->exited) return false;
+  *was = p->memstat_flags;
+  if (priority) *priority = p->jetsam_priority;
+  p->memstat_flags = (p->memstat_flags & ~clear) | set;
+  return true;
+}
+
+bool jetsam_lenient(int set) {
+  if (!g) return false;
+  return set < 0 ? g->jetsam_lenient.load() : g->jetsam_lenient.exchange(set != 0);
+}
+
+static void set_memlimits_locked(Proc& p, int32_t active, int32_t inactive, uint32_t fatal) {
+  // The default limit stands for one not given, and is always fatal.
+  if (active <= 0) active = 0, fatal |= kMemlimitActiveFatal;
+  if (inactive <= 0) inactive = 0, fatal |= kMemlimitInactiveFatal;
+  // shortcut: the limits are kept and reported, not enforced (footprint here is RSS, which
+  // counts shared pages XNU's phys_footprint does not); enforce them once footprint is XNU's.
+  p.memlimit[0] = active, p.memlimit[1] = inactive;
+  p.footprint_limit_set = false;
+  p.memstat_flags = (p.memstat_flags & ~(kMemlimitActiveFatal | kMemlimitInactiveFatal)) | fatal;
+}
+
+bool set_memlimits(int32_t pid, int32_t active, int32_t inactive, bool active_fatal, bool inactive_fatal) {
+  if (!g) return false;
+  shm::Hold h(g->lock);
+  Proc* p = pid > 0 ? by_pid(pid) : nullptr;
+  if (!p || p->exited) return false;
+  set_memlimits_locked(*p, active, inactive,
+                       (active_fatal ? kMemlimitActiveFatal : 0) | (inactive_fatal ? kMemlimitInactiveFatal : 0));
+  return true;
 }
 
 bool memlimits_of(int32_t pid, int32_t out[4]) {
@@ -4313,6 +4357,26 @@ int terminate_process(int32_t gpid) {
 }
 
 // kill(pid, signum, posix)
+void set_exit_reason(int32_t pid, const ExitReason& reason) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (p && !p->exited) p->exit_reason = reason;
+}
+
+bool exit_record(int32_t pid, ExitRecord* out) {
+  shm::Hold h(g->lock);
+  const Proc* p = by_pid(pid);
+  if (!p) return false;
+  *out = {p->exited, p->killed_by == kKilledByJetsam, p->ppid, 0, {}};
+  if (!p->exited) return true;
+  out->status = p->status;
+  const int sig = p->status & 0x7f;
+  if (out->jetsam) out->reason = {1 /*OS_REASON_JETSAM*/, 4 /*JETSAM_REASON_MEMORY_VMPAGESHORTAGE*/, 0};
+  else if (p->exit_reason.space && sig) out->reason = p->exit_reason;
+  else if (sig) out->reason = {2 /*OS_REASON_SIGNAL*/, static_cast<uint64_t>(sig), 0};
+  return true;
+}
+
 trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
   int32_t gpid = static_cast<int32_t>(a[0]);
   int dsig = static_cast<int>(a[1]);
@@ -4529,14 +4593,7 @@ void apply_spawn_policy(Proc& p, const SpawnPolicy& sp, uint32_t proc_type) {
   uint32_t fatal = (sp.jetsam_flags & 0x04 ? kMemlimitActiveFatal : 0) |  // MEMLIMIT_ACTIVE_FATAL
                    (sp.jetsam_flags & 0x08 ? kMemlimitInactiveFatal : 0);
   if (sp.jetsam_flags & 0x02) fatal = kMemlimitActiveFatal, active = -1;  // HIWATER_BACKGROUND
-  // The default limit stands for one not given, and is always fatal.
-  if (active <= 0) active = 0, fatal |= kMemlimitActiveFatal;
-  if (inactive <= 0) inactive = 0, fatal |= kMemlimitInactiveFatal;
-  // shortcut: the limits are kept and reported, not enforced (footprint here is RSS, which
-  // counts shared pages XNU's phys_footprint does not); enforce them once footprint is XNU's.
-  p.memlimit[0] = active, p.memlimit[1] = inactive;
-  p.footprint_limit_set = false;
-  p.memstat_flags = (p.memstat_flags & ~(kMemlimitActiveFatal | kMemlimitInactiveFatal)) | fatal;
+  set_memlimits_locked(p, active, inactive, fatal);
 }
 }  // namespace
 

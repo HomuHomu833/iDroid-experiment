@@ -27,6 +27,7 @@ inline constexpr int kAioListioMax = 16;
 inline constexpr int kSigevNone = 0;
 inline constexpr int kSigevSignal = 1;
 inline constexpr int kSigevThread = 3;
+inline constexpr int kSigevKevent = 4;  // signo is the kqueue, value the event's udata
 
 // Darwin <sys/fcntl.h> sync flags accepted by aio_fsync (plus legacy 0 -> O_SYNC).
 inline constexpr int kDarwinOSync = 0x0080;
@@ -71,10 +72,15 @@ struct Ops {
   bool (*prepare_write)(uint64_t addr, size_t n);
   void (*deliver_signal)(int darwin_sig);
   int log_fd = 1000;
+  // kevent::post_aio without its last argument.
+  int (*deliver_event)(int kqfd, uint64_t aiocb, uint64_t udata, const int64_t* result) = nullptr;
 };
 
 // Dispatches Darwin BSD syscalls 313..320 and 421. Returns true when handled.
 bool call(int num, const uint64_t* a, trap::Sys* out, const Ops& ops);
+
+// The finished request of `uaiocbp` was collected by its kevent: aio_return no longer finds it.
+void collected(uint64_t uaiocbp);
 
 // Discards all tracked requests and resets lock state (in a forked child or on exec).
 void reset();

@@ -29,86 +29,52 @@ F_WAIT=0x010 F_FLOCK=0x020 F_PROV=0x080
 
 ## proc_info flavors and calls (bsd/sys/proc_info.h)
 
-29 of 31 handled, 2 with no mention.
+31 of 31 handled, 0 with no mention.
 
-```
-PROC_PID_RUSAGE=16 PROC_PIDARCHINFO=19
-```
 
 ## proc_info private flavors (bsd/sys/proc_info_private.h)
 
-32 of 43 handled, 11 with no mention.
+43 of 43 handled, 0 with no mention.
 
-```
-PROC_PIDNOTEEXIT=21 PROC_PIDEXITREASONBASICINFO=25 PROC_PIDLISTUPTRS=26 PROC_PIDLISTDYNKQUEUES=27
-PROC_PIDLISTTHREADIDS=28 PROC_PIDVMRTFAULTINFO=29 PROC_PIDIPCTABLEINFO=32 PROC_PIDTHREADSCHEDINFO=33
-PROC_PIDTHREADCOUNTS=34 PROC_INFO_CALL_TERMINATE_RSR=0x10 PROC_INFO_CALL_DELEGATE_SIGNAL=0x13
-```
 
 ## kevent filters (bsd/sys/event.h)
 
-11 of 13 handled, 2 with no mention.
+13 of 13 handled, 0 with no mention.
 
-```
-EVFILT_AIO=-3 EVFILT_SYSCOUNT=18
-```
 
 ## csops operations (bsd/sys/codesign.h)
 
-17 of 18 handled, 1 with no mention.
+18 of 18 handled, 0 with no mention.
 
-```
-CS_OPS_CDHASH_WITH_INFO=18
-```
 
 ## memorystatus_control commands (bsd/sys/kern_memorystatus.h)
 
-24 of 39 handled, 15 with no mention.
+39 of 39 handled, 0 with no mention.
 
-```
-MEMORYSTATUS_CMD_SET_PROCESS_IS_MANAGED=16 MEMORYSTATUS_CMD_GET_PROCESS_IS_FREEZABLE=19
-MEMORYSTATUS_CMD_GET_AGGRESSIVE_JETSAM_LENIENT_MODE=21
-MEMORYSTATUS_CMD_MARK_PROCESS_COALITION_SWAPPABLE=25
-MEMORYSTATUS_CMD_GET_PROCESS_COALITION_IS_SWAPPABLE=26 MEMORYSTATUS_CMD_CONVERT_MEMLIMIT_MB=28
-MEMORYSTATUS_CMD_GET_JETSAM_ZPRINT_NAMES=32 MEMORYSTATUS_CMD_GET_JETSAM_ZPRINT_INFO=33
-MEMORYSTATUS_CMD_GET_JETSAM_ZPRINT_MEMINFO=34 MEMORYSTATUS_CMD_REARM_MEMLIMIT=36
-MEMORYSTATUS_CMD_GET_KILL_COUNTS=37 MEMORYSTATUS_CMD_GET_CONCLAVE_LIMIT=38
-MEMORYSTATUS_CMD_GRP_SET_PROPERTIES=100 MEMORYSTATUS_CMD_TEST_JETSAM=1000
-MEMORYSTATUS_CMD_TEST_JETSAM_SORT=1001
-```
 
 ## ulock operations (bsd/sys/ulock.h)
 
-6 of 11 handled, 5 with no mention.
+7 of 11 handled, 4 with no mention.
 
 ```
-UL_DEBUG_SIMULATE_COPYIN_FAULT=253 UL_DEBUG_HASH_DUMP_ALL=254 UL_DEBUG_HASH_DUMP_PID=255
-UL_OPCODE_MASK=0x000000FF UL_FLAGS_MASK=0xFFFFFF00
+UL_DEBUG_HASH_DUMP_ALL=254 UL_DEBUG_HASH_DUMP_PID=255 UL_OPCODE_MASK=0x000000FF
+UL_FLAGS_MASK=0xFFFFFF00
 ```
 
 ## task_info flavors (osfmk/mach/task_info.h)
 
-27 of 30 handled, 3 with no mention.
+30 of 30 handled, 0 with no mention.
 
-```
-TASK_VM_INFO_PURGEABLE_ACCOUNT=27 TASK_DEBUG_INFO_INTERNAL=29 TASK_IPC_SPACE_POLICY_INFO=33
-```
 
 ## thread_info flavors (osfmk/mach/thread_info.h)
 
-6 of 7 handled, 1 with no mention.
+7 of 7 handled, 0 with no mention.
 
-```
-THREAD_DEBUG_INFO_INTERNAL=6
-```
 
 ## host_info flavors (osfmk/mach/host_info.h)
 
-9 of 10 handled, 1 with no mention.
+10 of 10 handled, 0 with no mention.
 
-```
-HOST_EXPIRED_TASK_INFO=6
-```
 
 ## ioctl requests (_IO* in bsd/sys, bsd/net, bsd/netinet*, bsd/dev)
 
@@ -217,7 +183,7 @@ _DKIOCCSSETLVNAME _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESI
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-254 of 2603 handled, 2349 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+255 of 2603 handled, 2348 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -873,7 +839,7 @@ vm.fault_resilient_media_proceed vm.fault_resilient_media_release vm.fault_resil
 vm.fbdp_no_panic vm.footprint_suspend vm.footprint_suspend_allowed vm.free_1page_tte_root
 vm.free_shared vm.free_tte_root vm.global_no_user_wire_amount vm.global_user_wire_limit
 vm.guard_objects_enabled vm.has_range_locking vm.iopl_pages_tainted vm.kern_lpage_count
-vm.kernel_pte_pages vm.kernel_tte_pages vm.kernel_tte_root vm.kmem_alloc_contig vm.loadavg
+vm.kernel_pte_pages vm.kernel_tte_pages vm.kernel_tte_root vm.kmem_alloc_contig
 vm.lock.contention.global_enable vm.lock.contention.local_enable vm.lock_contention
 vm.log_map_delete_permanent_prot_none vm.log_xnu_user_debug vm.lopage_free_count
 vm.lz4_compressed_bytes vm.lz4_compression_failures vm.lz4_compressions vm.lz4_decompressed_bytes
@@ -987,13 +953,6 @@ Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, Co
 
 ```
 F_FLOCK=0x020: lsof
-```
-
-### kevent filters (bsd/sys/event.h)
-
-```
-EVFILT_AIO=-3: libdispatch
-EVFILT_SYSCOUNT=18: libdispatch
 ```
 
 ### ioctl requests (_IO* in bsd/sys, bsd/net, bsd/netinet*, bsd/dev)

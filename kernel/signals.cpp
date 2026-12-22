@@ -976,9 +976,9 @@ namespace {
 
 enum class ProcStat { kOk, kGone, kError };
 
-ProcStat read_proc_thread_stat(int32_t host_tid, uint64_t* user_us, uint64_t* sys_us, char* state) {
+ProcStat read_proc_thread_stat(int32_t host_pid, int32_t host_tid, uint64_t* user_us, uint64_t* sys_us, char* state) {
   char path[64];
-  snprintf(path, sizeof path, "/proc/self/task/%d/stat", host_tid);
+  snprintf(path, sizeof path, "/proc/%d/task/%d/stat", host_pid, host_tid);
   int fd;
   do {
     fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1021,10 +1021,10 @@ ProcStat read_proc_thread_stat(int32_t host_tid, uint64_t* user_us, uint64_t* sy
   return ProcStat::kOk;
 }
 
-void read_proc_thread_comm(int32_t host_tid, char out[64]) {
+void read_proc_thread_comm(int32_t host_pid, int32_t host_tid, char out[64]) {
   memset(out, 0, 64);
   char path[64];
-  snprintf(path, sizeof path, "/proc/self/task/%d/comm", host_tid);
+  snprintf(path, sizeof path, "/proc/%d/task/%d/comm", host_pid, host_tid);
   int fd;
   do {
     fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1045,7 +1045,47 @@ void read_proc_thread_comm(int32_t host_tid, char out[64]) {
 
 uint64_t g_dispatchqueue_offset = 0;
 
+// Measured CPU times plus placeholder cpu_usage/sleep_time (0) and default Mach timeshare
+// priorities (31/31/63). The name follows.
+void fill_extended_info(uint8_t (&ext)[112], uint64_t user_us, uint64_t sys_us, int32_t run_state) {
+  const uint64_t times_ns[2] = {user_us * 1000ull, sys_us * 1000ull};
+  const int32_t meta[8] = {0, 1 /*POLICY_TIMESHARE*/, run_state, 0, 0, 31, 31, 63};
+  memset(ext, 0, sizeof ext);
+  memcpy(ext, times_ns, 16);
+  memcpy(ext + 16, meta, 32);
+}
+
+int32_t run_state_of(char st) {
+  if (st == 'T' || st == 't') return 2;  // TH_STATE_STOPPED
+  if (st == 'S' || st == 'D') return 3;  // TH_STATE_WAITING
+  return 1;                              // TH_STATE_RUNNING
+}
+
 }  // namespace
+
+bool thread_info_of(int32_t host_pid, int32_t tid, uint8_t (&out)[112]) {
+  uint64_t user_us = 0, sys_us = 0;
+  char st = 'R';
+  if (read_proc_thread_stat(host_pid, tid, &user_us, &sys_us, &st) != ProcStat::kOk) return false;
+  fill_extended_info(out, user_us, sys_us, run_state_of(st));
+  if (tid == host_pid) return true;  // the main thread's host name is the program's
+  // A thread nobody named has its maker's host name.
+  // shortcut: the host keeps 15 characters; share the whole name if a tool ever needs it.
+  char main_name[64], name[64];
+  read_proc_thread_comm(host_pid, host_pid, main_name);
+  read_proc_thread_comm(host_pid, tid, name);
+  if (strcmp(name, main_name)) memcpy(out + 48, name, sizeof name);
+  return true;
+}
+
+void set_thread_name(const char* name) {
+  ThreadHost* th = g_tls_th ? g_tls_th : current_thread();
+  if (!th) return;
+  char padded[sizeof th->name] = {};
+  snprintf(padded, sizeof padded, "%s", name);
+  memcpy(th->name, padded, sizeof padded);
+  if (th->host_tid != getpid()) prctl(PR_SET_NAME, padded, 0, 0, 0);  // what other processes read
+}
 
 void set_dispatchqueue_offset(uint64_t off) {
   __atomic_store_n(&g_dispatchqueue_offset, off, __ATOMIC_RELAXED);
@@ -1095,6 +1135,7 @@ int thread_info_port(uint32_t port, int32_t flavor, uint32_t* out, uint32_t* cou
     return 28;  // KERN_INVALID_POLICY
   }
 
+  if (flavor == 6) return 46;  // THREAD_DEBUG_INFO_INTERNAL, a development kernel's: KERN_NOT_SUPPORTED
   if (flavor != 3 && flavor != 5) {
     ILOG(kMissing, "thread_info: flavor %d count %u", flavor, *count);
     return 4;
@@ -1123,14 +1164,12 @@ int thread_info_port(uint32_t port, int32_t flavor, uint32_t* out, uint32_t* cou
       }
     }
   } else {
-    ProcStat ps = read_proc_thread_stat(host_tid, &user_us, &sys_us, &st);
+    ProcStat ps = read_proc_thread_stat(getpid(), host_tid, &user_us, &sys_us, &st);
     if (ps == ProcStat::kGone) return 4;  // KERN_INVALID_ARGUMENT
     if (ps != ProcStat::kOk) return thread_gone(host_tid) ? 4 : 5;  // KERN_INVALID_ARGUMENT / KERN_FAILURE
   }
 
-  int32_t run_state = 1;  // TH_STATE_RUNNING
-  if (susp > 0 || st == 'T' || st == 't') run_state = 2;       // TH_STATE_STOPPED
-  else if (!self && (st == 'S' || st == 'D')) run_state = 3;   // TH_STATE_WAITING
+  const int32_t run_state = susp > 0 ? 2 /*TH_STATE_STOPPED*/ : run_state_of(st);
 
   if (flavor == 3) {  // THREAD_BASIC_INFO (10 words)
     auto split_tv = [](uint64_t us, int32_t* sec, int32_t* usec) {
@@ -1152,14 +1191,9 @@ int thread_info_port(uint32_t port, int32_t flavor, uint32_t* out, uint32_t* cou
     return 0;
   }
 
-  // THREAD_EXTENDED_INFO (28 words, 112 bytes): measured CPU times plus placeholder
-  // cpu_usage/sleep_time (0) and default Mach timeshare priorities (31/31/63).
-  uint8_t ext[112] = {};
-  uint64_t times_ns[2] = {user_us * 1000ull, sys_us * 1000ull};
-  int32_t meta[8] = {0, 1 /*POLICY_TIMESHARE*/, run_state, 0, 0, 31, 31, 63};
-  memcpy(ext, times_ns, 16);
-  memcpy(ext + 16, meta, 32);
-  read_proc_thread_comm(host_tid, reinterpret_cast<char*>(ext + 48));
+  uint8_t ext[112];  // THREAD_EXTENDED_INFO (28 words)
+  fill_extended_info(ext, user_us, sys_us, run_state);
+  memcpy(ext + 48, th->name, sizeof th->name);
   memcpy(out, ext, sizeof ext);
   *count = 28;
   return 0;
@@ -1223,7 +1257,7 @@ uint32_t live_threads(LiveThread* out, uint32_t max) {
                   : expected;
       }
     }
-    if (key) out[n++] = {port, key};
+    if (key) out[n++] = {port, key, th->host_tid, __atomic_load_n(&th->tsd, __ATOMIC_RELAXED)};
   }
   return n;
 }
@@ -1255,6 +1289,7 @@ ThreadHost* thread_prepare() {
   th->suspend_count = 0;
   th->terminating = 0;
   th->token_count = 0;
+  memset(th->name, 0, sizeof th->name);
   th->pthread_made = 0;
   th->stopped = 0;
   th->stopped_uc = nullptr;

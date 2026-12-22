@@ -104,5 +104,7 @@ extern int g_max_active_constrained_override;  // 0 = host ncpu
 extern int g_fail_worker_create_count;         // >0: simulate create_host_thread failure
 int active_constrained_count();
 int worker_count();
+// struct proc_workqueueinfo: threads, those running, those blocked, WQ_EXCEEDED_* state.
+void workqueue_info(uint32_t (&out)[4]);
 
 }  // namespace idroid::threads

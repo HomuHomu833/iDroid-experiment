@@ -677,6 +677,27 @@ The 81 BSD syscalls, grouped, most likely blockers first:
 Stubs to revisit (they answer success without doing the work): `minherit`, `mlock`,
 `munlock`, `workq_open`, `kdebug_trace*`, `macx_triggers`.
 
+Done: the multiplexed calls' tables. `proc_info` answers every public and private flavor and
+call, with XNU's order of checks (flavor, buffer size, process), pid 0 as the kernel, file
+ports, how a child ended (`terminate_with_payload` and `abort_with_payload` leave their
+reason), kqueue contents and signals by audit token (`tests/guest/procinfo.c`).
+`memorystatus_control` asks for root or the entitlement, keeps limits, managed and freezable
+states and lenient mode, and refuses what a release kernel does; before, unknown commands
+succeeded (`tests/guest/memstat.c`). `SIGEV_KEVENT` tells a kqueue of a finished aio request,
+and filters XNU refuses are refused (`tests/guest/kqaio.c`). `csops` has
+`CS_OPS_CDHASH_WITH_INFO`. `host_statistics` had been answering with `host_info`'s flavors, so
+`HOST_LOAD_INFO` and `HOST_CPU_LOAD_INFO` were wrong; both now follow `host.c`, with
+`vm.loadavg` (`tests/guest/hoststats.c`).
+
+Shortcuts in it: another process's kqueues and workqueue read as empty, exit payloads and
+reason strings are not kept, `DIRTYCONTROL` state is not kept, kill counts and expired-task
+statistics are zero.
+
+Found on the way, next: `EVFILT_VNODE`, `EVFILT_FS`, `EVFILT_EXCEPT` and `EVFILT_NW_CHANNEL`
+register and never fire (`kernel/kevent.cpp` logs it). `EVFILT_VNODE` matters most: it is what
+`DISPATCH_SOURCE_TYPE_VNODE` watches files with. The coverage report counts these as handled. `kill(2)` does not
+ask `cansignal`, so any process can signal any other (`proc::kill`).
+
 ## Android compatibility
 
 Every host feature must work on Android 8 (API 26, the app's `minSdk`) through current

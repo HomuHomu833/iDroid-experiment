@@ -14,6 +14,25 @@ constexpr int kMaxKqs = 4096;
 
 trap::Sys kqueue_create();
 bool is_kqueue(int fd);
+// proc_info's views of this process's kqueues. A queue is named by a descriptor (-1: the
+// workqueue's) or, for a workloop, by its id.
+struct QueueInfo {
+  uint32_t events, stride, state;  // ready events, the size of one, KQ_* (bsd/sys/eventvar.h)
+  uint64_t id;                     // a workloop's
+  uint32_t servicer, owner;        // thread ports, 0 for none
+  int32_t qos;
+  bool requested;
+};
+bool queue_info(bool workloop, uint64_t which, QueueInfo* out);
+inline constexpr size_t kExtInfoSize = 104;  // struct kevent_extinfo (bsd/sys/proc_info_private.h)
+// The knotes of a queue (at most cap written; how many there are, -1 for no such queue).
+int queue_knotes(bool workloop, uint64_t which, uint8_t* out, int cap);
+int workloop_ids(uint64_t* out, int cap);   // every workloop
+// The EVFILT_AIO note of a finished request with SIGEV_KEVENT (XNU kern_aio.c aio_filtops), for
+// queue `kqfd`: EBADF if that is no kqueue, ENOTSUP if it has a note of this aiocb already. With no
+// `result` ({error, return value}) it only checks. `taken` is called once the event is collected.
+int post_aio(int kqfd, uint64_t aiocb, uint64_t udata, const int64_t* result, void (*taken)(uint64_t aiocb));
+int user_pointers(uint64_t* out, int cap);  // every knote's udata, then every workloop's id
 bool is_internal_fd(int fd);
 // Register the process's NECP notification source on the existing epoll thread.
 bool watch_network(int fd);

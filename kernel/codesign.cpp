@@ -418,7 +418,7 @@ bool platform_binary_of(int32_t pid) {
   return s && codesign_parse::is_platform_binary(gpath, s->parsed);
 }
 
-uint32_t security_config_of(int32_t pid) {
+uint32_t security_config_of(int32_t pid, bool* platform_binary) {
   char gpath[path::kMax];
   proc::ExecImage img;
   if (!proc::image_of(pid, gpath, sizeof gpath, &img)) return 0;
@@ -428,6 +428,7 @@ uint32_t security_config_of(int32_t pid) {
     const Sig* s = sig_of(gpath, &img);
     platform = s && codesign_parse::is_platform_binary(gpath, s->parsed);
   }
+  if (platform_binary) *platform_binary = platform;
   char v[32];
   auto has = [&](const char* key) { return entitlement(gpath, key, v, sizeof v); };
   auto number = [&](const char* key, long* n) {
@@ -541,9 +542,11 @@ Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
       if (!copy_out(uaddr, &flags, 4)) return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
-    case 5: {  // CDHASH
-      if (usize < 20) return Sys::fail(d::ERANGE_);
-      uint8_t cdhash[20] = {};
+    case 5:     // CDHASH
+    case 18: {  // CDHASH_WITH_INFO: csops_cdhash_t, the hash and its CS_HASHTYPE_*
+      if (ops == 18 ? usize != 21 : usize < 20) return Sys::fail(ops == 18 ? d::EINVAL_ : d::ERANGE_);
+      uint8_t cdhash[21] = {};
+      cdhash[20] = 2;  // CS_HASHTYPE_SHA256, the only kind of code directory taken here
       {
         Hold lock(g_sig_mu);
         int open_err = 0;
@@ -558,8 +561,9 @@ Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
           }
         }
         if (s && s->parsed.has_cdhash) memcpy(cdhash, s->parsed.cdhash, 20);
+        else if (ops == 18) return Sys::fail(d::EBADF_);  // ubc_cs_getcdhash without a signature
       }
-      if (!copy_out(uaddr, cdhash, 20)) return Sys::fail(d::EFAULT_);
+      if (!copy_out(uaddr, cdhash, ops == 18 ? 21 : 20)) return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
     case 6: {  // PIDOFFSET: Mach-O slice offset inside a fat binary (off_t)

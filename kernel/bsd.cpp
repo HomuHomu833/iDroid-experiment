@@ -106,6 +106,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 Sys csops(Ctx& c, const uint64_t* a, bool with_audit_token);
+bool may_signal(int32_t pid);  // bsd_proc.cpp: XNU's cansignal, for the caller
 
 namespace {
 
@@ -3173,6 +3174,8 @@ constexpr uint32_t kUlfWaitMask = kUlfNoErrno | kUlfDeadline | kUlfWaitWorkqData
                                   kUlfWaitCancelPoint | kUlfWaitAdaptiveSpin;
 constexpr uint32_t kUlfWakeMask = kUlfNoErrno | kUlfWakeAll | kUlfWakeThread | kUlfWakeAllowNonOwner;
 // UL_UNFAIR_LOCK64_SHARED (4) is not one of the opcodes either call takes.
+// UL_DEBUG_SIMULATE_COPYIN_FAULT 253 and UL_DEBUG_HASH_DUMP_{ALL,PID} 254 and 255 are a development
+// kernel's; in a release one they are no operation, like any other number.
 bool ulock_valid(uint32_t type) { return type == 1 || type == 2 || type == 3 || type == 5 || type == 6; }
 
 Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout) {
@@ -5190,6 +5193,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_terminate_with_payload: case B_abort_with_payload: {
       // abort_with_payload(reason_namespace, reason_code, payload, size, reason_string, flags)
       uint64_t str = n == B_abort_with_payload ? a[4] : a[5];
+      // XNU build_userspace_exit_reason: the flags a caller may give (OS_REASON_FLAG_MASK_ALLOWED_
+      // FROM_USER), then FROM_USERSPACE, and GENERATE_CRASH_REPORT unless NO_CRASH_REPORT.
+      const uint64_t* r = n == B_abort_with_payload ? a : a + 1;
+      // OS_REASON_FLAG_ABORT is abort_with_payload's, and its fallback's on the caller itself.
+      uint64_t rflags = n == B_abort_with_payload ? (a[5] & 0x18c1) | 0x204
+                                                  : (a[6] & (static_cast<int32_t>(a[0]) == proc::self_pid() ? 0x1ac1 : 0x18c1)) | 0x4;
+      if (!(rflags & 0x1)) rflags |= 0x2;
+      const proc::ExitReason reason{static_cast<uint32_t>(r[0]), r[1], rflags};
       if (n == B_terminate_with_payload && static_cast<int32_t>(a[0]) != proc::self_pid()) {
         // terminate_with_payload(pid, namespace, code, payload, size, reason_string, flags):
         // another process (RunningBoard ending an app or extension): SIGKILL with a reason.
@@ -5197,6 +5208,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         logf("ikernel: pid %d (%s) ends pid %d, namespace %llu code %#llx: %s", proc::self_pid(), g_exe_path,
              static_cast<int32_t>(a[0]), (unsigned long long)a[1], (unsigned long long)a[2],
              str ? gstr(str) : "");
+        if (static_cast<int32_t>(a[0]) <= 0) return Sys::fail(d::EINVAL_);
+        if (proc::host_pid_of(static_cast<int32_t>(a[0])) <= 0) return Sys::fail(d::ESRCH_);
+        if (!may_signal(static_cast<int32_t>(a[0]))) return Sys::fail(d::EPERM_);
+        proc::set_exit_reason(static_cast<int32_t>(a[0]), reason);
         const uint64_t k[3] = {a[0], 9, 0};
         return proc::kill(c, k);
       }
@@ -5205,6 +5220,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "");
       log_guest_frames(c.x()[29]);
       log_crash_messages();
+      proc::set_exit_reason(proc::self_pid(), reason);
       proc::on_exit(6);
       _exit(134);
     }
@@ -5409,6 +5425,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
             ::kill(getpid(), lsig);
           },
           kLogFd,
+          [](int kqfd, uint64_t aiocb, uint64_t udata, const int64_t* result) {
+            return kevent::post_aio(kqfd, aiocb, udata, result, bsd_aio::collected);
+          },
       };
       if (bsd_aio::call(n, a, &r, kAioOps)) return r;
       ILOG(kMissing, "bsd %s (%d)", bsd_name(n), n);

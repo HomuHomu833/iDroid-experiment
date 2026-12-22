@@ -15,16 +15,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <vector>
 
 #include "commpage.h"
 #include "darwin.h"
+#include "cpu_topo.h"
 #include "fileport.h"
 #include "gpu.h"
 #include "identity.h"
+#include "ipc.h"
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
@@ -34,6 +38,8 @@
 #include "systm.h"
 #include "trap.h"
 #include "tcp_endpoints.h"
+#include "signals.h"
+#include "threads.h"
 #include "proc.h"
 #include "vm.h"
 #include "wifi.h"
@@ -797,6 +803,424 @@ void systm_sweep() {
 // same queries, answered only if the pid still names the process the caller means
 // (PIF_COMPARE_IDVERSION 1: ext_id is its idversion; PIF_COMPARE_UNIQUEID 2: its unique
 // id). Here every process has idversion 1 and its pid as unique id.
+namespace {
+
+// XNU bsd/kern/proc_info.c proc_pidinfo: the least a flavor's buffer holds, and whether a
+// zombie answers. -1: no such flavor (PROC_PID_RUSAGE, 16, has none there either).
+int pidinfo_size(int flavor, bool no_buffer) {
+  switch (flavor) {
+    case 1: case 14: case 26: case 27: return no_buffer ? 0 : 8;  // LISTFDS, LISTFILEPORTS, LISTUPTRS, LISTDYNKQUEUES
+    case 2: return 232;                    // TASKALLINFO
+    case 3: return 136;                    // TBSDINFO
+    case 4: case 7: return 96;             // TASKINFO, REGIONINFO
+    case 5: case 15: return 112;           // THREADINFO, THREADID64INFO
+    case 6: case 28: return 8;             // LISTTHREADS, LISTTHREADIDS
+    case 8: case 22: case 23: return 1272;  // REGIONPATHINFO, 2, 3
+    case 9: return 2352;                   // VNODEPATHINFO
+    case 10: return 1288;                  // THREADPATHINFO
+    case 11: return 1024;                  // PATHINFO
+    case 12: return 16;                    // WORKQUEUEINFO
+    case 13: return 64;                    // T_SHORTBSDINFO
+    case 17: return 56;                    // UNIQIDENTIFIERINFO
+    case 18: return 192;                   // T_BSDINFOWITHUNIQID
+    case 19: case 32: case 33: case 34: return 8;  // ARCHINFO, IPCTABLEINFO, THREADSCHEDINFO, THREADCOUNTS
+    case 20: return 40;                    // COALITIONINFO
+    case 21: case 30: return 4;            // NOTEEXIT, PLATFORMINFO
+    case 24: return 32;                    // EXITREASONINFO
+    case 25: return 24;                    // EXITREASONBASICINFO
+    case 29: return no_buffer ? 0 : 56;    // VMRTFAULTINFO: vm_rtfault_record_t
+    case 31: return 1040;                  // REGIONPATH
+    default: return -1;
+  }
+}
+
+bool finds_zombies(int flavor, uint64_t arg) {
+  switch (flavor) {
+    case 21: case 24: case 25: case 30: return true;
+    case 3: case 13: case 17: case 18: return arg != 0;
+    default: return false;
+  }
+}
+
+// The same for proc_pidfdinfo's.
+int fdinfo_size(int flavor, bool no_buffer) {
+  switch (flavor) {
+    case 1: return 176;                    // VNODEINFO
+    case 2: return 1200;                   // VNODEPATHINFO
+    case 3: return 792;                    // SOCKETINFO
+    case 4: return 1184;                   // PSEMINFO
+    case 5: return 1192;                   // PSHMINFO
+    case 6: return 184;                    // PIPEINFO
+    case 7: return 168;                    // KQUEUEINFO
+    case 8: return 160;                    // ATALKINFO
+    case 9: return no_buffer ? 0 : 104;    // KQUEUE_EXTINFO
+    case 10: return 56;                    // CHANNELINFO
+    default: return -1;
+  }
+}
+
+// struct proc_fileinfo (24 bytes): fi_openflags, fi_status, fi_offset, fi_type, fi_guardflags.
+void fill_fileinfo(uint8_t* b, int hp, int fd, uint32_t type, bool port) {
+  char fdinfo[96], text[128] = {};
+  path::format_proc_pid(fdinfo, sizeof fdinfo, hp, "/fdinfo/");
+  const size_t at = strlen(fdinfo);
+  snprintf(fdinfo + at, sizeof fdinfo - at, "%d", fd);
+  unsigned long long pos = 0;
+  unsigned flags = 0;
+  if (int f = open(fdinfo, O_RDONLY | O_CLOEXEC); f >= 0) {
+    if (read(f, text, sizeof text - 1) > 0) sscanf(text, "pos: %llu flags: %o", &pos, &flags);
+    close(f);
+  }
+  const int mode = flags & O_ACCMODE;
+  // sys/fcntl.h: FREAD, FWRITE, FNONBLOCK, FAPPEND. PROC_FP_CLEXEC is the descriptor's, not a port's.
+  const uint32_t head[2] = {(mode != O_WRONLY ? 1u : 0) | (mode != O_RDONLY ? 2u : 0) | (flags & O_NONBLOCK ? 4u : 0) |
+                                (flags & O_APPEND ? 8u : 0),
+                            !port && (flags & O_CLOEXEC) ? 2u : 0};
+  memcpy(b, head, sizeof head);
+  memcpy(b + 8, &pos, 8);
+  memcpy(b + 16, &type, 4);
+}
+
+// struct kqueue_info (144 bytes), as XNU's fill_kqueueinfo.
+void fill_kqueue(uint8_t* b, const kevent::QueueInfo& q) {
+  const uint16_t mode = 0x1000;  // S_IFIFO
+  const int64_t size = q.events;
+  memcpy(b + 4, &mode, 2);
+  memcpy(b + 8, &q.id, 8);
+  memcpy(b + 88, &size, 8);
+  memcpy(b + 104, &q.stride, 4);
+  memcpy(b + 136, &q.state, 4);
+}
+
+// The knotes of a queue as struct kevent_extinfo, at most what fits; answers how many there are.
+Sys queue_events(bool workloop, uint64_t which, uint64_t buf, uint64_t cap, int missing) {
+  const int fit = static_cast<int>(std::min<uint64_t>(cap / kevent::kExtInfoSize, 128 * 1024));
+  std::vector<uint8_t> all;
+  int n = 0;
+  for (int room = std::min(fit, 64);; room = std::min(fit, n)) {
+    all.resize(static_cast<size_t>(room) * kevent::kExtInfoSize);
+    n = kevent::queue_knotes(workloop, which, all.data(), room);
+    if (n < 0) return missing ? Sys::fail(missing) : Sys::ok();
+    if (n <= room || room == fit) break;
+  }
+  const size_t bytes = static_cast<size_t>(std::min(n, fit)) * kevent::kExtInfoSize;
+  if (bytes && !idroid::trap::copy_out(buf, all.data(), bytes)) return Sys::fail(d::EFAULT_);
+  return Sys::ok(static_cast<uint64_t>(n));
+}
+
+// proc_pidfdinfo for process t's descriptor fd; `port`: a file port's file, open here as fd.
+Sys fd_info(int32_t t, int32_t caller, int hp, int fd, int flavor, uint64_t buf, uint64_t cap, bool port) {
+  char fpath[96];
+  path::format_proc_pid_fd(fpath, sizeof fpath, hp, fd);
+  struct stat st{};
+  if (stat(fpath, &st) != 0) return Sys::fail(d::EBADF_);
+  uint32_t actual_type = fd_type_of(st);
+  if (flavor == 1 || flavor == 2) {  // PROC_PIDFDVNODEINFO / PROC_PIDFDVNODEPATHINFO
+    if (actual_type != 1) return Sys::fail(d::EBADF_);
+    uint8_t b[24 + 152 + 1024] = {};
+    fill_fileinfo(b, hp, fd, 1, port);
+    char link[path::kMax];
+    ssize_t n = readlink(fpath, link, sizeof link - 1);
+    link[n > 0 ? n : 0] = 0;
+    fill_vinfo_stat(b + 24, st, link);
+    int vtype = vnode_type_of(st.st_mode);
+    memcpy(b + 24 + 136, &vtype, 4);
+    if (flavor == 2 && n > 0) host_to_guest_path(link, reinterpret_cast<char*>(b + 24 + 152), 1024);
+    size_t sz = flavor == 1 ? (24 + 152) : (24 + 152 + 1024);
+    return copy_out(buf, cap, b, sz);
+  }
+  if (flavor == 3) {  // PROC_PIDFDSOCKETINFO: proc_fileinfo (24) + socket_info (768) = 792 (bsd/sys/proc_info.h)
+    if (!S_ISSOCK(st.st_mode)) return Sys::fail(d::ENOTSOCK_);
+    uint8_t b[24 + 768] = {};
+    fill_fileinfo(b, hp, fd, 2, port);
+    fill_vinfo_stat(b + 24, st);
+    uint64_t handle = static_cast<uint64_t>(st.st_ino);
+    memcpy(b + 24 + 136, &handle, 8);  // soi_so
+    int family = 0;                    // AF_UNSPEC when remote metadata is unavailable
+    int stype = 0, proto = 0, kind = 0;  // SOCKINFO_GENERIC
+    if (t == caller) {
+      int hdom = 0;
+      socklen_t slen = sizeof hdom;
+      if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &hdom, &slen) == 0) {
+        if (hdom == AF_UNIX) { family = 1; kind = 3 /*SOCKINFO_UN*/; }
+        else if (hdom == AF_INET) { family = 2; kind = 1 /*SOCKINFO_IN*/; }
+        else if (hdom == AF_INET6) { family = 30; kind = 1 /*SOCKINFO_IN*/; }
+      }
+      slen = sizeof stype;
+      if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &slen) != 0) stype = 0;
+      slen = sizeof proto;
+      if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &proto, &slen) != 0) proto = 0;
+      if (kind == 1 && stype == SOCK_STREAM) kind = 2;  // SOCKINFO_TCP
+      if (proto == IPPROTO_TCP) tcp_endpoints::connected(fd);
+    }
+    tcp_endpoints::Tuple tcp{};
+    if (tcp_endpoints::lookup(st, tcp)) {
+      // bsd/sys/proc_info.h: socket_info.soi_proto.pri_tcp, with
+      // network-order ports and IPv4 in the last four bytes of in4in6_addr.
+      family = tcp.family == AF_INET ? 2 : 30;
+      stype = SOCK_STREAM;
+      proto = IPPROTO_TCP;
+      kind = 2;
+      uint8_t* ip = b + 24 + 240;
+      const int32_t foreign = tcp.remote_port, local = tcp.local_port;
+      memcpy(ip, &foreign, 4);
+      memcpy(ip + 4, &local, 4);
+      ip[24] = tcp.family == AF_INET ? 1 : 2;
+      memcpy(ip + 32, &tcp.remote, 16);
+      memcpy(ip + 48, &tcp.local, 16);
+      memcpy(b + 24 + 144, &handle, 8);  // soi_pcb
+      b[24 + 168] = tcp.state == 4 ? 2 : 0;  // SOI_S_ISCONNECTED
+      ip[80] = tcp.state;                    // tcpsi_state
+    }
+    memcpy(b + 24 + 152, &stype, 4);   // soi_type
+    memcpy(b + 24 + 156, &proto, 4);   // soi_protocol
+    memcpy(b + 24 + 160, &family, 4);  // soi_family
+    memcpy(b + 24 + 232, &kind, 4);    // soi_kind
+    return copy_out(buf, cap, b, sizeof b);
+  }
+  if (flavor == 6) {  // PROC_PIDFDPIPEINFO: proc_fileinfo (24) + pipe_info (160)
+    if (!S_ISFIFO(st.st_mode)) return Sys::fail(d::EBADF_);
+    uint8_t b[24 + 160] = {};
+    fill_fileinfo(b, hp, fd, 6, port);
+    fill_vinfo_stat(b + 24, st);
+    uint64_t handle = static_cast<uint64_t>(st.st_ino);
+    memcpy(b + 24 + 136, &handle, 8);
+    return copy_out(buf, cap, b, sizeof b);
+  }
+  // shortcut: only this process's kqueues can be read (each keeps its table to itself); share
+  // the tables if a tool has to look into another process's.
+  if (flavor == 7) {  // PROC_PIDFDKQUEUEINFO: proc_fileinfo (24) + kqueue_info (144)
+    kevent::QueueInfo q{};
+    if (t == caller ? !kevent::queue_info(false, static_cast<uint32_t>(fd), &q) : actual_type != 5)
+      return Sys::fail(d::EBADF_);
+    uint8_t b[24 + 144] = {};
+    fill_fileinfo(b, hp, fd, 5, port);
+    fill_kqueue(b + 24, q);
+    return copy_out(buf, cap, b, sizeof b);
+  }
+  if (flavor == 9) {  // PROC_PIDFDKQUEUE_EXTINFO
+    if (t != caller) return actual_type == 5 ? Sys::ok() : Sys::fail(d::EBADF_);
+    return queue_events(false, static_cast<uint32_t>(fd), buf, cap, d::EBADF_);
+  }
+  if (flavor == 8) return Sys::fail(d::EINVAL_);  // ATALKINFO: XNU has the size and no case
+  // shortcut: POSIX semaphores and shared memory are plain host files here, listed as vnodes;
+  // answer PSEMINFO and PSHMINFO when their descriptors are told apart. No guest has a channel.
+  return Sys::fail(d::EBADF_);
+}
+
+// The threads of a process: this one's as task_threads has them; of another, the host's (with
+// iDroid's own few helpers among them), which do not show their pthread, so a handle is the id.
+std::vector<LiveThread> threads_of(int32_t pid, int32_t caller, int hp) {
+  std::vector<LiveThread> out;
+  if (pid == caller) {
+    out.resize(1024);
+    out.resize(live_threads(out.data(), 1024));
+    return out;
+  }
+  char dirpath[64];
+  path::format_proc_pid(dirpath, sizeof dirpath, hp, "/task");
+  DIR* dir = opendir(dirpath);
+  if (!dir) return out;
+  while (dirent* ent = readdir(dir)) {
+    int tid = -1;
+    if (parse_fd_name(ent->d_name, &tid)) out.push_back({0, 0, tid, static_cast<uint64_t>(tid)});
+  }
+  closedir(dir);
+  return out;
+}
+
+// struct proc_threadinfo of the thread whose id (or handle) is `which`; answers its id, 0 for none.
+int32_t thread_info(int32_t pid, int32_t caller, int hp, uint64_t which, bool by_id, uint8_t (&out)[112]) {
+  for (const LiveThread& t : threads_of(pid, caller, hp)) {
+    if ((by_id ? static_cast<uint64_t>(t.tid) : t.handle) != which) continue;
+    uint32_t words = 28;
+    // THREAD_EXTENDED_INFO and proc_threadinfo are laid out alike.
+    const bool ok = pid == caller ? thread_info_port(t.port, 5, reinterpret_cast<uint32_t*>(out), &words) == 0
+                                  : thread_info_of(hp, t.tid, out);
+    return ok ? t.tid : 0;
+  }
+  return 0;
+}
+
+// struct vnode_info_path (1176 bytes) of a guest path.
+void fill_vnode_path(uint8_t* b, const char* guest) {
+  char host[path::kMax];
+  if (path::resolve(guest, true, host) != 0) snprintf(host, sizeof host, "%s", path::root());
+  struct stat st{};
+  if (stat(host, &st) == 0) {
+    fill_vinfo_stat(b, st, host);
+    const int vtype = vnode_type_of(st.st_mode);
+    memcpy(b + 136, &vtype, 4);
+  }
+  snprintf(reinterpret_cast<char*>(b + 152), 1024, "%s", guest);
+}
+
+// A file port's file, open in this process until this goes.
+struct PortFile {
+  explicit PortFile(uint64_t key) : fd(fileport::copy(key)) {}
+  ~PortFile() {
+    if (fd < 0) return;
+    kevent::fd_closed(fd);
+    close(fd);
+  }
+  PortFile(const PortFile&) = delete;
+  PortFile& operator=(const PortFile&) = delete;
+  const int fd;
+};
+
+// PROC_PIDNOTEEXIT (21), PROC_PIDEXITREASONINFO (24) and _BASICINFO (25), for a parent.
+Sys exit_info(int flavor, const proc::ExitRecord& er, int32_t caller, uint64_t arg, uint64_t buf, uint64_t cap) {
+  if (er.ppid != caller) return Sys::fail(d::EACCES_);
+  if (flavor == 21) {
+    uint32_t data = 0;
+    if (arg & 0x04000000) data |= static_cast<uint32_t>(er.status) & 0x000fffff;  // NOTE_EXITSTATUS
+    if ((arg & 0x02000000) && er.jetsam) data |= 0x00020000 | 0x80000000;  // NOTE_EXIT_MEMORY, _VMPAGESHORTAGE
+    return copy_out(buf, cap, &data, sizeof data);
+  }
+  uint8_t b[32] = {};
+  // struct proc_exitreasoninfo, packed: namespace, code, flags, reason_buf_size, kcd_buf.
+  if (flavor == 24 && !idroid::trap::copy_in(b, buf, sizeof b)) return Sys::fail(d::EFAULT_);
+  if (!er.reason.space) return Sys::fail(d::ENOENT_);
+  memcpy(b, &er.reason.space, 4);
+  memcpy(b + 4, &er.reason.code, 8);
+  memcpy(b + 12, &er.reason.flags, 8);
+  if (flavor == 24) {
+    uint64_t kcd;
+    memcpy(&kcd, b + 24, 8);
+    if (!kcd) return Sys::fail(d::ENOMEM_);
+  }
+  // shortcut: a payload and reason string given with the end are only logged, so the kcdata is
+  // empty; keep them in shared memory if launchd's or ReportCrash's use of them is missed.
+  memset(b + 20, 0, 4);
+  return copy_out(buf, cap, b, flavor == 24 ? 32 : 24);
+}
+
+// proc_pidinfo about the kernel's own process (pid 0).
+// shortcut: root gets ESRCH for its lists and task, which nothing here stands for.
+Sys kernel_pidinfo(int flavor, uint64_t buf, uint64_t cap) {
+  switch (flavor) {
+    case 12: return Sys::fail(d::EINVAL_);
+    case 7: case 8: case 22: case 23: case 31: return Sys::fail(d::EPERM_);
+    case 11: return Sys::fail(d::ESRCH_);  // no executable
+    case 13: {
+      uint8_t b[64] = {};
+      const uint32_t status = 2 /*SRUN*/, flags = 0x10 /*LP64*/ | 0x1 /*SYSTEM*/;
+      memcpy(b + 12, &status, 4);
+      memcpy(b + 16, "kernel_task", 11);
+      memcpy(b + 32, &flags, 4);
+      return copy_out(buf, cap, b, sizeof b);
+    }
+    case 17: { const uint8_t b[56] = {}; return copy_out(buf, cap, b, sizeof b); }
+    case 20: { const uint64_t b[5] = {1, 2}; return copy_out(buf, cap, b, sizeof b); }
+    case 30: { const uint32_t platform = 0; return copy_out(buf, cap, &platform, sizeof platform); }
+    default: return Sys::fail(proc::cred().euid ? d::EPERM_ : d::ESRCH_);
+  }
+}
+
+// psignal_by_audit_token. `end`: terminate the target as proc_terminate does.
+Sys signal_token(const int32_t* instigator, const int32_t (&target)[8], int sig, bool end, Ctx& c) {
+  if (sig <= 0 || sig >= 32) return Sys::fail(d::EINVAL_);
+  auto live = [](const int32_t* t) { return t[5] > 0 && t[7] == 1 && proc::host_pid_of(t[5]) > 0; };
+  if ((instigator && !live(instigator)) || !live(target)) return Sys::fail(d::ESRCH_);
+  const int32_t pid = target[5], caller = proc::self_pid();
+  if (!can_signal(pid, caller)) return Sys::fail(d::EPERM_);
+  if (!end) {
+    const uint64_t k[3] = {static_cast<uint64_t>(pid), static_cast<uint64_t>(sig), 0};
+    return proc::kill(c, k);
+  }
+  if (pid == caller) return Sys::fail(d::EPERM_);
+  if (int e = proc::terminate_process(pid)) return Sys::fail(e);
+  return Sys::ok(SIGKILL);
+}
+
+// Whether the leader of a process's jetsam coalition is an app in front, as
+// proc_can_use_foreground_hw decides, with its PROC_FGHW_* reason.
+Sys can_use_foreground_hw(int32_t pid, int32_t caller, uint64_t buf, uint64_t cap) {
+  auto done = [&](uint32_t reason, Sys r) {
+    if (buf && static_cast<uint32_t>(cap) >= 4) (void)idroid::trap::copy_out(buf, &reason, 4);
+    return r;
+  };
+  uint64_t ids[2];
+  if (pid <= 0) return done(99, Sys::fail(d::EINVAL_));  // PROC_FGHW_ERROR
+  if (!proc::coalition_of_pid(pid, ids)) return done(99, Sys::fail(d::ESRCH_));
+  if (pid != caller && proc::cred().euid != 0) return done(99, Sys::fail(d::EPERM_));
+  // shortcut: a coalition does not record its leader; its oldest process is taken for it.
+  int32_t pids[proc::kMaxProcs], leader = pid, role = 0;
+  const int n = std::min(proc::coalition_pids(ids[1], false, 0, pids, proc::kMaxProcs), proc::kMaxProcs);
+  for (int i = 0; i < n; ++i) leader = std::min(leader, pids[i]);
+  proc::task_role_of_pid(leader, &role);
+  if (role == 1 || role == 2) return done(0, Sys::ok(1));  // TASK_FOREGROUND_, TASK_BACKGROUND_APPLICATION
+  if (leader == caller && proc::spawned_as_app()) return done(11, Sys::ok());  // PROC_FGHW_LEADER_NONUI
+  if (pid != caller) return done(10, Sys::fail(d::EINVAL_));  // PROC_FGHW_DAEMON_LEADER
+  // shortcut: a thread's voucher is not followed to an app it works for: "no voucher".
+  return done(13, Sys::ok());  // PROC_FGHW_DAEMON_NO_VOUCHER
+}
+
+// proc_pidoriginatorinfo: about the process a thread's voucher came from.
+Sys originator_info(int32_t pid, int32_t caller, int flavor, uint64_t buf, uint64_t cap) {
+  static constexpr uint32_t kSizes[] = {0, 16, 4, 48};  // UUID, BGSTATE, PID_UUID
+  if (flavor < 1 || flavor > 3) return Sys::fail(d::EINVAL_);
+  if (static_cast<uint32_t>(cap) < kSizes[flavor]) return Sys::fail(d::ENOMEM_);
+  if (pid != 0 && pid != caller) return Sys::fail(d::EINVAL_);
+  if (flavor == 2 && proc::spawned_as_app()) {
+    const uint32_t background = 0;
+    return copy_out(buf, cap, &background, sizeof background);
+  }
+  return Sys::fail(d::EINVAL_);  // no voucher, as above
+}
+
+// PROC_INFO_CALL_SETCONTROL (XNU proc_setcontrol), about the caller only.
+Sys set_control(int flavor, uint64_t arg, uint64_t buf, uint64_t cap) {
+  switch (flavor) {
+    case 1: {  // PROC_SELFSET_PCONTROL
+      const int e = proc::set_pcontrol(static_cast<uint32_t>(arg));
+      return e ? Sys::fail(e) : Sys::ok();
+    }
+    case 2: {  // PROC_SELFSET_THREADNAME: pthread_setname_np
+      char name[64] = {};
+      const uint32_t len = static_cast<uint32_t>(cap);
+      if (len > sizeof name - 1) return Sys::fail(d::ENAMETOOLONG_);
+      if (len && !idroid::trap::copy_in(name, buf, len)) return Sys::fail(d::EFAULT_);
+      set_thread_name(name);
+      return Sys::ok();
+    }
+    case 3: return proc::cred().euid ? Sys::fail(d::EPERM_) : Sys::ok();  // PROC_SELFSET_VMRSRCOWNER
+    case 4:  // PROC_SELFSET_DELAYIDLESLEEP: only macOS has CONFIG_DELAY_IDLE_SLEEP
+      return loader::is_macos() ? Sys::ok() : Sys::fail(d::ENOTSUP_);
+    default: return Sys::fail(d::ENOTSUP_);
+  }
+}
+
+// PROC_INFO_CALL_UDATA_INFO: eight bytes a process keeps about itself, over exec. Only macOS
+// has it (CONFIG_PROC_UDATA_STORAGE).
+Sys udata_info(int32_t pid, int32_t caller, int flavor, uint64_t buf, uint64_t cap) {
+  static std::atomic<uint64_t> value;
+  static std::atomic<int32_t> owner;  // a forked child starts with none
+  if (!loader::is_macos()) return Sys::fail(d::EINVAL_);
+  if (proc::host_pid_of(pid) <= 0) return Sys::fail(d::ESRCH_);
+  if (pid != caller) return Sys::fail(d::EACCES_);
+  if (static_cast<uint32_t>(cap) != 8) return Sys::fail(d::EINVAL_);
+  uint64_t v = owner.load() == caller ? value.load() : 0;
+  if (flavor == 1) return idroid::trap::copy_out(buf, &v, 8) ? Sys::ok() : Sys::fail(d::EFAULT_);
+  if (flavor != 2) return Sys::fail(d::ENOTSUP_);
+  if (!idroid::trap::copy_in(&v, buf, 8)) return Sys::fail(d::EFAULT_);
+  value.store(v);
+  owner.store(caller);
+  return Sys::ok();
+}
+
+// PROC_INFO_CALL_KERNMSGBUF (log_dmesg): the end of the message buffer, a newline and a NUL.
+// shortcut: it holds the version line XNU starts with and nothing after it.
+Sys kernel_messages(uint64_t buf, uint64_t cap) {
+  if (proc::cred().euid) return Sys::fail(d::EPERM_);
+  std::string text = std::string(kernel_version()) + "\n";
+  const size_t len = text.size() + 1, n = std::min<size_t>(len, static_cast<uint32_t>(cap));
+  if (n && !idroid::trap::copy_out(buf, text.c_str() + len - n, n)) return Sys::fail(d::EFAULT_);
+  return Sys::ok(n);
+}
+
+}  // namespace
+
 Sys proc_info(Ctx&, const uint64_t* a);
 Sys proc_info_extended_id(Ctx& c, const uint64_t* a) {
   uint32_t flags = static_cast<uint32_t>(a[3]);
@@ -810,7 +1234,7 @@ Sys proc_info_extended_id(Ctx& c, const uint64_t* a) {
 }
 
 // proc_info(callnum, pid, flavor, arg, buffer, buffersize)
-Sys proc_info(Ctx&, const uint64_t* a) {
+Sys proc_info(Ctx& c, const uint64_t* a) {
   int call = static_cast<int>(a[0]);
   int pid = static_cast<int>(a[1]);
   int flavor = static_cast<int>(a[2]);
@@ -819,13 +1243,20 @@ Sys proc_info(Ctx&, const uint64_t* a) {
   int self = caller;
   int32_t target_ppid = 0;
   char target_path[path::kMax] = {};
+  proc::ExitRecord record{};
   if (call == 2) {
+    const int size = pidinfo_size(flavor, !buf);
+    if (size < 0) return Sys::fail(d::EINVAL_);
+    if (pid == 0 && (flavor == 7 || flavor == 12)) return kernel_pidinfo(flavor, buf, cap);
+    if (static_cast<uint32_t>(cap) < static_cast<uint32_t>(size)) return Sys::fail(d::ENOMEM_);
+    if (flavor == 11 && static_cast<uint32_t>(cap) > 4096) return Sys::fail(d::EOVERFLOW_);
+    if (pid == 0) return kernel_pidinfo(flavor, buf, cap);
     // Any process in the table: answers are about it (`self` below means the target).
-    int32_t t = pid ? pid : self;
-    if (!proc::path_of(t, target_path, sizeof target_path)) return Sys::fail(d::ESRCH_);
-    target_ppid = proc::ppid_of(t);
-    self = t;
-    pid = t;
+    if (!proc::exit_record(pid, &record) || (record.exited && !finds_zombies(flavor, a[3])) ||
+        !proc::path_of(pid, target_path, sizeof target_path))
+      return Sys::fail(d::ESRCH_);
+    target_ppid = record.ppid;
+    self = pid;
   }
   switch (call) {
     case 1: {  // LISTPIDS
@@ -849,13 +1280,13 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       return copy_out(buf, cap, &p, 4);
     }
     case 2: {  // PIDINFO
-      if (pid != self && pid != 0) return Sys::fail(d::ESRCH_);
+      const uint32_t status = record.exited ? 5 /*SZOMB*/ : 2 /*SRUN*/;
       proc::Cred cr{};
       proc::cred_of_pid(pid, &cr);  // the target's ids
       // struct proc_bsdinfo (136 bytes) and struct proc_taskinfo (96 bytes), as XNU lays them
       // out; PROC_PIDTASKALLINFO is the one followed by the other.
       auto bsdinfo = [&](uint8_t* b) {
-        uint32_t v[12] = {0x10 /*LP64*/ | proc::pcontrol_flags(pid), 2 /*SRUN*/, 0, static_cast<uint32_t>(self),
+        uint32_t v[12] = {0x10 /*LP64*/ | proc::pcontrol_flags(pid), status, 0, static_cast<uint32_t>(self),
                           static_cast<uint32_t>(target_ppid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid,
                           cr.svgid};
         memcpy(b, v, 48);
@@ -938,7 +1369,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
         case 13: {  // PROC_PIDT_SHORTBSDINFO
           uint8_t b[64] = {};
           uint32_t v[4] = {static_cast<uint32_t>(self), static_cast<uint32_t>(target_ppid),
-                           static_cast<uint32_t>(self), 2};
+                           static_cast<uint32_t>(self), status};
           memcpy(b, v, 16);
           strncpy(reinterpret_cast<char*>(b + 16), exe_name(target_path), 16);
           uint32_t tail[7] = {0x10 /*LP64*/ | proc::pcontrol_flags(pid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
@@ -979,7 +1410,8 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           taskinfo(b);
           return copy_out(buf, cap, b, sizeof b);
         }
-        case 8: case 22: case 23: case 31: {  // PROC_PIDREGIONPATHINFO[2|3]: proc_regioninfo (96) + vnode_info_path (1176)
+        case 7: case 8: case 22: case 23: case 31: {  // PROC_PIDREGIONPATHINFO[2|3]: proc_regioninfo (96) + vnode_info_path (1176)
+          // Flavor 7 (PROC_PIDREGIONINFO) is the proc_regioninfo alone.
           // bsd/sys/proc_info.h: flavors 8/22 take a starting guest address in arg; flavor 23
           // searches mapped vnodes matching the guest filesystem identifier (dev_t) in arg.
           // Flavor 31 (PROC_PIDREGIONPATH): like 22, but fills struct proc_regionpath.
@@ -1056,6 +1488,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           close(fd);
           if (!found) return Sys::fail(d::EINVAL_);
           if (flavor == 31) return copy_out(buf, cap, b, 16 + 1024);
+          if (flavor == 7) return copy_out(buf, cap, b, 96);
           return copy_out(buf, cap, b, sizeof b);
         }
         case 9: {  // PROC_PIDVNODEPATHINFO: pvi_cdir (1176) + pvi_rdir (1176)
@@ -1063,26 +1496,14 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           if (hp <= 0) return Sys::fail(d::ESRCH_);
           if (!can_inspect(pid, caller)) return Sys::fail(d::EPERM_);
           uint8_t b[1176 * 2] = {};
-          auto fill_stat = [](uint8_t* dst, const char* hpath) {
-            struct stat st{};
-            if (hpath && stat(hpath, &st) == 0) {
-              fill_vinfo_stat(dst, st, hpath);
-              int vtype = vnode_type_of(st.st_mode);
-              memcpy(dst + 136, &vtype, 4);
-            }
-          };
           char gcwd[512] = "/";
           if (pid == caller) {
             snprintf(gcwd, sizeof gcwd, "%s", path::process_cwd());
           } else {
             proc::cwd_of(pid, gcwd, sizeof gcwd);
           }
-          snprintf(reinterpret_cast<char*>(b + 152), 1024, "%s", gcwd);
-          char hcwd[path::kMax];
-          if (path::resolve(gcwd, true, hcwd) == 0) fill_stat(b, hcwd);
-          else fill_stat(b, path::root());
-          snprintf(reinterpret_cast<char*>(b + 1176 + 152), 1024, "/");
-          fill_stat(b + 1176, path::root());
+          fill_vnode_path(b, gcwd);
+          fill_vnode_path(b + 1176, "/");
           return copy_out(buf, cap, b, sizeof b);
         }
         case 30: {  // PROC_PIDPLATFORMINFO: the platform the binary was built for
@@ -1095,108 +1516,126 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           uint64_t b[5] = {ids[0], ids[1], 0, 0, 0};
           return copy_out(buf, cap, b, sizeof b);
         }
-        default:
-          if (flavor == 24 || flavor == 25) return Sys::fail(d::ESRCH_);  // no exit reason yet
-          ILOG(kMissing, "proc_info pidinfo flavor %d", flavor);
-          return Sys::fail(d::ENOTSUP_);
+        case 21: case 24: case 25:
+          if (!can_inspect(pid, caller)) return Sys::fail(d::EPERM_);
+          return exit_info(flavor, record, caller, a[3], buf, cap);
+        case 19: {  // PROC_PIDARCHINFO: CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E
+          // shortcut: an app of the plain arm64 slice reads as arm64e too; keep the slice if one asks.
+          if (!can_inspect(pid, caller)) return Sys::fail(d::EPERM_);
+          const uint32_t arch[2] = {0x0100000c, 2};
+          return copy_out(buf, cap, arch, sizeof arch);
+        }
+      }
+      // The rest look into the running process.
+      const int hp = proc::host_pid_of(pid);
+      if (hp <= 0) return Sys::fail(d::ESRCH_);
+      if (!can_inspect(pid, caller)) return Sys::fail(d::EPERM_);
+      switch (flavor) {
+        case 6: case 28: {  // PROC_PIDLISTTHREADS (handles), PROC_PIDLISTTHREADIDS (ids)
+          std::vector<uint64_t> list;
+          for (const LiveThread& t : threads_of(pid, caller, hp))
+            list.push_back(flavor == 6 ? t.handle : static_cast<uint64_t>(t.tid));
+          const size_t n = std::min<size_t>(list.size(), static_cast<uint32_t>(cap) / 8) * 8;
+          if (n && !idroid::trap::copy_out(buf, list.data(), n)) return Sys::fail(d::EFAULT_);
+          return Sys::ok(n);
+        }
+        case 5: case 15: case 10: {  // PROC_PIDTHREADINFO (a handle), THREADID64INFO (an id), THREADPATHINFO
+          alignas(8) uint8_t b[112 + 1176] = {};
+          uint8_t info[112] = {};
+          const int32_t tid = thread_info(pid, caller, hp, a[3], flavor == 15, info);
+          if (!tid) return Sys::fail(d::ESRCH_);
+          memcpy(b, info, sizeof info);
+          if (flavor != 10) return copy_out(buf, cap, b, sizeof info);
+          // shortcut: a thread's own directory (__pthread_chdir) is seen only by itself.
+          if (tid == gettid() && path::cwd() != path::process_cwd()) fill_vnode_path(b + 112, path::cwd());
+          return copy_out(buf, cap, b, sizeof b);
+        }
+        case 34: {  // PROC_PIDTHREADCOUNTS: a proc_threadcounts_data for each performance level
+          uint8_t info[112] = {};
+          if (!thread_info(pid, caller, hp, a[3], true, info)) return Sys::fail(d::ESRCH_);
+          uint64_t ns[2];
+          memcpy(ns, info, sizeof ns);
+          const size_t levels = cpu_topo::info().heterogeneous ? 2 : 1;  // hw.nperflevels
+          uint64_t out[1 + 2 * 5] = {levels};  // ptc_len, then instructions, cycles, user, system, energy
+          // shortcut: the host does not say which cores a thread ran on, nor count its
+          // instructions: its time is all the first level's. perf_event_open could tell more.
+          for (int i = 0; i < 2; ++i)
+            out[3 + i] = static_cast<uint64_t>(static_cast<__uint128_t>(ns[i]) * commpage::frequency() / 1000000000);
+          const size_t n = std::min<size_t>((1 + levels * 5) * 8, static_cast<uint32_t>(cap));
+          if (!idroid::trap::copy_out(buf, out, n)) return Sys::fail(d::EFAULT_);
+          return Sys::ok(n);
+        }
+        case 33: {  // PROC_PIDTHREADSCHEDINFO: time in interrupts, of the calling thread only
+          if (pid != caller || a[3] != static_cast<uint64_t>(gettid())) return Sys::fail(d::EINVAL_);
+          const uint64_t interrupt_ns = 0;
+          return copy_out(buf, cap, &interrupt_ns, sizeof interrupt_ns);
+        }
+        case 12: {  // PROC_PIDWORKQUEUEINFO: pwq_nthreads, runthreads, blockedthreads, state
+          // shortcut: another process's workqueue cannot be seen, so it reads as having none.
+          if (pid != caller) return Sys::fail(d::ESRCH_);
+          uint32_t info[4] = {};
+          threads::workqueue_info(info);
+          return copy_out(buf, cap, info, sizeof info);
+        }
+        case 14: {  // PROC_PIDLISTFILEPORTS: { uint32_t proc_fileport; uint32_t proc_fdtype; }
+          std::vector<std::pair<uint32_t, uint64_t>> ports;
+          if (!ipc::fileport_names(proc::task_of_pid(pid), ports)) return Sys::fail(d::ESRCH_);
+          if (!buf) return Sys::ok(ports.empty() ? 0 : (ports.size() + 20) * 8);
+          std::vector<uint32_t> list;
+          for (const auto& [name, key] : ports) {
+            if (list.size() / 2 >= static_cast<uint32_t>(cap) / 8) break;
+            PortFile file(key);
+            struct stat st{};
+            list.push_back(name);
+            list.push_back(file.fd >= 0 && fstat(file.fd, &st) == 0 ? fd_type_of(st) : 1);
+          }
+          const size_t n = list.size() * 4;
+          if (n && !idroid::trap::copy_out(buf, list.data(), n)) return Sys::fail(d::EFAULT_);
+          return Sys::ok(n);
+        }
+        case 26: case 27: {  // PROC_PIDLISTUPTRS, PROC_PIDLISTDYNKQUEUES: answer how many there are
+          const uint32_t bytes = static_cast<uint32_t>(cap);
+          if (flavor == 27 && !buf && bytes) return Sys::fail(d::EINVAL_);
+          if (pid != caller) return Sys::ok();  // shortcut: as fd_info, only this process's
+          std::vector<uint64_t> list(buf ? std::min<uint32_t>(bytes / 8, flavor == 26 ? 16392 : 128 * 1024) : 0);
+          const int fit = static_cast<int>(list.size());
+          const int n = flavor == 26 ? kevent::user_pointers(list.data(), fit) : kevent::workloop_ids(list.data(), fit);
+          const size_t out = static_cast<size_t>(std::min(n, fit)) * 8;
+          if (out && !idroid::trap::copy_out(buf, list.data(), out)) return Sys::fail(d::EFAULT_);
+          return Sys::ok(static_cast<uint64_t>(n));
+        }
+        case 29:  // PROC_PIDVMRTFAULTINFO: faults of real-time threads, of which there are none
+          return pid == caller ? Sys::ok() : Sys::fail(d::EINVAL_);
+        case 32: {  // PROC_PIDIPCTABLEINFO: table_size, table_free
+          uint32_t size = 0, used = 0;
+          if (!ipc::port_space_basic_info(proc::task_of_pid(pid), size, used)) return Sys::fail(d::EINVAL_);
+          const uint32_t info[2] = {size, size - 1 - std::min(used, size - 1)};  // entry 0 is no name
+          return copy_out(buf, cap, info, sizeof info);
+        }
+        default: return Sys::fail(d::ENOTSUP_);
       }
     }
     case 3: {  // PROC_INFO_CALL_PIDFDINFO(pid, flavor, fd, buffer, buffersize)
-      int32_t t = pid ? pid : caller;
+      const int size = fdinfo_size(flavor, !buf);
+      if (size < 0) return Sys::fail(d::EINVAL_);
+      if (static_cast<uint32_t>(cap) < static_cast<uint32_t>(size)) return Sys::fail(d::ENOMEM_);
+      if (pid == 0) return Sys::fail(proc::cred().euid ? d::EPERM_ : d::EBADF_);  // the kernel has none
+      const int32_t t = pid;
       int hp = proc::host_pid_of(t);
       if (hp <= 0) return Sys::fail(d::ESRCH_);
       if (!can_inspect(t, caller)) return Sys::fail(d::EPERM_);
       int fd = static_cast<int>(a[3]);
+      if (fd == -1 && t == caller && (flavor == 7 || flavor == 9)) {  // the workqueue's kqueue
+        if (flavor == 9) return queue_events(false, UINT32_MAX, buf, cap, 0);
+        kevent::QueueInfo q{};
+        if (!kevent::queue_info(false, UINT32_MAX, &q)) return Sys::ok();  // made when first used
+        uint8_t b[24 + 144] = {};
+        fill_kqueue(b + 24, q);
+        return copy_out(buf, cap, b, sizeof b);
+      }
       if (is_hidden_fd(t, caller, fd))
         return Sys::fail(d::EBADF_);
-      char fpath[96];
-      path::format_proc_pid_fd(fpath, sizeof fpath, hp, fd);
-      struct stat st{};
-      if (stat(fpath, &st) != 0) return Sys::fail(d::EBADF_);
-      uint32_t actual_type = fd_type_of(st);
-      if (flavor == 1 || flavor == 2) {  // PROC_PIDFDVNODEINFO / PROC_PIDFDVNODEPATHINFO
-        if (actual_type != 1) return Sys::fail(d::EBADF_);
-        uint8_t b[24 + 152 + 1024] = {};
-        memcpy(b + 16, &actual_type, 4);
-        char link[path::kMax];
-        ssize_t n = readlink(fpath, link, sizeof link - 1);
-        link[n > 0 ? n : 0] = 0;
-        fill_vinfo_stat(b + 24, st, link);
-        int vtype = vnode_type_of(st.st_mode);
-        memcpy(b + 24 + 136, &vtype, 4);
-        if (flavor == 2 && n > 0) host_to_guest_path(link, reinterpret_cast<char*>(b + 24 + 152), 1024);
-        size_t sz = flavor == 1 ? (24 + 152) : (24 + 152 + 1024);
-        return copy_out(buf, cap, b, sz);
-      }
-      if (flavor == 3) {  // PROC_PIDFDSOCKETINFO: proc_fileinfo (24) + socket_info (768) = 792 (bsd/sys/proc_info.h)
-        if (!S_ISSOCK(st.st_mode)) return Sys::fail(d::ENOTSOCK_);
-        uint8_t b[24 + 768] = {};
-        uint32_t ftype = 2;
-        memcpy(b + 16, &ftype, 4);
-        fill_vinfo_stat(b + 24, st);
-        uint64_t handle = static_cast<uint64_t>(st.st_ino);
-        memcpy(b + 24 + 136, &handle, 8);  // soi_so
-        int family = 0;                    // AF_UNSPEC when remote metadata is unavailable
-        int stype = 0, proto = 0, kind = 0;  // SOCKINFO_GENERIC
-        if (t == caller) {
-          int hdom = 0;
-          socklen_t slen = sizeof hdom;
-          if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &hdom, &slen) == 0) {
-            if (hdom == AF_UNIX) { family = 1; kind = 3 /*SOCKINFO_UN*/; }
-            else if (hdom == AF_INET) { family = 2; kind = 1 /*SOCKINFO_IN*/; }
-            else if (hdom == AF_INET6) { family = 30; kind = 1 /*SOCKINFO_IN*/; }
-          }
-          slen = sizeof stype;
-          if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &slen) != 0) stype = 0;
-          slen = sizeof proto;
-          if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &proto, &slen) != 0) proto = 0;
-          if (kind == 1 && stype == SOCK_STREAM) kind = 2;  // SOCKINFO_TCP
-          if (proto == IPPROTO_TCP) tcp_endpoints::connected(fd);
-        }
-        tcp_endpoints::Tuple tcp{};
-        if (tcp_endpoints::lookup(st, tcp)) {
-          // bsd/sys/proc_info.h: socket_info.soi_proto.pri_tcp, with
-          // network-order ports and IPv4 in the last four bytes of in4in6_addr.
-          family = tcp.family == AF_INET ? 2 : 30;
-          stype = SOCK_STREAM;
-          proto = IPPROTO_TCP;
-          kind = 2;
-          uint8_t* ip = b + 24 + 240;
-          const int32_t foreign = tcp.remote_port, local = tcp.local_port;
-          memcpy(ip, &foreign, 4);
-          memcpy(ip + 4, &local, 4);
-          ip[24] = tcp.family == AF_INET ? 1 : 2;
-          memcpy(ip + 32, &tcp.remote, 16);
-          memcpy(ip + 48, &tcp.local, 16);
-          memcpy(b + 24 + 144, &handle, 8);  // soi_pcb
-          b[24 + 168] = tcp.state == 4 ? 2 : 0;  // SOI_S_ISCONNECTED
-          ip[80] = tcp.state;                    // tcpsi_state
-        }
-        memcpy(b + 24 + 152, &stype, 4);   // soi_type
-        memcpy(b + 24 + 156, &proto, 4);   // soi_protocol
-        memcpy(b + 24 + 160, &family, 4);  // soi_family
-        memcpy(b + 24 + 232, &kind, 4);    // soi_kind
-        return copy_out(buf, cap, b, sizeof b);
-      }
-      if (flavor == 6) {  // PROC_PIDFDPIPEINFO: proc_fileinfo (24) + pipe_info (160)
-        if (!S_ISFIFO(st.st_mode)) return Sys::fail(d::EBADF_);
-        uint8_t b[24 + 160] = {};
-        uint32_t ftype = 6;
-        memcpy(b + 16, &ftype, 4);
-        fill_vinfo_stat(b + 24, st);
-        uint64_t handle = static_cast<uint64_t>(st.st_ino);
-        memcpy(b + 24 + 136, &handle, 8);
-        return copy_out(buf, cap, b, sizeof b);
-      }
-      if (flavor == 7) {  // PROC_PIDFDKQUEUEINFO: proc_fileinfo (24) + kqueue_info (144)
-        if (actual_type != 5) return Sys::fail(d::EBADF_);
-        uint8_t b[24 + 144] = {};
-        uint32_t ftype = 5;
-        memcpy(b + 16, &ftype, 4);
-        fill_vinfo_stat(b + 24, st);
-        return copy_out(buf, cap, b, sizeof b);
-      }
-      return Sys::fail(d::ENOTSUP_);
+      return fd_info(t, caller, hp, fd, flavor, buf, cap, false);
     }
     case 9: {  // PIDRUSAGE: each rusage_info version extends the preceding one.
       static const uint32_t kSizes[7] = {96, 144, 160, 248, 296, 304, 464};
@@ -1264,17 +1703,69 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       if (error) return Sys::fail(error);
       return Sys::ok(SIGKILL);
     }
-    case 5:   // SETCONTROL
-      // PROC_SELFSET_PCONTROL: only for the caller itself (XNU proc_info.c).
-      if (flavor == 1) {
-        if (pid != self) return Sys::fail(d::EINVAL_);
-        const int e = proc::set_pcontrol(static_cast<uint32_t>(a[3]));
-        return e ? Sys::fail(e) : Sys::ok();
+    case 5:  // SETCONTROL: only for the caller itself
+      return pid == caller ? set_control(flavor, a[3], buf, cap) : Sys::fail(d::EINVAL_);
+    case 8:  // DIRTYCONTROL
+      // shortcut: a dirty state is neither kept nor told; keep it when proc_terminate has to choose
+      // SIGTERM for a dirty process.
+      return proc::exit_record(pid, &record) ? Sys::ok() : Sys::fail(d::ESRCH_);
+    case 4: return kernel_messages(buf, cap);
+    case 6: {  // PIDFILEPORTINFO: proc_pidfdinfo's flavors 2, 3, 5 and 6 of a file port's file
+      if (flavor != 2 && flavor != 3 && flavor != 5 && flavor != 6) return Sys::fail(d::EINVAL_);
+      if (static_cast<uint32_t>(cap) < static_cast<uint32_t>(fdinfo_size(flavor, false))) return Sys::fail(d::ENOMEM_);
+      if (proc::host_pid_of(pid) <= 0) return Sys::fail(d::ESRCH_);
+      if (!can_inspect(pid, caller)) return Sys::fail(d::EPERM_);
+      std::vector<std::pair<uint32_t, uint64_t>> ports;
+      ipc::fileport_names(proc::task_of_pid(pid), ports);
+      for (const auto& [name, key] : ports) {
+        if (name != static_cast<uint32_t>(a[3])) continue;
+        PortFile file(key);
+        if (file.fd < 0) break;
+        return fd_info(caller, caller, getpid(), file.fd, flavor, buf, cap, true);
       }
-      return Sys::ok();
-    case 8:   // DIRTYCONTROL
-    case 0xe: // UDATA_INFO
-      return Sys::ok();
+      return Sys::fail(d::EINVAL_);
+    }
+    case 0xa: return originator_info(pid, caller, flavor, buf, cap);
+    case 0xc: return can_use_foreground_hw(pid, caller, buf, cap);
+    case 0xd: {  // PIDDYNKQUEUEINFO: the workloop of an id
+      if (!buf) return Sys::fail(d::EFAULT_);
+      if (proc::host_pid_of(pid) <= 0) return Sys::fail(d::ESRCH_);
+      if (!can_inspect(pid, caller)) return Sys::fail(d::EPERM_);
+      if (flavor != 0 && flavor != 1) return Sys::fail(d::ENOTSUP_);
+      if (flavor == 0 && static_cast<uint32_t>(cap) < 144) return Sys::fail(d::ENOBUFS_);
+      if (pid != caller) return Sys::fail(d::ESRCH_);  // shortcut: as fd_info, only this process's
+      if (flavor == 1) return queue_events(true, a[3], buf, cap, d::ESRCH_);
+      kevent::QueueInfo q{};
+      if (!kevent::queue_info(true, a[3], &q)) return Sys::fail(d::ESRCH_);
+      uint8_t b[208] = {};  // struct kqueue_dyninfo, or its kqueue_info alone
+      fill_kqueue(b, q);
+      for (const LiveThread& t : threads_of(caller, caller, getpid())) {
+        const uint64_t tid = static_cast<uint64_t>(t.tid);
+        if (t.port == q.servicer) memcpy(b + 144, &tid, 8);
+        if (t.port == q.owner) memcpy(b + 152, &tid, 8);
+      }
+      b[165] = static_cast<uint8_t>(__builtin_ffs((q.qos >> 8) & 0x3f));  // kqdi_async_qos
+      const uint16_t state = q.servicer ? 5 /*BOUND*/ : q.requested ? 2 /*QUEUED*/ : 0;  // WORKQ_TR_STATE_*
+      memcpy(b + 166, &state, 2);
+      return copy_out(buf, cap, b, static_cast<uint32_t>(cap) >= sizeof b ? sizeof b : 144);
+    }
+    case 0xe: return udata_info(pid, caller, flavor, buf, cap);
+    case 0x10:  // TERMINATE_RSR: ends the processes running from a Rapid Security Response; none do
+      if (a[3] != 9 && a[3] != 15) return Sys::fail(d::EINVAL_);
+      return Sys::ok(a[3]);
+    case 0x11: case 0x12: case 0x13: case 0x14: {
+      // SIGNAL_, TERMINATE_AUDITTOKEN: {target}. DELEGATE_SIGNAL, _TERMINATE: {instigator, target}.
+      const bool delegate = call >= 0x13, end = !(call & 1);
+      char value[8];
+      if (delegate && !(entitlement(g_exe_path, "com.apple.private.delegate-signals", value, sizeof value) &&
+                        !strcmp(value, "true")))
+        return Sys::fail(d::EPERM_);
+      int32_t tokens[2][8] = {};
+      const size_t size = delegate ? sizeof tokens : sizeof tokens[0];
+      if (!buf || static_cast<uint32_t>(cap) != size) return Sys::fail(d::EINVAL_);
+      if (!idroid::trap::copy_in(tokens, buf, size)) return Sys::fail(d::EFAULT_);
+      return signal_token(delegate ? tokens[0] : nullptr, tokens[delegate], end ? 15 : flavor, end, c);
+    }
     case 0xf:  // PROC_INFO_CALL_SET_DYLD_IMAGES (XNU bsd/kern/proc_info.c)
       // Record the caller's address as an opaque value, including NULL. No copyin.
       if (pid != self || !proc::update_dyld_info(buf, static_cast<uint32_t>(cap)))
@@ -1282,9 +1773,11 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       return Sys::ok();
     default:
       ILOG(kMissing, "proc_info call %d flavor %d", call, flavor);
-      return Sys::fail(d::ENOTSUP_);
+      return Sys::fail(d::EINVAL_);
   }
 }
+
+bool may_signal(int32_t pid) { return can_signal(pid, proc::self_pid()); }
 
 }  // namespace idroid::trap
 

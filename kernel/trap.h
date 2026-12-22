@@ -91,7 +91,7 @@ void necp_reset(NecpReset how);
 // is absent or false; otherwise out gets its first string, or "true".
 bool entitlement(const char* guest_path, const char* key, char* out, size_t cap);
 // TASK_SECURITY_CONFIG_INFO of a process: the mitigations its exec turned on.
-uint32_t security_config_of(int32_t pid);
+uint32_t security_config_of(int32_t pid, bool* platform_binary = nullptr);
 // Whether a process runs a platform binary (csproc_get_platform_binary).
 bool platform_binary_of(int32_t pid);
 // The embedded signature of a file (codesign.cpp): false when it has none. Its CDHash, and

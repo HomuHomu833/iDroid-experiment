@@ -4138,6 +4138,19 @@ bool port_names(int t, std::vector<uint32_t>& names, std::vector<uint32_t>& type
   return true;
 }
 
+bool fileport_names(int t, std::vector<std::pair<uint32_t, uint64_t>>& out) {
+  out.clear();
+  IpcHold h;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used) return false;
+  const Entry* es = g_names_all + static_cast<size_t>(t) * kMaxNames;
+  for (uint32_t i = 1; i < g->tasks[t].name_hi && i < kMaxNames; ++i) {
+    if (!es[i].used || es[i].dead_urefs || !es[i].port || es[i].port == kDead) continue;
+    const Port& p = g->ports[es[i].port];
+    if (p.alive && p.kobj == mig::Kobj::kFileport) out.push_back({name_of(i), p.kobj_data});
+  }
+  return true;
+}
+
 bool port_space_table(int t, std::vector<NameInfo>& table) {
   // XNU osfmk/ipc/mach_debug.c mach_port_space_info. Entry 0 is no name: its generation bits alone.
   // shortcut: iin_next (the free list) and iin_hash (the reverse-lookup slot) are 0: this table
