@@ -28,6 +28,20 @@
 #include "kevent.h"
 
 
+#ifdef __BIONIC__
+// Bionic's own trace hooks (libc/bionic/bionic_systrace.cpp), empty here. While a system trace
+// has the bionic tag on, they open trace_marker at the first pthread_create, join or contended
+// mutex and keep its number for good. That number is one of the guest's: it closes it, the next
+// file or socket takes it, and "B|PID|pthread_create" is written into that.
+class ScopedTrace {
+ public:
+  explicit ScopedTrace(const char*);
+  ~ScopedTrace();
+};
+ScopedTrace::ScopedTrace(const char*) {}
+ScopedTrace::~ScopedTrace() {}
+#endif
+
 namespace idroid::threads {
 
 Registration g_reg;
