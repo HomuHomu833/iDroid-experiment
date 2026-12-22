@@ -96,6 +96,29 @@ int main(void) {
         sysctlbyname("kern.entropy.filter.rejected_sample_count", &rejected, &len, NULL, 0) == 0 &&
             len == 8);
   check("kern.corefile: none on a release iPhone", absent("kern.corefile"));
+  // Names a release Mac's kernel has and a release iPhone's does not, and the other way.
+  static const char* const mac[] = {"kern.coredump", "kern.ucoredump", "kern.kdp_corefile",
+      "kern.osproductversioncompat", "kern.system_version_compat", "kern.sysv.shmmax",
+      "hw.memsize_usable", "vm.cs_process_enforcement"};
+  for (unsigned i = 0; i < sizeof mac / sizeof mac[0]; ++i) check(mac[i], absent(mac[i]));
+  int zero = 0;
+  check("a Mac's name is ENOENT to a write too",
+        sysctlbyname("kern.coredump", NULL, NULL, &zero, sizeof zero) == -1 && errno == ENOENT);
+  static const struct { const char* name; unsigned long size; long long value; } ios[] = {
+      {"kern.memorystatus_freeze_count", 4, 0}, {"kern.memorystatus_thaw_count_since_boot", 8, 0},
+      {"kern.memorystatus_freezer_thaw_percentage", 4, 100}, {"vm.page_secluded_target", 4, 0},
+      {"vm.phantom_cache_thrashing_threshold", 4, 500}, {"net.inet.apn_fallback.enable", 4, 1}};
+  for (unsigned i = 0; i < sizeof ios / sizeof ios[0]; ++i) {
+    long long v = 0;
+    len = sizeof v;
+    check(ios[i].name, sysctlbyname(ios[i].name, &v, &len, NULL, 0) == 0 && len == ios[i].size && v == ios[i].value);
+  }
+  unsigned pages = 0;
+  len = sizeof pages;
+  check("kern.memorystatus_available_pages",
+        sysctlbyname("kern.memorystatus_available_pages", &pages, &len, NULL, 0) == 0 && pages > 0);
+  check("kern.memorystatus_do_fastwake_warmup_all is write only",
+        sysctlbyname("kern.memorystatus_do_fastwake_warmup_all", NULL, NULL, NULL, 0) == -1 && errno == EINVAL);
   int fp = -1, one = 1;
   len = sizeof fp;
   check("vm.self_region_footprint starts 0",

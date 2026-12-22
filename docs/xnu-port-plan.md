@@ -347,6 +347,22 @@ entries: purgeable control only for a `MAP_MEM_PURGABLE` object, access tracking
 kernel's, page counts are the pages written. An error reply is now the RetCode alone, so a
 caller's in-out arguments stay as they were, as MIG's.
 
+**Done: sysctls by platform, and the rest of `fcntl`** (`tests/guest/startupsysctl.c`,
+`tests/guest/fcntlcmds.c`, and `tests/guest/macosonly.c` in macOS mode by hand). The names a
+release iPhone's and a release Mac's kernel do not share come from evaluating the sources'
+`#if`s with each `MASTER.arm64.*` configuration: each `kEntries` row says which kernel has it,
+and the other answers `ENOENT`, to a write too. Added: macOS's core dump, System V limit and code
+signing names, iOS's freezer, secluded memory and phantom cache ones. This hides
+`vm.malloc_ranges` from macOS mode and `kern.osproductversioncompat` from iOS. Not there yet:
+`kern.procargs`, `kern.sysv.ipcs.*`, `net.*.pcblist64`, `debug.iokit_statistics`,
+`net.link.generic.system.dlil_input_sanity_check` and `kern.coredump_encryption_key` (macOS).
+Every public `fcntl` command has an answer; one XNU does not know is the file system's `ENOTTY`,
+or `EBADF` off a file. File leases are macOS's alone. Shortcuts: `F_LOG2PHYS` has the host's
+holes but a made-up device address (SELinux gives an app no `FIEMAP`); `F_TRANSFEREXTENTS`,
+`F_TRIM_ACTIVE_FILE`, `F_ATTRIBUTION_TAG` and an entitled `F_DIRLSEEK` check their arguments and
+are `ENOTSUP`; an entitled `F_SETLEASE` is `EAGAIN`; `F_GETPROTECTIONLEVEL`'s 5 is a guess;
+`F_PATHPKG_CHECK` knows no package extensions.
+
 **Done: the last MIG routines** (`tests/guest/threadmig2.c`), 345 of 345 with an answer.
 `thread_create` makes a suspended thread for `thread_set_state` and `thread_resume` (shortcut:
 not in another task, and no NEON state before it runs). `thread_suspend2` gives a token that

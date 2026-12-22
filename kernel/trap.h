@@ -94,6 +94,9 @@ bool entitlement(const char* guest_path, const char* key, char* out, size_t cap)
 uint32_t security_config_of(int32_t pid);
 // Whether a process runs a platform binary (csproc_get_platform_binary).
 bool platform_binary_of(int32_t pid);
+// The embedded signature of a file (codesign.cpp): false when it has none. Its CDHash, and
+// whether it is a platform binary's.
+bool file_signature(const char* guest_path, uint8_t cdhash[20], bool* platform);
 const char* kernel_version();
 // Every string of a string or list-of-strings entitlement, each ending in NUL in out: how many.
 int entitlement_strings(const char* guest_path, const char* key, char* out, size_t cap);

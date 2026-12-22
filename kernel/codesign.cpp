@@ -390,6 +390,20 @@ bool entitlement(const char* guest_path, const char* key, char* out, size_t cap)
 // looked at; upgrade when a firmware binary is seen to carry them.
 // csproc_get_platform_binary and cs_valid of a process: a system binary, or a signature that
 // makes it one.
+bool file_signature(const char* guest_path, uint8_t cdhash[20], bool* platform) {
+  Hold lock(g_sig_mu);
+  Sig* s = sig_of(guest_path);
+  if (!s) return false;
+  if (!s->parsed.has_cdhash && s->parsed.cd_pending) {
+    SigFd sfd = acquire_sig_fd(guest_path, nullptr, s->file);
+    codesign_parse::ensure_cdhash_status(&s->parsed, sfd.fd);
+  }
+  if (!s->parsed.has_cdhash) return false;
+  memcpy(cdhash, s->parsed.cdhash, 20);
+  *platform = codesign_parse::is_platform_binary(guest_path, s->parsed);
+  return true;
+}
+
 bool platform_binary_of(int32_t pid) {
   char gpath[path::kMax];
   proc::ExecImage img;

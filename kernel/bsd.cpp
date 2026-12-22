@@ -1413,6 +1413,100 @@ ssize_t pipe_write(int fd, Write op, ShortWrite short_write) {
 Lock fd_slots[256];
 Lock& fd_slot(int fd) { return fd_slots[static_cast<unsigned>(fd) % std::size(fd_slots)]; }
 
+// copyinstr: a NUL-ended string from the guest; its errno, 0 when it came.
+int copy_in_str(uint64_t p, char* out, size_t cap) {
+  size_t len = 0;
+  while (len < cap) {
+    size_t n = std::min<size_t>(cap - len, 4096 - ((p + len) & 4095));
+    if (!copy_in(out + len, p + len, n)) return d::EFAULT_;
+    if (memchr(out + len, 0, n)) return 0;
+    len += n;
+  }
+  return d::ENAMETOOLONG_;
+}
+
+// Whether fd is a file's (XNU's DTYPE_VNODE): open, and no socket or pipe(2) end.
+bool fd_is_vnode(int fd, struct stat* st) {
+  return fstat(fd, st) == 0 && !S_ISSOCK(st->st_mode) && !(S_ISFIFO(st->st_mode) && anonymous_pipe(fd));
+}
+
+// F_LOG2PHYS and F_LOG2PHYS_EXT (XNU bsd/kern/kern_descrip.c): where on its device a file's
+// byte is, -1 for a hole, and (EXT) how many bytes follow it there.
+// shortcut: the holes are the host's; the address is made up from the file and the offset, so
+// two files never share one. Android's SELinux policy gives an app no FIEMAP (EACCES).
+Sys log2phys(int fd, bool ext, uint64_t arg) {
+  struct __attribute__((packed, aligned(4))) Log2Phys { uint32_t flags; int64_t contig, dev; } l = {};
+  static_assert(sizeof l == 20);
+  if (ext && !copy_in(&l, arg, sizeof l)) return Sys::fail(d::EFAULT_);
+  struct stat st;
+  if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+  if (ext && l.contig < 0) return Sys::fail(d::EINVAL_);
+  const int64_t at = ext ? l.dev : lseek(fd, 0, SEEK_CUR);
+  if (!S_ISREG(st.st_mode)) return Sys::fail(d::ENOTSUP_);
+  if (at < 0 || at >= st.st_size) return Sys::fail(d::ERANGE_);
+  // A description of its own: seeking the guest's would move its position.
+  char self[32];
+  snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
+  const int own = open(self, O_RDONLY | O_CLOEXEC);
+  if (own < 0) return Sys::fail(d::err(errno));
+  const int64_t data = lseek(own, at, SEEK_DATA);  // ENXIO: a hole to the end
+  const bool hole = data != at;
+  int64_t end = hole ? data : lseek(own, at, SEEK_HOLE);
+  if (end < 0) end = st.st_size;
+  close(own);
+  l.contig = ext ? std::min(l.contig, end - at) : 0;
+  l.dev = hole ? -1 : static_cast<int64_t>((st.st_ino & 0x3fffff) + 1) * (int64_t{1} << 40) + at;
+  l.flags = 0;
+  return copy_out(arg, &l, sizeof l) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// F_TRANSFEREXTENTS (XNU bsd/kern/kern_descrip.c): hand the space past one file's end to another.
+Sys transfer_extents(int fd, int fd2) {
+  struct stat from, to;
+  if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
+  if (fd2 < 0) return Sys::fail(d::EINVAL_);
+  if (!fd_is_vnode(fd, &from) || !fd_is_vnode(fd2, &to)) return Sys::fail(d::EBADF_);
+  if (from.st_dev == to.st_dev && from.st_ino == to.st_ino) return Sys::fail(d::EINVAL_);
+  if (from.st_dev != to.st_dev) return Sys::fail(d::EXDEV_);
+  if (!S_ISREG(from.st_mode) || !S_ISREG(to.st_mode)) return Sys::fail(d::EINVAL_);
+  // shortcut: Linux cannot move extents between files; do it by F_PREALLOCATE of the second and
+  // a punch of the first if a program needs the space moved.
+  return Sys::fail(d::ENOTSUP_);
+}
+
+// F_SETLEASE and F_GETLEASE (XNU bsd/kern/kern_descrip.c, bsd/vfs/vfs_subr.c vnode_setlease):
+// CONFIG_FILE_LEASES, which macOS alone is built with.
+Sys file_lease(int fd, bool set, uint64_t arg) {
+  struct stat st;
+  if (!fd_is_vnode(fd, &st) || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) return Sys::fail(d::EBADF_);
+  if (!set) return Sys::ok(2);  // F_UNLCK: no lease is ever placed
+  const int type = static_cast<int>(arg) & 3;  // F_RDLCK 1, F_UNLCK 2, F_WRLCK 3
+  if (S_ISDIR(st.st_mode) && type == 3) return Sys::fail(d::ENOTSUP_);
+  if (type == 0) return Sys::fail(d::EINVAL_);
+  char value[8];
+  if (!entitlement(g_exe_path, "com.apple.private.vfs.file-leases", value, sizeof value))
+    return Sys::fail(d::EPERM_);
+  // shortcut: an entitled caller finds the file in conflicting use (EAGAIN) and no lease to give
+  // back (ENOLCK); keep leases, broken by other processes' opens, when a file server needs them.
+  return Sys::fail(type == 2 ? d::ENOLCK_ : d::EAGAIN_);
+}
+
+// F_DIRLSEEK (XNU bsd/kern/kern_descrip.c): move a directory's position to a name's entry.
+Sys dir_lseek(int fd, uint64_t arg) {
+  struct DirSeek { uint64_t name; uint32_t flags; int64_t offset; } args;
+  struct stat st;
+  char value[8], name[1024];
+  if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+  if (!entitlement(g_exe_path, "com.apple.private.vfs.dirlseek", value, sizeof value)) return Sys::fail(d::EPERM_);
+  if (!S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTDIR_);
+  if (!copy_in(&args, arg, sizeof args)) return Sys::fail(d::EFAULT_);
+  if (!args.name) return Sys::fail(d::EINVAL_);
+  if (int err = copy_in_str(args.name, name, sizeof name)) return Sys::fail(err);
+  if (strchr(name, '/')) return Sys::fail(d::EINVAL_);
+  // shortcut: not done for an entitled caller; seek the host directory when one appears.
+  return Sys::fail(d::ENOTSUP_);
+}
+
 Sys do_fcntl(const uint64_t* a) {
   int fd = static_cast<int>(a[0]);
   int cmd = static_cast<int>(a[1]);
@@ -1467,6 +1561,7 @@ Sys do_fcntl(const uint64_t* a) {
       return host(fcntl(fd, F_SETFL, next));
     }
     case 50:    // F_GETPATH
+    case 71:    // F_GETPATH_MTMINFO: F_GETPATH, but EBUSY for an HFS file with a backing store
     case 102: { // F_GETPATH_NOFIRMLINK
       char guest[path::kMax];
       if (!fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
@@ -1516,6 +1611,7 @@ Sys do_fcntl(const uint64_t* a) {
       if (!range.length || range.offset >= st.st_size) return Sys::ok();
       return host(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, range.offset, range.length));
     }
+    case 41:   // F_CHKCLEAN: whether fsync left dirty pages. The host's never says so.
     case 48:   // F_NOCACHE
     case 44:   // F_RDADVISE
     case 45:   // F_RDAHEAD
@@ -1546,6 +1642,7 @@ Sys do_fcntl(const uint64_t* a) {
     case 61:   // F_ADDFILESIGS
     case 97:   // F_ADDFILESIGS_RETURN (dyld: code signature registered; nothing to check)
     case 98:   // F_CHECK_LV
+    case 103:  // F_ADDFILESIGS_INFO: F_ADDFILESIGS_RETURN, and the CDHash and its type
     case 83:   // F_ADDFILESIGS_FOR_DYLD_SIM
     case 104:  // F_ADDFILESUPPL
       if (cmd == 97 && arg) {
@@ -1553,7 +1650,98 @@ Sys do_fcntl(const uint64_t* a) {
         struct stat st;
         if (fstat(fd, &st) == 0) memcpy(gp<uint8_t>(arg), &st.st_size, 8);
       }
+      if (cmd == 103) {
+        struct FSignatures {  // user_fsignatures_t from Darwin sys/fcntl.h
+          int64_t file_start;
+          uint64_t blob_start, blob_size, size;
+          uint8_t cdhash[20];
+          int32_t hash_type;
+        } fs;
+        static_assert(sizeof(FSignatures) == 56);
+        struct stat st;
+        char guest[path::kMax];
+        bool platform;
+        if (!fd_is_vnode(fd, &st) || !fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
+        if (!copy_in(&fs, arg, offsetof(FSignatures, cdhash))) return Sys::fail(d::EFAULT_);
+        // shortcut: the file's own signature, whatever slice or blob the caller names.
+        if (!file_signature(guest, fs.cdhash, &platform)) return Sys::fail(d::EINVAL_);
+        fs.file_start = st.st_size;
+        fs.hash_type = 2;  // CS_HASHTYPE_SHA256
+        if (!copy_out(arg, &fs.file_start, 8)) return Sys::fail(d::EFAULT_);
+        if (fs.size >= sizeof fs && !copy_out(arg + offsetof(FSignatures, cdhash), fs.cdhash, 24))
+          return Sys::fail(d::EFAULT_);
+      }
       return Sys::ok();
+    case 105: {  // F_GETSIGSINFO, fgetsigsinfo_t from Darwin sys/fcntl.h
+      struct SigsInfo { int64_t file_start; int32_t request, platform; } info;
+      struct stat st;
+      char guest[path::kMax];
+      uint8_t cdhash[20];
+      bool platform;
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (!copy_in(&info, arg, sizeof info)) return Sys::fail(d::EFAULT_);
+      // shortcut: a signed file counts as one whose signature is loaded, at any file_start.
+      if (!S_ISREG(st.st_mode) || !fd_guest_path(fd, guest) || !file_signature(guest, cdhash, &platform))
+        return Sys::fail(d::ENOENT_);
+      if (info.request != 1) return Sys::fail(d::EINVAL_);  // GETSIGSINFO_PLATFORM_BINARY
+      info.platform = platform;
+      return copy_out(arg + offsetof(SigsInfo, platform), &info.platform, 4) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }
+    case 49: return log2phys(fd, false, arg);  // F_LOG2PHYS
+    case 65: return log2phys(fd, true, arg);   // F_LOG2PHYS_EXT
+    case 52: {  // F_PATHPKG_CHECK: which component of a path is a package (Foo.app)
+      struct stat st;
+      char name[1024];
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (int err = copy_in_str(arg, name, sizeof name)) return Sys::fail(err);
+      if (name[0] != '/') return Sys::fail(d::EINVAL_);
+      // shortcut: none is, as before FSIOC_SET_PACKAGE_EXTS names the extensions; ikernel does
+      // not keep that table. Keep it if a program sets one.
+      return Sys::ok(static_cast<uint32_t>(-1));
+    }
+    case 70: {  // F_SETBACKINGSTORE: a sparse image's band. HFS only; the volumes here are APFS.
+      struct stat st;
+      return Sys::fail(fd_is_vnode(fd, &st) ? d::EINVAL_ : d::EBADF_);
+    }
+    case 72:   // F_GETCODEDIR
+    case 78:   // F_FINDSIGS
+      return Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTSUP_);
+    case 75: {  // F_TRANSCODEKEY: a file's wrapped key. Files here have none.
+      struct stat st;
+      return Sys::fail(fd_is_vnode(fd, &st) ? d::ENOTSUP_ : d::EBADF_);
+    }
+    case 77: {  // F_GETPROTECTIONLEVEL: the volume's content protection version
+      // shortcut: 5, the newest; not checked against a phone's own volume.
+      struct stat st;
+      return fd_is_vnode(fd, &st) ? Sys::ok(5) : Sys::fail(d::EBADF_);
+    }
+    case 100: {  // F_TRIM_ACTIVE_FILE, ftrimactivefile_t from Darwin sys/fcntl.h
+      struct { int64_t offset, length; } range;
+      struct stat st;
+      const int fl = fcntl(fd, F_GETFL);
+      if (fl < 0) return Sys::fail(d::EBADF_);
+      if (proc::cred().euid) return Sys::fail(d::EACCES_);
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if ((fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EPERM_);
+      if (!copy_in(&range, arg, sizeof range)) return Sys::fail(d::EFAULT_);
+      // shortcut: APFS's part is closed source; do it when a program is seen to need it.
+      return Sys::fail(d::ENOTSUP_);
+    }
+    case 106:  // F_SETLEASE
+    case 107:  // F_GETLEASE
+      if (!loader::is_macos()) goto unknown;
+      return file_lease(fd, cmd == 106, arg);
+    case 110: return transfer_extents(fd, static_cast<int>(arg));  // F_TRANSFEREXTENTS
+    case 111: {  // F_ATTRIBUTION_TAG, fattributiontag_t from Darwin sys/fcntl.h
+      struct { uint32_t flags; uint64_t hash; char name[255]; } tag;
+      struct stat st;
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (!copy_in(&tag, arg, sizeof tag)) return Sys::fail(d::EFAULT_);
+      // shortcut: no file has a tag and none takes one; keep them in an xattr if one is needed.
+      return Sys::fail(d::ENOTSUP_);
+    }
+    case 113: goto unknown;  // F_ADDSIGS_MAIN_BINARY: development kernels only
+    case 114: return dir_lseek(fd, arg);  // F_DIRLSEEK
     case 7: case 8: case 9:      // F_GETLK, F_SETLK, F_SETLKW
     case 10: case 93:            // F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT
     case 90: case 91: case 92:    // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
@@ -1660,8 +1848,12 @@ Sys do_fcntl(const uint64_t* a) {
     case 54:   // reads the disk meanwhile). Nothing writes to a disk's image, so nothing waits.
       return Sys::ok();
     default:
+    unknown: {
+      // XNU passes a command it does not know to the file system as an ioctl (ENOTTY).
+      struct stat st;
       ILOG(kMissing, "fcntl cmd %d", cmd);
-      return Sys::fail(d::EINVAL_);
+      return Sys::fail(fd_is_vnode(fd, &st) ? d::ENOTTY_ : d::EBADF_);
+    }
   }
 }
 
@@ -4578,16 +4770,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // PT_DENY_ATTACH (31): no debugger is attached; accept cleanly.
       return a[0] == 31 ? Sys::ok() : Sys::fail(d::EPERM_);
     case B___mac_syscall: {
-      auto copy_in_str = [](uint64_t p, char* out, size_t cap) -> int {
-        size_t len = 0;
-        while (len < cap) {
-          size_t n = std::min<size_t>(cap - len, 4096 - ((p + len) & 4095));
-          if (!copy_in(out + len, p + len, n)) return d::EFAULT_;
-          if (memchr(out + len, 0, n)) return 0;
-          len += n;
-        }
-        return d::ENAMETOOLONG_;
-      };
       char policy[32];  // MAC_MAX_POLICY_NAME, XNU security/mac.h
       if (int e = copy_in_str(a[0], policy, sizeof policy)) return Sys::fail(e);
       uint32_t call = static_cast<uint32_t>(a[1]);

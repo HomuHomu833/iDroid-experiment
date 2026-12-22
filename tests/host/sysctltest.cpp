@@ -62,6 +62,7 @@ void idroid::logf(const char*, ...) {}
 idroid::proc::MemoryPressure idroid::proc::memory_pressure() { return {}; }
 uint32_t idroid::proc::memorystatus_pressure() { return 0; }
 int idroid::threads::worker_count() { return 0; }
+bool idroid::trap::entitlement(const char*, const char*, char*, size_t) { return false; }
 // The socket lists are bsd_proc.cpp's (tests/guest/pcblist.c checks them).
 idroid::trap::Sys idroid::trap::pcblist_n(int, const uint64_t*) { return Sys::ok(); }
 int idroid::trap::pcbcount(int) { return 0; }

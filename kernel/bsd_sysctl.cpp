@@ -68,12 +68,17 @@ struct Value {
 
 using Getter = Value (*)();
 
+// Which kernels have a name: a release iPhone's and a release Mac's are built from different
+// configurations (XNU config/MASTER.arm64.iPhoneOS and MASTER.arm64.MacOSX).
+enum class On { kBoth, kIos, kMac };
+
 struct Entry {
   const char* name;
   int oid[4];  // CTL_* numbers for the classic MIBs; {0} -> synthetic OID from the index
   Getter get;
   // Names whose handler reads the new value (XNU SYSCTL_PROC): the call's arguments, oldp at a[2].
   Sys (*rw)(const uint64_t* a) = nullptr;
+  On on = On::kBoth;
 };
 
 int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
@@ -316,6 +321,38 @@ Sys msgbuf(const uint64_t* a) {
   return rw_int(g_msgbuf_size, a, [](int32_t v) { return v > 0 && v <= (1 << 20); });
 }
 
+// kern.coredump, kern.sugid_coredump and kern.ucoredump (XNU bsd/kern/kern_core.c's defaults):
+// 0 or 1. shortcut: a crash here writes no core file whatever they say.
+int32_t g_coredump = 1, g_sugid_coredump, g_ucoredump;
+bool zero_or_one(int32_t v) { return v == 0 || v == 1; }
+
+// kern.system_version_compat (XNU bsd/kern/kern_sysctl.c): this task's flag, which any user sets.
+// shortcut: not passed on by fork, and nothing else reads it (Libsystem picks the plist).
+int32_t g_version_compat;
+Sys version_compat(const uint64_t* a) {
+  const Sys r = out_int(g_version_compat, a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  int32_t v = 0;
+  if (a[5] != sizeof v) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
+  g_version_compat = v != 0;
+  return Sys::ok();
+}
+
+// kern.memorystatus_do_fastwake_warmup_all (XNU bsd/kern/kern_memorystatus_freeze.c): write
+// only, root or the memorystatus entitlement. Nothing is swapped out here, so nothing to do.
+Sys fastwake_warmup(const uint64_t* a) {
+  char value[8];
+  if (!a[4]) return Sys::fail(d::EINVAL_);
+  if (proc::cred().euid != 0 &&
+      !entitlement(g_exe_path, "com.apple.private.memorystatus", value, sizeof value))
+    return Sys::fail(d::EPERM_);
+  return Sys::ok();
+}
+
+// Pages free or easily freed (memorystatus_available_pages), from the level, their percentage.
+int64_t available_pages() { return memsize() / 16384 * proc::memorystatus_level() / 100; }
+
 // vm.get_owned_vmobjects (XNU bsd/kern/kern_sysctl.c, kern/task.c): a task port name in,
 // {u64 entries; vm_object_query_data_t[entries] (56 bytes each)} out, of the objects the task
 // owns (purgeable and ledger-tagged memory). A probe gives 0 bytes when it owns none.
@@ -383,7 +420,7 @@ const Entry kEntries[] = {
     {"kern.osversion", {1, 65}, [] { return str(loader::is_macos() ? "26B131" : identity::get().os_build); }},
     {"kern.safeboot", {1, 66}, [] { return i32(0); }},
     {"kern.osproductversion", {0}, [] { return str(identity::get().os_version); }},
-    {"kern.osproductversioncompat", {0}, [] { return str(identity::get().os_version); }},
+    {"kern.osproductversioncompat", {0}, [] { return str(identity::get().os_version); }, nullptr, On::kMac},
     {"kern.osreleasetype", {0}, [] { return str("User"); }},
     {"kern.secure_kernel", {0}, [] { return i32(1); }},
     // Without a controller bluetoothd would exit on chip boot failure and
@@ -420,9 +457,111 @@ const Entry kEntries[] = {
     {"kern.entropy.filter.total_sample_count", {0}, [] { return i64(0); }},
     {"kern.entropy.filter.accepted_sample_count", {0}, [] { return i64(0); }},
     {"kern.entropy.filter.rejected_sample_count", {0}, [] { return i64(0); }},
-    // CONFIG_COREDUMP: on macOS only (an iPhone has it on DEVELOPMENT and DEBUG kernels);
-    // entry_visible hides it from iOS. XNU bsd/kern/kern_proc.c corefilename.
-    {"kern.corefile", {1, 50}, [] { return str("/cores/core.%P"); }},
+    // CONFIG_COREDUMP and CONFIG_UCOREDUMP: on macOS only (an iPhone has them on DEVELOPMENT and
+    // DEBUG kernels). XNU bsd/kern/kern_proc.c corefilename.
+    {"kern.corefile", {1, 50}, [] { return str("/cores/core.%P"); }, nullptr, On::kMac},
+    {"kern.drivercorefile", {0}, [] { return str("/private/var/dextcores/%N.core"); }, nullptr, On::kMac},
+    {"kern.coredump", {1, 51}, [] { return i32(g_coredump); },
+     [](const uint64_t* a) { return rw_int(g_coredump, a, zero_or_one); }, On::kMac},
+    {"kern.sugid_coredump", {1, 52}, [] { return i32(g_sugid_coredump); },
+     [](const uint64_t* a) { return rw_int(g_sugid_coredump, a, zero_or_one); }, On::kMac},
+    {"kern.ucoredump", {0}, [] { return i32(g_ucoredump); },
+     [](const uint64_t* a) { return rw_int(g_ucoredump, a, zero_or_one); }, On::kMac},
+    // CONFIG_KDP_INTERACTIVE_DEBUGGING. XNU iokit/bsddev/IOKitBSDInit.cpp kIOCoreDumpPath.
+    {"kern.kdp_corefile", {0}, [] { return str("/System/Volumes/VM/kernelcore"); }, nullptr, On::kMac},
+    // The rest of macOS's own, each at its default (XNU bsd/kern/{kern_sysctl,kern_credential,
+    // kern_cs,kern_exec}.c, bsd/vm/vm_unix.c, iokit/Kernel/IOPMrootDomain.cpp).
+    {"kern.system_version_compat", {0}, [] { return i32(g_version_compat); }, version_compat, On::kMac},
+    {"kern.netboot", {1, 40}, [] { return i32(0); }, nullptr, On::kMac},
+    {"kern.ds_supgroups_supported", {0}, [] { return i32(1); }, nullptr, On::kMac},
+    {"kern.progressmeter", {0}, [] { return i32(0); }, nullptr, On::kMac},
+    {"kern.progressmeterenable", {0}, [] { return i32(0); }, nullptr, On::kMac},
+    {"vm.cs_system_enforcement", {0}, [] { return i32(1); }, nullptr, On::kMac},
+    {"vm.cs_process_enforcement", {0}, [] { return i32(0); }, nullptr, On::kMac},
+    {"vm.cs_enforcement_panic", {0}, [] { return i32(0); }, nullptr, On::kMac},
+    {"vm.cs_library_validation", {0}, [] { return i32(0); }, nullptr, On::kMac},
+    {"vm.enforce_shared_cache_dir", {0}, [] { return i32(0); }, nullptr, On::kMac},
+    {"vm.shared_region_control", {0}, [] { return i32(0); }, nullptr, On::kMac},
+    // System V IPC limits (XNU bsd/sys/sem_internal.h: 1 MiB of 12-byte semaphores;
+    // bsd/kern/sysv_shm.c DEFAULT_SHM*).
+    {"kern.sysv.semmni", {0}, [] { return i32(87381); }, nullptr, On::kMac},
+    {"kern.sysv.semmns", {0}, [] { return i32(87381); }, nullptr, On::kMac},
+    {"kern.sysv.semmnu", {0}, [] { return i32(87381); }, nullptr, On::kMac},
+    {"kern.sysv.semmsl", {0}, [] { return i32(87381); }, nullptr, On::kMac},
+    {"kern.sysv.semume", {0}, [] { return i32(10); }, nullptr, On::kMac},
+    {"kern.sysv.shmmax", {0}, [] { return i64(4 * 1024 * 1024); }, nullptr, On::kMac},
+    {"kern.sysv.shmmin", {0}, [] { return i64(1); }, nullptr, On::kMac},
+    {"kern.sysv.shmmni", {0}, [] { return i64(32); }, nullptr, On::kMac},
+    {"kern.sysv.shmseg", {0}, [] { return i64(8); }, nullptr, On::kMac},
+    {"kern.sysv.shmall", {0}, [] { return i64(1024); }, nullptr, On::kMac},
+    // CONFIG_JETSAM and CONFIG_FREEZE: an iPhone's only (XNU bsd/kern/kern_memorystatus.c and
+    // kern_memorystatus_freeze.c). Nothing is frozen here: every count is 0, and the share of
+    // frozen processes used again is 100 with none frozen (calculate_thaw_percentage).
+    {"kern.memorystatus_available_pages", {0}, [] { return i32(available_pages()); }, nullptr, On::kIos},
+    // memorystatus_swap_trigger_pages: twice the available pages at any level above 13.
+    {"kern.memorystatus_swap_trigger_pages", {0}, [] { return i64(available_pages() * 2); }, nullptr, On::kIos},
+    {"kern.memorystatus_swap_all_apps", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_do_fastwake_warmup_all", {0}, [] { return i32(0); }, fastwake_warmup, On::kIos},
+    {"kern.memorystatus_freeze_dynamic_thread_delay_enabled", {0}, [] { return i32(1); }, nullptr, On::kIos},
+    {"kern.memorystatus_freeze_apps_idle_delay_multiplier", {0}, [] { return i32(1); }, nullptr, On::kIos},
+    {"kern.memorystatus_freeze_count", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freeze_count_webcontent", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freeze_count_xpc_service", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_thaw_count", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freeze_interval", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus.ballast_drained", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus.reaper_stats_sweep_count", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus.reaper_stats_total_kills", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus.reaper_stats_total_freed_mb", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_thaw_count_since_boot", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freeze_pageouts", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freeze_budget_pages_remaining", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_excess_shared_memory_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_low_private_shared_ratio_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_no_compressor_space_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_no_swap_space_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_below_min_pages_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_low_probability_of_use_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_elevated_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_error_other_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_process_considered_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_below_threshold_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_skipped_full_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_skipped_shared_mb_high_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_shared_pages_skipped", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_bytes_refrozen", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_refreeze_count", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_freeze_pid_mismatches", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_demote_pid_mismatches", {0}, [] { return i64(0); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_thaw_percentage", {0}, [] { return i32(100); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_thaw_percentage_fg", {0}, [] { return i32(100); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_thaw_percentage_webcontent", {0}, [] { return i32(100); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_thaw_percentage_bg", {0}, [] { return i32(100); }, nullptr, On::kIos},
+    {"kern.memorystatus_freezer_thaw_percentage_fg_non_xpc_service", {0}, [] { return i32(100); }, nullptr, On::kIos},
+    // CONFIG_PHANTOM_CACHE, CONFIG_SECLUDED_MEMORY (XNU osfmk/vm/{vm_phantom_cache,vm_resident}.c)
+    // and the hotspot fallback (bsd/netinet/in_pcb.c). shortcut: no memory is set aside for the
+    // camera here, so the secluded counts are all 0.
+    {"vm.phantom_cache_eval_period_in_msecs", {0}, [] { return i32(250); }, nullptr, On::kIos},
+    {"vm.phantom_cache_thrashing_threshold", {0}, [] { return i32(500); }, nullptr, On::kIos},
+    {"vm.phantom_cache_thrashing_threshold_ssd", {0}, [] { return i32(1000); }, nullptr, On::kIos},
+    {"vm.swapout_sleep_threshold", {0}, [] { return i32(90); }, nullptr, On::kIos},
+    {"vm.num_tasks_can_use_secluded_mem", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_eligible", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_target", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_count", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_count_free", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_count_inuse", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_count_over_target", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_success_free", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_success_other", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_failure_locked", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_failure_state", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_failure_realtime", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_failure_dirty", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_for_iokit", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"vm.page_secluded_grab_for_iokit_success", {0}, [] { return i32(0); }, nullptr, On::kIos},
+    {"net.inet.apn_fallback.enable", {0}, [] { return i32(1); }, nullptr, On::kIos},
+    {"net.inet.apn_fallback.debug", {0}, [] { return i32(0); }, nullptr, On::kIos},
     {"vm.self_region_footprint", {0}, [] { return i32(g_self_region_footprint); }, self_region_footprint},
     {"vm.darkwake_mode", {0}, [] { return i32(g_darkwake_mode); }, darkwake_mode},
     {"vm.get_owned_vmobjects", {0}, [] { return i32(0); }, owned_vmobjects},
@@ -488,6 +627,10 @@ const Entry kEntries[] = {
     {"hw.usermem", {6, 6}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
     {"hw.pagesize", {6, 7}, [] { return i64(16384); }},
     {"hw.memsize", {6, 24}, [] { return i64(memsize()); }},
+    // The other of a pair (XNU bsd/kern/kern_mib.c max_mem, max_mem_actual): hw.memsize is what is
+    // left after carveouts on an iPhone and all there is on a Mac. The host shows only the first.
+    {"hw.memsize_physical", {0}, [] { return i64(memsize()); }, nullptr, On::kIos},
+    {"hw.memsize_usable", {0}, [] { return i64(memsize()); }, nullptr, On::kMac},
     {"hw.availcpu", {6, 25}, [] { return i32(ncpu()); }},
     {"hw.activecpu", {0}, [] { return i32(ncpu()); }},
     {"hw.physicalcpu", {0}, [] { return i32(ncpu()); }},
@@ -640,7 +783,7 @@ const Entry kEntries[] = {
     {"vm.page_free_count", {0}, [] { return i32(100000); }},
     {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
-    {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},
+    {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }, nullptr, On::kIos},  // CONFIG_MAP_RANGES
     {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : "Apple Silicon"); }},
     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
@@ -654,7 +797,7 @@ constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
 constexpr int kSyntheticBase = 0x1000;  // OIDs {kSyntheticBase + index}
 
 bool entry_visible(const Entry& e) {
-  if (!loader::is_macos() && strcmp(e.name, "kern.corefile") == 0) return false;
+  if (e.on != On::kBoth && (e.on == On::kMac) != loader::is_macos()) return false;
   return cpu_topo::info().heterogeneous || strncmp(e.name, "hw.perflevel1.", 14) != 0;
 }
 
@@ -663,6 +806,13 @@ const Entry* by_name(const char* n, size_t len) {
     if (strlen(e.name) == len && memcmp(e.name, n, len) == 0)
       return entry_visible(e) ? &e : nullptr;
   return nullptr;
+}
+
+// A name only the other platform's kernel has: ENOENT, for a write too.
+bool other_platform(const char* n, size_t len) {
+  for (const auto& e : kEntries)
+    if (e.on != On::kBoth && strlen(e.name) == len && memcmp(e.name, n, len) == 0) return !entry_visible(e);
+  return false;
 }
 
 const Entry* by_oid(const int* oid, unsigned n) {
@@ -1131,7 +1281,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     }
     const Entry* e = by_name(nm, nl);
     ILOG(kTrap, "  name2oid %.*s", static_cast<int>(nl), nm);
-    if (!e && nl < sizeof g_dyn[0].name) {
+    if (!e && nl < sizeof g_dyn[0].name && !other_platform(nm, nl)) {
       // Unknown: an OID that reads ENOENT until the guest writes a value.
       Dyn* dv = dyn_find(nm, nl);
       if (!dv && g_ndyn < 64) {
@@ -1214,6 +1364,7 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return location_value(a, true, c.th);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
+    if (other_platform(nm, a[1])) return Sys::fail(d::ENOENT_);
     Dyn* dv = dyn_find(nm, a[1]);
     if (a[4] && a[1] < sizeof g_dyn[0].name) {  // a write: remember it
       if (!dv && g_ndyn < 64) {
