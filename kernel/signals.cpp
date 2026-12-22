@@ -771,12 +771,54 @@ int thread_resume_port(uint32_t port) {
   ThreadHost* th = live_find(port);
   if (!th) return 4;
   for (int32_t c = load(&th->suspend_count);;) {
-    if (c <= 0) return 5;  // KERN_FAILURE: not suspended
+    if (c - load(&th->token_count) <= 0) return 5;  // KERN_FAILURE: not suspended, or only by thread_suspend2
     if (__atomic_compare_exchange_n(&th->suspend_count, &c, c - 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
       if (c == 1) futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
       return 0;
     }
   }
+}
+
+namespace {
+void take_back(ThreadHost* th, int32_t n) {
+  if (__atomic_sub_fetch(&th->suspend_count, n, __ATOMIC_SEQ_CST) <= 0)
+    futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
+}
+}  // namespace
+
+int thread_suspend_token(uint32_t port) {
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;
+  if (int kr = thread_suspend_port(port)) return kr;
+  __atomic_fetch_add(&th->token_count, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+
+int thread_resume_token(uint64_t key) {
+  RetiredHold h;
+  ThreadHost* th = live_find_key(key);
+  if (!th) return 37;  // KERN_TERMINATED
+  for (int32_t c = load(&th->token_count);;) {
+    if (c <= 0) return 5;  // KERN_FAILURE
+    if (__atomic_compare_exchange_n(&th->token_count, &c, c - 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) break;
+  }
+  take_back(th, 1);
+  return 0;
+}
+
+void thread_tokens_gone(uint64_t key) {
+  RetiredHold h;
+  ThreadHost* th = live_find_key(key);
+  if (!th) return;
+  if (int32_t c = __atomic_exchange_n(&th->token_count, 0, __ATOMIC_SEQ_CST)) take_back(th, c);
+}
+
+void park_new_thread(ThreadHost* th, ucontext_t* uc, sem_t* ready) {
+  __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+  th->stopped_uc = uc;
+  __atomic_store_n(&th->stopped, 1, __ATOMIC_SEQ_CST);
+  sem_post(ready);
+  park(th, uc);
 }
 
 // Suppress repeated unsupported/short-buffer thread_get_state diagnostics for the
@@ -1211,6 +1253,7 @@ ThreadHost* thread_prepare() {
   th->host_tid = static_cast<int32_t>(gettid());
   th->suspend_count = 0;
   th->terminating = 0;
+  th->token_count = 0;
   th->pthread_made = 0;
   th->stopped = 0;
   th->stopped_uc = nullptr;

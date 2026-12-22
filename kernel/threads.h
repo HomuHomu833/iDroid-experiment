@@ -39,7 +39,8 @@ static_assert(sizeof(GuestState) == 68 * 4, "ARM_THREAD_STATE64_COUNT words");
 int spawn(const GuestRegs& r, uint32_t thread_port, bool suspended = false, uint32_t initial_qos = 0);
 // thread_create_running: a thread of no pthread, starting at the state given (TSD base 0, as
 // XNU leaves TPIDRRO_EL0 of a thread it makes). Same contract as spawn.
-int spawn_state(const GuestState& st, uint32_t thread_port);
+// `suspended` (thread_create): it waits for thread_resume, its registers open to thread_set_state.
+int spawn_state(const GuestState& st, uint32_t thread_port, bool suspended = false);
 
 trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a);
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a);

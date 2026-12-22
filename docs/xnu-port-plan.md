@@ -347,6 +347,19 @@ entries: purgeable control only for a `MAP_MEM_PURGABLE` object, access tracking
 kernel's, page counts are the pages written. An error reply is now the RetCode alone, so a
 caller's in-out arguments stay as they were, as MIG's.
 
+**Done: the last MIG routines** (`tests/guest/threadmig2.c`), 345 of 345 with an answer.
+`thread_create` makes a suspended thread for `thread_set_state` and `thread_resume` (shortcut:
+not in another task, and no NEON state before it runs). `thread_suspend2` gives a token that
+`thread_resume2`, or its last send right going, takes back (shortcut: only when that right goes
+in the thread's own process). `thread_convert_thread_state` copies: states are unsigned here.
+`task_dyld_process_info_notify_register`, `_deregister` and the `_get` trap keep up to eight
+ports and show them in `dyld_all_image_infos`. A task registers one hardened exception handler,
+on an `MPO_EXCEPTION_PORT` port, which its threads adopt. `mach_port_space_info` lists the whole
+name table (shortcut: `iin_next` and `iin_hash` are 0). `task_map_kcdata_object_64` and
+`arcade_register_new_upcall` are always `KERN_INVALID_ARGUMENT`: no such objects exist here.
+With them, `mach_port_type` tells a dead-name or send-possible request, and setting exception
+ports refuses an unknown state flavor.
+
 **Done: task state, footprint limit and voucher routines** (`tests/guest/taskmig2.c`).
 `task_terminate` of a process is `KERN_FAILURE`; `task_set_info` has no flavor
 (`TASK_TRACE_MEMORY_INFO` is `KERN_NOT_SUPPORTED`). `task_get_state` gives an empty

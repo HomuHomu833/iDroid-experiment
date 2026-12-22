@@ -16,16 +16,8 @@ kernel/gen/trap_names.inc compared with this tree: only in ours (newer firmware,
 
 ## MIG routines (osfmk/mach/*.defs, device.defs)
 
-334 of 345 handled, 11 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
+345 of 345 handled, 0 with no mention. Outbound or user-space-served subsystems (notify, exc, mach_exc, task_access) are left out.
 
-```
-3223:mach_port.mach_port_space_info_from_user 3411:task.thread_create_from_user
-3456:task.task_dyld_process_info_notify_register 3459:task.task_dyld_process_info_notify_deregister
-3464:task.task_map_kcdata_object_64 3465:task.task_register_hardened_exception_handler
-3628:thread_act.thread_convert_thread_state 3631:thread_act.thread_adopt_exception_handler
-3632:thread_act.thread_suspend2 3633:thread_act.thread_resume2
-51471:arcade_register.arcade_register_new_upcall
-```
 
 ## fcntl commands (bsd/sys/fcntl.h)
 
@@ -1031,13 +1023,6 @@ vm.wkswhw
 
 Projects scanned: adv_cmds, AvailabilityVersions, basic_cmds, bootstrap_cmds, CommonCrypto, configd, copyfile, DiskArbitration, doc_cmds, dyld, file_cmds, IOHIDFamily, IOKitTools, IOKitUser, Libc, libclosure, libdispatch, libfs, Libinfo, libmalloc, Libnotify, libplatform, libpthread, Libsystem, libutil, lsof, mDNSResponder, misc_cmds, network_cmds, objc4, PowerManagement, removefile, Security, shell_cmds, syslog, system_cmds, text_cmds, top. A use is the name in code (a syscall: its wrapper, `__name` or `SYS_name`; a sysctl: the quoted name). Tests and tools of those projects count, so read each use before porting.
 
-
-### MIG routines (osfmk/mach/*.defs, device.defs)
-
-```
-3456:task.task_dyld_process_info_notify_register: dyld
-3459:task.task_dyld_process_info_notify_deregister: dyld
-```
 
 ### fcntl commands (bsd/sys/fcntl.h)
 

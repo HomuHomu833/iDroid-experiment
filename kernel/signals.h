@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <ucontext.h>
 
 namespace idroid {
@@ -92,6 +93,8 @@ struct ThreadHost {
   // XNU's uthread uu_flag bits for pthread cancellation and exit (kUt* below). Other threads
   // set kUtCancel (__pthread_markcancel), so it is changed with atomic operations.
   uint32_t cancel_flags;
+  // How many of suspend_count are thread_suspend2's, which only its token takes back.
+  int32_t token_count;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -125,6 +128,13 @@ struct LiveThread {
 // task_threads. The caller makes the send rights from the keys; a thread that ended since is
 // then simply not found by thread_info and the like.
 uint32_t live_threads(LiveThread* out, uint32_t max);
+// thread_suspend2 / thread_resume2: the thread by its port, then by the key its token carries.
+int thread_suspend_token(uint32_t port);
+int thread_resume_token(uint64_t thread_key);
+void thread_tokens_gone(uint64_t thread_key);  // takes back every suspension of the token's
+// thread_create: the calling (new) thread stands suspended with the registers in `uc`, which
+// thread_set_state may change, until thread_resume. Posts `ready` once it can be found so.
+void park_new_thread(ThreadHost* th, ucontext_t* uc, sem_t* ready);
 // The calling thread is about to end (pthread_exit follows): its block may be reused once
 // it is gone.
 void thread_retire();

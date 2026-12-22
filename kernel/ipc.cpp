@@ -178,6 +178,8 @@ struct Port {
   bool el_waiting;
   NotifyRef pd_notify;  // MACH_NOTIFY_PORT_DESTROYED: where the receive right goes when it would die
   struct ExcAction* exc_ports;  // lazily allocated per-thread exception actions (kExcSlots entries)
+  bool exception_port;   // made with MPO_EXCEPTION_PORT
+  uint32_t token, token_gen;  // Thread port: its live thread_suspend2 token (kThreadResume)
   uint64_t voucher_key;  // Thread port: the voucher thread_set_mach_voucher bound (a held send right)
   int32_t owner_task;  // kernel objects that are a task's (its threads, its semaphores): that
                        // task; they end with it. -1: none
@@ -255,6 +257,10 @@ struct Task {
   bool ever_used;               // slot has been allocated at least once
   bool exc_guard_set;           // task_set_exc_guard_behavior since its exec (else the default)
   uint8_t exc_guard;            // task_exc_guard_behavior_t, when exc_guard_set
+  uint64_t dyld_notify[8];      // DYLD_MAX_PROCESS_INFO_NOTIFY_COUNT port keys, a send right each
+  bool hardened_set;            // TFRO_FREEZE_EXCEPTION_PORTS: a hardened handler was registered
+  uint32_t hardened_mask;
+  ExcAction hardened;
 };
 
 // Registry entries that have one port each. A node id is an index into the registry, and
@@ -316,14 +322,18 @@ thread_local WakeBatch* g_wakes = nullptr;
 
 // Releasing either handle can take other locks or block on a host call.
 // Defer it until after dropping the IPC lock.
+void thread_token_gone(uint32_t id);
+
 struct GoneHandles {
   static constexpr int kInline = 16;
   static constexpr uint64_t kFileport = 1ull << 63;
+  static constexpr uint64_t kThreadToken = 1ull << 62;  // with the thread's port id
   uint64_t ids[kInline];
   int n = 0;
   std::vector<uint64_t> extra;
   static void release(uint64_t id) {
     if (id & kFileport) fileport::port_gone(id & ~kFileport);
+    else if (id & kThreadToken) thread_token_gone(static_cast<uint32_t>(id));
     else iosurface::port_gone(static_cast<uint32_t>(id));
   }
   void push(uint64_t id) {
@@ -536,6 +546,8 @@ uint32_t alloc_port(Kind kind) {
 }
 
 constexpr int KERN_RESOURCE_SHORTAGE_ = 6;
+
+uint32_t object_hash(uint64_t v);
 
 uint64_t port_key(uint32_t id) {
   return (uint64_t{g->ports[id].gen} << 32) | id;
@@ -943,6 +955,7 @@ bool handle_object(mig::Kobj k) {
     case mig::Kobj::kTaskInfo:
     case mig::Kobj::kProcessorSet:
     case mig::Kobj::kProcessor:
+    case mig::Kobj::kThreadResume:
       return true;
   }
   return false;
@@ -999,6 +1012,10 @@ void drop_send(uint32_t id) {
       }
       // An end nobody holds ends the eventlink: the other end's waiter returns, terminated.
       if (p.kobj == mig::Kobj::kEventlink && p.alive) eventlink_end(p);
+      // Nobody can resume by it any more: the thread goes on. shortcut: only where the last right
+      // goes in the thread's own process; upgrade if one task suspends another's threads.
+      if (p.kobj == mig::Kobj::kThreadResume && p.alive && g_gone_handles)
+        g_gone_handles->push(GoneHandles::kThreadToken | static_cast<uint32_t>(p.kobj_data));
       kill_port(id);
     }
   }
@@ -2370,6 +2387,21 @@ void become_task(int t) {
   g_timers_by_id = false;
 }
 
+// The rights a task gives up both when it ends and when it execs (ipc_task_reset): dyld's
+// notification ports and the hardened exception handler, whose freeze exec lifts too.
+static void drop_exec_rights(Task& tk) {
+  for (uint64_t& key : tk.dyld_notify) {
+    const uint64_t k = key;
+    key = 0;
+    drop_send(port_for_key(k));
+  }
+  const uint64_t k = tk.hardened.port_key;
+  tk.hardened = {};
+  tk.hardened_mask = 0;
+  tk.hardened_set = false;
+  drop_send(port_for_key(k));
+}
+
 void task_destroy(int t, int32_t pid) {
   IpcHold h;
   if (t < 0 || t >= kMaxTasks) return;
@@ -2424,6 +2456,7 @@ void task_destroy(int t, int32_t pid) {
   };
   for (auto& right : tk.special) drop_send(port_for_key(consume(right)));
   for (auto& right : tk.registered) drop_send(consume(right));
+  drop_exec_rights(tk);
   for (auto& ex : tk.exc) {
     uint64_t key = ex.port_key;
     ex = {};
@@ -2503,6 +2536,7 @@ void set_task_comm(int task, const char* path_or_comm) {
   if (!tk.used) return;
   snprintf(tk.comm, sizeof tk.comm, "%s", s);
   tk.recv_limit_logged = false;
+  drop_exec_rights(tk);
   tk.exc_guard_set = false;  // exec sets the default again (task_set_exc_guard_default)
 }
 
@@ -2691,6 +2725,17 @@ int resolve_exc_table(ExcTarget target, uint64_t target_id, int32_t expected_pid
   return 4;
 }
 
+// VALID_THREAD_STATE_FLAVOR (osfmk/mach/arm/thread_status.h), and 0 for no state.
+bool valid_exc_flavor(int32_t flavor) {
+  switch (flavor) {
+    case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9:
+    case 14: case 15: case 16: case 17: case 27:
+      return true;
+    default:
+      return false;
+  }
+}
+
 int validate_exc_set(uint32_t mask, uint32_t new_port_name, int32_t behavior,
                      uint32_t* new_id_out, uint64_t* new_key_out) {
   *new_id_out = 0;
@@ -2787,6 +2832,7 @@ int exception_ports_set(ExcTarget target, uint64_t target_id, int32_t expected_p
   uint32_t new_id = 0;
   uint64_t new_key = 0;
   if (int kr = validate_exc_set(mask, new_port_name, behavior, &new_id, &new_key)) return kr;
+  if (!valid_exc_flavor(flavor)) return 4;
   ExcAction* table = nullptr;
   if (int kr = resolve_exc_table(target, target_id, expected_pid, new_id != 0, &table)) return kr;
   apply_exc(table, mask, new_id, new_key, behavior, flavor);
@@ -2802,11 +2848,176 @@ int exception_ports_swap(ExcTarget target, uint64_t target_id, int32_t expected_
   uint32_t new_id = 0;
   uint64_t new_key = 0;
   if (int kr = validate_exc_set(mask, new_port_name, behavior, &new_id, &new_key)) return kr;
+  if (!valid_exc_flavor(flavor)) return 4;
   ExcAction* table = nullptr;
   if (int kr = resolve_exc_table(target, target_id, expected_pid, true, &table)) return kr;
   collect_exc(table, mask, out);
   apply_exc(table, mask, new_id, new_key, behavior, flavor);
   return 0;
+}
+
+int hardened_exception_register(int t, int32_t pid, uint32_t mask, int32_t behavior, int32_t flavor, uint32_t port) {
+  // XNU osfmk/kern/ipc_tt.c task_register_hardened_exception_handler.
+  IpcHold h;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used || (pid >= 0 && g->tasks[t].pid != pid)) return 4;
+  if (port && port != kDead) {
+    Entry* e = entry(port);
+    if (e && !e->dead_urefs && port_alive(e->port, e->port_gen) && !g->ports[e->port].exception_port) return 4;
+  }
+  uint32_t id = 0;
+  uint64_t key = 0;
+  if (int kr = validate_exc_set(mask, port, behavior, &id, &key)) return kr;
+  if (!valid_exc_flavor(flavor)) return 4;
+  Task& tk = g->tasks[t];
+  if (tk.hardened_set) return 4;
+  tk.hardened_set = true;
+  tk.hardened_mask = mask;
+  tk.hardened = {key, behavior, flavor};
+  if (id) g->ports[id].srights++;
+  return 0;
+}
+
+int hardened_exception_adopt(uint32_t thread, uint32_t mask, int32_t behavior, int32_t flavor, uint32_t port) {
+  // XNU osfmk/kern/ipc_tt.c thread_adopt_exception_handler: KERN_DENIED for all that is not
+  // this task's thread taking up (a part of) what its task registered.
+  constexpr int kDenied = 53;
+  IpcHold h;
+  ExcAction* table = nullptr;
+  if (int kr = resolve_exc_table(ExcTarget::kThread, thread, -1, true, &table)) return kr;
+  const Task& tk = g->tasks[g_task];
+  if (g->ports[entry(thread)->port].owner_task != g_task || !tk.hardened_set) return kDenied;
+  uint32_t id = 0;
+  if (port) {
+    Entry* e = port == kDead ? nullptr : entry(port);
+    if (!e || e->dead_urefs || !port_alive(e->port, e->port_gen) || port_key(e->port) != tk.hardened.port_key)
+      return kDenied;
+    id = e->port;
+  }
+  if ((mask & ~tk.hardened_mask) || (behavior & ~tk.hardened.behavior) || (flavor & ~tk.hardened.flavor)) return kDenied;
+  uint64_t key = 0;
+  if (int kr = validate_exc_set(mask, port, behavior, &id, &key)) return kr;
+  if (!valid_exc_flavor(flavor)) return 4;
+  apply_exc(table, mask, id, key, behavior, flavor);
+  return 0;
+}
+
+namespace {
+// Lets go of the dyld notification ports that died and of `gone`; how many are left.
+uint32_t sweep_dyld_notify(Task& tk, uint64_t gone, bool* found) {
+  uint32_t active = 0;
+  for (uint64_t& key : tk.dyld_notify) {
+    if (!key) continue;
+    if (key == gone) {
+      key = 0;
+      *found = true;
+      drop_send(port_for_key(gone));
+    } else if (!port_for_key(key)) {
+      key = 0;
+    } else {
+      ++active;
+    }
+  }
+  return active;
+}
+}  // namespace
+
+int dyld_notify_register(int t, int32_t pid, uint32_t name, uint32_t* active) {
+  // XNU osfmk/kern/task.c task_dyld_process_info_notify_register.
+  *active = 0;
+  IpcHold h;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used || (pid >= 0 && g->tasks[t].pid != pid)) return 16;
+  Entry* e = name && name != kDead ? entry(name) : nullptr;
+  if (!e || (!e->send_urefs && !e->recv) || !port_alive(e->port, e->port_gen)) return 17;  // KERN_INVALID_RIGHT
+  const uint32_t id = e->port;
+  const mig::Kobj kobj = g->ports[id].kobj;
+  // ipc_can_stash_naked_send: a control port that cannot move is not one to keep.
+  if (g->ports[id].kind == Kind::kKobj && (kobj == mig::Kobj::kTask || kobj == mig::Kobj::kThread)) return 17;
+  Task& tk = g->tasks[t];
+  bool found = false;
+  *active = sweep_dyld_notify(tk, 0, &found);
+  const uint64_t key = port_key(id);
+  uint64_t* room = nullptr;
+  for (uint64_t& slot : tk.dyld_notify) {
+    if (slot == key) return 21;  // KERN_RIGHT_EXISTS
+    if (!slot && !room) room = &slot;
+  }
+  if (!room) return 3;  // KERN_NO_SPACE
+  *room = key;
+  g->ports[id].srights++;
+  g->ports[id].mscount++;
+  ++*active;
+  return 0;
+}
+
+int dyld_notify_deregister(int t, int32_t pid, uint32_t recv_name, uint32_t* active) {
+  *active = 0;
+  IpcHold h;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used || (pid >= 0 && g->tasks[t].pid != pid)) return 16;
+  if (!recv_name || recv_name == kDead) return 15;  // KERN_INVALID_NAME
+  Entry* e = entry(recv_name);
+  if (!e || !e->recv) return 17;
+  bool found = false;
+  *active = sweep_dyld_notify(g->tasks[t], port_key(e->port), &found);
+  return found ? 0 : 5;  // KERN_FAILURE
+}
+
+uint32_t dyld_notify_get(uint32_t names[8]) {
+  IpcHold h;
+  Task& tk = g->tasks[g_task];
+  bool found = false;
+  sweep_dyld_notify(tk, 0, &found);
+  uint32_t n = 0;
+  for (uint64_t key : tk.dyld_notify) {
+    const uint32_t id = port_for_key(key);
+    if (!id) continue;
+    g->ports[id].srights++;
+    const uint32_t name = insert(id, R_SEND);
+    if (name && name != kDead) names[n++] = name;
+  }
+  return n;
+}
+
+void (*thread_tokens_gone)(uint64_t thread_key) = nullptr;
+
+namespace {
+// The live thread_suspend2 token of thread port p (0: none).
+uint32_t live_token(const Port& p) {
+  const Port& q = g->ports[p.token];
+  return p.token && q.used && q.alive && q.gen == p.token_gen ? p.token : 0;
+}
+
+// The last send right of a token of the thread of port `id` has gone (after the IPC lock).
+void thread_token_gone(uint32_t id) {
+  uint64_t key = 0;
+  {
+    IpcHold h;
+    const Port& p = g->ports[id];
+    if (p.used && p.alive && p.kind == Kind::kKobj && p.kobj == mig::Kobj::kThread && p.owner_task == g_task && !live_token(p))
+      key = port_key(id);  // no newer token was made meanwhile
+  }
+  if (key && thread_tokens_gone) thread_tokens_gone(key);
+}
+}  // namespace
+
+uint32_t thread_resume_token(uint32_t thread_name) {
+  IpcHold h;
+  Entry* e = entry(thread_name);
+  if (!e || !e->send_urefs || e->dead_urefs || !port_alive(e->port, e->port_gen)) return 0;
+  const uint32_t thread = e->port;
+  Port& p = g->ports[thread];
+  if (p.kind != Kind::kKobj || p.kobj != mig::Kobj::kThread || p.owner_task != g_task) return 0;
+  uint32_t id = live_token(p);
+  if (!id) {
+    if (!(id = try_alloc_port(Kind::kKobj))) return 0;
+    g->ports[id].kobj = mig::Kobj::kThreadResume;
+    g->ports[id].kobj_data = port_key(thread);
+    p.token = id;
+    p.token_gen = g->ports[id].gen;
+  }
+  g->ports[id].srights++;
+  g->ports[id].mscount++;
+  const uint32_t name = insert(id, R_SEND);
+  return name == kDead ? 0 : name;
 }
 
 // Count live objects, not just names: a send right may be in transit.
@@ -3463,6 +3674,7 @@ uint32_t port_construct(uint64_t options_ptr, uint64_t context, int* kr_out) {
   Entry* e = entry(n);
   g->ports[id].context = context;
   if (flags & 0x02) g->ports[id].qlimit = qlimit;
+  g->ports[id].exception_port = (flags & 0x1dc00 /*MPO_PORT_TYPE_MASK*/) == 0x8000 /*MPO_EXCEPTION_PORT*/;
   if (flags & 0x10 /*MPO_INSERT_SEND_RIGHT*/) {
     e->send_urefs = 1;
     g->ports[id].srights++;
@@ -3862,6 +4074,9 @@ int port_type_in(int t, uint32_t name, uint32_t* type) {
   if (e->sonce) ty |= TYPE_SEND_ONCE;
   if (e->pset) ty |= TYPE_PORT_SET;
   if (e->dead_urefs) ty |= TYPE_DEAD_NAME;
+  // XNU ipc_port_request_type: MACH_PORT_TYPE_DNREQUEST, and for a send-possible request
+  // _SPREQUEST, with _SPREQUEST_DELAYED while it is not armed.
+  if (!e->dead_urefs && e->dn_notify) ty |= 0x80000000u | (e->dn_sp ? 0x40000000u : 0) | (e->dn_sp == 1 ? 0x20000000u : 0);
   *type = ty;
   return 0;
 }
@@ -3889,6 +4104,28 @@ bool port_names(int t, std::vector<uint32_t>& names, std::vector<uint32_t>& type
     if (!es[i].used || port_type_in(t, name_of(i), &type)) continue;
     names.push_back(name_of(i));
     types.push_back(type);
+  }
+  return true;
+}
+
+bool port_space_table(int t, std::vector<NameInfo>& table) {
+  // XNU osfmk/ipc/mach_debug.c mach_port_space_info. Entry 0 is no name: its generation bits alone.
+  // shortcut: iin_next (the free list) and iin_hash (the reverse-lookup slot) are 0: this table
+  // has neither; fill them if a tool ever walks them.
+  table.clear();
+  IpcHold h;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used) return false;
+  const uint32_t size = g->tasks[t].name_hi > 64 ? g->tasks[t].name_hi : 64;  // as port_space_basic_info
+  const Entry* es = g_names_all + static_cast<size_t>(t) * kMaxNames;
+  table.resize(size);
+  table[0].name = 0xff;
+  for (uint32_t i = 1; i < size; ++i) {
+    NameInfo& in = table[i];
+    in.name = name_of(i);
+    if (i >= kMaxNames || !es[i].used || port_type_in(t, in.name, &in.type)) continue;
+    const Entry& e = es[i];
+    in.urefs = e.dead_urefs ? e.dead_urefs : e.send_urefs ? e.send_urefs : e.sonce;
+    if (e.port && e.port != kDead) in.object = object_hash(port_key(e.port));
   }
   return true;
 }

@@ -475,8 +475,19 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       return KERN_SUCCESS;
     }
     case M_task_dyld_process_info_notify_get_trap:
-      if (a[1]) put<uint32_t>(a[1], 0);
-      return KERN_SUCCESS;
+    {
+      // (names, &count): XNU osfmk/ipc/mach_kernelrpc.c.
+      uint32_t room = 0, names[8] = {};
+      if (!a[0] || !a[1]) return KERN_INVALID_ARGUMENT;
+      if (!copy_in(&room, a[1], sizeof room)) return 1;  // KERN_INVALID_ADDRESS
+      if (!room) return 3;                               // KERN_NO_SPACE
+      const uint32_t count = ipc::dyld_notify_get(names);
+      mig::show_dyld_notify(ipc::current_task(), count);
+      int kr = room < count ? 3 : KERN_SUCCESS;
+      if (!kr && ((count && !copy_out(a[0], names, 4 * count)) || !copy_out(a[1], &count, sizeof count))) kr = 1;
+      for (uint32_t i = 0; kr && i < count; ++i) ipc::port_deallocate(names[i]);
+      return kr;
+    }
     // XNU bsd/vm/dp_backing_file.c returns BSD ENOTSUP even through the Mach trap.
     case M_macx_swapon: case M_macx_swapoff:
     case M_macx_backing_store_suspend: case M_macx_backing_store_recovery:

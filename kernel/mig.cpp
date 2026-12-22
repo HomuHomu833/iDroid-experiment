@@ -914,6 +914,20 @@ uint64_t self_limit_bytes_remaining() {
   return limit_bytes_remaining_for_rss(rss);
 }
 
+void show_dyld_notify(int task, uint32_t active) {
+  // XNU osfmk/kern/task.c task_dyld_process_info_update_helper: notifyMachPorts[0] is
+  // DYLD_PROCESS_INFO_NOTIFY_MAGIC while a port is registered (osfmk/kdp/kdp_dyld.h, its offset
+  // in user64_dyld_all_image_infos). A failure to write goes unsaid there too.
+  constexpr uint64_t kNotifyPorts = 200;
+  uint64_t addr = 0, size = 0;
+  const int32_t pid = ipc::pid_of_task(task);
+  if (pid < 0 || !proc::dyld_info_of_pid(pid, &addr, &size) || !addr || size < kNotifyPorts + 4) return;
+  uint32_t value = active ? 0x49414E46 : 0;
+  struct iovec l{&value, 4}, rm{reinterpret_cast<void*>(addr + kNotifyPorts), 4};
+  const int32_t hp = proc::host_pid_of(pid);
+  if (hp > 0) process_vm_writev(hp, &l, 1, &rm, 1, 0);
+}
+
 bool parse(Request& rq) {
   if (rq.size < 24) return false;
   const uint8_t* p = rq.body;
@@ -983,6 +997,9 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        rq.id != gen::MIG_task_get_exception_ports_info && rq.id != gen::MIG_mach_vm_page_info &&
        rq.id != gen::MIG_task_purgable_info &&
        rq.id != gen::MIG_task_inspect && rq.id != gen::MIG_task_get_state &&
+       rq.id != gen::MIG_mach_port_space_info_from_user &&
+       rq.id != gen::MIG_task_dyld_process_info_notify_register &&
+       rq.id != gen::MIG_task_dyld_process_info_notify_deregister &&
        rq.id != gen::MIG_task_get_mach_voucher && rq.id != gen::MIG_mach_voucher_debug_info &&
        rq.id != gen::MIG_mach_port_get_set_status_from_user && rq.id != gen::MIG_mach_port_kobject_from_user &&
        rq.id != gen::MIG_mach_port_kobject_description_from_user && rq.id != gen::MIG_mach_port_get_service_port_info &&
@@ -1434,6 +1451,67 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.ports(&name, &disp, 1);
       return 0;
     }
+    case gen::MIG_thread_create_from_user: {
+      // -> child_act: a thread of no pthread, suspended once and with no registers yet, for
+      // thread_set_state and thread_resume (XNU osfmk/kern/thread.c).
+      if (kind != Kobj::kTask) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (static_cast<int>(rq.kobj_data) != ipc::current_task()) {
+        ILOG(kMissing, "thread_create in another task");
+        n = r.simple(5 /*KERN_FAILURE*/);
+        return 0;
+      }
+      uint32_t name = ipc::kobject_port(Kobj::kThread, 0);
+      if (int err = threads::spawn_state({}, name, true)) {
+        logf("ikernel: thread_create: %s", strerror(err));
+        ipc::kobject_destroy(name);
+        ipc::port_deallocate(name);
+        n = r.simple(6 /*KERN_RESOURCE_SHORTAGE*/);
+        return 0;
+      }
+      uint32_t disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_task_dyld_process_info_notify_register:
+    case gen::MIG_task_dyld_process_info_notify_deregister: {
+      // register: (notify: make-send port); deregister: (the receive right's name).
+      const bool add = rq.id == gen::MIG_task_dyld_process_info_notify_register;
+      if (add ? rq.nports != 1 : rq.data_size < 4) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      const int task = resolve_task();
+      const int32_t pid = kind == Kobj::kTask ? rq.kobj_pid : -1;
+      uint32_t active = 0;
+      const int kr = add ? ipc::dyld_notify_register(task, pid, rq.ports[0], &active)
+                         : ipc::dyld_notify_deregister(task, pid, arg<uint32_t>(rq, 0), &active);
+      if (kr != 15 && kr != 16 && kr != 17) show_dyld_notify(task, active);  // else nothing was looked at
+      n = r.simple(kr);
+      return 0;
+    }
+    case gen::MIG_task_register_hardened_exception_handler:
+      // (new_exception_port, signed_pc_key, exceptions, behaviors, flavors). The key is only for
+      // signed thread states, which there are none of here.
+      if (rq.nports != 1 || rq.data_size < 16) n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+      else if (kind != Kobj::kTask) n = r.simple(KERN_INVALID_ARGUMENT);
+      else
+        n = r.simple(ipc::hardened_exception_register(static_cast<int>(rq.kobj_data), rq.kobj_pid, arg<uint32_t>(rq, 4),
+                                                      arg<int32_t>(rq, 8), arg<int32_t>(rq, 12), rq.ports[0]));
+      return 0;
+    case gen::MIG_thread_adopt_exception_handler:  // (exc_port, exc_mask, behavior_mask, flavor_mask)
+      if (rq.nports != 1 || rq.data_size < 12) n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+      else if (kind != Kobj::kThread) n = r.simple(KERN_INVALID_ARGUMENT);
+      else
+        n = r.simple(ipc::hardened_exception_adopt(rq.remote, arg<uint32_t>(rq, 0), arg<int32_t>(rq, 4),
+                                                   arg<int32_t>(rq, 8), rq.ports[0]));
+      return 0;
+    case gen::MIG_task_map_kcdata_object_64:  // XNU osfmk/corpses/corpse.c: no kcdata objects here
+    case gen::MIG_arcade_register_new_upcall:  // osfmk/kern/arcade.c: nor the arcade register port
+      n = r.simple(KERN_INVALID_ARGUMENT);
+      return 0;
     case gen::MIG_mach_task_is_self: {
       // XNU osfmk/kern/ipc_tt.c: any task port flavor (task_name_t) -> whether it names the
       // caller's task. libsyscall answers mach_task_self_ itself; libmalloc's zone
@@ -3178,6 +3256,28 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
                                       swap ? a : 0, swap ? b : a));
       return 0;
     }
+    case gen::MIG_mach_port_space_info_from_user: {
+      // -> OOL table, OOL tree (none any more), ipc_info_space_t, their counts.
+      const int task = resolve_task();
+      static thread_local std::vector<ipc::NameInfo> table;
+      if (task < 0 || !ipc::port_space_table(task, table)) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint32_t count = static_cast<uint32_t>(table.size());
+      ReplySpec sp;
+      sp.has_ool = sp.has_ool2 = true;
+      sp.ool = table.data();
+      sp.ool_len = count * static_cast<uint32_t>(sizeof table[0]);
+      sp.ool2 = table.data();
+      sp.u32(0xff);  // iis_genno_mask: MACH_PORT_NGEN(MACH_PORT_DEAD)
+      sp.u32(count);
+      for (int i = 0; i < 4; ++i) sp.u32(0);
+      sp.u32(count);
+      sp.u32(0);
+      n = r.spec(sp);
+      return 0;
+    }
     case gen::MIG_mach_port_get_set_status_from_user: {
       // (name) -> OOL members, count. A read port names a space too; else KERN_INVALID_ARGUMENT.
       const int task = resolve_task();
@@ -3235,6 +3335,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
           case Kobj::kProcessorSet: type = data ? 6 : 7; break;
           case Kobj::kTaskName: type = 20; break;
           case Kobj::kProcessor: type = 5; break;
+          case Kobj::kThreadResume: type = 54; break;
           default: break;
         }
       }
@@ -3345,6 +3446,46 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     case gen::MIG_thread_suspend:
       n = r.simple(thread_suspend_port(rq.remote));
       return 0;
+    case gen::MIG_thread_suspend2: {  // -> suspend_token
+      uint32_t token = kind == Kobj::kThread ? ipc::thread_resume_token(rq.remote) : 0;
+      if (!token) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      ipc::thread_tokens_gone = thread_tokens_gone;
+      if (int kr = thread_suspend_token(rq.remote)) {
+        ipc::port_deallocate(token);
+        n = r.simple(kr);
+        return 0;
+      }
+      uint32_t disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&token, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_thread_resume2:  // consumes the token (the last one takes the rest back too)
+      n = r.simple(kind == Kobj::kThreadResume ? thread_resume_token(rq.kobj_data) : KERN_INVALID_ARGUMENT);
+      if ((rq.bits & 0x1f) == 17 /*MACH_MSG_TYPE_MOVE_SEND*/) ipc::port_deallocate(rq.remote);
+      return 0;
+    case gen::MIG_thread_convert_thread_state: {
+      // (direction, flavor, in_stateCnt, in_state[], out_stateCnt) -> out_state. XNU re-signs the
+      // pointers for the other thread; states are plain here (NO_PTRAUTH), so nothing changes.
+      const uint32_t count = rq.data_size >= 12 ? arg<uint32_t>(rq, 8) : 0;
+      if (count > 1296 /*THREAD_STATE_MAX*/ || rq.data_size < 16 + 4ull * count) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      const int32_t direction = arg<int32_t>(rq, 0);
+      if ((direction != 1 && direction != 2) || kind != Kobj::kThread) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      if (count > arg<uint32_t>(rq, 12 + 4 * count)) {
+        n = r.simple(52 /*KERN_INSUFFICIENT_BUFFER_SIZE*/);
+        return 0;
+      }
+      n = r.simple(KERN_SUCCESS, rq.data + 8, 4 * (1 + count));
+      return 0;
+    }
     case gen::MIG_thread_resume:
       n = r.simple(thread_resume_port(rq.remote));
       return 0;

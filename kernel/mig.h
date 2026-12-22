@@ -12,7 +12,7 @@
 
 namespace idroid::mig {
 
-enum class Kobj : uint8_t { kNone, kTask, kHost, kHostPriv, kThread, kClock, kSemaphore, kIoMain, kMemEntry, kIoObject, kIoIterator, kIoConnect, kFileport, kIoSurface, kVoucher, kWorkInterval, kIoInterest, kEventlink, kTaskIdentityToken, kAuditSession, kTaskInfo, kProcessorSet, kTaskName, kProcessor, kCount };
+enum class Kobj : uint8_t { kNone, kTask, kHost, kHostPriv, kThread, kClock, kSemaphore, kIoMain, kMemEntry, kIoObject, kIoIterator, kIoConnect, kFileport, kIoSurface, kVoucher, kWorkInterval, kIoInterest, kEventlink, kTaskIdentityToken, kAuditSession, kTaskInfo, kProcessorSet, kTaskName, kProcessor, kThreadResume, kCount };
 inline constexpr int kKobjCount = static_cast<int>(Kobj::kCount);
 
 // Identifies a port name as a kernel object of this process (0: not one).
@@ -30,6 +30,9 @@ struct Request {
   uint32_t nports = 0;
   uint32_t ports[8] = {};
 };
+
+// Shows in task `task`'s dyld_all_image_infos whether ports want its dyld's notifications.
+void show_dyld_notify(int task, uint32_t active);
 
 // Locates the inline data and the port descriptors of a request.
 bool parse(Request& rq);

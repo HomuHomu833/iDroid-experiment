@@ -181,6 +181,23 @@ void* host_thread_main(void* arg) {
     (void)first;
   }
   if (s.whole_state) {
+    if (s.suspended) {
+      th->tsd = 0;
+      // shortcut: no NEON registers to get or set before it runs (KERN_FAILURE, no fpsimd record
+      // here); add one and load it below if a program starts a thread with them.
+      ucontext_t uc{};
+      auto& m = uc.uc_mcontext;
+      memcpy(m.regs, s.state.x, sizeof m.regs);  // x0..x28, fp, lr
+      m.sp = s.state.sp;
+      m.pc = s.state.pc;
+      m.pstate = s.state.cpsr;
+      park_new_thread(th, &uc, s.ready);
+      s.ready = nullptr;  // the creator's, long gone
+      memcpy(s.state.x, m.regs, sizeof m.regs);
+      s.state.sp = m.sp;
+      s.state.pc = m.pc;
+      s.state.cpsr = static_cast<uint32_t>(m.pstate);
+    }
     // No pthread: no TSD to publish the port in. x18 is the guest's TSD base here, which XNU
     // leaves 0 for a thread thread_create_running makes.
     s.state.x[18] = 0;
@@ -784,10 +801,11 @@ int spawn(const GuestRegs& r, uint32_t port, bool suspended, uint32_t initial_qo
   return start(s);
 }
 
-int spawn_state(const GuestState& st, uint32_t port) {
+int spawn_state(const GuestState& st, uint32_t port, bool suspended) {
   auto* s = new Start{GuestRegs{}, port, ipc::kobject_key(port, mig::Kobj::kThread)};
   s->whole_state = true;
   s->state = st;
+  s->suspended = suspended;
   return start(s);
 }
 

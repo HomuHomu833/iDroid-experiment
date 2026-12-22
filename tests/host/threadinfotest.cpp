@@ -160,6 +160,13 @@ int port_set_members(int, int32_t, uint32_t, std::vector<uint32_t>&) { return 16
 int port_send_or_receive(int, int32_t, uint32_t) { return 16; }
 bool task_exc_guard(int, int32_t, bool*, uint8_t*) { return false; }
 bool store_task_exc_guard(int, int32_t, uint8_t) { return false; }
+bool port_space_table(int, std::vector<NameInfo>&) { return false; }
+int dyld_notify_register(int, int32_t, uint32_t, uint32_t*) { return 16; }
+int dyld_notify_deregister(int, int32_t, uint32_t, uint32_t*) { return 16; }
+int hardened_exception_register(int, int32_t, uint32_t, int32_t, int32_t, uint32_t) { return 4; }
+int hardened_exception_adopt(uint32_t, uint32_t, int32_t, int32_t, uint32_t) { return 4; }
+uint32_t thread_resume_token(uint32_t) { return 0; }
+void (*thread_tokens_gone)(uint64_t) = nullptr;
 int port_set_context(uint32_t, uint64_t) { return 0; }
 int port_peek(int, int32_t, uint32_t, uint32_t, uint32_t*, uint32_t*, int32_t*, uint8_t*, uint32_t*) { return 5; }
 static int set_attr_calls = 0;
@@ -231,7 +238,7 @@ bool get_reclaim_buffer(int, uint64_t*, uint64_t*) { return false; }
 }  // namespace ipc
 
 namespace threads {
-int spawn_state(const GuestState&, uint32_t) { return EAGAIN; }
+int spawn_state(const GuestState&, uint32_t, bool) { return EAGAIN; }
 }  // namespace threads
 
 namespace proc {

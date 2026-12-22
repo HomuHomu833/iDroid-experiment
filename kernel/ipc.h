@@ -30,6 +30,25 @@ bool port_space_basic_info(int t, uint32_t& table_size, uint32_t& inuse);
 // The live tasks (index, guest pid), for processor_set_tasks.
 void live_tasks(std::vector<std::pair<int, int32_t>>& out);
 bool port_names(int t, std::vector<uint32_t>& names, std::vector<uint32_t>& types);
+// mach_port_space_info: task t's whole name table, free slots included.
+struct NameInfo {  // ipc_info_name_t (osfmk/mach_debug/ipc_info.h)
+  uint32_t name, collision, type, urefs, object, next, hash;
+};
+bool port_space_table(int t, std::vector<NameInfo>& table);
+// The ports dyld's process-info notifications of a task go to (XNU's itk_dyld_notify).
+// `active`: how many are left, which the caller shows in the task's dyld_all_image_infos.
+int dyld_notify_register(int t, int32_t pid, uint32_t name, uint32_t* active);
+int dyld_notify_deregister(int t, int32_t pid, uint32_t recv_name, uint32_t* active);
+// Send rights to this task's own ones, in its space.
+uint32_t dyld_notify_get(uint32_t names[8]);
+// The one hardened exception handler of a task, and a thread of this task taking it up.
+int hardened_exception_register(int t, int32_t pid, uint32_t mask, int32_t behavior, int32_t flavor, uint32_t port);
+int hardened_exception_adopt(uint32_t thread, uint32_t mask, int32_t behavior, int32_t flavor, uint32_t port);
+// thread_suspend2's token for a thread of this task: a send right (its name, 0: no such
+// thread) to the one port that stands for the thread's suspensions while anyone holds it.
+uint32_t thread_resume_token(uint32_t thread_name);
+// Told the thread's kobject_key when its token's last send right goes.
+extern void (*thread_tokens_gone)(uint64_t thread_key);
 
 // Creates the shared IPC tables (in the shared arena) and the first task.
 void init(int32_t pid);
