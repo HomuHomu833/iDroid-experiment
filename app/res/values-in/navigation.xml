@@ -22,4 +22,7 @@
     <string name="nav_back">Kembali</string>
     <string name="nav_switcher">Pengalih App</string>
     <string name="nav_output">Output media Android</string>
+    <string name="nav_pin">Sematkan layar (blokir gestur Android)</string>
+    <string name="nav_unpin">Lepas sematan layar</string>
+    <string name="nav_pin_unavailable">Aktifkan Penyematan aplikasi di Pengaturan Keamanan Android terlebih dahulu</string>
 </resources>

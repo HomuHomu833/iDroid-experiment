@@ -25,6 +25,20 @@ Environment variables used by the scripts:
 | `ANDROID_NDK` | Path to Android NDK 29 |
 | `ANDROID_SERIAL` | Target `adb` device serial (default: `emulator-5554`) |
 
+## Checking out on Windows
+
+The repository carries a `.gitattributes` that keeps shell scripts, Python scripts, patches
+(`gpu/patches/`) and the ABI test records in LF, so a Windows checkout with the default
+`core.autocrlf=true` does not put a CR in a shebang line or a patch hunk.
+
+A clone made before that file existed may still have CRLF in those files, and
+`git add --renormalize .` does not fix that: it only re-applies the conversion to the index and
+leaves the working-tree files as they are. After pulling the attributes, save any local work,
+then make a fresh clone or add a new worktree (`git worktree add --detach ../idroid-lf HEAD`,
+which works even when the branch is already checked out), and check with `git ls-files --eol`
+that the covered files show `w/lf`. No configuration change or
+normalization commit is needed.
+
 ## Building the APK
 
 Build each component and pack the APK:
@@ -32,6 +46,7 @@ Build each component and pack the APK:
 ```sh
 scripts/build.sh            # ikernel                   -> build/android/ikernel
 scripts/build-camera.sh     # Camera2 guest provider  -> build/camera
+scripts/build-airplay.sh    # screen mirroring encoder  -> build/guest-airplay
 scripts/build-audio.sh      # the speaker's driver      -> build/guest-audio
 scripts/build-gamepad.sh    # controller feedback      -> build/guest-gamepad
 scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns

@@ -22,10 +22,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  3 files changed, 40 insertions(+), 26 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 18993f17f3829d97b267b625f38f9c5c687e15a8..714fcdf4a0c9e703858a3d4492bdc177cb06a7af 100644
+index edc07f51b5aa1a7a53024e044045367018edd34c..826a4535443bf038cc73e4335452077eec42d5f2 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1069,6 +1069,10 @@ pub struct RenderCommandEncoder {
+@@ -1185,6 +1185,10 @@ pub struct RenderCommandEncoder {
      /// feedback loop at its fragments' own pixels, records one by-region barrier inside the
      /// rendering first ([`pixel_ordered`](Self::pixel_ordered)).
      pixel_owed: bool,
@@ -36,7 +36,7 @@ index 18993f17f3829d97b267b625f38f9c5c687e15a8..714fcdf4a0c9e703858a3d4492bdc177
      /// The pass's set 3, the input attachments, written at its first draw that reads in place.
      inputs: Option<vk::DescriptorSet>,
      /// Set 3 is bound in the pass's command buffer, and no bind since may have left it unbound.
-@@ -1180,6 +1184,7 @@ impl CommandBuffer {
+@@ -1297,6 +1301,7 @@ impl CommandBuffer {
                      shadow_slots: Vec::new(),
                      in_place: InPlace::default(),
                      pixel_owed: false,
@@ -44,7 +44,7 @@ index 18993f17f3829d97b267b625f38f9c5c687e15a8..714fcdf4a0c9e703858a3d4492bdc177
                      inputs: None,
                      inputs_bound: false,
                      facts: Facts::default(),
-@@ -3102,11 +3107,12 @@ impl RenderCommandEncoder {
+@@ -3281,11 +3286,12 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`pixel_ordered`](Self::pixel_ordered).
      fn in_place_ordered(&mut self) -> Result<(), Error> {
@@ -61,7 +61,7 @@ index 18993f17f3829d97b267b625f38f9c5c687e15a8..714fcdf4a0c9e703858a3d4492bdc177
          self.building().count(Metric::AttachmentInPlaceReads);
          Ok(())
      }
-@@ -4609,12 +4615,19 @@ impl RenderCommandEncoder {
+@@ -4858,12 +4864,19 @@ impl RenderCommandEncoder {
                  self.overs_after(commands);
              }
          }
@@ -84,7 +84,7 @@ index 18993f17f3829d97b267b625f38f9c5c687e15a8..714fcdf4a0c9e703858a3d4492bdc177
          // The draw writes the pass's attachments, where it rasterizes: an execution's commands
          // may each set a pipeline of their own.
          if !discards || commands {
-@@ -5696,15 +5709,6 @@ impl RenderCommandEncoder {
+@@ -5971,15 +5984,6 @@ impl RenderCommandEncoder {
                          .expect("an encoder holds its command buffer's recording until it ends")
                          .count(Metric::AttachmentLoopReads);
                  }
@@ -100,7 +100,7 @@ index 18993f17f3829d97b267b625f38f9c5c687e15a8..714fcdf4a0c9e703858a3d4492bdc177
              }
              None => self.clear_attachment_reads(),
          }
-@@ -6099,6 +6103,7 @@ impl RenderCommandEncoder {
+@@ -6387,6 +6391,7 @@ impl RenderCommandEncoder {
          // barriers of its own.
          unsafe { self.pass.begin(&core.device, self.command, true) };
          self.wrote = false;
@@ -109,7 +109,7 @@ index 18993f17f3829d97b267b625f38f9c5c687e15a8..714fcdf4a0c9e703858a3d4492bdc177
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 980db289f1ab44e120d266330d39dc5803637847..9bd4abf58e47706d3ad9f34e1a7775a58ddc0d53 100644
+index 206661871d54e8dc06242324705280809ee3b867..5297de6473cae0069d175448d2e8b128a7d3b4c8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
 @@ -14,7 +14,7 @@ pub(crate) mod on_device {
@@ -160,7 +160,7 @@ index 980db289f1ab44e120d266330d39dc5803637847..9bd4abf58e47706d3ad9f34e1a7775a5
              (_, false, false) => Form::Copy,
          }
      }
-@@ -231,8 +234,8 @@ pub(crate) mod on_device {
+@@ -267,8 +270,8 @@ pub(crate) mod on_device {
                  },
                  u64::from(draws),
              ),
@@ -171,7 +171,7 @@ index 980db289f1ab44e120d266330d39dc5803637847..9bd4abf58e47706d3ad9f34e1a7775a5
                  Counted {
                      barriers: later,
                      in_place_reads: later,
-@@ -241,8 +244,9 @@ pub(crate) mod on_device {
+@@ -277,8 +280,9 @@ pub(crate) mod on_device {
                  },
                  0,
              ),
@@ -183,7 +183,7 @@ index 980db289f1ab44e120d266330d39dc5803637847..9bd4abf58e47706d3ad9f34e1a7775a5
                  Counted {
                      in_place_reads: later,
                      ..none
-@@ -553,6 +557,9 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
+@@ -589,6 +593,9 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
              }
              let draws = DRAWS[1];
              let form = form(&device, looped, reads);

@@ -40,12 +40,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -229,10 +231,15 @@ class GpuPerf {
   using Thread = FrameHint::Thread;
 
   // What the platform gives and a test does not: the CPU's policies, the CPUs this process may
-  // run on, this process's threads, the two calls that place one, and a clock.
+  // run on (either via `allowed` directly, or via `online_cpus` + incremental `for_each_task_tid`
+  // + `get_cpus` with `status_cpus` fallback), this process's threads, the two calls that place
+  // one, and a clock.
   struct Seams {
     std::vector<GpuPolicy> (*policies)() = nullptr;
     std::vector<int> (*allowed)() = nullptr;
+    std::vector<int> (*online_cpus)() = nullptr;
+    void (*for_each_task_tid)(bool (*visit)(int32_t tid, void* ctx), void* ctx) = nullptr;
+    std::vector<int> (*status_cpus)() = nullptr;
     std::vector<Thread> (*threads)() = nullptr;
     int (*set_nice)(int32_t tid, int nice_val) = nullptr;                  // 0 and its errno follow a success
     int (*set_cpus)(int32_t tid, const std::vector<int>& cpus) = nullptr;  // the same
@@ -254,6 +261,7 @@ class GpuPerf {
   // Whether a placement is planned at all.
   bool has_p_cores() const { return plan_.has_p_cores; }
   const std::vector<int>& p_cpus() const { return plan_.cpus; }
+  const std::vector<int>& allowed_cpus() const { return last_allowed_; }
   bool has_pending_scan() const { return pending_scan_.load(std::memory_order_relaxed); }
   // Which of a placement's two calls a thread refused, and with what errno.
   struct Refusal {
@@ -267,7 +275,7 @@ class GpuPerf {
   // call said no, when one did.
   bool boost_tid(int32_t tid, int nice_val, bool pin_p, Refusal* refused = nullptr) {
     std::lock_guard<std::mutex> hold(lock_);
-    plan_locked();
+    plan_locked(allowed_cache_fresh_locked());
     return boost_tid_locked(tid, nice_val, pin_p, refused, nullptr);
   }
 
@@ -301,9 +309,11 @@ class GpuPerf {
       pending_scan_.store(true, std::memory_order_relaxed);
       return;
     }
-    const bool allowed_changed = plan_locked();
     const auto now = seams_.now();
-    if (!allowed_changed && placed_at_.time_since_epoch().count() && now - placed_at_ < kScanInterval) {
+    const bool in_cooldown =
+        placed_at_.time_since_epoch().count() && now - placed_at_ < kScanInterval;
+    const bool allowed_changed = plan_locked(in_cooldown);
+    if (!allowed_changed && in_cooldown) {
       pending_scan_.store(true, std::memory_order_relaxed);
       return;
     }
@@ -369,7 +379,7 @@ class GpuPerf {
   // QueueCreate would otherwise be the next chance to place it.
   bool place_thread(int32_t tid, const std::string& comm) {
     std::lock_guard<std::mutex> hold(lock_);
-    plan_locked();
+    plan_locked(allowed_cache_fresh_locked());
     background_.erase(tid);
     bg_refused_.erase(tid);
     reconcile_managed_comm_locked(tid, comm);
@@ -413,48 +423,52 @@ class GpuPerf {
   // changes, taking the union reflects real cpuset narrowing while ignoring single-thread pins on
   // the thread-group leader, and stops once all online CPUs are covered.
   static std::vector<int> self_allowed() {
-    std::string text = read_text("/sys/devices/system/cpu/online");
-    std::vector<int> online = gpu_parse_cpulist(text.c_str());
+    std::vector<int> online = sys_online_cpus();
     normalize_cpus(online);
 
-    cpu_set_t online_mask;
-    CPU_ZERO(&online_mask);
-    bool all_online_fit = !online.empty();
+    struct Probe {
+      const pid_t pid = getpid();
+      cpu_set_t online_mask{};
+      bool all_online_fit = false;
+      cpu_set_t union_mask{};
+      bool saw_thread = false;
+    } probe;
+    CPU_ZERO(&probe.online_mask);
+    CPU_ZERO(&probe.union_mask);
+    probe.all_online_fit = !online.empty();
     for (int c : online) {
       if (c < 0 || c >= CPU_SETSIZE) {
-        all_online_fit = false;
+        probe.all_online_fit = false;
         continue;
       }
-      CPU_SET(c, &online_mask);
+      CPU_SET(c, &probe.online_mask);
     }
+
+    sys_for_each_task_tid(
+        [](int32_t tid, void* raw) -> bool {
+          auto* p = static_cast<Probe*>(raw);
+          if (syscall(SYS_tgkill, p->pid, static_cast<pid_t>(tid), 0) != 0) return true;
+          cpu_set_t mask;
+          CPU_ZERO(&mask);
+          if (sched_getaffinity(static_cast<pid_t>(tid), sizeof mask, &mask) != 0) return true;
+          p->saw_thread = true;
+          CPU_OR(&p->union_mask, &p->union_mask, &mask);
+          if (p->all_online_fit) {
+            cpu_set_t covered;
+            CPU_AND(&covered, &p->union_mask, &p->online_mask);
+            if (CPU_EQUAL(&covered, &p->online_mask)) return false;
+          }
+          return true;
+        },
+        &probe);
 
     std::vector<std::vector<int>> thread_masks;
-    cpu_set_t union_mask;
-    CPU_ZERO(&union_mask);
-    if (DIR* d = opendir("/proc/self/task")) {
-      while (dirent* e = readdir(d)) {
-        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
-        char* end = nullptr;
-        long tid = strtol(e->d_name, &end, 10);
-        if (!end || *end != '\0' || tid <= 0 || tid > INT32_MAX) continue;
-        cpu_set_t mask;
-        CPU_ZERO(&mask);
-        if (sched_getaffinity(static_cast<pid_t>(tid), sizeof mask, &mask) != 0) continue;
-        std::vector<int> one;
-        for (int c = 0; c < CPU_SETSIZE; ++c)
-          if (CPU_ISSET(c, &mask)) one.push_back(c);
-        thread_masks.push_back(std::move(one));
-        CPU_OR(&union_mask, &union_mask, &mask);
-        if (all_online_fit) {
-          cpu_set_t covered;
-          CPU_AND(&covered, &union_mask, &online_mask);
-          if (CPU_EQUAL(&covered, &online_mask)) break;
-        }
-      }
-      closedir(d);
-    }
-
-    if (thread_masks.empty()) {
+    if (probe.saw_thread) {
+      std::vector<int> merged;
+      for (int c = 0; c < CPU_SETSIZE; ++c)
+        if (CPU_ISSET(c, &probe.union_mask)) merged.push_back(c);
+      thread_masks.push_back(std::move(merged));
+    } else {
       std::vector<int> status = read_status_cpus();
       if (!status.empty()) thread_masks.push_back(std::move(status));
     }
@@ -594,10 +608,120 @@ class GpuPerf {
     }
   }
 
+  bool allowed_cache_fresh_locked() const {
+    if (!planned_ || !allowed_cached_ || !has_allowed_scan_at_ || !seams_.now) return false;
+    const auto elapsed = seams_.now() - allowed_scanned_at_;
+    return elapsed >= std::chrono::steady_clock::duration::zero() && elapsed < kScanInterval;
+  }
+
+  // Compute the process-allowed CPU union incrementally across live threads, stopping directory
+  // enumeration as soon as all online CPUs are covered. Retain a minimal set of witness TIDs
+  // (preferring unpinned threads not in managed_affinity_) so cooldown calls verify stability in
+  // O(1) without re-enumerating /proc/self/task on restricted cpusets; widening confined to a
+  // non-witness thread is picked up on the next full scan once the cooldown expires.
+  std::vector<int> scan_allowed_locked(const std::vector<int>& online) {
+    struct ScanState {
+      GpuPerf* self;
+      const std::vector<int>* online;
+      std::vector<int> union_cpus;
+      std::vector<AllowedWitness> next_witnesses;
+      std::vector<int> mask;
+      std::vector<int> effective;
+      std::vector<int> merged;
+      bool saw_any_cpu = false;
+    } state{this, &online, {}, {}, {}, {}, {}, false};
+
+    if (seams_.for_each_task_tid && seams_.get_cpus) {
+      seams_.for_each_task_tid(
+          [](int32_t tid, void* raw) -> bool {
+            auto* st = static_cast<ScanState*>(raw);
+            st->mask.clear();
+            if (st->self->seams_.get_cpus(tid, &st->mask) != 0) return true;
+            normalize_cpus(st->mask);
+            if (st->mask.empty()) return true;
+            st->saw_any_cpu = true;
+
+            st->effective.clear();
+            if (st->online->empty()) {
+              st->effective = st->mask;
+            } else {
+              std::set_intersection(st->mask.begin(), st->mask.end(), st->online->begin(),
+                                    st->online->end(), std::back_inserter(st->effective));
+            }
+            if (st->effective.empty()) return true;
+
+            st->merged.clear();
+            std::set_union(st->union_cpus.begin(), st->union_cpus.end(), st->effective.begin(),
+                           st->effective.end(), std::back_inserter(st->merged));
+            const bool adds_new = st->merged.size() > st->union_cpus.size();
+            const bool is_managed = st->self->managed_affinity_.count(tid) != 0;
+
+            if (adds_new) {
+              st->union_cpus.swap(st->merged);
+              if (st->effective == st->union_cpus) {
+                st->next_witnesses.clear();
+                st->next_witnesses.push_back({tid, st->mask});
+              } else {
+                st->next_witnesses.push_back({tid, st->mask});
+              }
+            } else if (!is_managed && st->effective == st->union_cpus &&
+                       (st->next_witnesses.size() > 1 ||
+                        (!st->next_witnesses.empty() &&
+                         st->self->managed_affinity_.count(st->next_witnesses[0].tid) != 0))) {
+              st->next_witnesses.clear();
+              st->next_witnesses.push_back({tid, st->mask});
+            }
+
+            return st->online->empty() || st->union_cpus != *st->online;
+          },
+          &state);
+    }
+
+    if (!state.saw_any_cpu) {
+      std::vector<int> status = seams_.status_cpus ? seams_.status_cpus() : std::vector<int>{};
+      state.union_cpus = gpu_process_allowed(
+          status.empty() ? std::vector<std::vector<int>>{}
+                         : std::vector<std::vector<int>>{std::move(status)},
+          online);
+    }
+
+    cached_online_ = online;
+    witnesses_ = std::move(state.next_witnesses);
+    allowed_cached_ = !witnesses_.empty();
+    has_allowed_scan_at_ = seams_.now != nullptr;
+    if (has_allowed_scan_at_) allowed_scanned_at_ = seams_.now();
+    return state.union_cpus;
+  }
+
+  std::vector<int> read_allowed_locked(bool allow_cache) {
+    if (seams_.allowed) return seams_.allowed();
+    std::vector<int> online = seams_.online_cpus ? seams_.online_cpus() : std::vector<int>{};
+    normalize_cpus(online);
+    if (planned_ && allow_cache && allowed_cached_ && !witnesses_.empty() && seams_.get_cpus &&
+        online == cached_online_) {
+      bool stable = true;
+      std::vector<int> current;
+      for (const AllowedWitness& w : witnesses_) {
+        current.clear();
+        if (seams_.get_cpus(w.tid, &current) != 0) {
+          stable = false;
+          break;
+        }
+        normalize_cpus(current);
+        if (current != w.cpus) {
+          stable = false;
+          break;
+        }
+      }
+      if (stable) return last_allowed_;
+    }
+    return scan_allowed_locked(online);
+  }
+
   // Dynamically evaluate the plan whenever `allowed` changes (or on first call). Returns true
   // when `allowed` changed after an existing plan (requiring affinity repair).
-  bool plan_locked() {
-    std::vector<int> allowed = seams_.allowed();
+  bool plan_locked(bool allow_cache = false) {
+    std::vector<int> allowed = read_allowed_locked(allow_cache);
     normalize_cpus(allowed);
     if (planned_ && allowed == last_allowed_) return false;
     const bool was_planned = planned_;
@@ -626,7 +750,9 @@ class GpuPerf {
 
   void defaults() {
     seams_.policies = &GpuPerf::sysfs_policies;
-    seams_.allowed = &GpuPerf::self_allowed;
+    seams_.online_cpus = &GpuPerf::sys_online_cpus;
+    seams_.for_each_task_tid = &GpuPerf::sys_for_each_task_tid;
+    seams_.status_cpus = &GpuPerf::read_status_cpus;
     seams_.threads = &GpuPerf::self_threads;
     seams_.set_nice = &GpuPerf::sys_set_nice;
     seams_.set_cpus = &GpuPerf::sys_set_cpus;
@@ -700,6 +826,24 @@ class GpuPerf {
     return policies;
   }
 
+  static std::vector<int> sys_online_cpus() {
+    std::string text = read_text("/sys/devices/system/cpu/online");
+    return gpu_parse_cpulist(text.c_str());
+  }
+
+  static void sys_for_each_task_tid(bool (*visit)(int32_t tid, void* ctx), void* ctx) {
+    DIR* d = opendir("/proc/self/task");
+    if (!d) return;
+    while (dirent* e = readdir(d)) {
+      if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+      char* end = nullptr;
+      long tid = strtol(e->d_name, &end, 10);
+      if (!end || *end != '\0' || tid <= 0 || tid > INT32_MAX) continue;
+      if (!visit(static_cast<int32_t>(tid), ctx)) break;
+    }
+    closedir(d);
+  }
+
   static std::vector<int> read_status_cpus() {
     std::vector<int> cpus;
     FILE* f = fopen("/proc/self/status", "r");
@@ -757,6 +901,7 @@ class GpuPerf {
   }
 
   static int sys_get_cpus(int32_t tid, std::vector<int>* cpus) {
+    if (tid > 0 && syscall(SYS_tgkill, getpid(), static_cast<pid_t>(tid), 0) != 0) return -1;
     cpu_set_t mask;
     CPU_ZERO(&mask);
     if (sched_getaffinity(tid, sizeof mask, &mask) != 0) return -1;
@@ -772,8 +917,19 @@ class GpuPerf {
   Seams seams_{};
   std::mutex lock_;  // one look at /proc at a time
   GpuPlan plan_{};
+  struct AllowedWitness {
+    int32_t tid = 0;
+    std::vector<int> cpus;
+  };
   bool planned_ = false;
   std::vector<int> last_allowed_;  // under lock: sorted allowed CPUs from the last plan
+  // Under lock: cached online CPUs and witness TIDs from the last full allowed-CPU scan so
+  // restricted cpusets (where union != online) do not re-walk /proc/self/task during cooldown.
+  bool allowed_cached_ = false;
+  bool has_allowed_scan_at_ = false;
+  std::vector<int> cached_online_;
+  std::vector<AllowedWitness> witnesses_;
+  std::chrono::steady_clock::time_point allowed_scanned_at_{};
   // Under lock: hardware policies merged across replans so hotplugged-offline single-CPU policies
   // stay in the known topology.
   std::vector<GpuPolicy> observed_policies_;

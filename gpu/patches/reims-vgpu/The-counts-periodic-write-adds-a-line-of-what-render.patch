@@ -19,8 +19,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-vulkan/src/answer.rs        |  2 +
- .../src/rt_platform/device.rs                 | 54 +++++++++++++++++++
- 2 files changed, 56 insertions(+)
+ .../src/rt_platform/device.rs                 | 66 +++++++++++++++++++
+ 2 files changed, 68 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
 index 1e75b6b4aa1b13d87e87ac19b5ff379f927d3962..dcb6567025c00a8ad61728515444e0ea265a6e32 100644
@@ -43,10 +43,10 @@ index 1e75b6b4aa1b13d87e87ac19b5ff379f927d3962..dcb6567025c00a8ad61728515444e0ea
  }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 6ef77c3d3d94510c9874fded7dc51688bb66582e..e38fb30b487ed4e782918630cf5312b85522770b 100644
+index e43eacf3eb2d1beed92a6dd231bb147a0d3eb01f..fcd4fbc51eef8688d008de4928b41b5cc37152ce 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -2263,6 +2263,60 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
+@@ -2393,6 +2393,72 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
      (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())
  }
  
@@ -93,12 +93,24 @@ index 6ef77c3d3d94510c9874fded7dc51688bb66582e..e38fb30b487ed4e782918630cf5312b8
 +    let Some((then, was)) = before else {
 +        return;
 +    };
-+    let d: Vec<u64> = (now.1.iter()).zip(was.iter()).map(|(a, b)| a.saturating_sub(*b)).collect();
++    let d: Vec<u64> = (now.1.iter())
++        .zip(was.iter())
++        .map(|(a, b)| a.saturating_sub(*b))
++        .collect();
 +    let mib = |b: u64| b as f64 / 1048576.0;
 +    let line = format!(
 +        "reims-vgpu: passes over {:.1} s: {} passes, {} restarts ({} skipped), {} in-pass barriers, {} in-place reads, {} shadow copies ({:.1} MiB), {} plane copies ({:.1} MiB), {} resolves, GPU {:.1} ms\n",
 +        now.0.duration_since(then).as_secs_f64(),
-+        d[0], d[1], d[2], d[3], d[4], d[5], mib(d[6]), d[7], mib(d[8]), d[9],
++        d[0],
++        d[1],
++        d[2],
++        d[3],
++        d[4],
++        d[5],
++        mib(d[6]),
++        d[7],
++        mib(d[8]),
++        d[9],
 +        d[10] as f64 / 1e6,
 +    );
 +    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());

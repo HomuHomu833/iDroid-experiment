@@ -18,7 +18,7 @@ Signed-off-by: gru <109289031+sillygru@users.noreply.github.com>
  1 file changed, 132 insertions(+), 15 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxRotatedSurface.mm b/guest/bundle/src/RgfxRotatedSurface.mm
-index ecb4fe95e46c284e2101c2ee116edcc09a286b9a..033e4ba4e92973b0e5d431cfa2fad86f7ad92773 100644
+index ca0e417a927f55ea7098a6862d563a9e464a7117..600c3f4cd9b9cc61641eb6595971869b47fb0dc6 100644
 --- a/guest/bundle/src/RgfxRotatedSurface.mm
 +++ b/guest/bundle/src/RgfxRotatedSurface.mm
 @@ -8,6 +8,9 @@
@@ -40,7 +40,7 @@ index ecb4fe95e46c284e2101c2ee116edcc09a286b9a..033e4ba4e92973b0e5d431cfa2fad86f
  	else
  		t = s;
  	return drawn.read(min(t, uint2(w - 1, h - 1)));
-@@ -168,37 +173,136 @@ static id<MTLRenderPipelineState> turnPipeline(id<MTLDevice> device, MTLPixelFor
+@@ -168,37 +173,136 @@ fragment float4 rgfx_turn_fragment(RgfxTurnVertex in [[stage_in]],
  	return state;
  }
  
@@ -100,7 +100,7 @@ index ecb4fe95e46c284e2101c2ee116edcc09a286b9a..033e4ba4e92973b0e5d431cfa2fad86f
 +static char kRgfxInvertedLoaded;
 +static id<MTLTexture> invertedTexture(id<MTLTexture> target, const char *key)
 +{
-+	static std::mutex lock;
++	static std::mutex &lock = *new std::mutex();
 +	std::lock_guard<std::mutex> hold(lock);
 +	id<MTLTexture> texture = objc_getAssociatedObject(target, key);
 +	if (texture != nil)
@@ -189,7 +189,7 @@ index ecb4fe95e46c284e2101c2ee116edcc09a286b9a..033e4ba4e92973b0e5d431cfa2fad86f
  			continue;
  		if (draw == nil) {
  			draw = [pass copy];
-@@ -207,13 +311,18 @@ MTLRenderPassDescriptor *rgfxRotatedPrepare(id<RgfxTurnBuffer> buffer, MTLRender
+@@ -207,13 +311,18 @@ static void turn(id<RgfxTurnBuffer> buffer, RgfxTexture *surface, bool load)
  		// Snapshot only these attachments. The client may reuse the descriptor immediately
  		// and may still choose the store action on the encoder.
  		MTLRenderPassColorAttachmentDescriptor *store = (*stores).colorAttachments[i];

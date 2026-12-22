@@ -229,6 +229,8 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr);
 bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out);
 bool guest_signal_is_caught(int dsig);
 bool guest_signal_has_pending(ThreadHost* th);
+// The signals pending for the thread and blocked (sigpending), as a Darwin 32-bit mask.
+uint32_t guest_sigpending(ThreadHost* th);
 bool guest_sigchld_autoreap();
 void guest_signals_set_mask(ThreadHost* th, uint32_t dmask);
 void guest_signals_reset_default(uint32_t dmask);
@@ -274,6 +276,10 @@ extern "C" int idroid_guest_write(void* dst, const void* src, size_t n);
 // Fault-contained 32-bit atomic compare-exchange on aligned guest memory (entry.S).
 // Returns 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.
 extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t desired);
+// Fault-contained load-acquire and store-release (1, 2, 4, or 8 bytes) on guest memory (entry.S).
+// Return 0 on success, -1 on SIGSEGV/SIGBUS.
+extern "C" int idroid_guest_load_acq(const void* addr, uint64_t* out, unsigned size);
+extern "C" int idroid_guest_store_rel(void* addr, uint64_t val, unsigned size);
 extern "C" char idroid_guest_word_fault_lo[];
 extern "C" char idroid_guest_word_fault_hi[];
 extern "C" char idroid_guest_word_recover[];

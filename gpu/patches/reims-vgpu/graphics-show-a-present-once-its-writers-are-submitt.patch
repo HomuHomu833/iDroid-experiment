@@ -104,10 +104,10 @@ index 74dfbf8e2027dccc69a5b50305ec385f14704fb6..2b0d5e078aef6fd5857430c9bab0e51c
      "RgfxQueueCreateFlags",
      "RgfxRateMapAnswer",
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index fe1bd9110d07f19ef4884d7b0da054512242e96b..3b645f6723a01dfb8615acba345c2fe6a2a5907c 100644
+index 8461eeb4d414d355bb8002ac7b45e4ce201d81f3..2ce88047b2f67eb9c501070641a9a19ee65334a4 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-@@ -3240,6 +3240,16 @@
+@@ -3250,6 +3250,16 @@
  // `RGFX_PRESENT_SURFACE_GEN_OFFSET + size_of::<RgfxPresentSurfaceGen>()` carries it.
  #define RGFX_PRESENT_SURFACE_GEN_OFFSET 32
  
@@ -124,7 +124,7 @@ index fe1bd9110d07f19ef4884d7b0da054512242e96b..3b645f6723a01dfb8615acba345c2fe6
  // [`RgfxDisplayColor::stage`]: plane 0's gamma table, the display pipe's
  // `IOAccelDisplayPlaneGammaTable`, the first stage.
  #define RGFX_COLOR_PLANE_GAMMA 0
-@@ -7855,6 +7865,24 @@ typedef struct {
+@@ -7869,6 +7879,24 @@ typedef struct {
    uint64_t cpu_gen;
  } RgfxPresentSurfaceGen;
  
@@ -330,10 +330,10 @@ index 71ac555637ef7d0dfe07a2a8cdd73688c5533606..998727a60e0ac09d202c078dabd239a5
      ) {
          self.answers.lock().push(answer);
 diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
-index 0229a7794334dd786f206256a4218eaed27bfe15..31ad82b296d0ed02e87125f704b0773ce1163c29 100644
+index 1a5ac70a51e0ba27fc7c0c22f8061af02fe5bc92..d2688d201775de1d75f228c9b11f27612f633d46 100644
 --- a/crates/reims-vgpu-graphics/src/wire.rs
 +++ b/crates/reims-vgpu-graphics/src/wire.rs
-@@ -2225,6 +2225,38 @@ pub struct RgfxPresentSurfaceGen {
+@@ -2226,6 +2226,38 @@ pub struct RgfxPresentSurfaceGen {
      pub cpu_gen: u64,
  }
  
@@ -372,7 +372,7 @@ index 0229a7794334dd786f206256a4218eaed27bfe15..31ad82b296d0ed02e87125f704b0773c
  /// [`RgfxDisplayColor::stage`]: plane 0's gamma table, the display pipe's
  /// `IOAccelDisplayPlaneGammaTable`, the first stage.
  pub const RGFX_COLOR_PLANE_GAMMA: u32 = 0;
-@@ -2694,6 +2726,11 @@ const _: () = {
+@@ -2695,6 +2727,11 @@ const _: () = {
      assert!(size_of::<RgfxSurfaceDownload>() == 24);
      assert!(size_of::<RgfxPresentSurface>() == RGFX_PRESENT_SURFACE_GEN_OFFSET as usize);
      assert!(size_of::<RgfxPresentSurfaceGen>() == 8);
@@ -432,10 +432,10 @@ index 6c4f378ed379e8e0db489a35df3b8353f1d73005..b44c927ed1816dd3119e98596ecdfbd8
      /// the refusal scope it was added in, as a completed handler's are
      /// ([`complete_obj`](super::super::objects::complete_obj)).
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 37bfab434ecee67fb3a30901102ea4e0a955cf84..7b8993caa6cd23fc666902a1108ffa27fc7d5c79 100644
+index ed3286fefabc3869ada47209f9f8f7f57e735b6d..496c0b2baaf203270bd71e45a3e91d273d89446f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -881,6 +881,8 @@ struct Held {
+@@ -886,6 +886,8 @@ struct Held {
      submission: Vec<Handler>,
      /// Core's scheduled handlers, and the scheduled signals.
      scheduled: Vec<Handler>,
@@ -444,7 +444,7 @@ index 37bfab434ecee67fb3a30901102ea4e0a955cf84..7b8993caa6cd23fc666902a1108ffa27
      /// Core's completion-seen handlers.
      seen: Vec<Handler>,
      /// Core's completed handlers.
-@@ -1359,6 +1361,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1364,6 +1366,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
          Ok(())
      }
  
@@ -461,7 +461,7 @@ index 37bfab434ecee67fb3a30901102ea4e0a955cf84..7b8993caa6cd23fc666902a1108ffa27
      /// Run first of the completed handlers, on rt's completion thread.
      fn add_completion_seen_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
          let _ = on;
-@@ -1418,7 +1430,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1423,7 +1435,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
              }
              // Before the handlers are taken: the recorder's hook joins them (`rec_on_seen`).
              crate::recorder::before_commit(&recorded_call, self);
@@ -470,7 +470,7 @@ index 37bfab434ecee67fb3a30901102ea4e0a955cf84..7b8993caa6cd23fc666902a1108ffa27
                  let mut held = self.held.lock();
                  if held.committed {
                      drop(held);
-@@ -1430,6 +1442,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1435,6 +1447,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                  (
                      take(&mut held.submission),
                      take(&mut held.scheduled),
@@ -478,7 +478,7 @@ index 37bfab434ecee67fb3a30901102ea4e0a955cf84..7b8993caa6cd23fc666902a1108ffa27
                      take(&mut held.seen),
                      take(&mut held.completed),
                      held.recorder.take(),
-@@ -1499,6 +1512,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1504,6 +1517,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                      };
                      self.rt.add_scheduled_handler(asking)?;
                  }
@@ -488,7 +488,7 @@ index 37bfab434ecee67fb3a30901102ea4e0a955cf84..7b8993caa6cd23fc666902a1108ffa27
                  let handed = Arc::clone(&self.handed);
                  let card = crate::core::trip::card();
                  let settle = SettleMark::new(&self.failure.loss.flights);
-@@ -3185,4 +3201,119 @@ mod tests {
+@@ -3190,4 +3206,119 @@ mod tests {
          let unfilled = vec![0x11; READ.to_usize()];
          assert_eq!(bytes(&out), unfilled, "the copy read before the fills");
      }
@@ -609,10 +609,10 @@ index 37bfab434ecee67fb3a30901102ea4e0a955cf84..7b8993caa6cd23fc666902a1108ffa27
 +    }
  }
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c72789569d 100644
+index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5d887ba0e 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -63,12 +63,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+@@ -63,12 +63,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
  use std::sync::{Arc, OnceLock, Weak};
  use std::time::{Duration, Instant};
  
@@ -628,7 +628,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
  use reims_vgpu_graphics::wire::{
      RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_COMMAND_BUFFER,
      RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
-@@ -4996,6 +4999,19 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -5489,6 +5492,19 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                  };
                  // Its walk makes, at its first dispatch, the shapes no compile thread took.
                  decoder.make_at_first_dispatch(prepass.as_ref().map(Prepass::untaken));
@@ -648,7 +648,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
                  let outcome = match begun {
                      Ok(Ok(begun)) => {
                          refusing(|| decoder.finish_command_buffer(&control.device, &message, begun))
-@@ -6164,12 +6180,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6671,12 +6687,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
      /// ([`ColorStaging::take`]), answering once its window shows it; answered invalid at once,
      /// with nothing changed and the colour still staged, where the decoder holds no texture over
      /// it, counted ([`PRESENT_SURFACE_NO_TEXTURE`]), or the device has no such display (which the
@@ -665,7 +665,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
          answer: PresentAnswer,
      ) {
          let (Some(presented), Some(staging)) =
-@@ -6181,7 +6200,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6688,7 +6707,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          if iosurface_id == 0 {
              let color = staging.lock().take();
              self.presents
@@ -674,7 +674,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
              return;
          }
          let decoder = self.decoder();
-@@ -6200,6 +6219,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6707,6 +6726,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              })
          });
          let found = decoder.surface_present(iosurface_id);
@@ -682,7 +682,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
          drop(decoder);
          match found {
              Some(SurfacePresent {
-@@ -6224,6 +6244,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6731,6 +6751,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                      shown.hold.answers.lock().copied = Some(answer.android_copy_notice());
                  }
                  let color = staging.lock().take();
@@ -690,7 +690,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
                  self.presents.present(
                      display,
                      iosurface_id,
-@@ -6232,7 +6253,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6739,7 +6760,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                      answer,
                      writers,
                      fill,
@@ -704,7 +704,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
              }
              None => {
                  present_without_texture(display, iosurface_id);
-@@ -6241,6 +6268,52 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6748,6 +6775,52 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          }
      }
  
@@ -757,7 +757,7 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
      /// A present that keeps what display `display` shows (`RGFX_PRESENT_KEEP`), with the colour
      /// stages staged for it since its last present, after its presents before it, answered once
      /// its window shows it; at once where the device has no such display (which the device never
-@@ -6430,11 +6503,12 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
+@@ -6991,11 +7064,12 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
          display: u32,
          iosurface_id: u32,
          generation: Option<u64>,
@@ -772,10 +772,10 @@ index 634acac3ea8d7fa0804bb2ddbb2ba536d7070ed7..56cda1d1360742cad94f1854b7f517c7
      }
  
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 54d9324e3b5992dfb76ca6ea9ad8c66a63754c99..063597ca7c84a39e2ed2d80158a2cc572f66db26 100644
+index 855f6e308db4ae8e5c5142e8426206035ee227b4..afaa7fc52f6665e7f67fd802d9b931813c20419a 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -166,6 +166,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
+@@ -174,6 +174,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
  use zerocopy::{FromBytes, IntoBytes};
  
  use super::super::completion::{cb_complete, cb_failed, cb_refused_named, cb_unlanded};
@@ -783,7 +783,7 @@ index 54d9324e3b5992dfb76ca6ea9ad8c66a63754c99..063597ca7c84a39e2ed2d80158a2cc57
  use super::super::{present, rt_now};
  use super::commit_order::Until;
  use super::completions::{CompletionTurn, Completions, Post};
-@@ -2671,6 +2672,10 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2677,6 +2678,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                  cb.add_submission_handler(ON, submission)?;
              }
              cb.add_completion_seen_handler(ON, leaving(handler, in_flight.commits()))?;
@@ -794,7 +794,7 @@ index 54d9324e3b5992dfb76ca6ea9ad8c66a63754c99..063597ca7c84a39e2ed2d80158a2cc57
              if let Some(order_hold) = &order_hold {
                  order_hold.queue.fetch_add(1, Ordering::AcqRel);
              }
-@@ -3307,6 +3312,12 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -3313,6 +3318,12 @@ impl<P: Platform> GraphicsDecoder<P> {
          op: RgfxOpEvent,
          mid: bool,
      ) -> RaiseResult<()> {
@@ -808,7 +808,7 @@ index 54d9324e3b5992dfb76ca6ea9ad8c66a63754c99..063597ca7c84a39e2ed2d80158a2cc57
          let signals = events.signals.signals(self.sinks.signal.as_ref(), &fan_out);
          let at = signals.push(op.event_obj_id, op.value);
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 358c530ddb0d013ede214bd67e4c08e8c2bf49ec..8dfb6b082954efd2918ae4f3bac1c302230fe6e1 100644
+index b81caf59fe6e05c565a8db6e7f909032a3a6d15b..0ea6d477e82b442de83f1ea4f0af9b4a5f268134 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
 @@ -105,6 +105,7 @@ use std::ptr::NonNull;
@@ -833,16 +833,16 @@ index 358c530ddb0d013ede214bd67e4c08e8c2bf49ec..8dfb6b082954efd2918ae4f3bac1c302
      /// The uses of device caches counted when the command buffer being walked was begun
      /// ([`surface_cache::Begin::counted`]), from its walk's start; `u64::MAX` between messages:
      /// the host's video's waits on the CPU wait for no copy of a cache asked after it
-@@ -2019,6 +2027,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2023,6 +2031,8 @@ impl<P: Platform> GraphicsDecoder<P> {
              posted_at_doorbell: Cell::new(false),
              walk_queue: Cell::new(0),
              walks_video: Cell::new(false),
 +            when_submitted: Cell::new(None),
 +            shared_signals: RefCell::new(Vec::new()),
              walk_counted: Cell::new(u64::MAX),
+             walk_pages: RefCell::new(Vec::new()),
              scheduled_at_doorbell: Cell::new(false),
-             drain: RefCell::new(None),
-@@ -2069,6 +2079,45 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2074,6 +2084,45 @@ impl<P: Platform> GraphicsDecoder<P> {
          Decoders(Arc::clone(&self.shared))
      }
  
@@ -888,15 +888,15 @@ index 358c530ddb0d013ede214bd67e4c08e8c2bf49ec..8dfb6b082954efd2918ae4f3bac1c302
      /// Ends the message carried out on this handle: what it named is let go of, and its place in
      /// the commit order given back.
      pub(crate) fn end_message(&mut self) {
-@@ -2086,6 +2135,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2091,6 +2140,8 @@ impl<P: Platform> GraphicsDecoder<P> {
          self.posted_at_doorbell.set(false);
          self.walk_queue.set(0);
          self.walks_video.set(false);
 +        self.when_submitted.set(None);
 +        self.shared_signals.get_mut().clear();
          self.walk_counted.set(u64::MAX);
+         self.walk_pages.get_mut().clear();
          self.scheduled_at_doorbell.set(false);
-         self.drain.get_mut().take();
 diff --git a/crates/reims-vgpu/src/graphics/decode/shares.rs b/crates/reims-vgpu/src/graphics/decode/shares.rs
 index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e68325562cd77cd2 100644
 --- a/crates/reims-vgpu/src/graphics/decode/shares.rs
@@ -1433,7 +1433,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
      fn a_single_absent_writer_is_dropped_like_multiple_absent_writers() {
          let queue = PresentQueue::<crate::DefaultPlatform>::new(Vec::new());
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
-index 5881f76549d2726cf162835b3bed74b55366f4c4..689f99e938f351d18e9863f5797b57170a73a211 100644
+index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a2044dee928 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs
 +++ b/crates/reims-vgpu/src/graphics/tests.rs
 @@ -10258,8 +10258,9 @@ fn surface_and_queue(device: &GraphicsDevice<FakePlatform>) -> (Guest, QueueRing

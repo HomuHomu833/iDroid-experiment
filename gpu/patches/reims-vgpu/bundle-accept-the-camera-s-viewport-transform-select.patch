@@ -14,7 +14,7 @@ Signed-off-by: Lancy <i@lancy.me>
  3 files changed, 27 insertions(+), 3 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index b26d2ce1a716403393d9ce762cf0fb9ad45db6f2..28e5924a198b93fc00f975284a90c649f79c75b3 100644
+index 0cf63269ec002bedb36419526bcaf75d6dcec661..fec8feafa398e3d5eca1a093b5526758974b2f86 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
 @@ -37,8 +37,8 @@
@@ -28,7 +28,7 @@ index b26d2ce1a716403393d9ce762cf0fb9ad45db6f2..28e5924a198b93fc00f975284a90c649
   * dispatches over a region, vertex-amplification modes and GPU-side control flow are refused and
   * logged (RgfxUnsupported.h); the blit fills and the invalidations raise an unrecognized
   * selector, as Metal's x86 encoders do; and the others are absent, as from the x86 Macs'
-@@ -4544,6 +4544,16 @@ - (void)setDepthStencilState:(id<MTLDepthStencilState>)depthStencilState
+@@ -4553,6 +4553,16 @@ - (void)setDepthStencilState:(id<MTLDepthStencilState>)depthStencilState
  {
  	_enc->renderSetDepthStencilState(rgfxNamed(_enc, depthStencilState));
  }
@@ -59,7 +59,7 @@ index 2b431c5012ca7ca1cfff19b9a4e00c0184156536..69123c8e77281035c07d91cce0a93253
  useResidencySets:count: partial %x86-residency
  useResourceGroup:usage:stages: absent %spi-neither
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index ee412141b6a2a85085d44cf61ffb03d009cb878a..067d85a6d26a6f9fb19f71852814485459bb08cc 100644
+index 04461aad72e541149bf2edc49f6d8a0a53351af9..3720e17b76af1bfed8c72548fd35c44379de328b 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
 @@ -121,6 +121,7 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt
@@ -70,7 +70,7 @@ index ee412141b6a2a85085d44cf61ffb03d009cb878a..067d85a6d26a6f9fb19f718528144854
  @end
  
  // MTLLibrarySPI's form of newFunctionWithName:constantValues:error:, which macOS 13's Maps
-@@ -12255,6 +12256,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -12585,6 +12586,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  	CHECK(renc.device == nil);
  	[renc setRenderPipelineState:handle(7)];
  	[renc setVertexBuffer:handle(10) offset:16 atIndex:0];
@@ -83,7 +83,7 @@ index ee412141b6a2a85085d44cf61ffb03d009cb878a..067d85a6d26a6f9fb19f718528144854
  	[renc setViewport:(MTLViewport){ 0.0, 0.0, 1920.0, 1080.0, 0.0, 1.0 }];
  	{
  		id<MTLBuffer> bufs[2] = { handle(10), handle(11) };
-@@ -12324,6 +12331,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -12654,6 +12661,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  		RGFX_OP_ENCODER_BEGIN_RENDER,
  		RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFER,
@@ -91,7 +91,7 @@ index ee412141b6a2a85085d44cf61ffb03d009cb878a..067d85a6d26a6f9fb19f718528144854
  		RGFX_OP_RENDER_SET_VIEWPORT,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFERS,
  		RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-@@ -12366,6 +12374,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -12696,6 +12704,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  		CHECK(walk.next(&tag, &len, &body, &body_len));
  		CHECK(i < want_n);
  		CHECK(tag == want[i]);

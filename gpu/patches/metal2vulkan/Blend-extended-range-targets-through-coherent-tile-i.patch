@@ -7,31 +7,34 @@ watchOS backboardd uses a two-plane XR10 blend on a GPU with coherent tile reads
 
 Upstream-Status: Pending
 Signed-off-by: Everett <everettjf@live.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
  .../lower/stage_io/extended_unorm_color.rs    |  9 ++--
+ .../metal2vulkan/src/pipeline/color_writes.rs |  6 ++-
+ crates/metal2vulkan/src/pipeline/compile.rs   |  4 +-
  .../src/pipeline/link/graphics.rs             | 14 ++++--
- .../tests/engine_extended_range/targets.rs    | 44 +++++++++++++++++++
- 4 files changed, 61 insertions(+), 8 deletions(-)
+ .../tests/engine_extended_range/targets.rs    | 45 +++++++++++++++++++
+ 6 files changed, 68 insertions(+), 12 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index f99b847f7454ea6d1505d823bc00dd77237a29ce..eee625d1b58e06ca927c198cce033b04302d9000 100644
+index 7c09ba70840f7502d6f63727f24fb0d4f68cc805..8855021ba8e9f8a799311784af7545593980fb52 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2474;
-+pub const SEMANTICS_VERSION: u32 = 2475;
+-pub const SEMANTICS_VERSION: u32 = 2495;
++pub const SEMANTICS_VERSION: u32 = 2496;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-index 3e3deaee3dd610e40561d2a0f0045edf614ee891..966bb33c58cc846909938ac25bbd5ee2770632b3 100644
+index 2d8b0d430569ddb823f5f5ea183e165fee9a5211..54540f465de0560bdfd82cfd1cd62e387efdbf62 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-@@ -128,8 +128,7 @@ fn refused_blend(e: ExtendedUnormColor) -> Error {
+@@ -142,8 +142,7 @@ fn refused_blend(e: ExtendedUnormColor) -> Error {
  }
  
  /// Plan a shader-emulated RGB blend for color attachment `color` (`RGB10A8_2P_XR10` or
@@ -41,7 +44,7 @@ index 3e3deaee3dd610e40561d2a0f0045edf614ee891..966bb33c58cc846909938ac25bbd5ee2
  /// Retains the pipeline refusal whenever primitive-order reads of every destination plane the
  /// blend uses cannot be guaranteed (e.g. feedback-loop / dynamic-rendering paths, `bare` passes
  /// without input attachments, devices without rasterization-order color attachment access,
-@@ -146,7 +145,11 @@ fn plan_shader_blend(
+@@ -160,7 +159,11 @@ fn plan_shader_blend(
      if e.plane.is_some() && cx.inputs.multisampled {
          return Err(Unsupported::format_use(FormatCause::TwoPlaneSamples).into());
      }
@@ -54,11 +57,47 @@ index 3e3deaee3dd610e40561d2a0f0045edf614ee891..966bb33c58cc846909938ac25bbd5ee2
      if !cx.profile.fields().enabled.features.contains(&ordered) {
          return Err(refused_blend(e));
      }
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index f2e7e74fec722d73996a473c56600ed1cfbb1fa7..bd65352e98530abf761b088003f24b5f262cf530 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -639,10 +639,14 @@ pub(crate) fn input_attachments(
+ }
+ 
+ /// The extra inputs of a subpass that takes both planes of a two-plane colour.
+-/// Both must fit the descriptor set. They are never tile-image inputs.
++/// An ordinary two-plane fetch requires subpass inputs. A shader blend can
++/// also read its destination through coherent tile images.
+ pub(crate) fn add_plane_inputs(inputs: &mut crate::pipeline::LoweringInputs) {
+     use crate::pipeline::sym::SampledType;
+     for (&color, e) in &inputs.extended_unorm_colors {
++        if inputs.tile_image_attachments && e.blend.is_none() {
++            continue;
++        }
+         if let Some(plane) = e.plane.filter(|&i| i < crate::pipeline::IN_PLACE_COLORS) {
+             inputs.input_attachments.insert(color, SampledType::Float);
+             inputs.input_attachments.insert(plane, SampledType::Float);
+diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
+index a98cae40a6a0df5765683be97c76be0feed83987..077743e5cbf30a7258cabcf255dce1619e920643 100644
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -2715,10 +2715,8 @@ pub(crate) fn fragment_inputs(
+             d.alpha_to_coverage,
+             p,
+         );
+-        if !v.tile_image_attachments {
+-            crate::pipeline::color_writes::add_plane_inputs(&mut out);
+-        }
+         out.tile_image_attachments = v.tile_image_attachments;
++        crate::pipeline::color_writes::add_plane_inputs(&mut out);
+     }
+     out.rotated_colors = crate::pipeline::color_writes::rotated_colors(d.color_attachments, p);
+     out.alpha_in_red_colors =
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index c70085f5f03461359df9ca063b8128d88e025975..054c1ddb27a269a92d4a4fb44898f0b688ccc798 100644
+index bdaae0ff917fddaf1dcef5cf78ba78035123959d..461fc89b646f02189686d0d71df7220981478446 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-@@ -423,9 +423,7 @@ pub fn graphics_state(
+@@ -421,9 +421,7 @@ pub fn graphics_state(
                                  if !crate::pipeline::extended_blend::shader_blend_supported(
                                      a.pixel_format,
                                      &b,
@@ -69,7 +108,7 @@ index c70085f5f03461359df9ca063b8128d88e025975..054c1ddb27a269a92d4a4fb44898f0b6
                                      return false;
                                  }
                                  let has_input = |slot: u32| {
-@@ -436,7 +434,15 @@ pub fn graphics_state(
+@@ -434,7 +432,15 @@ pub fn graphics_state(
                                              )
                                      })
                                  };
@@ -87,12 +126,12 @@ index c70085f5f03461359df9ca063b8128d88e025975..054c1ddb27a269a92d4a4fb44898f0b6
                                  }
                                  if metal::format::second_plane(a.pixel_format).is_some()
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index 8c90be1b7dd8b38732ba499b5c265bc068a8ba78..8b61726bed92f46f91ba333fbe9bbd21a90b548e 100644
+index a167cc0a6e54c0c0113f1099037e5c328b2bde48..c85cf97b5892a83d9e67618529c101f585744865 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -1566,3 +1566,47 @@ fn ordered_r32_add_reads_the_input_only_without_native_blend() {
-         check_words_valid(&words, &f.requirements, p).unwrap();
-     }
+@@ -1980,3 +1980,48 @@ fn ordered_r32_add_requires_a_single_sample_float_input() {
+         Err(Error::NeedsInput(RuntimeInput::ColorWrites))
+     ));
  }
 +
 +/// watchOS backboardd uses SourceIn with a separate destination alpha plane.
@@ -122,6 +161,7 @@ index 8c90be1b7dd8b38732ba499b5c265bc068a8ba78..8b61726bed92f46f91ba333fbe9bbd21
 +    inputs.input_attachments =
 +        crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, p);
 +    inputs.tile_image_attachments = true;
++    crate::pipeline::color_writes::add_plane_inputs(&mut inputs);
 +    let v = compile(&bc, "rt6_fill_vertex", p).expect("vertex");
 +    let f = compile_with(&bc, "rt6_fill_rgba16float", p, &inputs).expect("tile blend");
 +    assert!(!f

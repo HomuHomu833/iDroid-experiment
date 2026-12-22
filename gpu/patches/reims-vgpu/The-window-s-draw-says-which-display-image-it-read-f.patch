@@ -15,11 +15,12 @@ before a late notice can reach it, and a notice stays pending across a draw that
 iDroid: 4dd9653
 Upstream-Status: Pending
 Signed-off-by: 刘企翔 <iwyxdxl@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-graphics/src/device.rs    | 18 +++++
- crates/reims-vgpu/src/graphics.rs           | 41 +++++++++-
- crates/reims-vgpu/src/graphics/rt_window.rs | 83 +++++++++++++++++++++
- 3 files changed, 138 insertions(+), 4 deletions(-)
+ crates/reims-vgpu/src/graphics.rs           | 40 ++++++++--
+ crates/reims-vgpu/src/graphics/rt_window.rs | 84 +++++++++++++++++++++
+ 3 files changed, 137 insertions(+), 5 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
 index bf5a719823719163e86ae17cf6aec37bee1b985f..52daf6c13178851f968fb30e6c65709813558eb9 100644
@@ -51,10 +52,10 @@ index bf5a719823719163e86ae17cf6aec37bee1b985f..52daf6c13178851f968fb30e6c657098
      /// on whichever thread gives it: the platform's that run a command buffer's handlers, where a
      /// drain's or a display hold's answer is given as the buffer completes, hold up every queue's
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 08f7cf930e0414b859fee206bf2539a5d109c2e7..859523d9e58e1f897a719bb49e37acdaa15a9671 100644
+index bd6d65cef2f9bf6af90d866d6da19ab89660d2f4..d1ce3d2265318b1e79738e42a142eb164b7c3bd1 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -2748,7 +2748,7 @@ pub(crate) struct DisplayHold {
+@@ -2791,7 +2791,7 @@ pub(crate) struct DisplayHold {
      /// The block the texture lies in, its offset and size; `None` for one in none.
      span: Option<(u64, u64)>,
      /// Given when the hold goes.
@@ -63,8 +64,17 @@ index 08f7cf930e0414b859fee206bf2539a5d109c2e7..859523d9e58e1f897a719bb49e37acda
      /// Whether every write of the bytes the texture reads is the platform's work, queued behind
      /// a window draw of it scheduled before ([`SurfacePresent`]'s `queued`): a draw of it
      /// then holds the presents' answers until it is scheduled, not until it has finished
-@@ -2759,6 +2759,23 @@ pub(crate) struct DisplayHold {
-     stamps: summary::DrawStamps,
+@@ -2839,7 +2839,7 @@ impl DisplayHold {
+     /// and a present replaces what the display shows before it asks this, so of the two, at
+     /// least the later finds the other's work.
+     fn hand_over_if_awaited(&self) -> bool {
+-        let awaited = !self.answers.lock().is_empty();
++        let awaited = !self.answers.lock().released.is_empty();
+         if awaited {
+             self.handed.store(true, Ordering::Release);
+         }
+@@ -2853,6 +2853,23 @@ impl DisplayHold {
+     }
  }
  
 +#[derive(Default)]
@@ -87,7 +97,7 @@ index 08f7cf930e0414b859fee206bf2539a5d109c2e7..859523d9e58e1f897a719bb49e37acda
  impl Drop for DisplayHold {
      fn drop(&mut self) {
          if let Some((at, size)) = self.span {
-@@ -2767,7 +2784,7 @@ impl Drop for DisplayHold {
+@@ -2861,7 +2878,7 @@ impl Drop for DisplayHold {
                  trail::Held::at(None, Some(at)),
              );
          }
@@ -96,19 +106,13 @@ index 08f7cf930e0414b859fee206bf2539a5d109c2e7..859523d9e58e1f897a719bb49e37acda
              answer();
          }
      }
-@@ -2997,13 +3014,19 @@ impl<P: Platform> Presented<P> {
+@@ -3117,10 +3134,13 @@ impl<P: Platform> Presented<P> {
+             return answer;
          }
-         let join = Arc::new(DisplayHold {
-             span: None,
--            answers: Mutex::new(vec![answer]),
-+            answers: Mutex::new(DisplayHoldAnswers {
-+                released: vec![answer],
-+                ..Default::default()
-+            }),
-             queued: false,
-             stamps: summary::DrawStamps::default(),
-         });
-         for hold in held {
+         let join = Arc::new(DisplayHold::of_no_block());
+-        join.answers.lock().push(answer);
++        join.answers.lock().released.push(answer);
+         for hold in &held {
              let join = Arc::clone(&join);
 -            hold.answers.lock().push(Box::new(move || drop(join)));
 +            hold.answers
@@ -116,9 +120,9 @@ index 08f7cf930e0414b859fee206bf2539a5d109c2e7..859523d9e58e1f897a719bb49e37acda
 +                .released
 +                .push(Box::new(move || drop(join)));
          }
-         drop(live);
-         Box::new(move || drop(join))
-@@ -3329,6 +3352,12 @@ impl<P: Platform> DrawnPresents<P> {
+         // What the display shows, read once the waits are pushed: a present that replaces it
+         // from here finds them, and hands its hold over itself ([`Self::show`]). Compared by
+@@ -3777,6 +3797,12 @@ impl<P: Platform> DrawnPresents<P> {
              {
                  hold.stamps.drawn(clock.answers.now());
              }
@@ -131,7 +135,7 @@ index 08f7cf930e0414b859fee206bf2539a5d109c2e7..859523d9e58e1f897a719bb49e37acda
              drop((answers, hold));
          });
          no_catch(command_buffer.add_completed_handler(OnFault::Die, finished));
-@@ -5968,6 +5997,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6478,6 +6504,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                  // Its block is held from here, before the texture's destroy and the block's
                  // release can come: the present shows it later.
                  let shown = presented.hold(texture, view, span, queued);
@@ -143,10 +147,10 @@ index 08f7cf930e0414b859fee206bf2539a5d109c2e7..859523d9e58e1f897a719bb49e37acda
                  self.presents.present(
                      display,
 diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
-index a273f5875ccaf2374fa0e18a04b743a3f36c42a1..475cda9ab9a57cffe7c6e16083c440be6d7c7f20 100644
+index 57b4758ba728ab90d2f8f7c143dd33c4d2b64608..6b2df04ce2275e59bc74a668263e966dfc53c4be 100644
 --- a/crates/reims-vgpu/src/graphics/rt_window.rs
 +++ b/crates/reims-vgpu/src/graphics/rt_window.rs
-@@ -191,6 +191,26 @@ struct RtPresenter {
+@@ -195,6 +195,26 @@ struct RtPresenter {
      presented_size: Option<(u64, u64)>,
  }
  
@@ -173,7 +177,7 @@ index a273f5875ccaf2374fa0e18a04b743a3f36c42a1..475cda9ab9a57cffe7c6e16083c440be
  impl Presenter for RtPresenter {
      /// The window's direct route's look, where the window has one and it waits on a release
      /// (`super::direct`): nothing otherwise, with no runtime entry, as on every host without a
-@@ -255,6 +275,8 @@ impl Presenter for RtPresenter {
+@@ -260,6 +280,8 @@ impl Presenter for RtPresenter {
                  if !swapchain.encode_ready(frame, &command_buffer) {
                      return None;
                  }
@@ -182,7 +186,7 @@ index a273f5875ccaf2374fa0e18a04b743a3f36c42a1..475cda9ab9a57cffe7c6e16083c440be
                  presents.after(&command_buffer);
                  if window_times::on() {
                      // Its GPU time, for the host's summary (the module doc).
-@@ -311,6 +333,67 @@ mod tests {
+@@ -339,6 +361,68 @@ mod tests {
          }
      }
  
@@ -203,6 +207,7 @@ index a273f5875ccaf2374fa0e18a04b743a3f36c42a1..475cda9ab9a57cffe7c6e16083c440be
 +            let hold = Arc::new(DisplayHold {
 +                span: None,
 +                queued,
++                handed: Default::default(),
 +                stamps: Default::default(),
 +                answers: parking_lot::Mutex::new(DisplayHoldAnswers {
 +                    copied: Some(Box::new(move || {

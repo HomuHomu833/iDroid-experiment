@@ -12,4 +12,14 @@
     <string name="phone_quality_no_clock">상태 표시줄에 시계 없음</string>
     <string name="phone_pixel_perfect">픽셀 퍼펙트 디스플레이</string>
     <string name="phone_pixel_perfect_detail">화면에 맞으면 iPhone 화면을 1:1 배율로 가운데에 두고 검은 여백을 채웁니다. 창이 작으면 화면에 맞게 축소합니다.</string>
+    <string name="phone_points_auto">자동 · %1$d pt(%3$d× %2$s, 화면에 맞춤)</string>
+    <string name="phone_points_auto_native">자동 · %1$d pt(%3$d× %2$s, 원본 1:1)</string>
+    <string name="phone_points_auto_min">자동 · %1$d pt(%3$d× %2$s, 최소 너비)</string>
+    <string name="phone_points_auto_fallback">자동 · %1$d pt(%3$d× %2$s)</string>
+    <string name="phone_points_auto_cpu">자동 · CPU 사용 시 %1$d pt(2× %2$s)</string>
+    <string name="settings_dynamic_island">다이내믹 아일랜드</string>
+    <string name="settings_dynamic_island_off">끔</string>
+    <string name="settings_dynamic_island_activities">실시간 현황과 함께</string>
+    <string name="settings_dynamic_island_always">항상</string>
+    <string name="settings_dynamic_island_detail">iPhone 14의 노치 위치에 iOS가 인터페이스 크기에 맞춘 자체 다이내믹 아일랜드를 표시합니다. 실시간 현황과 함께를 선택하면 실행 중일 때만 아일랜드가 나타나고, 항상을 선택하면 iPhone처럼 유휴 상태에서도 알약 모양이 표시됩니다. 다음 iPhone 부팅 때 적용됩니다.</string>
 </resources>

@@ -25,10 +25,10 @@ Signed-off-by: eepytofu <100450669+eepytofu@users.noreply.github.com>
  3 files changed, 130 insertions(+), 11 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/Cargo.toml b/crates/reims-vgpu-c/Cargo.toml
-index e5725f9fa89db1de0f1b416199893d847192ad9c..f12aff05878c4e66e8d420876fd87a66f3855b1e 100644
+index b94c68514c312b9aea7fe0e39a52a6e668e8954f..0cbafb1e5ef771e4db529b9ad40bb6b805220df8 100644
 --- a/crates/reims-vgpu-c/Cargo.toml
 +++ b/crates/reims-vgpu-c/Cargo.toml
-@@ -37,10 +37,14 @@ log.workspace = true
+@@ -39,10 +39,14 @@ reims-vgpu-wireless.workspace = true
  [target.'cfg(unix)'.dependencies]
  libc.workspace = true
  
@@ -46,11 +46,11 @@ index e5725f9fa89db1de0f1b416199893d847192ad9c..f12aff05878c4e66e8d420876fd87a66
  # `exception::catch` around every call of a host function (`ffi::host_call`, `ffi/catch/macos.rs`).
  objc2.workspace = true
 diff --git a/crates/reims-vgpu-c/build.rs b/crates/reims-vgpu-c/build.rs
-index ff9a4c13a577034f26c3923f2bdacc3e7f1e9317..62acd41be1465d94300ac3b9c23fb7b8d1a6423d 100644
+index 9373a88cdcddcd9899cb1e60eee0ea5d0065bade..d156458ae54a3475125313566ac0d01e3de33bd1 100644
 --- a/crates/reims-vgpu-c/build.rs
 +++ b/crates/reims-vgpu-c/build.rs
-@@ -27,12 +27,123 @@ const SOURCES: [&str; 7] = [
-     "crates/reims-vgpu-window",
+@@ -28,12 +28,123 @@ const SOURCES: [&str; 8] = [
+     "crates/reims-vgpu-wireless",
  ];
  
 -fn main() {
@@ -175,10 +175,10 @@ index ff9a4c13a577034f26c3923f2bdacc3e7f1e9317..62acd41be1465d94300ac3b9c23fb7b8
  
  /// Stamps the library with the commit its tree is at (`src/build_stamp.rs`), as
 diff --git a/crates/reims-vgpu-c/src/lib.rs b/crates/reims-vgpu-c/src/lib.rs
-index bfdd0480a9fa48509de238b6cf0cbbaa4d8a410d..2d7059ea5bcf5f3df37b9c994179668bffe4646a 100644
+index 1763d51f06c826a2122bcda4ae6aaab6367069f0..859423416c0312a55454720ee459462b188d7bc4 100644
 --- a/crates/reims-vgpu-c/src/lib.rs
 +++ b/crates/reims-vgpu-c/src/lib.rs
-@@ -39,15 +39,19 @@ mod table;
+@@ -43,15 +43,19 @@ mod table;
  
  pub use status::RvgStatus;
  

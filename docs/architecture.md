@@ -258,6 +258,13 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   Each service has one event queue owner. Matching iterators retain the generation
   of each device so a delayed termination still identifies the departing device.
   Detaching discards undelivered input and releases controls already sent to the reader.
+- **CarPlay touch input.** On an iPhone guest, `airplayd` can register one AirPlay
+  touchscreen through `IOHIDResource`. A separate digitizer in `backboardd` publishes
+  the receiver's `displayUUID` and keeps its contacts apart from the built-in panel.
+  The supported layout is the two-contact, 12-byte report in
+  [carplay_touch.h](../kernel/carplay_touch.h). Reconnecting invalidates the old
+  producer. A late report or close cannot affect the new session. This input path
+  does not start CarPlay services or set up a receiver connection.
 - **External keyboards.** Only connected keyboards publish HID services. The panel sends
   all eight slots on connection, including empty slots for devices unplugged during boot.
   On removal, held keys are released on the old queue before the service terminates.
@@ -514,6 +521,43 @@ its actual routes before each write. Android controls encoding and
 transmission to the physical headset. This covers media playback only.
 There is no call audio, microphone, AVRCP or LE Audio support.
 
+#### Wireless iAP2 over Bluetooth
+
+On Android 16 or later, add `--carplay-bluetooth` to the phone's
+`ikernel.args` and restart the guest. The option requires the existing
+Nearby devices permission, a regular iPhone boot and a head unit already
+paired with Android. It enables the Bluetooth transport only. Display
+output and the switch to a wireless network require separate support.
+
+1. Open **Settings → Bluetooth** in the guest. A foreground Classic inquiry
+   following panel input opens a secure Wireless iAP service for up to
+   45 seconds. Start a connection from the head unit as the page opens.
+2. The panel watches for that connection alongside ordinary discovery.
+   An active headset keeps its one-interval reporting delay. The accessory
+   can still appear when an existing link prevents radio discovery.
+   Tap its row while the page is in front. The selection must follow a
+   successful report and match the same socket and peer.
+3. Guest confirmation or a saved association still goes through
+   `bluetoothd`. The panel sends a separate `S` marker on the paging socket
+   before the name and class. After the controller's `?` it rechecks the
+   bond and the secure RFCOMM socket and replies with `S` and the observed
+   encryption key size. Android 16 may have established the encrypted
+   link before the panel registered for broadcasts. In that case the
+   panel sends zero for unknown and the controller reports the size
+   query as unsupported.
+
+After an accepted inquiry (`I`), a separate socket (`J`) keeps the
+selection window open past Inquiry Complete. Controller reset or
+power-off closes that socket, the listener and any unselected connection.
+The listener also closes on selection, timeout and loss of focus.
+
+The selected connection advertises only the Wireless iAP accessory service over
+SDP. The guest opens RFCOMM channel 1 with credit-based flow control.
+The panel passes the byte stream through unchanged. A bounded socket
+reader hands data and EOF to the sink thread. Closing the channel,
+losing focus or ending the boot retires the stream. `BluetoothSinkTest`
+exercises the protocol and reader with in-memory packets.
+
 #### Low energy discovery
 
 To test, use an iOS app with `NSBluetoothAlwaysUsageDescription`, allow
@@ -593,6 +637,17 @@ the app's network access:
   as the file can outlive the panel. A change of the route (its availability or
   the source address it selects) makes all their results unread again. Duplicates surviving a fork share the client and
   flow tables with the parent, along with the descriptor's readiness.
+- The process that adds an NECP client may hand it to another by its id, as `airplayd` hands
+  the screen's stream to `avconferenced`: the parameters are kept in a table shared by all
+  processes (`necp-offers`) until one claims the client or its creator removes it. The
+  creator's descriptor loses the claimed client, and the readiness of its unread result, at
+  its next call on that descriptor or within three seconds; on XNU it does at once.
+- A control message that Linux has no counterpart for does not fail a UDP send, as on XNU: the
+  datagram goes without it. `Network.framework` sets `SO_TRAFFIC_CLASS` this way on each
+  packet of a video stream.
+- A socket's low-water marks (`SO_SNDLOWAT`, `SO_RCVLOWAT`) are kept as XNU keeps them, at
+  most the buffer's size. Linux refuses to set the send mark, which `Network.framework` sets to
+  a datagram's size when the datagram would block, before it waits to send it again.
 - The optional `idroid-dns` daemon uses Android's resolver for IPv4 lookups. It answers
   `Network.framework` on `com.apple.dnssd.service`. For libc's `getaddrinfo`, it answers
   `mDNSResponder` on the guest's private UDP port `127.0.0.1:53`. It starts at boot so a
@@ -684,6 +739,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `fw/` | `isa_census.py` (which instructions the firmware's cache uses) |
 | `tools/fwprep/` | firmware preparation (Go), on device and host alike: AEA/APFS extraction, shared cache (`cache.go`), IOKit registry (`registry.go`), Data volume (`data.go`), launchd job cache (`launchd.go`); built by `scripts/build-fwprep.sh` |
 | `tools/` | `panel.py` (panel and audio link client), `display-relay.c`, `gen_logo.py`, `gen_mig_names.py`, `gen_trap_names.py` |
+| `guest/airplay/` | hardware HEVC encoder for screen mirroring to an AirPlay receiver ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |

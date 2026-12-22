@@ -1,0 +1,20 @@
+descriptors: 1
+parameters: whole=1 the client's=1
+parameters, an exact buffer: 1
+parameters, a short buffer: r=-1 errno=22 readable=1
+parameters, no buffer: r=-1 errno=22 readable=1
+parameters, a null id: r=-1 errno=2 readable=1
+parameters, an unknown id: r=-1 errno=2 readable=1
+parameters, the other descriptor: r=-1 errno=2 readable=0
+add, 2048 bytes: r=0 errno=0
+add, 2049 bytes: r=-1 errno=22
+claim, not delegated: r=-1 errno=2 readable=0
+claim, a null id: r=-1 errno=2 readable=0
+claim, no id: r=-1 errno=22 readable=0
+claim, an 8-byte id: r=-1 errno=22 readable=0
+claim, an unknown id: r=-1 errno=2 readable=0
+remove: r=0
+remove, again: r=-1 errno=2 readable=0
+claim, delegated in 4 bytes: r=-1 errno=2 readable=0
+add, delegated to another process: r=-1 errno=1
+end: reached

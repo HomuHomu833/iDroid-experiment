@@ -58,7 +58,7 @@ void registered();
 // Host display, touch, and audio threads stay strictly ahead at -8.
 extern bool g_qos_nice;
 void qos_nice_init();
-void qos_nice_reset_self();
+void qos_nice_reset_self(uint32_t initial_qos = 0);
 void qos_nice_apply(uint32_t qos);
 void qos_nice_background(bool background);
 void qos_nice_set_self(qos_nice::SetSelfAction act);

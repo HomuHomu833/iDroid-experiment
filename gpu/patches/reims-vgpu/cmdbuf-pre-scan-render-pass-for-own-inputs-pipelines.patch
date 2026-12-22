@@ -41,10 +41,10 @@ index dc87c01a6670e77a686e2d7f4747b58d36071176..3a6ebd5835413e315c353feb5746bcd1
 +    fn set_prefer_own_inputs(&self, _prefer: bool) {}
  }
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-index fa913d9e3d02077443255cdbebb01f17046e7b86..32306481e02a874e5085f5e0e9d78982c3954d21 100644
+index 8b96f51411051c0f17291afc6560a4190ccb0a0e..cbd7fd2194fba9e6df5415090c2b2f9f0636e38b 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-@@ -677,6 +677,11 @@ pub trait RenderPipeline: Handle {
+@@ -675,6 +675,11 @@ pub trait RenderPipeline: Handle {
      fn texture_slot_writes(&self, _function: RenderFunction, _index: u64) -> Option<bool> {
          None
      }
@@ -112,10 +112,10 @@ index df0cd48f8f85b1850c40ee9c0bd6e5496b201435..7bba3f88006b04fefd5fd316fa7e1d87
      /// class, and the line or point class its `inputPrimitiveTopology` names), which rt's make of
      /// the state (`make`) leaves to `RenderPipelineState::finish_pipeline`, on this thread, as a
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 48a993b0584c710f41f690b46d18368dffe0d3bc..54d9324e3b5992dfb76ca6ea9ad8c66a63754c99 100644
+index 06a01838412f7ea31e2497c008de42e9bf2dd82b..855f6e308db4ae8e5c5142e8426206035ee227b4 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4539,9 +4539,19 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4545,9 +4545,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                      }
                      built => built?,
                  };
@@ -136,7 +136,7 @@ index 48a993b0584c710f41f690b46d18368dffe0d3bc..54d9324e3b5992dfb76ca6ea9ad8c66a
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
                  *encoder = Some(match cb.render_encoder(ON, &pass)? {
                      Some(enc) => {
-@@ -4952,21 +4962,48 @@ fn unknown_op(tag: u16) -> Raise {
+@@ -4958,21 +4968,48 @@ fn unknown_op(tag: u16) -> Raise {
      op_fault(format_args!("unknown op {tag:#06x}"))
  }
  
@@ -197,7 +197,7 @@ index 48a993b0584c710f41f690b46d18368dffe0d3bc..54d9324e3b5992dfb76ca6ea9ad8c66a
          }
          if matches!(
              tag,
-@@ -4981,28 +5018,59 @@ fn render_scissor_bounds(mut ops: &[u8]) -> Option<[u32; 4]> {
+@@ -4987,28 +5024,59 @@ fn render_scissor_bounds(mut ops: &[u8]) -> Option<[u32; 4]> {
              continue;
          }
          if op_group(tag) != RGFX_OP_GROUP_RENDER {
@@ -273,7 +273,7 @@ index 48a993b0584c710f41f690b46d18368dffe0d3bc..54d9324e3b5992dfb76ca6ea9ad8c66a
  }
  
  /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
-@@ -16833,5 +16901,50 @@ mod tests {
+@@ -16896,5 +16964,50 @@ mod tests {
              .concat();
              assert_eq!(render_scissor_bounds(&ops), None, "tag {tag:#x}");
          }

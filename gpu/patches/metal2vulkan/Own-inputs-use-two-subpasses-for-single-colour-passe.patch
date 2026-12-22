@@ -25,7 +25,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 9 insertions(+), 5 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index f05a31589b723458b20bef9b05bdd50dd6c2e993..c9875c40397527c277d42bfd397ea24b1bcd56c7 100644
+index a754200cafc7ae52e53949cdd62582621f69f6b0..10f0f6e595db14722a7510e4a6a4a1accd8e11aa 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
 @@ -10,7 +10,7 @@
@@ -37,7 +37,7 @@ index f05a31589b723458b20bef9b05bdd50dd6c2e993..c9875c40397527c277d42bfd397ea24b
  //!   attachments prepends an empty subpass 0 that references the pass's attachments and feeds the
  //!   drawing subpass (subpass 1) through a by-region dependency, so attachment loads complete in
  //!   subpass 0 and tile-based renderers stay on their on-chip tile path across load and input
-@@ -212,7 +212,7 @@ impl Shape {
+@@ -210,7 +210,7 @@ impl Shape {
      }
  
      /// Whether this render pass object prepends an empty subpass 0 before its drawing subpass:
@@ -46,7 +46,7 @@ index f05a31589b723458b20bef9b05bdd50dd6c2e993..c9875c40397527c277d42bfd397ea24b
      ///
      /// Single-sample passes have no resolve attachments, so a pipeline's compatibility object and
      /// each pass's object keep identical attachment references across both subpasses (Vulkan 1.4,
-@@ -221,7 +221,7 @@ impl Shape {
+@@ -219,7 +219,7 @@ impl Shape {
      /// path across load and `subpassLoad`.
      pub(crate) fn two_subpasses(&self) -> bool {
          self.inputs.is_some()
@@ -56,10 +56,10 @@ index f05a31589b723458b20bef9b05bdd50dd6c2e993..c9875c40397527c277d42bfd397ea24b
              && self.depth_stencil_resolve.is_none()
              && (self.attachments.iter()).all(|a| a.samples == vk::SampleCountFlags::TYPE_1)
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 4d58e16d4b4a2f24a9144d4e4f7eb3bcf676f2f5..edfbc5d414cf4cdc603b4a59096284ef5348ee0f 100644
+index 3bffe4da573adf49f82a5f0c4f7cfac6022444da..bcce89df88509ecd1eaecb07fa65371ae178aa06 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -80,7 +80,7 @@ fn the_no_inputs_form_takes_no_input() {
+@@ -79,20 +79,24 @@ fn the_no_inputs_form_takes_no_input() {
  }
  
  #[test]
@@ -67,8 +67,7 @@ index 4d58e16d4b4a2f24a9144d4e4f7eb3bcf676f2f5..edfbc5d414cf4cdc603b4a59096284ef
 +fn single_sample_colour_own_inputs_takes_two_subpasses() {
      let one = |colors: &[vk::Format]| Form {
          colors: colors.to_vec(),
-         planes: 0,
-@@ -88,13 +88,17 @@ fn single_sample_multi_colour_own_inputs_takes_two_subpasses() {
+         depth: D,
          stencil: D,
          samples: vk::SampleCountFlags::TYPE_1,
      };
@@ -83,7 +82,7 @@ index 4d58e16d4b4a2f24a9144d4e4f7eb3bcf676f2f5..edfbc5d414cf4cdc603b4a59096284ef
      assert!(!Shape::of(&one(&[]), true).two_subpasses());
 +    assert!(!Shape::of(&one(&[A]), false).two_subpasses());
      assert!(!Shape::of(&one(&[A, B]), false).two_subpasses());
-+    assert!(!Shape::of(&form(&[A], 0, D, D), true).two_subpasses());
-     assert!(!Shape::of(&form(&[A, B], 0, D, D), true).two_subpasses());
++    assert!(!Shape::of(&form(&[A], D, D), true).two_subpasses());
+     assert!(!Shape::of(&form(&[A, B], D, D), true).two_subpasses());
  }
  

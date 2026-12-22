@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -308,6 +310,14 @@ var codePatches = []codePatch{
 		words: []uint32{branch(0x229366B38, 0x2300DE040) | 0x80000000, 0x910103E0}},
 	{addr: 0x229366B5C, phone: true, sum: "27b44ae046e4fe6856c456d0d2b573ccbbb3e71ba58c0e4327f5a2fbd26ac7d3",
 		words: []uint32{branch(0x229366B5C, 0x2300DE040) | 0x80000000}},
+	// VideoProcessing (24B156): for the usages of a video stream, the screen sent to an AirPlay
+	// receiver's among them, a compression session takes HEVC to its own rate control. That
+	// needs statistics of each frame that only Apple's encoder gives and fails every frame
+	// without them (-12902). Take HEVC the way the other usages go, with the frames as the
+	// encoder makes them: the phone's hardware encoder keeps to the rate itself
+	// (guest/airplay). Without Apple's hardware neither way has another encoder.
+	{addr: 0x22C7A5298, phone: true, sum: "5a376905b758f6550042c329a2377c53b247fdc62698ea494096e2a706df4359",
+		words: []uint32{branch(0x22C7A5298, 0x22C7A5314)}},
 }
 
 const posterPC = 0x222D56470
@@ -837,6 +847,8 @@ var macCodePatches = []codePatch{
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
+	// AppleTV14,1 24K312 uses the GPU. Only the generic cache preparation applies.
+	"ea61f97a47773ae1b13f1679d66c1aba": nil,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }
@@ -1410,7 +1422,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-10\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time
+	phoneCachePatchVersion = "phone-11\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder
 )
 
 func refreshCachePatches(root string) error {
@@ -1574,25 +1586,161 @@ const macCachePatchVersion = "mac-7\n"
 // The index still points at the old, empty symbols after upgrading CoreUI.
 // Drop only the generated indexes before login. IconServices reuses the shared
 // image store, including all the unrelated app icons.
-func clearMacIconIndexes(root string) error {
+const macIconIndexRetryFile = "System/Library/Caches/idroid/mac-icon-index-retry.json"
+
+type macIconIndexIdentity struct {
+	Path  string `json:"path"`
+	Dev   uint64 `json:"dev"`
+	Ino   uint64 `json:"ino"`
+	Size  int64  `json:"size"`
+	Mtime int64  `json:"mtime"`
+}
+
+func iconIndexIdentity(p string, info os.FileInfo) (macIconIndexIdentity, error) {
+	if !info.Mode().IsRegular() {
+		return macIconIndexIdentity{}, fmt.Errorf("not a regular icon index: %s", p)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return macIconIndexIdentity{}, fmt.Errorf("cannot identify icon index: %s", p)
+	}
+	return macIconIndexIdentity{Path: p, Dev: uint64(st.Dev), Ino: st.Ino,
+		Size: info.Size(), Mtime: info.ModTime().UnixNano()}, nil
+}
+
+func sameMacIconIndex(a, b macIconIndexIdentity) bool {
+	return a.Path == b.Path && a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size && a.Mtime == b.Mtime
+}
+
+func readMacIconIndexRetries(root *os.Root) ([]macIconIndexIdentity, error) {
+	f, err := root.Open(macIconIndexRetryFile)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var pending []macIconIndexIdentity
+	if err := json.NewDecoder(f).Decode(&pending); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+func writeMacIconIndexRetries(root string, pending []macIconIndexIdentity) error {
+	path := filepath.Join(root, macIconIndexRetryFile)
+	if len(pending) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.Marshal(pending)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data)
+}
+
+func retryMacIconIndexes(root string, pending []macIconIndexIdentity) error {
 	r, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	indexes, err := fs.Glob(r.FS(), "private/var/folders/??/*/C/com.apple.iconservices/store.index")
-	if err != nil {
-		return err
-	}
+	var remaining []macIconIndexIdentity
 	var failures []error
-	for _, p := range indexes {
-		if st, err := r.Lstat(p); err == nil && st.Mode().IsRegular() {
-			if err := r.Remove(p); err != nil && !os.IsNotExist(err) {
-				failures = append(failures, err)
-			}
+	for _, expected := range pending {
+		valid, err := path.Match("private/var/folders/??/*/C/com.apple.iconservices/store.index", expected.Path)
+		if err != nil || !valid || !fs.ValidPath(expected.Path) {
+			failures = append(failures, fmt.Errorf("invalid icon index path in retry state"))
+			continue
+		}
+		info, err := r.Lstat(expected.Path)
+		if os.IsNotExist(err) || err == nil && !info.Mode().IsRegular() {
+			continue
+		}
+		if err != nil {
+			failures = append(failures, err)
+			remaining = append(remaining, expected)
+			continue
+		}
+		actual, err := iconIndexIdentity(expected.Path, info)
+		if err != nil {
+			failures = append(failures, err)
+			remaining = append(remaining, expected)
+			continue
+		}
+		// The old index was replaced or changed after the failed removal. Keep
+		// the regenerated index and forget this retry.
+		if !sameMacIconIndex(actual, expected) {
+			continue
+		}
+		if err := r.Remove(expected.Path); err != nil && !os.IsNotExist(err) {
+			failures = append(failures, err)
+			remaining = append(remaining, expected)
 		}
 	}
+	if err := writeMacIconIndexRetries(root, remaining); err != nil {
+		failures = append(failures, err)
+	}
 	return errors.Join(failures...)
+}
+
+func refreshMacIconIndexes(root string, discover bool) (bool, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	// The retry state is how a removal that fails in one boot is tried again in a
+	// later one. If it cannot be read or written, the removal still has to happen
+	// in this boot: keeping the old stamp would send the next boot through the
+	// upgrade again, and that boot would take an index IconServices rebuilt after
+	// the patch for a stale one and delete it.
+	pending, stateErr := readMacIconIndexRetries(r)
+	byPath := make(map[string]macIconIndexIdentity, len(pending))
+	for _, item := range pending {
+		byPath[item.Path] = item
+	}
+	if discover {
+		indexes, err := fs.Glob(r.FS(), "private/var/folders/??/*/C/com.apple.iconservices/store.index")
+		if err != nil {
+			return false, err
+		}
+		for _, p := range indexes {
+			if _, exists := byPath[p]; exists {
+				continue
+			}
+			info, err := r.Lstat(p)
+			if os.IsNotExist(err) || err == nil && !info.Mode().IsRegular() {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			item, err := iconIndexIdentity(p, info)
+			if err != nil {
+				return false, err
+			}
+			byPath[p] = item
+		}
+	}
+	paths := make([]string, 0, len(byPath))
+	for p := range byPath {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	pending = pending[:0]
+	for _, p := range paths {
+		pending = append(pending, byPath[p])
+	}
+	snapshotErr := writeMacIconIndexRetries(root, pending)
+	return true, errors.Join(stateErr, snapshotErr, retryMacIconIndexes(root, pending))
 }
 
 func refreshMacCachePatches(root string) error {
@@ -1616,6 +1764,9 @@ func refreshMacCachePatches(root string) error {
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
 	previous, err := os.ReadFile(stamp)
 	if err == nil && string(previous) == macCachePatchVersion {
+		if _, err := refreshMacIconIndexes(root, false); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot retry macOS icon indexes: %v\n", err)
+		}
 		return nil
 	}
 	if err := patchCache(dir); err != nil {
@@ -1635,8 +1786,12 @@ func refreshMacCachePatches(root string) error {
 		// Only invalidate on caches that received the glyph fix. A damaged
 		// icon cache must not prevent a boot or affect other users' indexes.
 		if slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == macNativeGlyphAddr }) {
-			if err := clearMacIconIndexes(root); err != nil {
+			ready, err := refreshMacIconIndexes(root, true)
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "fwprep: cannot refresh macOS icon indexes: %v\n", err)
+			}
+			if !ready {
+				return nil // keep the old stamp so the retry state can be written next boot
 			}
 		}
 	}

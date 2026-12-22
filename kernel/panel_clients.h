@@ -11,7 +11,6 @@ inline bool motion_client(const char* path) {
   const std::string_view exe(path);
   const char* expected;
   if (exe.ends_with("/Compass.app/Compass")) expected = "com.apple.compass";
-  else if (exe.ends_with("/Measure.app/Measure")) expected = "com.apple.measure";
   else return false;
   char identifier[64];
   return trap::entitlement(path, "application-identifier", identifier, sizeof identifier) &&

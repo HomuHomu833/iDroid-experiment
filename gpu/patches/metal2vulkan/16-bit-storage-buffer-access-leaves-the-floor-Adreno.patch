@@ -29,10 +29,10 @@ Signed-off-by: Tamim468 <Tamim468@users.noreply.github.com>
  8 files changed, 25 insertions(+), 25 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 9cbd2207ad651bba035c2b7a507cba3db1e5ccfe..53578e41af297ccc48b16b0304a40e24cefa6b40 100644
+index c23f0c5e98533b35a2a9b3319bfd361f7f938b81..f7532b785476163b3f7e202fa926931e0c5e2fcb 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -8418,7 +8418,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -8788,7 +8788,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `shaderImageGatherExtended` | `VkPhysicalDeviceFeatures` | a gather at an offset the shader computes; Vulkan 1.4 requires it |
  | `shaderInt16` | `VkPhysicalDeviceFeatures` | `short` and `ushort` in shaders |
  | `shaderInt8` | `VkPhysicalDeviceVulkan12Features` | `char` and `uchar` in shaders |
@@ -40,7 +40,7 @@ index 9cbd2207ad651bba035c2b7a507cba3db1e5ccfe..53578e41af297ccc48b16b0304a40e24
  | `scalarBlockLayout` | `VkPhysicalDeviceVulkan12Features` | buffer and push-constant blocks laid out as Metal lays them, where std430 cannot |
  | `uniformBufferStandardLayout` | `VkPhysicalDeviceVulkan12Features` | uniform blocks in std430 layout |
  | `vulkanMemoryModel` | `VkPhysicalDeviceVulkan12Features` | the translator's atomics and barriers |
-@@ -8795,6 +8794,7 @@ The other six are one feature each:
+@@ -9171,6 +9170,7 @@ The other six are one feature each:
  | `nullDescriptor` | `VkPhysicalDeviceRobustness2FeaturesEXT` | unowned texture slots use native null descriptors where enabled. Otherwise shader-side occupancy checks guard reads and writes; updates to the bitset precede the submission on the runtime queue. |
  | `robustImageAccess2` | `VkPhysicalDeviceRobustness2FeaturesEXT` | an image read or fetch out of range, past the view's levels included, answering Metal's texel (zero, alpha 1 for a format without alpha), with no check in the shader; where it is false, the translator emits an in-shader bounds check |
  | `storageBuffer8BitAccess` | `VkPhysicalDeviceVulkan12Features` | 8-bit values in storage buffers and device addresses: narrow 8-bit loads and stores where enabled; where it is false, the translator lowers 8-bit buffer accesses to 32-bit word loads and masked atomic stores |
@@ -49,10 +49,10 @@ index 9cbd2207ad651bba035c2b7a507cba3db1e5ccfe..53578e41af297ccc48b16b0304a40e24
  `sparseBinding` (`VkPhysicalDeviceFeatures`) chooses no form: device creation enables it only
  where the device offers imports over several dma-bufs (`Device::import_dma_bufs`, Imported
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index db98fca6860abde682c437b76edd390149323b6d..f1affea99ed24dee9b2fb47f385a820d554a416c 100644
+index 5b48f1500fbfbc56834bbd857c7ec7a6031c5781..e9f46a2c24ea8a70bb65bfa443bf4f7a581129b5 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -792,13 +792,12 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -793,13 +793,12 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // A gather at an offset the shader computes, as Metal's `gather` takes one. Vulkan 1.4
      // requires it of every device.
      feature!(core.shader_image_gather_extended => ShaderImageGatherExtended),
@@ -67,7 +67,7 @@ index db98fca6860abde682c437b76edd390149323b6d..f1affea99ed24dee9b2fb47f385a820d
      feature!(vulkan12.scalar_block_layout => ScalarBlockLayout),
      feature!(vulkan12.uniform_buffer_standard_layout => UniformBufferStandardLayout),
      feature!(vulkan12.vulkan_memory_model => VulkanMemoryModel),
-@@ -945,6 +944,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
+@@ -946,6 +945,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
      // reported; elsewhere the translator lowers 8-bit buffer accesses to 32-bit word loads and
      // masked atomic stores (Adreno 6xx under Turnip).
      feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
@@ -79,7 +79,7 @@ index db98fca6860abde682c437b76edd390149323b6d..f1affea99ed24dee9b2fb47f385a820d
  
  /// The feature device creation enables where the device reports it, for a render pipeline's logic
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 2fc42f453a4ac3a1af43b54c9638b5df55b405a5..44b21500f9cb751c7aa9163c43dc4ba056b35c9b 100644
+index a090732fef91017878347b39ec3bfc3805cac44d..47c20c3041701ebdeaa297377306759fddd5455a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -95,7 +95,6 @@ pub(super) fn at_the_floor() -> Queried {

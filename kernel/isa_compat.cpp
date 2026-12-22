@@ -23,12 +23,13 @@
 #include "log.h"
 #include "pacga.h"
 #include "plain_forms.h"
+#include "signals.h"
 #include "vm.h"
 
 namespace idroid::isa_compat {
 namespace {
 
-bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc, g_sha3, g_dit, g_sb, g_frintts;
+bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc, g_rcpc2, g_sha3, g_dit, g_sb, g_frintts;
 std::atomic<bool> g_cntpct{false};
 bool g_pacga_stubs = true;
 bool g_soft_pacga = false;
@@ -274,6 +275,54 @@ bool ldapr(mcontext_t& m, uint32_t insn) {
   return true;
 }
 
+// FEAT_LRCPC2 (LDAPUR{B,H,SB,SH,SW,}, STLUR{B,H,}): unscaled-offset load-acquire RCpc and
+// store-release instructions introduced in Armv8.4-A. Apple Silicon binaries (such as
+// Firefox and Rustudio on macOS) emit these unconditionally, trapping with SIGILL on
+// hosts that have FEAT_LRCPC (HWCAP_LRCPC) but lack FEAT_LRCPC2 (HWCAP_ILRCPC).
+bool rcpc2(mcontext_t& m, uint32_t insn) {
+  const unsigned size_bits = insn >> 30;
+  const unsigned opc = (insn >> 22) & 3u;
+  // Unallocated encodings: size=10 opc=11, size=11 opc=10/11.
+  if ((size_bits == 2 && opc == 3) || (size_bits == 3 && opc >= 2)) return false;
+
+  const unsigned size = 1u << size_bits;
+  const unsigned rn = (insn >> 5) & 31u;
+  const unsigned rt = insn & 31u;
+  if (rn == 31 && (m.sp & 15)) return false;  // CheckSPAlignment()
+
+  const int raw_imm = static_cast<int>((insn >> 12) & 0x1ffu);
+  const int imm = raw_imm >= 256 ? raw_imm - 512 : raw_imm;
+  const uint64_t addr = (rn == 31 ? m.sp : m.regs[rn]) + static_cast<uint64_t>(static_cast<int64_t>(imm));
+  if (!vm::range_in_guest(addr, size)) return false;
+
+  if (opc == 0) {
+    const uint64_t value = rt == 31 ? 0 : m.regs[rt];
+    if (idroid_guest_store_rel(reinterpret_cast<void*>(addr), value, size) < 0) return false;
+    m.pc += 4;
+    return true;
+  }
+
+  uint64_t value = 0;
+  if (idroid_guest_load_acq(reinterpret_cast<const void*>(addr), &value, size) < 0) return false;
+  if (opc == 2) {
+    // Sign-extend to 64 bits (LDAPURSB X, LDAPURSH X, LDAPURSW X).
+    switch (size) {
+      case 1: value = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(value))); break;
+      case 2: value = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(value))); break;
+      default: value = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(value))); break;
+    }
+  } else if (opc == 3) {
+    // Sign-extend to 32 bits, zero-extended into the 64-bit register (LDAPURSB W, LDAPURSH W).
+    switch (size) {
+      case 1: value = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(value))); break;
+      default: value = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(value))); break;
+    }
+  }
+  if (rt != 31) m.regs[rt] = value;
+  m.pc += 4;
+  return true;
+}
+
 // FEAT_SHA3 (EOR3, BCAX, RAX1, XAR): Apple Silicon arm64e binaries (such as macOS
 // Installer Progress and SecurityAgent) emit these without a runtime capability check,
 // trapping with SIGILL on ARMv8.2-A CPUs like Cortex-A76/A55.
@@ -326,6 +375,7 @@ void init() {
   g_address_pac = !(hwcap & HWCAP_PACA);
   g_generic_pac = !(hwcap & HWCAP_PACG);
   g_rcpc = !(hwcap & HWCAP_LRCPC);
+  g_rcpc2 = !(hwcap & HWCAP_ILRCPC);
   g_sha3 = !(hwcap & HWCAP_SHA3);
   g_dit = !(hwcap & HWCAP_DIT);
   g_sb = !(hwcap & HWCAP_SB);
@@ -333,11 +383,12 @@ void init() {
   // (also where the processor has PACGA: the shared cache may ask for it all the same, see emulate())
   if (getrandom(g_generic_key.data(), sizeof g_generic_key, 0) != sizeof g_generic_key)
     fatal("cannot initialize software PACGA key");
-  if (g_jscvt || g_address_pac || g_generic_pac || g_rcpc || g_sha3 || g_dit || g_sb || g_frintts)
-    ILOG(kLoad, "software ARM64 instructions:%s%s%s%s%s%s%s%s", g_jscvt ? " JSCVT" : "",
+  if (g_jscvt || g_address_pac || g_generic_pac || g_rcpc || g_rcpc2 || g_sha3 || g_dit || g_sb ||
+      g_frintts)
+    ILOG(kLoad, "software ARM64 instructions:%s%s%s%s%s%s%s%s%s", g_jscvt ? " JSCVT" : "",
          g_address_pac ? " address PAuth" : "", g_generic_pac ? " PACGA" : "",
-         g_rcpc ? " RCpc" : "", g_sha3 ? " SHA3" : "", g_dit ? " DIT" : "", g_sb ? " SB" : "",
-         g_frintts ? " FRINTTS" : "");
+         g_rcpc ? " RCpc" : "", g_rcpc2 ? " RCpc2" : "", g_sha3 ? " SHA3" : "",
+         g_dit ? " DIT" : "", g_sb ? " SB" : "", g_frintts ? " FRINTTS" : "");
 }
 
 // The host lets a guest read these counters only where its kernel enables them at EL0 (CNTKCTL_EL1),
@@ -425,7 +476,7 @@ bool emulate(ucontext_t* uc) {
   }
   if (g_frintts && (insn & 0xffbe7c00u) == 0x1e284000u)  // FRINT{32,64}{Z,X} Sd/Dd
     return frintts(m, insn);
-  if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc && !g_sha3) return false;
+  if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc && !g_rcpc2 && !g_sha3) return false;
   if (plain_forms::plain_form(insn, lacks()) && rewrite_page(m.pc)) return true;
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)
     return jscvt(m, insn);
@@ -443,6 +494,8 @@ bool emulate(ucontext_t* uc) {
   }
   if (g_rcpc && (insn & 0x3ffffc00u) == 0x38bfc000u)
     return ldapr(m, insn);
+  if (g_rcpc2 && (insn & 0x3f200c00u) == 0x19000000u)
+    return rcpc2(m, insn);
   if (g_address_pac && address_pac(m, insn)) return true;
   return rewritten_meanwhile(m.pc);
 }

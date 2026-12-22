@@ -26,10 +26,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  9 files changed, 56 insertions(+), 19 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 733d03f5821f1cf9d8957a939256c3ada6b029ec..300e012991834d4a5bdc1124e0061f2f566dd5c4 100644
+index 451b172581254a6683a54eba70ea9dfdf153fdea..f0ff7d175e6bd35a4798babbfe58e118e9a0e4bd 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -8368,7 +8368,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -8752,7 +8752,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `shaderInt16` | `VkPhysicalDeviceFeatures` | `short` and `ushort` in shaders |
  | `shaderInt8` | `VkPhysicalDeviceVulkan12Features` | `char` and `uchar` in shaders |
  | `storageBuffer16BitAccess` | `VkPhysicalDeviceVulkan11Features` | 16-bit values in buffers |
@@ -37,7 +37,7 @@ index 733d03f5821f1cf9d8957a939256c3ada6b029ec..300e012991834d4a5bdc1124e0061f2f
  | `scalarBlockLayout` | `VkPhysicalDeviceVulkan12Features` | buffer and push-constant blocks laid out as Metal lays them, where std430 cannot |
  | `uniformBufferStandardLayout` | `VkPhysicalDeviceVulkan12Features` | uniform blocks in std430 layout |
  | `vulkanMemoryModel` | `VkPhysicalDeviceVulkan12Features` | the translator's atomics and barriers |
-@@ -8744,6 +8743,7 @@ The other six are one feature each:
+@@ -9133,6 +9132,7 @@ The other six are one feature each:
  | `maintenance8` | `VkPhysicalDeviceMaintenance8FeaturesKHR` | a sample at a texel offset the shader computes, with the offset as the sample's own `Offset` operand; where it is false, the sample branches over the offset's values, each branch with its value as `ConstOffset`, which costs compile time (Known gaps of pipeline states) |
  | `nullDescriptor` | `VkPhysicalDeviceRobustness2FeaturesEXT` | unowned texture slots use native null descriptors where enabled. Otherwise shader-side occupancy checks guard reads and writes; updates to the bitset precede the submission on the runtime queue. |
  | `robustImageAccess2` | `VkPhysicalDeviceRobustness2FeaturesEXT` | an image read or fetch out of range, past the view's levels included, answering Metal's texel (zero, alpha 1 for a format without alpha), with no check in the shader; where it is false, the translator emits an in-shader bounds check |
@@ -46,10 +46,10 @@ index 733d03f5821f1cf9d8957a939256c3ada6b029ec..300e012991834d4a5bdc1124e0061f2f
  `sparseBinding` (`VkPhysicalDeviceFeatures`) chooses no form: device creation enables it only
  where the device offers imports over several dma-bufs (`Device::import_dma_bufs`, Imported
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 5d9da2bc63b1051006262affa4023f4a80c33137..21df28462e01f95b8e690742dcc90022017fdffc 100644
+index 2e446bce78c082666e4a84bc0fd477ebc8108473..46c2ae38dd44e327083b473d8008beb4ad0c1b15 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -788,14 +788,13 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -792,14 +792,13 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // A gather at an offset the shader computes, as Metal's `gather` takes one. Vulkan 1.4
      // requires it of every device.
      feature!(core.shader_image_gather_extended => ShaderImageGatherExtended),
@@ -65,7 +65,7 @@ index 5d9da2bc63b1051006262affa4023f4a80c33137..21df28462e01f95b8e690742dcc90022
      feature!(vulkan12.scalar_block_layout => ScalarBlockLayout),
      feature!(vulkan12.uniform_buffer_standard_layout => UniformBufferStandardLayout),
      feature!(vulkan12.vulkan_memory_model => VulkanMemoryModel),
-@@ -938,6 +937,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
+@@ -942,6 +941,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
      // reported; elsewhere the translator emits an in-shader bounds check.
      feature!(robustness2.robust_image_access2 => RobustImageAccess2),
      feature!(robustness2.null_descriptor => NullDescriptor),
@@ -77,7 +77,7 @@ index 5d9da2bc63b1051006262affa4023f4a80c33137..21df28462e01f95b8e690742dcc90022
  
  /// The feature device creation enables where the device reports it, for a render pipeline's logic
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 44294230c120e3b1116ce5553f33f184c4650e4b..c808ad78e1a586b9376396e8e894668983f03603 100644
+index 2f611f689a44d40e892f3017b59edcfaf8d7ed6c..a8afbc3cf919ca8b755311977846af8394a7a90d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -96,7 +96,6 @@ pub(super) fn at_the_floor() -> Queried {
@@ -189,7 +189,7 @@ index 3ea28113e74d3b19cbb9414021d0cb96876206a1..513f21313c3937d94b5cfc064b52aa8a
            "uniformBufferStandardLayout": true,
            "vulkanMemoryModel": true,
 diff --git a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
-index 104317ff2b6489a3cb5a998884770ead9fa750c0..6734d42dd492ccc8799ca3ba936c34da9cf76ff6 100644
+index 47bcff85af3182affa672b3a1b239b48535d15f1..86fbd2d3058bb0b891c6b7a90f78fb8a189ec8b8 100644
 --- a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
 +++ b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
 @@ -26,5 +26,5 @@ nvidia-rtx50-linux device 3e60daa1ade446f3c04750a0930210e119a4a0985ceb037d97d129

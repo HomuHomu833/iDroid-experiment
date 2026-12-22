@@ -23,4 +23,7 @@
     <string name="nav_back">뒤로</string>
     <string name="nav_switcher">앱 전환기</string>
     <string name="nav_output">Android 미디어 출력</string>
+    <string name="nav_pin">화면 고정(Android 제스처 차단)</string>
+    <string name="nav_unpin">화면 고정 해제</string>
+    <string name="nav_pin_unavailable">먼저 Android 보안 설정에서 앱 고정을 켜세요</string>
 </resources>

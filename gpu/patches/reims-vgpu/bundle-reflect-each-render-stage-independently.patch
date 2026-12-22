@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitestarzz <22902272+nitestarzz@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 06:28:19 +0800
+Subject: [PATCH] bundle: reflect each render stage independently
+
+An application can bind uniforms from just the fragment bindings.
+If a vertex stage has unreadable AIR, keep the fragment bindings and
+vice versa. Never pass a failed stage's partial result to the maker.
+
+The wrapper fallback for functions without MDSZ is in upstream f4ebad8.
+
+Upstream-Status: Pending
+Signed-off-by: nitestarzz <22902272+nitestarzz@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ guest/bundle/src/RgfxPipelineReflection.h    | 11 +++++++++--
+ guest/bundle/src/RgfxPipelineReflectionOf.mm | 18 ++++++++++++++----
+ 2 files changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxPipelineReflection.h b/guest/bundle/src/RgfxPipelineReflection.h
+index 49e9ed3f0224856ad1c0f3fdce6ee687521b3521..7895193224a2b74dbcb3bec48ca358ed6d48b7dd 100644
+--- a/guest/bundle/src/RgfxPipelineReflection.h
++++ b/guest/bundle/src/RgfxPipelineReflection.h
+@@ -82,6 +82,11 @@
+ //   - a binding, member, built-in or type of a kind no x86 Mac's answer was measured for, a
+ //     kernel's imageblock among them on an x86 Mac's device (neither x86 Mac makes a pipeline of
+ //     one), and on an Apple GPU's one of an implicit layout (the M3 Max makes no pipeline of it).
++// A render pipeline reflects each stage on its own: a stage left out by the above is omitted from
++// the reflection (its bindings, built-ins and return data are not set) and the other's stay, so an
++// app that reads the bindings of the stage it binds (a fragment's `fragmentBindings`) still finds
++// them where the other stage's function was not read. The omission is not logged; the reflection is
++// nil, logged once, only where no stage reflects.
+ // Where the module's code is not one the reader follows, an argument the AIR marks used whose only
+ // reads are in code the function's constants remove is answered used, where Metal answers it
+ // unused (it reflects the specialised code).
+@@ -225,8 +230,10 @@ NSArray *_Nullable RgfxStageAttributesMake(const std::vector<RgfxStageAttributeD
+                                            NSString *__strong _Nullable *_Nonnull why);
+ 
+ // Metal's render pipeline reflection of its stages' answers, null for a stage the pipeline does not
+-// have: a vertex pipeline's (`vertex`, `fragment`), or a mesh pipeline's (`object`, `mesh`,
+-// `fragment`, with `mesh` not null). nil, with `*why`, as RgfxComputePipelineReflectionMake.
++// have or whose answer the caller leaves out (a vertex pipeline whose fragment function did not
++// reflect, for one): a vertex pipeline's (`vertex`, `fragment`), or a mesh pipeline's (`object`,
++// `mesh`, `fragment`, with `mesh` not null). A null stage sets none of its bindings, built-ins or
++// return data. nil, with `*why`, as RgfxComputePipelineReflectionMake.
+ id _Nullable RgfxRenderPipelineReflectionMake(const RgfxStageReflection *_Nullable vertex,
+                                               const RgfxStageReflection *_Nullable fragment,
+                                               const RgfxStageReflection *_Nullable object,
+diff --git a/guest/bundle/src/RgfxPipelineReflectionOf.mm b/guest/bundle/src/RgfxPipelineReflectionOf.mm
+index 2cf349f430aa715a6e3f82278a360e65029fe507..ca097473c554cecac25bf5f46a8f664e6892d21c 100644
+--- a/guest/bundle/src/RgfxPipelineReflectionOf.mm
++++ b/guest/bundle/src/RgfxPipelineReflectionOf.mm
+@@ -245,11 +245,21 @@ id RgfxRenderPipelineReflectionOf(id<MTLFunction> vertex, MTLVertexDescriptor *v
+ {
+ 	if (!RgfxPipelineOptionsReflect(options) || vertex == nil)
+ 		return nil;
++	// Each stage on its own: an app reads the bindings of the stage it binds (TikTok's video shaders
++	// bind fragment buffers only for the entries of fragmentBindings), so a stage whose AIR was not
++	// read leaves its bindings out and the other's stay. A stage that did not reflect is never given
++	// to the maker (its struct may hold a partial answer). Only where neither reflects is there none.
+ 	RgfxStageReflection v, f;
+-	NSString *why = nil;
+-	bool ok = RgfxStageReflectionOf(vertex, @"vertexBuffer", RgfxVertexDescriptorBuffers(vertexDescriptor), v, &why);
+-	ok = ok && (fragment == nil || RgfxStageReflectionOf(fragment, @"fragmentBuffer", {}, f, &why));
+-	id r = ok ? RgfxRenderPipelineReflectionMake(&v, fragment != nil ? &f : nullptr, nullptr, nullptr, &why) : nil;
++	NSString *why = nil, *fragmentWhy = nil;
++	const bool vertexOk =
++	    RgfxStageReflectionOf(vertex, @"vertexBuffer", RgfxVertexDescriptorBuffers(vertexDescriptor), v, &why);
++	const bool fragmentOk = fragment != nil && RgfxStageReflectionOf(fragment, @"fragmentBuffer", {}, f, &fragmentWhy);
++	if (why == nil)
++		why = fragmentWhy;
++	id r = vertexOk || fragmentOk
++	           ? RgfxRenderPipelineReflectionMake(vertexOk ? &v : nullptr, fragmentOk ? &f : nullptr, nullptr, nullptr,
++	                                              &why)
++	           : nil;
+ 	if (r == nil)
+ 		logOnce([NSString stringWithFormat:@"render pipeline of %@", vertex.name], why);
+ 	return r;

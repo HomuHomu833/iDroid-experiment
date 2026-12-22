@@ -56,6 +56,11 @@ final class GuestFiles {
             registry(c, root);
             return;
         }
+        if (device == Device.TV) {
+            // Interrupted boots can otherwise send PreBoard into hardware recovery.
+            new File(root, "private/var/mobile/Library/Caches/com.apple.PreBoard/BootCount").delete();
+            timeZone(root, device);
+        }
         if (!device.ios()) {  // the daemons and the driver are built for iOS
             // fwprep's part of an update all the same: its daemon lists and the cache's code
             // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
@@ -66,6 +71,9 @@ final class GuestFiles {
         if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
+        // The HEVC encoder of screen mirroring. The cache patch it needs is the phone's (tools/fwprep/cache.go).
+        if (device == Device.PHONE)
+            copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
         copyCached(c, "assets/gamepad/", new File(root, "System/Library/HIDPlugins/ServiceFilters"));
         appCryptex(c, root, device);
         // With the launch daemons of the bootstrap's packages where that setting is on: a

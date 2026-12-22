@@ -3,6 +3,7 @@
 // Host test of QoS/policy decoding and Linux nice delta mapping (kernel/qos_nice.h).
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include "../../kernel/qos_nice.h"
 
 namespace qn = idroid::qos_nice;
@@ -21,6 +22,25 @@ constexpr uint32_t make_pp(uint32_t qos, int relpri = 0, uint32_t flags = 0, uin
 }  // namespace
 
 int main() {
+  for (bool app : {false, true}) {
+    const auto priority = qn::main_priority(app);
+    const auto decoded = qn::decode_pthread_priority(priority);
+    const auto state = qn::pack_state(qn::main_class(app), false, false);
+    check(priority == (app ? 0x20ffu : 0x08ffu) && decoded.relpri_valid && decoded.relpri == 0 &&
+              decoded.qos == qn::main_class(app) && qn::effective_nice_delta(state) == (app ? -4 : 0),
+          app ? "app main thread starts with its advertised interactive QoS"
+              : "non-app main thread keeps its advertised default QoS");
+    const auto bg = qn::apply_policy_state(state, {0, qn::PolicyOp::kSetBackground, 1});
+    const auto fg = qn::apply_policy_state(bg, {0, qn::PolicyOp::kSetBackground, 0});
+    const auto utility = qn::apply_policy_state(fg, {0, qn::PolicyOp::kSetQos, qn::kQosUtility});
+    check(qn::effective_nice_delta(bg) == qn::kNiceBackground && fg == state &&
+              qn::effective_nice_delta(utility) == qn::kNiceUtility,
+          "backgrounding, resuming and an explicit QoS change take precedence over initial QoS");
+  }
+  check(qn::target_nice(0, 0, qn::nice_for_qos(qn::main_class(true))) == 0 &&
+            qn::effective_nice_delta(qn::pack_state(0, false, false)) == 0,
+        "the nice limit still applies and a plain fork resets to base");
+
   // 1. QoS class -> nice mapping (all 6 classes + 0/invalid) and strict priority order.
   constexpr struct { uint32_t qos; int want; } kMap[] = {
       {0, 0}, {1, 6}, {2, 6}, {3, 2}, {4, 0}, {5, -2}, {6, -4}, {7, 0}, {99, 0}, {~0u, 0},

@@ -19,10 +19,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  5 files changed, 271 insertions(+), 61 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 27d18b0ff71a59a5f32f2d4bc60c8ebde7e43c0d..5b04f87a333154d12d03133395fe2dfff3dfea61 100644
+index 00bb1029ea6510069e0e26604de0ef587205c0bb..88c06f56a4c09a71883d53d5e60526cbe50e9254 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1332,6 +1332,35 @@ impl Pass {
+@@ -1342,6 +1342,35 @@ impl Pass {
              .rasterization_samples(self.samples)
      }
  
@@ -59,10 +59,10 @@ index 27d18b0ff71a59a5f32f2d4bc60c8ebde7e43c0d..5b04f87a333154d12d03133395fe2dff
      /// buffer, applying `VK_ATTACHMENT_STORE_OP_DONT_CARE` to discardable attachments only when
      /// `final_store` is true. Returns the omitted store mask.
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1d320769e 100644
+index 295351d15ea579ddc90d4656598963fa3b3d45be..0899a666e77bf65fd065b012d0e4c8b4e35572a8 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -951,10 +951,14 @@ pub struct RenderCommandEncoder {
+@@ -1067,10 +1067,14 @@ pub struct RenderCommandEncoder {
      building: Option<Box<Building>>,
      /// The checked pass, for its second barrier and to begin its rendering again.
      pass: Pass,
@@ -79,7 +79,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
      /// subpasses) vs `no_inputs` (one subpass) until a draw actually reads a colour attachment
      /// in place.
      can_upgrade_own_inputs: bool,
-@@ -1147,12 +1151,11 @@ impl CommandBuffer {
+@@ -1263,12 +1267,11 @@ impl CommandBuffer {
              Ok(Recording {
                  pass,
                  command,
@@ -93,7 +93,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
                  let raster = Raster {
                      positions: pass.positions.is_some(),
                      ..Raster::default()
-@@ -1162,7 +1165,8 @@ impl CommandBuffer {
+@@ -1279,7 +1282,8 @@ impl CommandBuffer {
                      core,
                      building: Some(building),
                      command,
@@ -101,9 +101,9 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
 +                    deferred: None,
 +                    discard_allowed,
                      can_upgrade_own_inputs,
-                     tables: std::array::from_fn(|_| Tables::new()),
+                     tables,
                      memoryless: false,
-@@ -1210,7 +1214,7 @@ impl CommandBuffer {
+@@ -1327,7 +1331,7 @@ impl CommandBuffer {
                      wrote: false,
                      drew: false,
                      pass_drew: false,
@@ -112,7 +112,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
                      took_back: false,
                      owed: false,
                      moved: Vec::new(),
-@@ -1251,7 +1255,6 @@ enum Deferred {
+@@ -1368,7 +1372,6 @@ enum Deferred {
  struct Recording {
      pass: Pass,
      command: vk::CommandBuffer,
@@ -120,7 +120,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
      visibility: Option<Lent<Buffer>>,
      can_upgrade_own_inputs: bool,
  }
-@@ -1599,30 +1602,9 @@ fn begin(
+@@ -1759,30 +1762,9 @@ fn begin(
      if let Some(trace) = building.pass_trace() {
          trace.render(device, command, &pass, descriptor);
      }
@@ -151,7 +151,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          visibility,
          can_upgrade_own_inputs,
      })
-@@ -3093,6 +3075,7 @@ impl RenderCommandEncoder {
+@@ -3265,6 +3247,7 @@ impl RenderCommandEncoder {
      ) -> Result<(), Error> {
          later_store(action, self.pass.colors.get(index).and_then(Option::as_ref))?;
          // Even a late override of a known action keeps the conservative store.
@@ -159,7 +159,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          if let Some(deferred) = &mut self.deferred {
              *deferred = Deferred::Store;
          }
-@@ -3105,6 +3088,7 @@ impl RenderCommandEncoder {
+@@ -3277,6 +3260,7 @@ impl RenderCommandEncoder {
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_depth_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
          later_store(action, self.pass.depth.as_ref())?;
@@ -167,7 +167,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          if let Some(deferred) = &mut self.deferred {
              *deferred = Deferred::Store;
          }
-@@ -3117,6 +3101,7 @@ impl RenderCommandEncoder {
+@@ -3289,6 +3273,7 @@ impl RenderCommandEncoder {
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_stencil_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
          later_store(action, self.pass.stencil.as_ref())?;
@@ -175,7 +175,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          if let Some(deferred) = &mut self.deferred {
              *deferred = Deferred::Store;
          }
-@@ -3343,6 +3328,11 @@ impl RenderCommandEncoder {
+@@ -3504,6 +3489,11 @@ impl RenderCommandEncoder {
      /// always show its reads what that draw wrote. Core Animation blits a path's coverage in as
      /// many instances as its clip leaves, and where that is one the path went missing.
      fn order_fetch_split(&mut self, tail: bool) -> Result<(), Error> {
@@ -187,7 +187,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          // The first split must order the load even before the first draw has begun rendering.
          self.rendering()?;
          if self.drew {
-@@ -3436,11 +3426,17 @@ impl RenderCommandEncoder {
+@@ -3597,11 +3587,17 @@ impl RenderCommandEncoder {
          let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
          // Before its attachments' layouts change below, which the next begin names.
          if (moves.iter()).any(|m| self.pass.clears(m.moved.image)) {
@@ -205,7 +205,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          let mut images = Vec::new();
          for m in &moves {
              let Moved {
-@@ -6279,7 +6275,12 @@ impl RenderCommandEncoder {
+@@ -6549,7 +6545,12 @@ impl RenderCommandEncoder {
          if self.pass.objects.is_none() && !self.core.feedback_loop {
              let building = (self.building.as_mut())
                  .expect("an encoder holds its command buffer's recording until it ends");
@@ -219,7 +219,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
              building.keep_render_pass(objects.held());
              self.pass.objects = Some(objects);
          }
-@@ -6290,19 +6291,45 @@ impl RenderCommandEncoder {
+@@ -6560,19 +6561,45 @@ impl RenderCommandEncoder {
      /// encoder's first draw, the first command that records into it, at a visibility result
      /// mode's end, whose query the rendering holds, before work recorded outside it that reads
      /// what its load clears ([`interrupt`](Self::interrupt)), and at the encoder's end where it
@@ -272,7 +272,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          // Its load writes what it clears or does not care for.
          if self.pass.loads_write() {
              self.written_again();
-@@ -6310,6 +6337,37 @@ impl RenderCommandEncoder {
+@@ -6580,6 +6607,37 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -310,7 +310,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
      /// Whether `copies` and `backs`, before the rendering began, reach an image the rendering's
      /// begin or end writes: an attachment its load clears, or a resolve texture.
      fn copies_load(&self, copies: &over::Copies, backs: &[over::Back]) -> bool {
-@@ -6334,7 +6392,15 @@ impl RenderCommandEncoder {
+@@ -6604,7 +6662,15 @@ impl RenderCommandEncoder {
  
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
      pub(crate) fn stores_deferred(&self) -> bool {
@@ -327,7 +327,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
      }
  
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -6390,10 +6456,11 @@ impl RenderCommandEncoder {
+@@ -6660,10 +6726,11 @@ impl RenderCommandEncoder {
          if !self.can_upgrade_own_inputs || !want {
              return Ok(());
          }
@@ -340,7 +340,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          };
          if !self.begun {
              let building = (self.building.as_mut())
-@@ -6406,6 +6473,8 @@ impl RenderCommandEncoder {
+@@ -6676,6 +6743,8 @@ impl RenderCommandEncoder {
          // The upgraded pass loads the single-subpass prefix. Make that twin before
          // ending the current rendering, while failure can still leave it intact.
          own.resume(&self.core)?;
@@ -349,7 +349,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          if self.drew {
              self.shadowed.iter_mut().for_each(Shadowed::barrier);
          }
-@@ -6482,9 +6551,11 @@ impl RenderCommandEncoder {
+@@ -6752,9 +6821,11 @@ impl RenderCommandEncoder {
              objects.resume(&self.core)?;
          }
          if !self.begun {
@@ -361,7 +361,7 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
          let building = (self.building.as_deref_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
          let core = &*self.core;
-@@ -6542,7 +6613,7 @@ impl RenderCommandEncoder {
+@@ -6812,7 +6883,7 @@ impl RenderCommandEncoder {
          }
          let owes = self.pass.clears_any() || self.pass.resolving || self.results.open();
          if !self.begun && owes {
@@ -371,10 +371,10 @@ index 9f4abb7271a05b07087242a3d6a6d664e9528f62..1fd2a34445b214c0c7df454b9025dbb1
                      building.record_deferred_error(error);
                  }
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index d7618ae8551465c580b478b5f1aac69c97373697..92256fcb157161d5eeffc639dca91153ddbd62f8 100644
+index d3150fa8a4c49d0dc63cf38ec6eef8882f485d29..4acb919a349d3939c5523e55cd998544341cf054 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -847,6 +847,26 @@ impl Begun {
+@@ -858,6 +858,26 @@ impl Begun {
          )
      }
  
@@ -401,7 +401,7 @@ index d7618ae8551465c580b478b5f1aac69c97373697..92256fcb157161d5eeffc639dca91153
      /// Begin the primary for the recorded drawing subpass. Return the omitted store mask.
      ///
      /// # Safety
-@@ -971,13 +991,13 @@ fn resolved(r: &crate::pass::Resolve) -> Laid<'_> {
+@@ -982,13 +1002,13 @@ fn resolved(r: &crate::pass::Resolve) -> Laid<'_> {
      }
  }
  
@@ -421,7 +421,7 @@ index d7618ae8551465c580b478b5f1aac69c97373697..92256fcb157161d5eeffc639dca91153
  pub(crate) fn can_defer_own_inputs(core: &Core, pass: &Pass, desc: &RenderPassDescriptor) -> bool {
      core.adreno_two_subpasses
          && !desc.prefer_own_inputs
-@@ -986,7 +1006,6 @@ pub(crate) fn can_defer_own_inputs(core: &Core, pass: &Pass, desc: &RenderPassDe
+@@ -997,7 +1017,6 @@ pub(crate) fn can_defer_own_inputs(core: &Core, pass: &Pass, desc: &RenderPassDe
          && !pass.resolving
          && pass.colors.iter().flatten().count() >= 1
          && desc.visibility_result_buffer.is_none()
@@ -429,7 +429,7 @@ index d7618ae8551465c580b478b5f1aac69c97373697..92256fcb157161d5eeffc639dca91153
  }
  
  /// What a pass's begins name, on `core`'s device without the feedback loop.
-@@ -997,11 +1016,16 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass) -> Result<Begun, Error> {
+@@ -1008,11 +1027,16 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass) -> Result<Begun, Error> {
  }
  
  /// What a pass's begins name, in the explicit `inputs` form (`own_inputs` when true, `no_inputs`
@@ -450,10 +450,10 @@ index d7618ae8551465c580b478b5f1aac69c97373697..92256fcb157161d5eeffc639dca91153
  
  fn begun_form(
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 82ac424f280cfe2a8d8c06150dbe6c0fd9cba3f5..35fc95033d838d7a259a08102d4cb16c69d2d57f 100644
+index ec2271091ad4fcbca27d691d8106e8af31e1b0da..9cd91d3ba3abc5f7e357978e3cc03149ce1ac754 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -384,22 +384,13 @@ mod on_device {
+@@ -394,22 +394,13 @@ mod on_device {
              pass.stencil_attachment.load_action = LoadAction::Clear;
              pass.stencil_attachment.store_action = StoreAction::DontCare;
  
@@ -480,10 +480,10 @@ index 82ac424f280cfe2a8d8c06150dbe6c0fd9cba3f5..35fc95033d838d7a259a08102d4cb16c
                  encoder.set_render_pipeline_state(&drawn).unwrap();
                  encoder.set_vertex_buffer(Some(&positions), 0, 0).unwrap();
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 3e560d8ce57eb8e83d8859825c796dcc25a9bd03..d3ce696ac1e71436229d0fa19c670da165ab14e0 100644
+index eee097e5d3c5bbeff73152cad9cb4ad537f617d8..b8d9970f0dcf560217f75106508d5f922d0a61a3 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -888,6 +888,101 @@ mod on_device {
+@@ -918,6 +918,101 @@ mod on_device {
                      "{name}: static framebuffer-fetch pipeline reports uses_own_inputs()"
                  );
              }

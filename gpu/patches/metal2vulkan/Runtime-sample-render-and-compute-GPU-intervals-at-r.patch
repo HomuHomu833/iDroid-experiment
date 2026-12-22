@@ -23,10 +23,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  create mode 100644 crates/metal2vulkan-runtime/src/pass_trace.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca6607e55e9b 100644
+index 7a2177d850faa44838677f4d3cca0238e8afad9b..ddb4715d7701bbbbf130fab1aa6a50fcb8da65e7 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -439,6 +439,7 @@ impl Pushed {
+@@ -454,6 +454,7 @@ impl Pushed {
  
  /// What the GPU uses: the recorder, the segments, and the blocks kept until retirement.
  pub(crate) struct Gpu {
@@ -34,7 +34,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
      pub(crate) recorder: Option<Recorder>,
      pub(crate) segments: Vec<Segment>,
      /// Each heap's block the commands use (`useHeap:`), once: a block released meanwhile is
-@@ -653,6 +654,7 @@ impl CommandBuffer {
+@@ -681,6 +682,7 @@ impl CommandBuffer {
                          reads_unbound: false,
                          writes_unbound: false,
                          gpu: Gpu {
@@ -42,7 +42,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
                              recorder: None,
                              segments: vec![Segment::default()],
                              blocks: Vec::new(),
-@@ -1043,13 +1045,16 @@ impl CommandBuffer {
+@@ -1210,13 +1212,16 @@ impl CommandBuffer {
          (building.device.core().counters).add(&mut building.tally);
          let Building {
              device,
@@ -59,8 +59,8 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
 +        }
          state.stamps = stamps;
          // Its drawables are presented: the presentation engine's once it has run.
-         for (drawable, _) in &presents {
-@@ -1484,6 +1489,10 @@ impl Building {
+         for (drawable, _, generation) in &presents {
+@@ -1653,6 +1658,10 @@ impl Building {
          self.gpu.is_empty() && self.presents.is_empty()
      }
  
@@ -71,7 +71,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
      /// Begins the last segment's command buffer. The command buffer's first takes its pair of
      /// timestamp queries from the device's pools and begins with the start timestamp, or, where
      /// it gets none, counts it untimed.
-@@ -1512,6 +1521,7 @@ impl Building {
+@@ -1681,6 +1690,7 @@ impl Building {
          let command = recorder.next(&core.device)?;
          if !self.started {
              self.started = true;
@@ -79,7 +79,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
              self.stamps = core.stamps.take(&core.device, &core.counters);
              match self.stamps {
                  Some(pair) => times::write_start(&core.device, command, pair.pool, pair.first),
-@@ -2821,7 +2831,7 @@ pub(crate) fn retire(
+@@ -3109,7 +3119,7 @@ pub(crate) fn retire(
      }
      // What was released while it was in flight may go (`crate::memory::Wait`).
      core.pool.ended(gpu.unbound.is_some());
@@ -88,7 +88,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
          let mut state = lock(&inner.state);
          // One whose timestamps were read has the times they place, as Metal reports the run of a
          // command buffer that ended with an error after the GPU ran it as well as one that
-@@ -2851,6 +2861,9 @@ pub(crate) fn retire(
+@@ -3139,6 +3149,9 @@ pub(crate) fn retire(
          // not for a GPU end of its own.
          let stages = (gpu_times.filter(|_| !gpu.copy_in_only))
              .map(|(start, end)| (state.times.kernel_end, start, end));
@@ -98,7 +98,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
          state.status = match error {
              Some(_) => CommandBufferStatus::Error,
              None => CommandBufferStatus::Completed,
-@@ -2858,9 +2871,10 @@ pub(crate) fn retire(
+@@ -3146,9 +3159,10 @@ pub(crate) fn retire(
          state.error = error;
          inner.queue.recent.retired(state.recent, error);
          inner.changed.notify_all();
@@ -110,7 +110,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
          recorder,
          segments,
          blocks,
-@@ -2880,6 +2894,9 @@ pub(crate) fn retire(
+@@ -3168,6 +3182,9 @@ pub(crate) fn retire(
          invalid_resource: _,
          unbound: _,
      } = gpu;
@@ -120,7 +120,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
      drop((
          segments,
          blocks,
-@@ -2981,6 +2998,7 @@ impl Drop for CbInner {
+@@ -3279,6 +3296,7 @@ impl Drop for CbInner {
              }
              let core = device.core();
              let Gpu {
@@ -128,7 +128,7 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
                  recorder,
                  segments,
                  mut kept,
-@@ -2994,6 +3012,9 @@ impl Drop for CbInner {
+@@ -3292,6 +3310,9 @@ impl Drop for CbInner {
              if let Some(recorder) = recorder {
                  core.recorders.give_back(core, recorder);
              }
@@ -139,10 +139,10 @@ index 57df5c8b4e154a4be86a84c362564146ad73caf3..f62f5bef6ff0fdbf15fe3491b757ca66
              if let Some(pair) = stamps {
                  core.stamps.give_back(pair);
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index 100651232c4f27f3167b098aa202126a52f26502..87d8434d43d3cc72d38382f67c5daacec7bee41d 100644
+index 9d4782f5ad4aacedba2887bddd005b2107f6bd85..fb3338345a30b8d3091a3a298b91d79dcd34bca9 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -2771,6 +2771,16 @@ impl Building {
+@@ -2925,6 +2925,16 @@ impl Building {
              if !push.is_empty() && self.push_needed(push) {
                  device.cmd_push_constants(command, core.layout, PUSH_STAGES, 0, push);
              }
@@ -159,7 +159,7 @@ index 100651232c4f27f3167b098aa202126a52f26502..87d8434d43d3cc72d38382f67c5daace
              match *launch {
                  Launch::Direct(groups) => {
                      device.cmd_dispatch(command, groups[0], groups[1], groups[2]);
-@@ -2780,6 +2790,9 @@ impl Building {
+@@ -2934,6 +2944,9 @@ impl Building {
                      device.cmd_dispatch_indirect(command, reached, at + offset);
                  }
              }
@@ -170,7 +170,7 @@ index 100651232c4f27f3167b098aa202126a52f26502..87d8434d43d3cc72d38382f67c5daace
          Ok(())
      }
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index 352bfe89b07160dc08b3e467f37ff9fe6b41911d..a1918655d7c01a7b76611aafce7d6e4621eebe7e 100644
+index 8944934dd746b79d7c8d153fdcb5ddf6c2957f1a..3d97296654a6240a0c4fe9ce6dd2ab46cae5b7cd 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
 @@ -53,6 +53,7 @@ mod mesh_draw;
@@ -425,10 +425,10 @@ index 0000000000000000000000000000000000000000..a9b0346f9976cc20590c6a2f9cce9b23
 +    assert!(trace.line(None, None, 0, |_| unreachable!()).is_none());
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index f626ed5f21f7589e8c3b5893e5720a8f3ce53ea3..e5429ae5428e6320905037136251d955f41c39cf 100644
+index 4fcc7d777735761d5d71d6121e8e129e6d7d9adc..37b66245d2b89c7ad768e79a3bb860fde33f2464 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1522,6 +1522,9 @@ fn begin(
+@@ -1700,6 +1700,9 @@ fn begin(
              building.count(Metric::OtherBarriers);
          }
      }
@@ -438,7 +438,7 @@ index f626ed5f21f7589e8c3b5893e5720a8f3ce53ea3..e5429ae5428e6320905037136251d955
      Ok((pass, command, visibility))
  }
  
-@@ -6109,6 +6112,9 @@ impl RenderCommandEncoder {
+@@ -6392,6 +6395,9 @@ impl RenderCommandEncoder {
              loop_ends(core, building, self.command);
              self.pass.end(&core.device, self.command);
          }
@@ -448,7 +448,7 @@ index f626ed5f21f7589e8c3b5893e5720a8f3ce53ea3..e5429ae5428e6320905037136251d955
          building.count(Metric::RenderingInterrupts);
          // The rendering's end resolved each resolve of the pass, as the encoder's end does again.
          if self.pass.resolving {
-@@ -6202,6 +6208,9 @@ impl RenderCommandEncoder {
+@@ -6487,6 +6493,9 @@ impl RenderCommandEncoder {
                  self.pass.end(device, self.command);
              }
          }

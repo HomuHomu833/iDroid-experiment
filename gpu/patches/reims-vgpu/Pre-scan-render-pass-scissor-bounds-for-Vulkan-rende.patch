@@ -83,10 +83,10 @@ index 79463af1ad052546c3eb2d66d23469048ab5822b..11fb8473de4a2dc50678116042b4ec27
  
  /// `MTLRasterizationRateMapDescriptor`, unbuilt ([`Unbuilt::RateMap`]): no layer exists to set
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 3f454b246b4e2373757aa92a254ca7c789d4ef6b..48a993b0584c710f41f690b46d18368dffe0d3bc 100644
+index a655fb13f20c12188cc63ab44b8fc21d2f5ab8d4..06a01838412f7ea31e2497c008de42e9bf2dd82b 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4539,6 +4539,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4545,6 +4545,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                      }
                      built => built?,
                  };
@@ -96,7 +96,7 @@ index 3f454b246b4e2373757aa92a254ca7c789d4ef6b..48a993b0584c710f41f690b46d18368d
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
                  *encoder = Some(match cb.render_encoder(ON, &pass)? {
                      Some(enc) => {
-@@ -4949,6 +4952,59 @@ fn unknown_op(tag: u16) -> Raise {
+@@ -4955,6 +4958,59 @@ fn unknown_op(tag: u16) -> Raise {
      op_fault(format_args!("unknown op {tag:#06x}"))
  }
  
@@ -156,7 +156,7 @@ index 3f454b246b4e2373757aa92a254ca7c789d4ef6b..48a993b0584c710f41f690b46d18368d
  /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
  /// header is cut short, or its length is under the body's offset, no multiple of 8, or past the
  /// stream's end, a malformed op.
-@@ -16627,4 +16683,155 @@ mod tests {
+@@ -16690,4 +16746,155 @@ mod tests {
              assert!(taken.work && taken.predicates, "{tag:#x}");
          }
      }

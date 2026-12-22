@@ -34,10 +34,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  6 files changed, 194 insertions(+), 27 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 230373fce8056dcf9fac9834cf2f33aa81a51de6..409c66fcb0e7e53b18153082c409d796899598e1 100644
+index 8c4431bc05f8a458fe6ce14c7e69c7c6349aef52..44eef7dd7c458718c64c9abd59b2a76f371f1282 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -7728,10 +7728,11 @@ cache is answered compile-required on both.
+@@ -8089,10 +8089,11 @@ cache is answered compile-required on both.
    Each of those passes stores one colour attachment and does not care about a second one
    or its stencil attachment.
    The render pass object path can discard cleared `Memoryless` colour attachments with
@@ -52,7 +52,7 @@ index 230373fce8056dcf9fac9834cf2f33aa81a51de6..409c66fcb0e7e53b18153082c409d796
  - On a device without unified image layouts (`unifiedImageLayouts`, `VK_KHR_unified_image_layouts`;
    Floor: Image layouts), an attachment whose home layout is shader-read-only (a texture of
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 0fa01b2ad30a266ab03622d79d07827a310f6a19..243b2a44dfeba35e909caa4a251bdee8e622f17a 100644
+index 4b29a6082e1bd4c8a505577827c99141087c42e4..fc6ac26cdfe8b2840aa7a13f25ee3d84ee250718 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
 @@ -8,10 +8,11 @@
@@ -108,10 +108,10 @@ index 0fa01b2ad30a266ab03622d79d07827a310f6a19..243b2a44dfeba35e909caa4a251bdee8
      /// `MTLStoreActionUnknown`, left to the encoder to decide before it ends
      /// ([`RenderCommandEncoder::set_color_store_action`](crate::RenderCommandEncoder::set_color_store_action)
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 782f108f64fb09f4d713b1f787972d82c64d2b15..2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb 100644
+index 78dd332f76d7bae08ae01021f864c1b1332e7cf1..8a28397e5a4d8bc6cade5ff53a5d2914adf024af 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -688,6 +688,27 @@ impl Shape {
+@@ -705,6 +705,27 @@ impl Shape {
          (self.inputs.iter().flatten().enumerate()).all(|(at, input)| self.colors[at] == *input)
      }
  
@@ -139,7 +139,7 @@ index 782f108f64fb09f4d713b1f787972d82c64d2b15..2755925c3eae6b0fc2b8e9c0d1ad70c2
      pub(crate) fn stores(&self) -> Vec<vk::AttachmentStoreOp> {
          self.attachments.iter().map(|a| a.store).collect()
      }
-@@ -872,14 +893,13 @@ impl Begun {
+@@ -883,14 +904,13 @@ impl Begun {
      }
  }
  
@@ -160,7 +160,7 @@ index 782f108f64fb09f4d713b1f787972d82c64d2b15..2755925c3eae6b0fc2b8e9c0d1ad70c2
          || !pass.planes.is_empty()
          || pass.depth.is_some()
          || pass.stencil.is_some()
-@@ -892,16 +912,35 @@ fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> u32 {
+@@ -903,16 +923,35 @@ fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> u32 {
      for (i, target) in pass.colors.iter().enumerate() {
          let Some(t) = target else { continue };
          let a = &desc.color_attachments[i];
@@ -203,22 +203,22 @@ index 782f108f64fb09f4d713b1f787972d82c64d2b15..2755925c3eae6b0fc2b8e9c0d1ad70c2
                      && t.texture.descriptor().storage_mode == crate::StorageMode::Memoryless
                  {
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index da993c27ccb8112797cc1e8858a68aa66697669f..74a57d8496512617355752b311b914edb27aba1d 100644
+index e9db2d10a31982846cddb706bec455e03c0a60eb..fb70a1eb02f2a66c549d247dc9f7db121b913ac0 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -720,6 +720,7 @@ labels! {
+@@ -739,6 +739,7 @@ labels! {
      MemorylessErrorTimes = "memoryless_error_times",
      MemorylessGpuRun = "memoryless_gpu_run",
      MemorylessHeap = "memoryless_heap",
 +    MemorylessMsaaResolve = "memoryless_msaa_resolve",
      MemorylessRefusals = "memoryless_refusals",
      MemorylessStores = "memoryless_stores",
-     MemorylessUses = "memoryless_uses",
+     MemorylessTransientFetch = "memoryless_transient_fetch",
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 51db10aeb406617c1d33542b0910995bdee46fd6..235843cc1530981860d59a6d4e9d89fc18a14a8c 100644
+index 3166b52e3a57b8257ce42cf74d16efc9cf925f95..ce0d761d0f0c1049a94fe4b903b4abb9432b3828 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -190,6 +190,107 @@ mod on_device {
+@@ -200,6 +200,107 @@ mod on_device {
          });
      }
  
@@ -327,16 +327,16 @@ index 51db10aeb406617c1d33542b0910995bdee46fd6..235843cc1530981860d59a6d4e9d89fc
      fn every_device_fails_a_memoryless_texture_s_blits_refuses_its_views_and_runs_the_rest() {
          each_device(Label::MemorylessRefusals, |name, _, device| {
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 9387e277ad3024caa38d7b4f55258fb8659e4af2..2b9bfe82d6ab69b4cabbfc770d87a3edddc2a3e2 100644
+index 6ac3bcba2640f264ba78e03415567c6a7607df4f..9797554b6e140561b98d1afdc1325716a1bbd958 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -138,6 +138,25 @@ fn optional_stores_only_change_the_selected_colour_descriptions() {
+@@ -136,6 +136,25 @@ fn optional_stores_only_change_the_selected_colour_descriptions() {
      }
  }
  
 +#[test]
 +fn optional_stores_for_multisample_resolve_keep_the_resolve_store() {
-+    let form = form(&[A], 0, NONE, NONE);
++    let form = form(&[A], NONE, NONE);
 +    let store = vk::AttachmentStoreOp::STORE;
 +    let skip = vk::AttachmentStoreOp::DONT_CARE;
 +    for inputs in [false, true] {

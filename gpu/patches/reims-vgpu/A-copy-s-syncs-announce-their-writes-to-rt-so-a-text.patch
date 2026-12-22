@@ -21,16 +21,17 @@ iDroid: #745
 Upstream-Status: Pending
 Signed-off-by: declan-wright <177784234+declan-wright@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/rt_platform/buffer.rs                 |   9 ++
- .../src/rt_platform/copied.rs                 | 115 +++++++++++++++++-
- 2 files changed, 121 insertions(+), 3 deletions(-)
+ .../src/rt_platform/copied.rs                 | 118 +++++++++++++++++-
+ 2 files changed, 124 insertions(+), 3 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 122b16ba37868b7a0d4ffa95adadd05a6f9d0270..5777782cf55a457352628e56f8584f5d580864c0 100644
+index fbe20aa56f97181bd9834dcb6d9b716f1e016ba7..45701bc256cf8af87863daee3e5d50b60b2dd070 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -1376,6 +1376,15 @@ fn copy_in(sel: &'static str, buffer: &RtObj<RtBuffer>, bytes: HostRange<'_>) {
+@@ -1417,6 +1417,15 @@ fn copy_in(sel: &'static str, buffer: &RtObj<RtBuffer>, bytes: HostRange<'_>) {
      unsafe {
          std::ptr::copy_nonoverlapping(bytes.ptr().as_ptr::<u8>(), contents.as_ptr(), length);
      }
@@ -47,7 +48,7 @@ index 122b16ba37868b7a0d4ffa95adadd05a6f9d0270..5777782cf55a457352628e56f8584f5d
          && let Err(error) = buffer.rt().did_modify_range(0, bytes.len())
      {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7a1439c80 100644
+index 425774f1454b0b53e1fb72b9223f510889d1c847..0982edd95ab614f9dd6001964e1d28bdc079f807 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 @@ -169,6 +169,14 @@
@@ -65,7 +66,7 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
  //! - **Merged back at the completions of the command buffers that can write it** ([`merging`],
  //!   the first of the command buffer's completed handlers, so before core's and before a waiter
  //!   returns): every byte of the copy in a chunk the work can write that differs from the base
-@@ -685,6 +693,11 @@ pub(super) unsafe fn import(
+@@ -687,6 +695,11 @@ pub(super) unsafe fn import(
  ) -> Result<rt::Block, Uncopied> {
      let block = (device.take_block(rt::MemoryClass::Shared, len)).map_err(Uncopied::Rt)?;
      let copy = block.contents.ok_or(Uncopied::Unmapped)?;
@@ -77,23 +78,30 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
      let (id, taken, cap) = (block.id, block.clone(), block.len.to_usize());
      // SAFETY: the caller's; the block's `cap` bytes from `copy` are rt's mapping of it, 64 KiB
      // aligned and taken for the copy alone, mapped while a handle of it lives, which the copy
-@@ -1771,6 +1784,7 @@ impl Copied {
+@@ -1773,6 +1786,7 @@ impl Copied {
          let mut writes = writes.map(|set| set.chunks(&none, self.len).peekable());
-         let (mut now, mut agreed) = ([0_u64; WORDS], [0_u64; WORDS]);
+         let mut now = [0_u64; WORDS];
          let (mut written, mut scanned, mut made) = (0_u64, 0_u64, 0_usize);
 +        let mut runs = Runs::default();
          for chunk in chunks.flatten() {
              scanned += CHUNK.to_u64();
              let at = chunk * CHUNK;
-@@ -1786,6 +1800,7 @@ impl Copied {
+@@ -1783,6 +1797,7 @@ impl Copied {
+             // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
+             unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
+             let given = base.is_given(chunk);
++            let before = written;
+             let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
+             if let Some(was) = base.of(chunk) {
+                 // SAFETY: `now` and `was` are both `CHUNK`-byte 8-aligned quiescent slices.
+@@ -1825,10 +1840,19 @@ impl Copied {
+                     made += usize::from(base.give(chunk, &now));
                  }
-             };
-             if now != *was {
+             }
++            if written != before {
 +                runs.add(chunk);
-                 for (i, (word, was)) in now.iter().zip(was.iter_mut()).enumerate() {
-                     if word != was {
-                         // SAFETY: the word lies in the copy's first bytes, the length of the
-@@ -1810,6 +1825,12 @@ impl Copied {
++            }
+         }
          if made > 0 && self.block.is_some() {
              gauge_rose(&BASE_BYTES, BASE_MOST_KIB_CODE, (made * CHUNK).to_u64());
          }
@@ -106,7 +114,7 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
          (written, scanned)
      }
  
-@@ -1825,10 +1846,14 @@ impl Copied {
+@@ -1844,10 +1868,14 @@ impl Copied {
      /// in flight (`gpu_dirty`); else each chunk of `chunks` as it is, with no compare. The bytes
      /// written, twice.
      fn copy_drops(&self, chunks: impl Iterator<Item = Range<usize>>, writes: bool) -> (u64, u64) {
@@ -122,7 +130,7 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
              return (len, len);
          }
          let dirty = self.gpu_dirty.swap(false, Ordering::AcqRel);
-@@ -1837,14 +1862,18 @@ impl Copied {
+@@ -1856,14 +1884,18 @@ impl Copied {
              if self.writers_in_flight.load(Ordering::Acquire) > 0 {
                  self.gpu_dirty.store(true, Ordering::Release);
              }
@@ -141,7 +149,7 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
              // SAFETY: the run's bytes lie in the pages, readable until the copy goes, and in the
              // copy's first `len` bytes, its own (`new`'s contract); a raw copy, as memory others
              // write at any time is read.
-@@ -1857,6 +1886,8 @@ impl Copied {
+@@ -1876,6 +1908,8 @@ impl Copied {
              }
              written += (past - at).to_u64();
          }
@@ -150,7 +158,7 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
          (written, written)
      }
  
-@@ -1899,8 +1930,23 @@ impl Copied {
+@@ -1930,8 +1964,23 @@ impl Copied {
      /// Writes the whole of the pages into the copy again, the GPU's writes to it put back ("Writes
      /// dropped", "Unchanging pages"); the pages are never written: the bytes written.
      fn copy_whole(&self) -> u64 {
@@ -176,8 +184,8 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
      }
  
      /// [`Self::copy_whole`] with [`Self::base`] already locked.
-@@ -1932,6 +1978,47 @@ fn texture_span(
-     Some((buf_offset, span))
+@@ -2016,6 +2065,47 @@ unsafe fn first_diff_words(a: *const u8, b: *const u8) -> Option<usize> {
+     None
  }
  
 +/// The runs of chunks a sync wrote into a copy, joined where they touch, for its announcement to
@@ -224,7 +232,7 @@ index 384b3ed11d7ed3a141a0ee61465dc4398babd5dd..38b9a25ba9a7b7a20c5fbf59bda076f7
  /// The chunk at `from` read into `into` with a raw copy, as memory others write at any time is
  /// read.
  ///
-@@ -3169,4 +3256,26 @@ mod tests {
+@@ -3304,4 +3394,26 @@ mod tests {
          assert_eq!(u2.reads, Ranges::All);
          assert!(!u2.is_written());
      }

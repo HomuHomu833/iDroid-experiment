@@ -44,10 +44,10 @@ Signed-off-by: basic049 <198170029+basic049@users.noreply.github.com>
  4 files changed, 174 insertions(+), 20 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736da1fe6f7 100644
+index 6db30833c5c597a7cc82e45d6d9f362551b784d2..501d91ac99f3c9c6f71fc0a89f99bd9ace72752c 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1082,6 +1082,10 @@ pub struct RenderCommandEncoder {
+@@ -1198,6 +1198,10 @@ pub struct RenderCommandEncoder {
      /// every begin or `interrupt()` restart) so the load-to-first-read barrier is never skipped
      /// after an ordinary draw or mid-pass restart.
      in_place_first_pending: bool,
@@ -58,7 +58,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
      /// The last draw recorded in the current rendering instance was a triangle of a
      /// framebuffer-fetch draw split one triangle at a time (`separate_fetch_triangles`), with no
      /// other draw since: the next such draw orders its reads after it by the in-pass barrier, as
-@@ -1211,6 +1215,7 @@ impl CommandBuffer {
+@@ -1328,6 +1332,7 @@ impl CommandBuffer {
                      in_place: InPlace::default(),
                      pixel_owed: false,
                      in_place_first_pending: true,
@@ -66,7 +66,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
                      fetch_split_tail: false,
                      drew_here: false,
                      inputs: None,
-@@ -3214,11 +3219,15 @@ impl RenderCommandEncoder {
+@@ -3375,11 +3380,15 @@ impl RenderCommandEncoder {
      /// Err: as [`pixel_ordered`](Self::pixel_ordered).
      fn in_place_ordered(&mut self) -> Result<(), Error> {
          // Even after an ordinary draw or a restart make the load visible to the first
@@ -85,7 +85,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
          self.building().count(Metric::AttachmentInPlaceReads);
          Ok(())
      }
-@@ -3381,7 +3390,12 @@ impl RenderCommandEncoder {
+@@ -3542,7 +3551,12 @@ impl RenderCommandEncoder {
      /// Ends the rendering, records one global memory barrier and begins the rendering again: the
      /// encoder's draws so far are ordered before its later ones.
      fn ordered(&mut self) -> Result<(), Error> {
@@ -99,7 +99,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
          self.interrupt(false, |building, _| {
              let command = building.ordered_command()?;
              building.barrier(command, Reach::Commands, Metric::OtherBarriers);
-@@ -3420,7 +3434,12 @@ impl RenderCommandEncoder {
+@@ -3581,7 +3595,12 @@ impl RenderCommandEncoder {
          self.declared.held |= held;
          self.moved.extend(moves.into_iter().map(|m| m.moved));
          self.push_filled = false;
@@ -113,7 +113,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
          self.interrupt(false, |building, core| {
              let command = building.ordered_command()?;
              let memory = [memory_barrier(Reach::Commands)];
-@@ -4868,6 +4887,9 @@ impl RenderCommandEncoder {
+@@ -5094,6 +5113,9 @@ impl RenderCommandEncoder {
          }
          self.wrote |= writes_memory;
          (self.drew, self.pass_drew, self.drew_here) = (true, true, true);
@@ -123,7 +123,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
          let (bind, first) =
              building.bind_graphics(&self.core, pipeline, (strides, self.core.feedback_loop));
          // Set 2 before the first draw of the command buffer whose pipeline reads it.
-@@ -6357,6 +6379,7 @@ impl RenderCommandEncoder {
+@@ -6627,6 +6649,7 @@ impl RenderCommandEncoder {
          self.pixel_owed = false;
          self.wrote = false;
          self.in_place_first_pending = true;
@@ -131,7 +131,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
          self.inputs_bound = false;
          self.dirty = ALL;
          self.topology = None;
-@@ -6438,6 +6461,7 @@ impl RenderCommandEncoder {
+@@ -6708,6 +6731,7 @@ impl RenderCommandEncoder {
          unsafe { self.pass.begin(&core.device, self.command, true) };
          self.wrote = false;
          self.in_place_first_pending = true;
@@ -140,7 +140,7 @@ index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..4a1dee5874e79044c4c6bd622d787736
          recorded
      }
 diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
-index 93a7224573253e7d6f181e61765d3397a6cef3d5..ee24f0713a8eec41cdbee91801460e51aaee96ea 100644
+index 07470c3fc0d3d17754019e3b7a1f5005f4cb5fd1..06791ab894faba5c7c72c6c4b5dff8e6ce55f11a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/draw.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
 @@ -4208,7 +4208,8 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
@@ -381,10 +381,10 @@ index e83841703fdff9ecb7331b0ad499021e138fcb20..fcb852f927370f935a77b2485bce9bd7
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 2d077571eb70315fd39c8778044042e0a6f4cdee..ba9a6a97a4abbb42e65cb947a0e221740c8f8fed 100644
+index d8350444fd337fd969d3b65cffc889de2da5eb80..66eae437a115a09ed3ced10730c56d22fd5fcb97 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -627,6 +627,7 @@ labels! {
+@@ -643,6 +643,7 @@ labels! {
      ImportViewDmaBufsTime = "import_view_dma_bufs_time",
      ImportedAliases = "imported_aliases",
      InPlaceReads = "in_place_reads",

@@ -18,27 +18,31 @@ still holds its thread and keeps its core busy, and two contexts with such compi
 hold the four threads between them.
 
 iDroid: #554
+Keep promoted finishes ahead of speculative creates. Apply the per-context
+limit to finishes too, and keep the pool's own bound on pre-passes.
+
 Upstream-Status: Pending
 Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/reims-vgpu/src/graphics/compile.rs | 226 +++++++++++++++++++---
- 1 file changed, 200 insertions(+), 26 deletions(-)
+ crates/reims-vgpu/src/graphics/compile.rs | 241 ++++++++++++++++++----
+ 1 file changed, 205 insertions(+), 36 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
-index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224efe2fd47ee 100644
+index ab9530453dfe3f01a896ef147ed91ccb858924fc..a821dd399f1331e09d5de067df7f5f88c7dc65e5 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
 +++ b/crates/reims-vgpu/src/graphics/compile.rs
-@@ -26,7 +26,19 @@
- //! pool's but one at once (one at the least), so one thread is left to the creates where the pool
- //! has two or more; they do not count among a context's compiles running, and those no thread
+@@ -27,7 +27,19 @@
+ //! the least, [`prepass_limit`]), so a thread or two is left to the creates where the pool has two
+ //! or more; they do not count among a context's compiles running, and those no thread
  //! took by the walk's first dispatch are made on the walk's thread (`decode::prepass`, "The walk
 -//! makes the rest"). Each compile's wait and run time is logged at debug
 +//! makes the rest").
 +//!
 +//! **A thread left to the others.** A driver's compiler can take minutes over one kernel, or not
 +//! end, and nothing stops it on its thread. So no context takes the pool's last thread for a
-+//! pipeline or a pre-pass: its compiles hold every thread but one at the most (one at the least),
++//! pipeline, a finish or a pre-pass: its compiles hold every thread but one at the most (one at the least),
 +//! the scanout owner's too, and the rest of its own wait while other contexts' go before them.
 +//! Four such kernels of one process otherwise hold the four threads, and no process gets a
 +//! pipeline until one ends: the display stands still, the scanout owner's turn or not. A library
@@ -50,44 +54,59 @@ index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224ef
  //! (`reims_vgpu::graphics::compile`), and, in the profiling trace
  //! ([`reims_vgpu_vulkan::core::trace`]), its hand-over, start and end as `cmphand`, `cmpstart`
  //! and `cmpend` events, each with the object's id.
-@@ -347,6 +359,11 @@ struct PoolState {
+@@ -417,6 +429,11 @@ struct PoolState {
      turns: VecDeque<u32>,
      /// The compiles each context has running, its pre-passes' not among them.
      running: HashMap<u32, usize>,
 +    /// The threads each context's compiles hold, its pre-passes' among them, and how many its
-+    /// pipelines and pre-passes may bring that to: one thread fewer than the pool's, one at the
++    /// pipelines, finishes and pre-passes may bring that to: one thread fewer than the pool's, one at the
 +    /// least (the module doc, "A thread left to the others").
 +    held: HashMap<u32, usize>,
 +    held_most: usize,
-     /// The pre-passes' makes running, and the most that run at once: one thread fewer than the
-     /// pool's, one at the least.
-     prepasses_running: usize,
-@@ -368,26 +385,35 @@ impl PoolState {
+     /// The pre-passes' makes running, and the most that run at once ([`prepass_limit`]): one
+     /// thread fewer than the pool's where it has 4 threads or fewer, two fewer where it has 5 or
+     /// more, one at the least.
+@@ -443,38 +460,42 @@ impl PoolState {
          self.queues.values().map(ContextQueue::len).sum()
      }
  
 -    /// Takes the next compile (the module doc, "Turns"), and counts it running.
 -    fn take(&mut self) -> Option<Queued> {
 -        let waits = |kind| self.queues.values().any(|q| q.holds(kind));
+-        let promoted_finish = self.queues.values().any(ContextQueue::has_promoted_finish);
 -        let kind = if waits(CompileKind::Library) {
 -            CompileKind::Library
+-        } else if promoted_finish {
+-            CompileKind::Finish
 -        } else if waits(CompileKind::Pipeline) {
 -            CompileKind::Pipeline
+-        } else if waits(CompileKind::Finish) {
+-            CompileKind::Finish
 -        } else if self.prepasses_running < self.prepasses_most {
 -            CompileKind::Prepass
 -        } else {
 +    /// The context whose compile of `kind` goes next (the module doc, "Turns"), `None` where none
 +    /// waits that a thread may take now ("A thread left to the others").
-+    fn next_of(&self, kind: CompileKind) -> Option<u32> {
++    fn next_of(&self, kind: CompileKind, promoted_only: bool) -> Option<u32> {
 +        let count = |of: &HashMap<u32, usize>, c: &u32| of.get(c).copied().unwrap_or(0);
 +        if kind == CompileKind::Prepass && self.prepasses_running >= self.prepasses_most {
              return None;
+-        };
+-        let holds = |c: &u32| {
 +        }
 +        let may = |c: &u32| {
-+            self.queues.get(c).is_some_and(|q| q.holds(kind))
-+                && (kind == CompileKind::Library || count(&self.held, c) < self.held_most)
+             self.queues.get(c).is_some_and(|q| {
+-                match promoted_finish && kind == CompileKind::Finish {
+-                    true => q.has_promoted_finish(),
+-                    false => q.holds(kind),
++                if promoted_only {
++                    q.has_promoted_finish()
++                } else {
++                    q.holds(kind)
+                 }
+-            })
++            }) && (kind == CompileKind::Library || count(&self.held, c) < self.held_most)
          };
--        let holds = |c: &u32| self.queues.get(c).is_some_and(|q| q.holds(kind));
 -        let context = self.favoured.filter(holds).or_else(|| {
 +        self.favoured.filter(may).or_else(|| {
              self.turns
@@ -104,16 +123,18 @@ index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224ef
 +    /// Takes the next compile (the module doc, "Turns"), and counts it running.
 +    fn take(&mut self) -> Option<Queued> {
 +        let (kind, context) = [
-+            CompileKind::Library,
-+            CompileKind::Pipeline,
-+            CompileKind::Prepass,
++            (CompileKind::Library, false),
++            (CompileKind::Finish, true),
++            (CompileKind::Pipeline, false),
++            (CompileKind::Finish, false),
++            (CompileKind::Prepass, false),
 +        ]
 +        .into_iter()
-+        .find_map(|kind| Some((kind, self.next_of(kind)?)))?;
++        .find_map(|(kind, promoted)| Some((kind, self.next_of(kind, promoted)?)))?;
          let queue = self.queues.get_mut(&context)?;
          let queued = queue.of(kind).pop_front()?;
-         let emptied = queue.is_empty();
-@@ -401,6 +427,7 @@ impl PoolState {
+         if kind == CompileKind::Pipeline {
+@@ -491,6 +512,7 @@ impl PoolState {
              CompileKind::Prepass => self.prepasses_running += 1,
              _ => *self.running.entry(context).or_default() += 1,
          }
@@ -121,10 +142,10 @@ index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224ef
          #[cfg(test)]
          self.taken.push(context);
          Some(queued)
-@@ -409,13 +436,19 @@ impl PoolState {
-     /// A compile of `kind` of `context` ended: the context goes to the back of the turns, behind
-     /// those that waited while it ran.
-     fn ended(&mut self, context: u32, kind: CompileKind) {
+@@ -505,13 +527,19 @@ impl PoolState {
+         {
+             self.compiling.swap_remove(at);
+         }
 +        let one_fewer = |of: &mut HashMap<u32, usize>| {
 +            if let Some(n) = of.get_mut(&context) {
 +                *n -= 1;
@@ -146,15 +167,15 @@ index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224ef
          }
          if let Some(at) = self.turns.iter().position(|&c| c == context)
              && let Some(c) = self.turns.remove(at)
-@@ -533,6 +566,7 @@ impl CompilePool {
+@@ -629,6 +657,7 @@ impl CompilePool {
          }
          let mut state = shared.state.lock();
-         state.prepasses_most = started.saturating_sub(1).max(1);
-+        state.held_most = state.prepasses_most;
+         state.prepasses_most = prepass_limit(started);
++        state.held_most = started.saturating_sub(1).max(1);
          if started == 0 {
              log::warn!(
                  target: "reims_vgpu::graphics",
-@@ -846,6 +880,21 @@ impl Gate {
+@@ -977,6 +1006,21 @@ impl Gate {
      }
  }
  
@@ -176,7 +197,7 @@ index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224ef
  /// A pipeline create's ticket ([`Pending::begin`]): its pipeline's id, and a number no other
  /// create of the device's life takes, across destroys, closes, contexts given their number again
  /// and resets. Its compile's [`Pending::live`] and [`Pending::finish`] name it.
-@@ -1296,10 +1345,10 @@ mod tests {
+@@ -1449,10 +1493,10 @@ mod tests {
          assert!(!stderr.contains("the second compile ran"), "{stderr}");
      }
  
@@ -191,7 +212,7 @@ index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224ef
      /// pool took the compiles: a thread put off between its take and its compile's start lets a
      /// compile taken after its own start first. The order alone is checked, not when the create
      /// finished: one compile time after the release on an idle host, it took more than three
-@@ -1340,7 +1389,7 @@ mod tests {
+@@ -1493,7 +1537,7 @@ mod tests {
          let taken = pool.taken();
          let at = taken.iter().position(|&context| context == 2);
          assert!(
@@ -200,7 +221,7 @@ index e0541d5c45e835b92cbcf17394085fef9e59f2f7..19678a730487d98cc8816717c87224ef
              "context 2's create was taken late: {taken:?}, started in {:?}",
              starts.lock().clone()
          );
-@@ -1490,6 +1539,131 @@ mod tests {
+@@ -1643,6 +1687,131 @@ mod tests {
          );
      }
  

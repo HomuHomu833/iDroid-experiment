@@ -59,6 +59,11 @@ constexpr int nice_for_qos(uint32_t qos) {
          : qos == kQosUserInitiated ? kNiceUserInitiated
          : qos == kQosUserInteractive ? kNiceUserInteractive : kNiceDefault;
 }
+// The initial class bsdthread_register reports to libpthread, with relative priority zero.
+constexpr uint32_t main_class(bool app) { return app ? kQosUserInteractive : kQosDefault; }
+constexpr uint32_t main_priority(bool app) {
+  return (1u << (kPrioQosClassShift + main_class(app) - 1)) | kPrioRelpriMask;
+}
 constexpr uint32_t pack_state(uint32_t qos, bool rt, bool bg) {
   return (qos < kQosLast ? qos : 0u) | (rt ? kStateRealtimeBit : 0u) | (bg ? kStateBackgroundBit : 0u);
 }

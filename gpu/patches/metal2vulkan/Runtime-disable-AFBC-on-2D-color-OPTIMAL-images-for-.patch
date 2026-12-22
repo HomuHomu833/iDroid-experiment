@@ -14,6 +14,7 @@ plan.usage without the added STORAGE bit.
 
 Upstream-Status: Pending
 Signed-off-by: cao5555 <cao5555@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/device.rs     |  6 ++++
  .../metal2vulkan-runtime/src/driver_bugs.rs   | 12 +++++++
@@ -23,23 +24,23 @@ Signed-off-by: cao5555 <cao5555@users.noreply.github.com>
  5 files changed, 68 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 0249c6c56b593d03d8cc0bb2c98219a9d466348a..99e45e1b0278b3dbd1402cc3cdbbdeecf3b9e5d1 100644
+index 14ea882b975eb951a1a86bdf7b0de554ddea5899..00552988194b1a2f3e78e29d42ff9c6691add505 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -332,6 +332,9 @@ pub(crate) struct Core {
-     /// (`floor::Capabilities::pipeline_libraries`): every render content is made as libraries,
-     /// each of its `VkPipeline`s a fast link of them (`crate::render`).
-     pub(crate) pipeline_libraries: bool,
+@@ -341,6 +341,9 @@ pub(crate) struct Core {
+     /// `DRM_FORMAT_MOD_LINEAR` plane's pitch the driver misreads is the counted copy
+     /// (`texture::explicit_image`).
+     pub(crate) linear_plane_pitch: bool,
 +    /// `DriverBug::OptimalColorAfbc` applies to this device's driver: 2D single-sample colour
 +    /// `OPTIMAL` images probe `EXTENDED_USAGE | MUTABLE_FORMAT | STORAGE` to keep them off AFBC.
 +    pub(crate) avoid_optimal_color_afbc: bool,
      /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
      /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
      pub(crate) fault: Option<ash::ext::device_fault::Device>,
-@@ -1270,6 +1273,9 @@ impl Device {
-             multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
-             render_passes,
+@@ -1321,6 +1324,9 @@ impl Device {
              pipeline_libraries: capabilities.pipeline_libraries,
+             linear_plane_pitch: (capabilities.driver_bugs)
+                 .contains(&crate::floor::DriverBug::LinearPlanePitch),
 +            avoid_optimal_color_afbc: capabilities
 +                .driver_bugs
 +                .contains(&floor::DriverBug::OptimalColorAfbc),
@@ -47,12 +48,12 @@ index 0249c6c56b593d03d8cc0bb2c98219a9d466348a..99e45e1b0278b3dbd1402cc3cdbbdeec
              mesh,
              indirect,
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 39590aceee82cbdeaa9a80e228793efbd61ac338..f0d162ff8541dc829bbc97a6bc9df18fee5f8c7a 100644
+index f53ecd0cce39905294a519424526d0a1261bae4a..c3f493aaea8092492dbc9fcf203fbb29e3a6b410 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -69,6 +69,18 @@ const ROWS: &[Row] = rows! {
+@@ -118,6 +118,18 @@ const ROWS: &[Row] = rows! {
          versions: 0..,
-         repro: "crates/metal2vulkan-devtools/examples/pipeline_library_repro/main.rs",
+         repro: "crates/metal2vulkan-devtools/examples/linear_pitch_repro/main.rs",
      },
 +    // ARM Mali proprietary driver (tested on Immortalis-G925 / XRing O1, driverVersion
 +    // 0x0c401000, Android 17): single-sample 2D colour OPTIMAL images with AFBC enabled produce
@@ -70,13 +71,13 @@ index 39590aceee82cbdeaa9a80e228793efbd61ac338..f0d162ff8541dc829bbc97a6bc9df18f
  
  /// The bugs of the rows that apply to a driver of ID `driver` at version `version`, in the table's
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 7f0d461bf9246c6c56d15feaf3e2e2351b4c243f..a4b1703f9f2e292179713704cc8500d2f381a34e 100644
+index b727b4d5019104ad0674838352f7048a83b397ba..00c455f38afdf3e1f5e515038f7cfdf81da2479c 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1330,6 +1330,11 @@ pub enum DriverBug {
-     /// [`Capabilities::pipeline_libraries`] is false and device creation enables neither
-     /// extension of [`PIPELINE_LIBRARY_EXTENSIONS`].
-     PipelineLibraries,
+@@ -1349,6 +1349,11 @@ pub enum DriverBug {
+     /// or 16-byte texels, and on GFX12 of any size, where whether the GPU misreads it is not
+     /// measured.
+     LinearPlanePitch,
 +    /// Single-sample 2D colour `OPTIMAL` images compressed with AFBC produce persistent 16×16
 +    /// black tiles on composited/translucent surfaces. Image creation probes `MUTABLE_FORMAT |
 +    /// EXTENDED_USAGE | STORAGE` via `ImageQuery` for formats that natively support
@@ -86,11 +87,11 @@ index 7f0d461bf9246c6c56d15feaf3e2e2351b4c243f..a4b1703f9f2e292179713704cc8500d2
  
  /// No Metal counterpart: one item of the floor that a device lacks.
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 34fac806f86656def1a516df1a4bf1ed6131ef96..c90ff94912ecc9e3d1700b2796ba5e2a4b70e1bb 100644
+index 73fb92411b04f5d452fc4bd3959781ecf0df3676..e207f165a8d751960f9dcba0f6facf208741fa7a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-@@ -50,6 +50,20 @@ fn the_pipeline_library_row_applies_to_amdvlk_alone() {
-     }
+@@ -134,6 +134,20 @@ fn the_linear_plane_pitch_row_misreads_a_slice_off_its_alignment() {
+     assert!(misread_pitch(u64::MAX, 2, 4), "a pitch times rows past u64");
  }
  
 +/// The ARM Mali AFBC row applies only to ARM's proprietary driver at `0x0c40_1000` and dies at
@@ -108,13 +109,13 @@ index 34fac806f86656def1a516df1a4bf1ed6131ef96..c90ff94912ecc9e3d1700b2796ba5e2a
 +}
 +
  /// Every device of the cfg's kind holds the rows of its driver: the pipeline-library row and no
- /// graphics pipeline libraries where Vulkan names AMD's open-source driver, and no row elsewhere.
- /// Its capabilities line is printed, for the leg's log.
+ /// graphics pipeline libraries where Vulkan names AMD's open-source or proprietary driver, the
+ /// linear plane pitch row where it names RADV, and no row elsewhere. Its capabilities line is
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 9149c15555d43af50785c6d937a66ad3c52af67c..87b2154e0e0b600ea9f5f24a63a015f36a3fe3c9 100644
+index 2cbafe60263252e0f42d7415d1c60586ee6794cc..497da57154f30b4fdeffa98f53ef90cb40d0ae1a 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -5900,7 +5900,37 @@ impl Made {
+@@ -6761,7 +6761,37 @@ impl Made {
      ) -> Result<Objects, Unmade> {
          let device = &core.device;
          let mut list = plan.format_list();

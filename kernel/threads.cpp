@@ -96,12 +96,12 @@ void qos_nice_init() {
          static_cast<long>(rl.rlim_cur), base);
 }
 
-void qos_nice_reset_self() {
+void qos_nice_reset_self(uint32_t initial_qos) {
   t_nice = INT32_MIN;
-  t_qos_state = 0;
+  t_qos_state = qos_nice::pack_state(initial_qos, false, false);
   ThreadHost* th = self_thread();
-  if (th) { th->qos_policy_state = 0; th->nice_delta = INT32_MIN; th->nice_lock = 0; }
-  apply_nice_tid(self_tid(), th ? &th->nice_delta : &t_nice, 0);
+  if (th) { th->qos_policy_state = t_qos_state; th->nice_delta = INT32_MIN; th->nice_lock = 0; }
+  apply_nice_tid(self_tid(), th ? &th->nice_delta : &t_nice, qos_nice::effective_nice_delta(t_qos_state));
 }
 
 void qos_nice_set_self(qos_nice::SetSelfAction act) {

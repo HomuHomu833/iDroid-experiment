@@ -17,7 +17,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-index 42103eced894c0908ec177b28c130407e16d7982..50e04396b08318def5494a7319fd406f401fb4d2 100644
+index 4f06e3187a8cd3ee2eb2a094fc282d3ff9714e04..2958bd6a517c418cb20d6d5b97084bcc8047567d 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
 @@ -1610,11 +1610,16 @@ impl<P: Platform> SurfaceViews<P> {

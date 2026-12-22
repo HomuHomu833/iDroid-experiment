@@ -3,6 +3,7 @@ package dev.idroid.panel;
 
 public final class PhoneDisplayTest {
     public static void main(String[] args) throws Exception {
+        navigationBar();
         // A 1488 x 2266 panel fitted in a 2400 x 1080 view spans x = 378..2022.
         // With a portrait surface those edges must both fit inside its 1080 pixels.
         float shortAxis = PhoneDisplay.surfaceScale(2400, 1080);
@@ -166,5 +167,36 @@ public final class PhoneDisplayTest {
             throw new AssertionError("touches at the host rim reach the frame edge");
         if (PhoneDisplay.snapToHostRim(2613, 2712, 3, 2709, band) != 2613)
             throw new AssertionError("the band starts at the host edge with thin black bars");
+    }
+
+    private static void navigationBar() {
+        // Pixel 10 Pro with the 63 px gesture bar visible. Rounding to even points
+        // should leave less than the existing one-point fit tolerance in PanelView.
+        PhoneDisplay pixel = new PhoneDisplay(390, 3, false, 1080, 2410, 63);
+        if (!pixel.spec().equals("1170x2544@3")
+                || Math.abs(1080f * pixel.height / pixel.width - 2347) > 1080f / 320)
+            throw new AssertionError(pixel.spec());
+        PhoneDisplay saving = new PhoneDisplay(390, PhoneDisplay.AUTO, true, 1080, 2410, 63);
+        if (!saving.spec().equals("780x1696@2")) throw new AssertionError(saving.spec());
+        for (String mode : new String[] {"1170x2610@3", "1170x2544@3", "1170x2532@3"}) {
+            PhoneDisplay forced = pixel.effective(java.util.Arrays.asList("--phone-display", mode));
+            if (!mode.equals(forced.spec())) throw new AssertionError(forced.spec());
+        }
+        // #2982 has 2329 usable pixels. The kernel requires at least the stock aspect.
+        PhoneDisplay cmf = new PhoneDisplay(390, 3, false, 1080, 2392, 63);
+        if (!cmf.standard()) throw new AssertionError(cmf.spec());
+        if (!PhoneDisplay.navigationSeam(1080, 2329, 2329f * cmf.width / cmf.height)
+                || PhoneDisplay.navigationSeam(1080, 2329, 1052)
+                || PhoneDisplay.navigationSeam(1080, 2410, 1079)
+                || PhoneDisplay.navigationSeam(2329, 1080, 2328))
+            throw new AssertionError("navigation bar seam bounds");
+        PhoneDisplay auto = new PhoneDisplay(PhoneDisplay.AUTO, 3, false, 1080, 2392, 63);
+        if (auto.points != 360 || auto.autoFit() != PhoneDisplay.AutoFit.FALLBACK) throw new AssertionError(auto.spec());
+        PhoneDisplay nativeArea = new PhoneDisplay(PhoneDisplay.AUTO, 3, false, 1080, 2403, 63);
+        if (!nativeArea.nativeFit()) throw new AssertionError(nativeArea.spec());
+        for (int height : new int[] {0, 1620, 2600}) {
+            if (!new PhoneDisplay(390, 3, false, 1080, height, 100).standard())
+                throw new AssertionError("non-phone aspect " + height);
+        }
     }
 }

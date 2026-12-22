@@ -175,7 +175,7 @@ index 2ba29a2611d64be199ff30f7ef3c39bd3c25ae19..c86aea73e7d49f139b3c6ef26bf4c6fb
  
  #endif // RGFX_ROTATED_SURFACE_H_
 diff --git a/guest/bundle/src/RgfxRotatedSurface.mm b/guest/bundle/src/RgfxRotatedSurface.mm
-index 033e4ba4e92973b0e5d431cfa2fad86f7ad92773..3faa00e12ed5e82350008a1dcfcd30823aa7eac1 100644
+index 600c3f4cd9b9cc61641eb6595971869b47fb0dc6..ff59a494ddae120a481b430c293ff85983d08c9a 100644
 --- a/guest/bundle/src/RgfxRotatedSurface.mm
 +++ b/guest/bundle/src/RgfxRotatedSurface.mm
 @@ -216,10 +216,13 @@ static bool yInverted(MTLRenderPassColorAttachmentDescriptor *a)
@@ -192,7 +192,7 @@ index 033e4ba4e92973b0e5d431cfa2fad86f7ad92773..3faa00e12ed5e82350008a1dcfcd3082
 +static id<MTLTexture> invertedTexture(id<MTLTexture> target, const char *key,
 +                                      MTLPixelFormat format = MTLPixelFormatInvalid)
  {
- 	static std::mutex lock;
+ 	static std::mutex &lock = *new std::mutex();
  	std::lock_guard<std::mutex> hold(lock);
 @@ -227,7 +230,9 @@ static bool yInverted(MTLRenderPassColorAttachmentDescriptor *a)
  	if (texture != nil)

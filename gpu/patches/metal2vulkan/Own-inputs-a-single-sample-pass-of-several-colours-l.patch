@@ -18,14 +18,14 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/render.rs     |   4 +-
  .../metal2vulkan-runtime/src/render_pass.rs   | 105 +++++++++++++++---
- .../src/tests/render_pass.rs                  |  19 ++++
- 3 files changed, 111 insertions(+), 17 deletions(-)
+ .../src/tests/render_pass.rs                  |  18 +++
+ 3 files changed, 110 insertions(+), 17 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 0e7a5225b71b1510d30b265f06b54d70724c87a5..3da40ff9b4f80fd4a3c82b77aec54154bf5f2707 100644
+index c4ae5cce58dc80f619ce4e088e02f842a6cda4a0..a007164f39de1cbdb00c8a1bfe2a24b32752bfa3 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -3192,7 +3192,7 @@ impl RenderCompiled {
+@@ -3281,7 +3281,7 @@ impl RenderCompiled {
              .push_next(&mut linked)
              .layout(self.layout(inputs));
          if let (Some(pass), _) = self.form(inputs) {
@@ -34,7 +34,7 @@ index 0e7a5225b71b1510d30b265f06b54d70724c87a5..3da40ff9b4f80fd4a3c82b77aec54154
          }
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          lock(&self.handed).push(vk::ShaderStageFlags::empty());
-@@ -3409,7 +3409,7 @@ impl RenderCompiled {
+@@ -3499,7 +3499,7 @@ impl RenderCompiled {
                          vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT,
                      );
                  }
@@ -44,7 +44,7 @@ index 0e7a5225b71b1510d30b265f06b54d70724c87a5..3da40ff9b4f80fd4a3c82b77aec54154
              None => info.push_next(&mut rendering),
          };
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd74f49f35e 100644
+index e75bf063e0352a793c267a79b7ea695f6cc73b31..1979e2a2f8aab87f764084d5e4f3d96ab67470c0 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
 @@ -5,15 +5,20 @@
@@ -53,7 +53,7 @@ index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd7
  //!
 -//! - Own inputs: the subpass takes each colour attachment below
 +//! - Own inputs: the drawing subpass takes each colour attachment below
- //!   [`IN_PLACE_COLORS`], but a second plane, as the
+ //!   [`IN_PLACE_COLORS`], including any second plane, as the
  //!   input attachment of the same index too, in the general layout, the one Vulkan leaves a colour
  //!   and input attachment of one subpass (`VUID-VkSubpassDescription2-layout-02528`), and depends
  //!   on itself, from colour attachment writes to input attachment reads, by region, so a barrier
@@ -73,7 +73,7 @@ index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd7
  //! - No inputs: the subpass takes no input attachment and has no dependency. Every other pass
  //!   takes it, and a draw of it reads an attachment through the copy form.
  //!
-@@ -207,6 +212,22 @@ impl Shape {
+@@ -204,6 +209,22 @@ impl Shape {
          shape
      }
  
@@ -96,7 +96,7 @@ index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd7
      /// Makes the render pass object on `core`'s device.
      ///
      /// Err: [`Error::Vulkan`] where it cannot be made.
-@@ -277,29 +298,72 @@ impl Shape {
+@@ -274,29 +295,72 @@ impl Shape {
                  .depth_stencil_resolve_attachment(resolved);
              subpass = subpass.push_next(&mut resolve);
          }
@@ -178,7 +178,7 @@ index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd7
          let pass = unsafe { core.device.create_render_pass2(&info, None) }
              .map_err(Error::vulkan("vkCreateRenderPass2"))?;
          core.counters.rise(Gauge::RenderPasses);
-@@ -307,6 +371,7 @@ impl Shape {
+@@ -304,6 +368,7 @@ impl Shape {
              core: Arc::clone(core),
              pass,
              ordered,
@@ -186,7 +186,7 @@ index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd7
          }))
      }
  }
-@@ -322,12 +387,17 @@ pub(crate) struct Object {
+@@ -319,12 +384,17 @@ pub(crate) struct Object {
      /// made against it that reads input attachments takes the blend flag that orders its reads
      /// (`RenderCompiled::create`), and one that reads none takes none.
      pub(crate) ordered: bool,
@@ -204,7 +204,7 @@ index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd7
  }
  
  impl Drop for Object {
-@@ -715,7 +785,12 @@ impl Begun {
+@@ -729,7 +799,12 @@ impl Begun {
          let contents = vk::SubpassBeginInfo::default().contents(vk::SubpassContents::INLINE);
          // SAFETY: as the caller states; the framebuffer was made with the pass's own object, which
          // its twin is compatible with, of the pass's views; the render area is the framebuffer's.
@@ -219,10 +219,10 @@ index 63a0e92c99e07d265ba02e9058c96f02053e7e8d..3eb5b666a524d5f898a094713ad1ebd7
  }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 27d6ad4ee069708c90883f9854c0cdafd0ed296d..4dc15755e5585fb43011e92bc9986fdfb4126344 100644
+index c72a938b9abb9fdeb851c05e552a7e573de8f218..3bffe4da573adf49f82a5f0c4f7cfac6022444da 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -79,6 +79,25 @@ fn the_no_inputs_form_takes_no_input() {
+@@ -78,6 +78,24 @@ fn the_no_inputs_form_takes_no_input() {
      assert!(inputs.is_none());
  }
  
@@ -230,7 +230,6 @@ index 27d6ad4ee069708c90883f9854c0cdafd0ed296d..4dc15755e5585fb43011e92bc9986fdf
 +fn single_sample_multi_colour_own_inputs_takes_two_subpasses() {
 +    let one = |colors: &[vk::Format]| Form {
 +        colors: colors.to_vec(),
-+        planes: 0,
 +        depth: D,
 +        stencil: D,
 +        samples: vk::SampleCountFlags::TYPE_1,
@@ -242,7 +241,7 @@ index 27d6ad4ee069708c90883f9854c0cdafd0ed296d..4dc15755e5585fb43011e92bc9986fdf
 +    assert!(!Shape::of(&one(&[A]), true).two_subpasses());
 +    assert!(!Shape::of(&one(&[]), true).two_subpasses());
 +    assert!(!Shape::of(&one(&[A, B]), false).two_subpasses());
-+    assert!(!Shape::of(&form(&[A, B], 0, D, D), true).two_subpasses());
++    assert!(!Shape::of(&form(&[A, B], D, D), true).two_subpasses());
 +}
 +
  #[test]

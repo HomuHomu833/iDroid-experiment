@@ -188,6 +188,9 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 		service("AppleSEPManager", "AppleSEPManager", base, nil, id),
 		service("IOKitDiagnostics", "IOKitDiagnostics", base, nil, id),
 		service("IOUserServer", "IOUserServer", base, nil, id),
+		// LiveFS, FSKit's file systems in the kernel: fskitd hands it its port at start and
+		// quits without it, and StorageKit (diskutil, Settings' Storage) waits on fskitd.
+		service("com_apple_filesystems_lifs", "com_apple_filesystems_lifs", base, nil, id),
 		batteryService(id),
 	}
 
@@ -198,18 +201,21 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 		"System": 0x1, "User": 0x2, "Recovery": 0x4, "VM": 0x8, "Preboot": 0x10,
 		"Installer": 0x20, "Data": 0x40, "Update": 0xC0, "xART": 0x100, "Hardware": 0x140,
 	}
+	// Each volume its own device number: disk0s1s1 is 1,4 and the next volumes count on from there.
+	nextMinor := uint64(4)
 	volume := func(bsd, role, name string, writable, sealed bool, snapshot string) *regNode {
-		parts := strings.Split(bsd, "s")
-		minor, _ := strconv.Atoi(parts[len(parts)-1])
+		minor := nextMinor
+		nextMinor++
 		sealedStr := "No"
 		if sealed {
 			sealedStr = "Yes"
 		}
 		props := vDict{
 			{"BSD Name", vStr(bsd)}, {"RoleValue", vNum(roleValues[role])},
-			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(uint64(minor + 3))},
+			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(minor)}, {"BSD Unit", vNum(0)},
 			{"Role", strs(role)}, {"FullName", vStr(name)}, {"UUID", vStr(macVolumeUUID(bsd))},
-			{"Content", vStr(apfsContent)}, {"Writable", vBool(writable)}, {"Sealed", vStr(sealedStr)},
+			{"Content", vStr(apfsContent)}, {"Content Hint", vStr(apfsContent)}, {"Writable", vBool(writable)},
+			{"Sealed", vStr(sealedStr)},
 			{"Whole", vBool(false)}, {"Leaf", vBool(true)}, {"Removable", vBool(false)},
 			{"Ejectable", vBool(false)}, {"Encrypted", vBool(false)}, {"Size", vNum(64 << 30)},
 			{"Preferred Block Size", vNum(4096)}, {"Open", vBool(true)}, {"Status", vStr("Online")},
@@ -269,7 +275,13 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 		props: vDict{
 			{"BSD Name", vStr("disk0")}, {"Whole", vBool(true)}, {"Size", vNum(128 << 30)},
 			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(0)}, {"Preferred Block Size", vNum(4096)},
-			{"Content", vStr("GUID_partition_scheme")},
+			{"Content", vStr("GUID_partition_scheme")}, {"BSD Unit", vNum(0)}, {"Leaf", vBool(false)},
+			{"Writable", vBool(true)}, {"Removable", vBool(false)}, {"Ejectable", vBool(false)},
+			// DiskArbitration takes a disk's icon from the media or the drivers above it.
+			{"IOMediaIcon", vDict{
+				{"CFBundleIdentifier", vStr("com.apple.iokit.IOStorageFamily")},
+				{"IOBundleResourceFile", vStr("Internal.icns")},
+			}},
 		},
 		children: []*regNode{
 			{
@@ -279,7 +291,8 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 					{"Content", vStr(strings.Replace(apfsContent, "41504653", "7C3457EF", 1))},
 					{"Content Hint", vStr(strings.Replace(apfsContent, "41504653", "7C3457EF", 1))},
 					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(1)}, {"Preferred Block Size", vNum(4096)},
-					{"Whole", vBool(false)}, {"Size", vNum(128 << 30)},
+					{"Whole", vBool(false)}, {"Size", vNum(128 << 30)}, {"BSD Unit", vNum(0)}, {"Leaf", vBool(false)},
+					{"Writable", vBool(true)}, {"Removable", vBool(false)}, {"Ejectable", vBool(false)},
 				},
 				children: []*regNode{container},
 			},
@@ -290,7 +303,8 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 					{"Content", vStr(iscGUID)},
 					{"Content Hint", vStr(iscGUID)},
 					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(2)}, {"Preferred Block Size", vNum(4096)},
-					{"Whole", vBool(false)}, {"Size", vNum(512 << 20)},
+					{"Whole", vBool(false)}, {"Size", vNum(512 << 20)}, {"BSD Unit", vNum(0)}, {"Leaf", vBool(false)},
+					{"Writable", vBool(true)}, {"Removable", vBool(false)}, {"Ejectable", vBool(false)},
 				},
 				children: []*regNode{iscContainer},
 			},
@@ -627,6 +641,9 @@ var macCoreDaemons = map[string]bool{
 // a context, so the password it is given is never verified and the sheet only shakes
 // (issue #3317, twelve "Unable to get LA context" entries in the guest's unified log).
 // It stays on demand like the rest of this list: launchd spawns it when a client asks.
+// com.apple.suhelperd is kept on demand as well: softwareupdated asks it to create the
+// download folder of an update, and with the job cut every download (the Command Line
+// Tools that xcode-select and Homebrew install) fails as "could not be verified".
 var macDisabledDaemons = map[string]bool{
 	"com.apple.DumpPanic":                        true,
 	"com.apple.DumpPanicRecoveryOS":              true,
@@ -699,7 +716,6 @@ var macDisabledDaemons = map[string]bool{
 	"com.apple.symptomsd-diag":                   true,
 	"com.apple.spindump":                         true,
 	"com.apple.SubmitDiagInfo":                   true,
-	"com.apple.suhelperd":                        true,
 	"com.apple.dasd":                             true,
 	"com.apple.coreduetd":                        true,
 	"com.apple.biomed":                           true,
@@ -855,7 +871,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-14\n"
+const macLaunchdPruneVersion = "mac-15\n"
 
 // enableMacMenuBarHost enables the macOS 27 MenuBarAgent.  Its LaunchAgent carries a
 // feature-flag Disabled condition for MenuBarQFA; with the flag off launchd keeps the job

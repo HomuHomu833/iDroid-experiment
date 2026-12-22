@@ -13,15 +13,16 @@ iDroid: f0847dc
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/render_encoder.rs   | 10 +++++++---
- crates/metal2vulkan-runtime/src/tests/visibility.rs | 13 +++++++------
- 2 files changed, 14 insertions(+), 9 deletions(-)
+ .../metal2vulkan-runtime/src/render_encoder.rs   | 10 +++++++---
+ .../src/tests/vertex_attachment_reads.rs         | 16 ++++++++++------
+ .../metal2vulkan-runtime/src/tests/visibility.rs | 13 +++++++------
+ 3 files changed, 24 insertions(+), 15 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 571b78c6d906d1b750114f0a6342bd878c40725a..d0aa423e68b2be75d16c7a33e9d44fcea19eb150 100644
+index f1b5178acc0b6ae24828b1aa6a01e6e7c78985f0..6d652c3b275b07e62f114a0d729f33521c534a15 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3090,6 +3090,10 @@ impl RenderCommandEncoder {
+@@ -3281,6 +3281,10 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`pixel_ordered`](Self::pixel_ordered).
      fn in_place_ordered(&mut self) -> Result<(), Error> {
@@ -32,7 +33,7 @@ index 571b78c6d906d1b750114f0a6342bd878c40725a..d0aa423e68b2be75d16c7a33e9d44fce
          self.pixel_ordered(vk::AccessFlags2::INPUT_ATTACHMENT_READ)?;
          self.building().count(Metric::AttachmentInPlaceReads);
          Ok(())
-@@ -3152,9 +3156,9 @@ impl RenderCommandEncoder {
+@@ -3343,9 +3347,9 @@ impl RenderCommandEncoder {
          let dependency = vk::DependencyInfo::default()
              .dependency_flags(vk::DependencyFlags::BY_REGION)
              .memory_barriers(&barrier);
@@ -45,6 +46,42 @@ index 571b78c6d906d1b750114f0a6342bd878c40725a..d0aa423e68b2be75d16c7a33e9d44fce
          // scopes, by region (`VUID-vkCmdPipelineBarrier2-None-07889`). In a dynamic rendering the
          // device enabled `dynamicRenderingLocalRead` (`VUID-vkCmdPipelineBarrier2-None-09553`,
          // `-None-09586`), both stages are framebuffer-space stages (`-srcStageMask-09556`,
+diff --git a/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs b/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs
+index 9a1fe58160d838dcd37df6735548a234e09ba4f1..d6996d88050b9ed1edfe6acabfe6e07976571dd6 100644
+--- a/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs
++++ b/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs
+@@ -124,9 +124,9 @@ mod on_device {
+     /// (`Metrics::attachment_loop_reads` 2). Without the loop the vertex function's reads go
+     /// through the image's shadow, each reading draw copying the whole texture for it; the
+     /// fragment function's reads of its own pixel go in place where the pass is of the own inputs
+-    /// form, the second after one in-pass barrier (`Metrics::attachment_in_place_reads`,
+-    /// `Metrics::in_pass_barriers`), else through the shadow too, with no in-pass barrier. Each
+-    /// device prints its counts.
++    /// form. Each reading draw is first after a load, one at the start and one after the shadow
++    /// copy restarts the rendering. Each input attachment read needs a load-to-read barrier.
++    /// Coherent tile reads and reads through the shadow need no in-pass barrier.
+     #[test]
+     fn every_device_orders_a_vertex_read_after_a_memory_barrier_by_ending_the_rendering() {
+         let Some(library) = library(&engine_dir().join("var_reads.ll")) else {
+@@ -249,11 +249,15 @@ mod on_device {
+                     "{name}: rendering interrupts, in-pass barriers and reads through the loop"
+                 ),
+                 false => {
++                    let barriers = if device.core().tile_image_color_read {
++                        0
++                    } else {
++                        in_place
++                    };
+                     assert_eq!(
+                         (in_pass, loop_reads),
+-                        (u64::from(in_place > 0), 0),
+-                        "{name}: in-pass barriers, one where the fragment function reads in \
+-                         place, and reads through the loop"
++                        (barriers, 0),
++                        "{name}: load-to-read barriers and reads through the loop"
+                     );
+                     assert!(
+                         whole > 0,
 diff --git a/crates/metal2vulkan-runtime/src/tests/visibility.rs b/crates/metal2vulkan-runtime/src/tests/visibility.rs
 index 8398b4e426db64a3c8001c68b4c63e8d6e3fb613..7990906132d4d7f7f66383225e3d58c4b54ce778 100644
 --- a/crates/metal2vulkan-runtime/src/tests/visibility.rs

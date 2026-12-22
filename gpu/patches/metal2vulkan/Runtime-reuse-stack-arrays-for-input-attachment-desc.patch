@@ -20,46 +20,40 @@ descriptor preparation: 2 -> 0 per non-empty update over 200,000 iterations
 
 Upstream-Status: Pending
 Signed-off-by: basic049 <198170029+basic049@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/render_encoder.rs                     | 80 +++++++++++--------
- .../src/tests/input_writes.rs                 | 50 ++++++++++++
- 2 files changed, 98 insertions(+), 32 deletions(-)
+ .../src/render_encoder.rs                     | 70 +++++++++++++------
+ .../src/tests/input_writes.rs                 | 50 +++++++++++++
+ 2 files changed, 98 insertions(+), 22 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/tests/input_writes.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index c890a603782fedbd5c280a3d255750b8cb02e553..975dbc45bef4ee1a18c3d2d45910ef23c77e3d4b 100644
+index 15dc2cd079548a1c1e509ee94534a1cf78fd7cca..7049fdb8656c1862df18d59a12e7a29a8a0fe758 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3192,41 +3192,20 @@ impl RenderCommandEncoder {
-             // Binding `c` the view of colour `c` (including second planes below `IN_PLACE_COLORS`)
-             // where the pass renders it as its own input, in the general layout it renders it in;
-             // the others stay unwritten, as no read takes them (a partially bound binding).
--            let mut infos: Vec<(u32, [vk::DescriptorImageInfo; 1])> = (self.pass.colors.iter())
-+            let views = (self.pass.colors.iter())
-+                .map(Option::as_ref)
-+                .chain(self.pass.planes.iter().map(Some))
-                 .take(IN_PLACE_COLORS as usize)
+@@ -3361,33 +3361,22 @@ impl RenderCommandEncoder {
+             .expect("an encoder holds its command buffer's recording until it ends");
+         if self.inputs.is_none() {
+             let set = building.input_set(core)?;
+-            // Binding `c` the view of colour `c` where the pass renders it as its own input, in
+-            // the general layout it renders it in; the others stay unwritten, as no read takes
+-            // them (a partially bound binding).
+-            let infos: Vec<(u32, [vk::DescriptorImageInfo; 1])> = self
++            // Binding `c` the view of colour `c` (including second planes below `IN_PLACE_COLORS`)
++            // where the pass renders it as its own input, in the general layout it renders it in;
++            // the others stay unwritten, as no read takes them (a partially bound binding).
++            let views = self
+                 .pass
+                 .input_colors()
                  .enumerate()
                  .filter_map(|(color, t)| {
--                    let t = t.as_ref().filter(|t| crate::render_pass::own_input(t))?;
+                     let t = t.filter(|t| crate::render_pass::own_input(t))?;
 -                    let info = vk::DescriptorImageInfo::default()
 -                        .image_view(t.attachment.view)
 -                        .image_layout(vk::ImageLayout::GENERAL);
 -                    Some((color as u32, [info]))
 -                })
 -                .collect();
--            let metal = self.pass.colors.len();
--            for (j, t) in self.pass.planes.iter().enumerate() {
--                if metal + j >= IN_PLACE_COLORS as usize {
--                    break;
--                }
--                if crate::render_pass::own_input(t) {
--                    let info = vk::DescriptorImageInfo::default()
--                        .image_view(t.attachment.view)
--                        .image_layout(vk::ImageLayout::GENERAL);
--                    infos.push(((metal + j) as u32, [info]));
--                }
--            }
 -            let writes: Vec<vk::WriteDescriptorSet> = (infos.iter())
 -                .map(|(color, info)| {
 -                    vk::WriteDescriptorSet::default()
@@ -72,7 +66,6 @@ index c890a603782fedbd5c280a3d255750b8cb02e553..975dbc45bef4ee1a18c3d2d45910ef23
 -            // SAFETY: the set is the command buffer's, which no pending work names; each view is
 -            // a colour attachment's of the pass, which the command buffer keeps until it retires.
 -            unsafe { core.device.update_descriptor_sets(&writes, &[]) };
-+                    let t = t.filter(|t| crate::render_pass::own_input(t))?;
 +                    Some((color as u32, t.attachment.view))
 +                });
 +            with_input_writes(set, views, |writes| {
@@ -83,7 +76,7 @@ index c890a603782fedbd5c280a3d255750b8cb02e553..975dbc45bef4ee1a18c3d2d45910ef23
              self.inputs = Some(set);
              self.inputs_bound = false;
          }
-@@ -7016,6 +6995,43 @@ fn store_converted(
+@@ -7301,6 +7290,43 @@ fn store_converted(
  #[path = "tests/render_offsets.rs"]
  mod offset_tests;
  

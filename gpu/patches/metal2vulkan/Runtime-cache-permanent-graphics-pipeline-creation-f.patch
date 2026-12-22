@@ -25,16 +25,17 @@ cells.
 
 Upstream-Status: Pending
 Signed-off-by: burugou05-wq <268155208+burugou05-wq@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/render.rs     | 171 ++++++++++-----
- .../src/tests/main_cells.rs                   | 196 +++++++++++++++++-
- 2 files changed, 315 insertions(+), 52 deletions(-)
+ crates/metal2vulkan-runtime/src/render.rs     | 171 +++++++++++----
+ .../src/tests/main_cells.rs                   | 200 +++++++++++++++++-
+ 2 files changed, 319 insertions(+), 52 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4f32feb97 100644
+index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc86c2c77f 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -996,13 +996,13 @@ impl Bare {
+@@ -1000,13 +1000,13 @@ impl Bare {
  /// The cell of one of a content's `VkPipeline`s: a main one ([`Cells::primary`],
  /// [`Cells::named`]), made by a state's [`RenderPipelineState::finish_pipeline`] call or by the
  /// first draw that needs it, or another ([`Cells::later`]), made by the first draw that takes it;
@@ -53,7 +54,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
      /// Whether a thread is making it.
      making: Mutex<bool>,
      /// Signalled when a make ends, made or failed: a draw waiting for it looks again.
-@@ -1105,24 +1105,76 @@ impl Drop for Making<'_> {
+@@ -1109,24 +1109,76 @@ impl Drop for Making<'_> {
      }
  }
  
@@ -137,7 +138,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
              return Ok(None);
          }
          *making = true;
-@@ -1132,17 +1184,18 @@ impl Main {
+@@ -1136,17 +1188,18 @@ impl Main {
          Ok(Some(host_time().saturating_sub(began)))
      }
  
@@ -161,7 +162,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
          }
          let began = host_time();
          let pipeline = self.waited(make)?;
-@@ -1156,8 +1209,8 @@ impl Main {
+@@ -1160,8 +1213,8 @@ impl Main {
          &self,
          make: impl FnOnce() -> Result<vk::Pipeline, Error>,
      ) -> Result<vk::Pipeline, Error> {
@@ -172,7 +173,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
          }
          let mut making = lock(&self.making);
          while *making {
-@@ -1170,27 +1223,37 @@ impl Main {
+@@ -1174,27 +1227,37 @@ impl Main {
              });
              making = (self.ended.wait(making)).unwrap_or_else(PoisonError::into_inner);
          }
@@ -219,7 +220,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
      }
  }
  
-@@ -2883,15 +2946,37 @@ impl RenderCompiled {
+@@ -2922,15 +2985,37 @@ impl RenderCompiled {
          let primary = (
              self.class(vk::PrimitiveTopology::TRIANGLE_LIST),
              &cells.primary,
@@ -259,7 +260,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
          }
          match failed {
              Some(error) => {
-@@ -3143,13 +3228,9 @@ impl RenderCompiled {
+@@ -3205,13 +3290,9 @@ impl RenderCompiled {
              return Ok(plain);
          };
          let make = || self.make_twin(class, raster, inputs);
@@ -276,7 +277,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
      }
  
      /// [`make_twinned`](Self::make_twinned) of the form `inputs` names, and, on a device without
-@@ -3160,8 +3241,9 @@ impl RenderCompiled {
+@@ -3222,8 +3303,9 @@ impl RenderCompiled {
      /// other form's runs on one helper thread that lives only for this make, beside this form's
      /// on the calling thread, and the make takes as long as the longer of the two. Where the
      /// helper cannot start, the calling thread makes the other form after its own. Where the
@@ -288,7 +289,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
      fn make_formed(
          &self,
          class: vk::PrimitiveTopology,
-@@ -3188,14 +3270,9 @@ impl RenderCompiled {
+@@ -3250,14 +3332,9 @@ impl RenderCompiled {
              };
              (made, other)
          });
@@ -307,7 +308,7 @@ index f120d0e4a39d11c88422627b84d2cfed12dcf30d..ee2e9b0bc7234bf099c035ca2c6d7aa4
  
      /// `make`, one form's make of a make of both ([`make_formed`](Self::make_formed)), for the
 diff --git a/crates/metal2vulkan-runtime/src/tests/main_cells.rs b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
-index 6527e48844a2acb16587c6b63fd1e5c49d88972d..c9a6522a59a0b70f601e4444646f029117ef6c80 100644
+index b68a40e6ee19fade9ff682f64647be9cbf210b73..2215afd24be6ca6d3f172d8075be312ac7fdbbdf 100644
 --- a/crates/metal2vulkan-runtime/src/tests/main_cells.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
 @@ -2,10 +2,12 @@
@@ -336,9 +337,9 @@ index 6527e48844a2acb16587c6b63fd1e5c49d88972d..c9a6522a59a0b70f601e4444646f0291
  use crate::Error;
  use ash::vk;
  use ash::vk::Handle;
-@@ -141,3 +143,187 @@ fn a_draw_that_waited_for_a_make_that_failed_makes_the_pipeline_itself() {
-         "the second draw's wait, at its own site; the failed make's none"
-     );
+@@ -216,3 +218,191 @@ fn bare_vertex_reuses_untouched_lowering_only() {
+         }
+     ));
  }
 +
 +fn refused() -> Result<vk::Pipeline, Error> {
@@ -362,7 +363,11 @@ index 6527e48844a2acb16587c6b63fd1e5c49d88972d..c9a6522a59a0b70f601e4444646f0291
 +fn a_permanent_driver_refusal_is_cached_and_not_retried() {
 +    let counters = Counters::new();
 +    let main = Main::default();
-+    assert!(is_refused(&main.pipeline(&counters, FirstUse::Unfinished, refused)));
++    assert!(is_refused(&main.pipeline(
++        &counters,
++        FirstUse::Unfinished,
++        refused
++    )));
 +    assert_eq!(counters.metrics().first_use_unfinished_waits, 0);
 +    let again = main.pipeline(&counters, FirstUse::Unfinished, || {
 +        panic!("a permanently refused pipeline is not made again")

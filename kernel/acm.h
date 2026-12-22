@@ -10,6 +10,11 @@
 
 namespace idroid::acm {
 
+// Header (4-byte 'DRCS' magic, command byte, 2 reserved bytes, version byte) + 16-byte context id.
+constexpr size_t kHeaderSize = 8;
+constexpr size_t kContextIdSize = 16;
+constexpr size_t kPrefixSize = kHeaderSize + kContextIdSize;
+
 // The size of the answer to the ratchet's "configuration and status": LocalAuthentication
 // takes exactly this many bytes, and reads the status from offset 0x100 of them.
 constexpr uint32_t kRatchetStateSize = 0x200;
@@ -22,6 +27,107 @@ constexpr uint32_t kRatchetStateSize = 0x200;
 // mechanism, which finds no passcode set and answers LAErrorPasscodeNotSet (-5): what
 // Photos takes to mean there is nothing to ask for. Nothing is ever answered as satisfied.
 constexpr uint32_t kUnsatisfiedPasscode[] = {0, 1, 1, 1, 4, 0};
+
+// Satisfied reply for verify-ACL-constraint (0x0b / 0x20) when the evaluated constraint is
+// DER BOOLEAN true (an empty-flag SecAccessControl with no passcode or biometric
+// requirement): verdict 1 (satisfied), followed by a 0-byte leaf requirement
+// (type 6, state 2 = satisfied, priority 1, data length 0). ACMLib's requirement allocator
+// requires 1..10 children on AND/OR types (4/5), so a 0-child AND returns -3 (LAErrorParameter).
+constexpr uint32_t kSatisfiedEmpty[] = {1, 6, 2, 1, 0};
+
+// Unsatisfied reply with no satisfiable UI mechanism (used for DER BOOLEAN false constraints):
+// verdict 0 (not satisfied), 0-byte leaf requirement with state 1 (not met).
+constexpr uint32_t kUnsatisfiedEmpty[] = {0, 6, 1, 1, 0};
+
+// Validates an external-form lookup request (commands 0x12 and 0x25): 8-byte header followed
+// by the 16-byte externalized context identifier. Sets `non_zero` when any id byte is non-zero.
+inline bool external_form_request(const void* request, size_t size, bool& non_zero) {
+  if (!request || size != kPrefixSize) return false;
+  const auto* id = static_cast<const uint8_t*>(request) + kHeaderSize;
+  uint8_t acc = 0;
+  for (size_t i = 0; i < kContextIdSize; ++i) acc |= id[i];
+  non_zero = acc != 0;
+  return true;
+}
+
+enum class AclVerdict {
+  kInvalid,
+  kSatisfied,
+  kUnsatisfiedPasscode,
+  kUnsatisfiedDenied,
+};
+
+// Minimal check that [data, data + len) is a single complete DER TLV with expected tag.
+inline bool exact_der_tlv(const uint8_t* data, size_t len, uint8_t expected_tag) {
+  if (!data || len < 2 || data[0] != expected_tag) return false;
+  size_t off = 2;
+  size_t body = data[1];
+  if (body & 0x80) {
+    const size_t n = body & 0x7f;
+    if (n == 0 || n > 4 || len < 2 + n) return false;
+    if (data[2] == 0) return false;  // non-minimal length encoding
+    body = 0;
+    for (size_t i = 0; i < n; ++i) body = (body << 8) | data[2 + i];
+    if (body < 0x80) return false;  // should have used short form
+    off = 2 + n;
+  }
+  return len - off == body;
+}
+
+// Verify-ACL-constraint request layout (commands 0x0b and 0x20):
+//   header (8) | context (16) | constraint_len (u32) | constraint[constraint_len]
+//   [| op_len (u32) | op[op_len]]   (only for command 0x20, VerifyAclConstraintForOperation)
+//   | preflight (u8) | max_global_cred_age (u32)
+//   | param_count (u32) | param_count * (type u32, len u32, data[len])
+//
+// Only an explicit DER BOOLEAN true ({0x01, 0x01, 0xff}, or {0x01, 0x01, 0x01} from
+// Security's der_encode_boolean) is answered as satisfied. Any structured DER dictionary
+// constraint (passcode, biometry, user presence, companion, k-of-n) returns
+// kUnsatisfiedPasscode; DER BOOLEAN false returns kUnsatisfiedDenied.
+inline AclVerdict verify_acl_constraint(const void* request, size_t size, bool has_operation) {
+  if (!request || size < kPrefixSize) return AclVerdict::kInvalid;
+  const auto* in = static_cast<const uint8_t*>(request);
+  size_t at = kPrefixSize;
+  auto word = [&](uint32_t& v) {
+    if (size - at < 4) return false;
+    memcpy(&v, in + at, 4);
+    at += 4;
+    return true;
+  };
+
+  uint32_t constraint_len = 0;
+  if (!word(constraint_len) || constraint_len == 0 || constraint_len > size - at)
+    return AclVerdict::kInvalid;
+  const uint8_t* constraint = in + at;
+  at += constraint_len;
+
+  if (has_operation) {
+    uint32_t op_len = 0;
+    if (!word(op_len) || op_len > size - at) return AclVerdict::kInvalid;
+    at += op_len;
+  }
+
+  // preflight (1 byte) + max_global_cred_age (4 bytes)
+  if (size - at < 5) return AclVerdict::kInvalid;
+  at += 5;
+
+  uint32_t params = 0;
+  if (!word(params)) return AclVerdict::kInvalid;
+  for (uint32_t i = 0; i < params; ++i) {
+    uint32_t type = 0, bytes = 0;
+    if (!word(type) || !word(bytes) || bytes > size - at) return AclVerdict::kInvalid;
+    at += bytes;
+  }
+  if (at != size) return AclVerdict::kInvalid;
+
+  if (constraint_len == 3 && constraint[0] == 0x01 && constraint[1] == 0x01) {
+    if (constraint[2] == 0xff || constraint[2] == 0x01) return AclVerdict::kSatisfied;
+    if (constraint[2] == 0x00) return AclVerdict::kUnsatisfiedDenied;
+    return AclVerdict::kInvalid;
+  }
+  if (exact_der_tlv(constraint, constraint_len, 0x31)) return AclVerdict::kUnsatisfiedPasscode;
+  return AclVerdict::kInvalid;
+}
 
 // The request: the command header (8 bytes), the context (16), the policy's name and its
 // NUL, then flags and parameters. True where the request holds a name and it is one of the

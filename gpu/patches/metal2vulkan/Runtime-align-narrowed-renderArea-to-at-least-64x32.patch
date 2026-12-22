@@ -11,10 +11,10 @@ Signed-off-by: ApplicationCoding <76902392+ApplicationCoding@users.noreply.githu
  2 files changed, 78 insertions(+), 16 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 243b2a44dfeba35e909caa4a251bdee8e622f17a..fa3e2437f468cb9686892660999558b603c6d713 100644
+index fc6ac26cdfe8b2840aa7a13f25ee3d84ee250718..28de9994440a5582adbde28e9dc705c86e6ef71d 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -2049,23 +2049,22 @@ pub(crate) fn rendered_in(home: vk::ImageLayout) -> vk::ImageLayout {
+@@ -2112,23 +2112,22 @@ pub(crate) fn rendered_in(home: vk::ImageLayout) -> vk::ImageLayout {
      }
  }
  
@@ -49,7 +49,7 @@ index 243b2a44dfeba35e909caa4a251bdee8e622f17a..fa3e2437f468cb9686892660999558b6
      let x0 = (rect.offset.x.max(0) as u32).min(reach[0]);
      let y0 = (rect.offset.y.max(0) as u32).min(reach[1]);
      let x1 = x0.saturating_add(rect.extent.width).min(reach[0]);
-@@ -2225,3 +2224,54 @@ pub(crate) fn clear_color(
+@@ -2294,3 +2293,54 @@ pub(crate) fn clear_color(
          _ => None,
      }
  }
@@ -105,10 +105,10 @@ index 243b2a44dfeba35e909caa4a251bdee8e622f17a..fa3e2437f468cb9686892660999558b6
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-index 4ed1cb0183a519387dd4ba090b12590484f69356..a879a651a81a78dfdce2d226d57de3cc186a911d 100644
+index b4c4ec7189d7fd4ceb00b02bf09c2bb9a4d4d959..bf4df819d60b5ca7722c11573b8a14cd7ec6c6c6 100644
 --- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-@@ -2462,7 +2462,7 @@ mod on_device {
+@@ -2665,7 +2665,7 @@ mod on_device {
                  r.extent.height as i32,
              ]
          };
@@ -117,7 +117,7 @@ index 4ed1cb0183a519387dd4ba090b12590484f69356..a879a651a81a78dfdce2d226d57de3cc
          assert_eq!(
              flat(crate::pass::align_render_area(
                  rect(36, 40, 20, 24),
-@@ -2472,9 +2472,9 @@ mod on_device {
+@@ -2675,9 +2675,9 @@ mod on_device {
                  },
                  [128, 128],
              )),
@@ -129,7 +129,7 @@ index 4ed1cb0183a519387dd4ba090b12590484f69356..a879a651a81a78dfdce2d226d57de3cc
          assert_eq!(
              flat(crate::pass::align_render_area(
                  rect(1155, 1050, 94, 25),
-@@ -2484,7 +2484,19 @@ mod on_device {
+@@ -2687,7 +2687,19 @@ mod on_device {
                  },
                  [2340, 1080],
              )),

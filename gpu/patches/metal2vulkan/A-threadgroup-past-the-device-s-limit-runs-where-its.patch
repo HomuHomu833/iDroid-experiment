@@ -20,10 +20,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  4 files changed, 53 insertions(+), 6 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index 4901d43f59d7e0a500760dd67f1655d4ece7c0dc..100651232c4f27f3167b098aa202126a52f26502 100644
+index 080c295b27eaa5bbfb69753fe39ab5cd627367cc..9d4782f5ad4aacedba2887bddd005b2107f6bd85 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -1300,7 +1300,8 @@ impl ComputeCommandEncoder {
+@@ -1316,7 +1316,8 @@ impl ComputeCommandEncoder {
          let state = &pipeline.inner;
          let inner = &state.compiled;
          let max = inner.whole.interface.max_total_threads;
@@ -33,7 +33,7 @@ index 4901d43f59d7e0a500760dd67f1655d4ece7c0dc..100651232c4f27f3167b098aa202126a
          // A kernel that uses a texture slot holding a texture of `Memoryless` storage: plain
          // Metal fails the command buffer, and the dispatch records nothing.
          if self.memoryless != 0
-@@ -1865,14 +1866,22 @@ impl ComputeCommandEncoder {
+@@ -1992,14 +1993,22 @@ impl ComputeCommandEncoder {
  
  /// The length `set` gives threadgroup memory index `index`, 0 where it gives none.
  /// Metal's check of a dispatch's threadgroup `size` against a state's whole module `interface`,
@@ -60,10 +60,10 @@ index 4901d43f59d7e0a500760dd67f1655d4ece7c0dc..100651232c4f27f3167b098aa202126a
      }
      Ok(())
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 2a518cb360195ca1a92207d7d97e9762e1552b1f..13239a96132576cfa54564882b834f1997646b78 100644
+index 587cc7350d75ec1be4c4cbc45604601a85091deb..2dfbbc8480345ca94ca2c0a7843818be5ca3dc17 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -3045,14 +3045,17 @@ impl Compiled {
+@@ -3166,14 +3166,17 @@ impl Compiled {
          need: Need<'_>,
      ) -> Option<(&Kernel, Module, [u32; 3], Lengths)> {
          let interface = &self.whole.interface;
@@ -84,10 +84,10 @@ index 2a518cb360195ca1a92207d7d97e9762e1552b1f..13239a96132576cfa54564882b834f19
              return None;
          }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index ebbbf455487a3131a024e221904d8b5b4c49a1d6..47df7ed1236a87910820e095a6988e3d99d01beb 100644
+index e895dfcd329dfc72b1b5f27528c32ff387652985..69ca4dfb67a7f694aa626321af66ff1e4e6101fa 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -977,6 +977,7 @@ labels! {
+@@ -1016,6 +1016,7 @@ labels! {
      StorageLevelsDraw = "storage_levels_draw",
      StorageLevelsDropped = "storage_levels_dropped",
      StorageLevelsFull = "storage_levels_full",

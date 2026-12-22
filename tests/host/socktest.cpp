@@ -7,6 +7,9 @@
 // connection an urgent byte and a normal one are sent, and the guest's recv(MSG_OOB) must
 // return the urgent one, as XNU's does.
 //   scripts/test-host.sh
+#ifdef __ANDROID__
+#include <android/api-level.h>
+#endif
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -124,6 +127,9 @@ namespace proc {
 void* shared_slot(const char* name, size_t size) {
   // The first listener binds before fork, as the kernel creates its shared slots before fork.
   static void* slot = mmap(nullptr, sizeof(shm::Lock), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  // NECP clients handed to another process (none here).
+  static void* offers = mmap(nullptr, 72 * 1024, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (!strcmp(name, "necp-offers") && offers != MAP_FAILED && size <= 72 * 1024) return offers;
   if (slot == MAP_FAILED || strcmp(name, "loopback") || size != sizeof(shm::Lock)) abort();
   return slot;
 }
@@ -133,6 +139,7 @@ Cred& cred() {
 }
 int32_t self_pid() { return 10; }
 int32_t guest_pid_of(int32_t host_pid) { return host_pid == getpid() ? self_pid() : -1; }
+int32_t host_pid_of(int32_t pid) { return pid == self_pid() ? getpid() : -1; }
 uint64_t start_abstime_of(int32_t) { return 500; }
 bool info_of_pid(int32_t, Info*) { return false; }  // no other process here
 int snapshot_net(NetSnapshot* out, int max_out) {
@@ -159,9 +166,9 @@ void sweep() {}  // no table: systm::init is not called here
 
 namespace idroid::trap {
 static int pending_receiver = -1;
+bool entitlement(const char*, const char*, char*, size_t) { return false; }
 bool is_open_receiver(int fd) { return fd >= 0 && fd == pending_receiver; }
 bool platform_binary_of(int32_t) { return false; }  // NECP sessions are not tested here
-bool entitlement(const char*, const char*, char*, size_t) { return false; }
 bool net_call(int n, const uint64_t* a, Sys* out);
 Sys dns4(const uint64_t* a);
 Sys resolve4(const uint64_t* a);
@@ -868,9 +875,35 @@ static void socket_buffer_sizes() {
         phantom == 0);
 }
 
+static thread_local unsigned route_opens;
+extern "C" FILE* __real_fopen(const char*, const char*);
+extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
+  if (!strcmp(path, "/proc/net/route") || !strcmp(path, "/proc/net/ipv6_route")) ++route_opens;
+  return __real_fopen(path, mode);
+}
+
+static void route_fallback() {
+  // With no source address, use the interface list even when proc_net is off limits.
+  ifaddrs* list = nullptr;
+  if (getifaddrs(&list) != 0 || !list) return;
+  freeifaddrs(list);
+  route_opens = 0;
+  unsigned index = trap::net_guest_ifindex_to_host(4);
+  printf("  (en0 host index %u, %u route table opens)\n", index, route_opens);
+#ifdef __ANDROID__
+  const uid_t app_id = getuid() % 100000;
+  if (android_get_device_api_level() >= 29 && app_id >= 10000 && app_id <= 19999) {
+    check("no proc_net route reads from an Android app", route_opens == 0);
+    return;
+  }
+#endif
+  check("route table fallback outside the Android app sandbox", route_opens > 0);
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   if (!guest_map()) return 1;
+  route_fallback();
   loopback_handoff();
   check("numeric IPv6 DNS scope", trap::dns_scope_id("7") == 7 && trap::dns_scope_id("012") == 12);
   unsigned lo = if_nametoindex("lo");

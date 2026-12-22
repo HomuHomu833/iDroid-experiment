@@ -130,6 +130,14 @@ class PanelArgumentsTest(unittest.TestCase):
                 panel.main(["shot"])
         self.assertEqual(caught.exception.code, panel.__doc__)
 
+    def test_panel_socket_is_closed_after_a_command(self):
+        client = socket.socket()
+        with client, patch.object(panel.socket, "create_connection", return_value=client), \
+                patch.object(panel, "Frames") as frames, patch.object(panel.time, "sleep"):
+            frames.return_value.cond = threading.Condition()
+            panel.main(["sleep", "0"])
+            self.assertEqual(client.fileno(), -1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -309,6 +309,28 @@ class PrHygieneTest(unittest.TestCase):
         self.commit("drop the header", signoff=True)
         self.assert_fails("--base", self.base, contains="SPDX-License-Identifier header was removed")
 
+    def test_spdx_license_changed_on_an_existing_file_names_the_license(self):
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
+        self.commit("add a file with its header", signoff=True)
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: MIT\nint x;\n")
+        self.commit("change the license", signoff=True)
+        self.assert_fails(
+            "--base",
+            self.base,
+            contains="wrong SPDX-License-Identifier 'MIT' (expected GPL-3.0-or-later)",
+        )
+
+    def test_spdx_header_moved_out_of_its_zone_says_where_it_belongs(self):
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
+        self.commit("add a file with its header", signoff=True)
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write(
+            "kernel/headed.cpp", "int x;\n\n// SPDX-License-Identifier: GPL-3.0-or-later\n"
+        )
+        self.commit("move the header", signoff=True)
+        self.assert_fails("--base", self.base, contains="must be on line 1")
+
     def test_a_modified_file_that_keeps_its_header_is_fine(self):
         self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
         self.commit("add a file with its header", signoff=True)

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Darwin Internet sockets and Network.framework's network path queries.
+#ifdef __ANDROID__
+#include <android/api-level.h>
+#endif
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -84,7 +87,8 @@ NetworkRoute network_route() {
   NetworkRoute route{net_ipv4_source()};
   if (!route.addr || !dns_publisher_alive()) return route;
   char file[path::kMax + 32];
-  snprintf(file, sizeof file, "%s/../network-v4", path::root());
+  int flen = snprintf(file, sizeof file, "%s/../network-v4", path::root());
+  if (flen < 0 || static_cast<size_t>(flen) >= sizeof file) return route;
   if (FILE* f = fopen(file, "rb")) {
     uint32_t entry[4];
     while (fread(entry, sizeof entry, 1, f) == 1) {
@@ -205,6 +209,8 @@ struct SocketMeta {
   std::atomic<bool> kev{false};
   // SO_SNDBUF, SO_RCVBUF as the guest set them (0: never set; socket_buffer).
   std::atomic<int32_t> buf_size[2]{};
+  // SO_SNDLOWAT, SO_RCVLOWAT as XNU keeps them (0: never set; socket_lowat).
+  std::atomic<int32_t> lowat[2]{};
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
   std::unique_ptr<IcmpState> icmp;
 };
@@ -894,6 +900,17 @@ ssize_t icmp_recv_packet(int fd, uint8_t* dst_buf, size_t dst_cap, int flags,
   return static_cast<ssize_t>(std::min<size_t>(dst_cap, 20 + cap_icmp_len));
 }
 
+// Android 10 and later deny ordinary app UIDs access to /proc/net.
+// Keep the route-table fallback for shell, root and standalone Linux.
+bool proc_routes_allowed() {
+#ifdef __ANDROID__
+  static const int api = android_get_device_api_level();
+  const uid_t app_id = getuid() % 100000;  // Android's per-user UID range
+  if (api >= 29 && app_id >= 10000 && app_id <= 19999) return false;
+#endif
+  return true;
+}
+
 // Resolve the active non-loopback host interface backing guest en0 (index 4).
 // Prefers non-point-to-point broadcast/multicast interfaces (wlan0/eth0) so link-local IPv6
 // and multicast traffic on en0 are not misrouted to a point-to-point TUN overlay.
@@ -924,7 +941,8 @@ uint32_t default_host_ifindex() {
         }
       }
     }
-    if (best <= 1) {
+    const bool probe_routes = best <= 1 && proc_routes_allowed();
+    if (probe_routes) {
       if (FILE* rf = fopen("/proc/net/route", "r")) {
         char line[256];
         (void)fgets(line, sizeof line, rf);
@@ -943,7 +961,7 @@ uint32_t default_host_ifindex() {
         fclose(rf);
       }
     }
-    if (best <= 1) {
+    if (probe_routes && best <= 1) {
       if (FILE* rf6 = fopen("/proc/net/ipv6_route", "r")) {
         char line[256];
         while (fgets(line, sizeof line, rf6)) {
@@ -2011,8 +2029,30 @@ constexpr uint32_t kDarwinCmsgHeader = 12;
 constexpr uint32_t kMaxPassedFds = 253;  // Linux's SCM_MAX_FD
 constexpr uint32_t darwin_cmsg_align(uint32_t n) { return (n + 3) & ~3u; }
 
-// The guest's control messages as Linux's, into `out`. Returns 0 or a Darwin errno.
-int control_to_host(uint64_t addr, uint32_t len, std::vector<uint8_t>& out) {
+// What XNU makes of a control message it has no use for depends on the socket
+// (tests/abi/sendcontrol.c). A datagram to the network goes out without it, also where its
+// length is wrong: Network.framework gives each packet its traffic class so
+// (SO_TRAFFIC_CLASS), and the class only orders packets in the interface's queue, which is
+// the host's. Only an IPv6 socket refuses an IPv6 option it does not know. A local socket
+// takes descriptors and nothing else. (One that stands for a loopback UDP port, lo_convert,
+// does not get here: its sends leave the control messages out.)
+enum class ControlFor { kIPv4Datagram, kIPv6Datagram, kLocal, kOther };
+ControlFor control_for(int fd) {
+  int domain = 0, type = 0;
+  socklen_t n = sizeof domain;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &n) != 0) return ControlFor::kOther;
+  if (domain == AF_UNIX) return ControlFor::kLocal;
+  n = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n) != 0 || type != SOCK_DGRAM) return ControlFor::kOther;
+  return domain == AF_INET    ? ControlFor::kIPv4Datagram
+         : domain == AF_INET6 ? ControlFor::kIPv6Datagram
+                              : ControlFor::kOther;
+}
+
+// The guest's control messages for a send on `sock` as Linux's, into `out`. Returns 0 or a
+// Darwin errno.
+int control_to_host(int sock, uint64_t addr, uint32_t len, std::vector<uint8_t>& out) {
+  if (len < kDarwinCmsgHeader) return d::EINVAL_;
   if (!vm::range_in_guest(addr, len)) return d::EFAULT_;
   const uint8_t* p = gp<uint8_t>(addr);
   std::vector<int> fds;
@@ -2032,7 +2072,11 @@ int control_to_host(uint64_t addr, uint32_t len, std::vector<uint8_t>& out) {
     memcpy(&clen, p + at, 4);
     memcpy(&level, p + at + 4, 4);
     memcpy(&type, p + at + 8, 4);
-    if (clen < kDarwinCmsgHeader || clen > len - at) return d::EINVAL_;
+    if (clen < kDarwinCmsgHeader || clen > len - at) {
+      const ControlFor kind = control_for(sock);
+      if (kind == ControlFor::kIPv4Datagram || kind == ControlFor::kIPv6Datagram) break;
+      return d::EINVAL_;
+    }
     const uint8_t* cdata = p + at + kDarwinCmsgHeader;
     const uint32_t dlen = clen - kDarwinCmsgHeader;
     if (level == kDarwinSolSocket && type == SCM_RIGHTS) {
@@ -2045,6 +2089,8 @@ int control_to_host(uint64_t addr, uint32_t len, std::vector<uint8_t>& out) {
         if (torch::is_writable_fd(fd)) return d::EPERM_;
         fds.push_back(fd);
       }
+    } else if (local_dgram(sock)) {
+      return d::EINVAL_;
     } else if (level == IPPROTO_IP && type == kDarwinIpPktInfo) {
       if (dlen < 12) return d::EINVAL_;
       HostCmsg hc{IPPROTO_IP, kLinuxIpPktInfo, 12};
@@ -2102,7 +2148,14 @@ int control_to_host(uint64_t addr, uint32_t len, std::vector<uint8_t>& out) {
       memcpy(hc.payload, &val, sizeof val);
       items.push_back(hc);
     } else {
-      return d::ENOTSUP_;
+      switch (control_for(sock)) {
+        case ControlFor::kIPv4Datagram: break;
+        case ControlFor::kIPv6Datagram:
+          if (level == IPPROTO_IPV6) return d::ENOPROTOOPT_;
+          break;
+        case ControlFor::kLocal: return d::EINVAL_;
+        case ControlFor::kOther: return d::ENOTSUP_;
+      }
     }
     at += darwin_cmsg_align(clen);
   }
@@ -2336,7 +2389,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     }
     if (is_icmp_v4_fd(fd)) {
       if (h.control && h.control_len) {
-        if (int e = control_to_host(h.control, h.control_len, control)) return Sys::fail(e);
+        if (int e = control_to_host(fd, h.control, h.control_len, control)) return Sys::fail(e);
       }
       std::vector<uint8_t> flat;
       for (int32_t i = 0; i < h.count; ++i) {
@@ -2375,7 +2428,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     // Datagram sendmsg() checks the host IPv6 route synchronously; skip the per-packet
     // global_ipv6_unreachable() probe socket so UDP/QUIC sends avoid 4 extra syscalls.
     if (h.control && h.control_len && !lo_udp) {
-      if (int e = control_to_host(h.control, h.control_len, control)) return Sys::fail(e);
+      if (int e = control_to_host(fd, h.control, h.control_len, control)) return Sys::fail(e);
       msg.msg_control = control.empty() ? nullptr : control.data();
       msg.msg_controllen = control.size();
     }
@@ -2892,6 +2945,21 @@ Sys socket_linger(int fd, const uint64_t* a, bool get, bool ticks) {
   return host(setsockopt(fd, SOL_SOCKET, SO_LINGER, &value, sizeof value));
 }
 
+// A new socket's low-water marks on XNU: one mbuf cluster to send (or the buffer, if smaller),
+// one byte to receive.
+constexpr int32_t kLowatDefault[2] = {2048, 1};
+
+// The size the guest reads as the send (0) or receive (1) buffer: what it set, or the host's.
+// -1 with errno on failure.
+int guest_buffer(int fd, int which) {
+  int value = 0;
+  socklen_t n = sizeof value;
+  if (getsockopt(fd, SOL_SOCKET, which ? SO_RCVBUF : SO_SNDBUF, &value, &n)) return -1;
+  if (auto m = socket_meta(fd, false))
+    if (int32_t asked = m->buf_size[which].load(std::memory_order_relaxed)) value = asked;
+  return value;
+}
+
 // SO_SNDBUF and SO_RCVBUF. XNU keeps the size asked for, at most kern.ipc.maxsockbuf
 // (d::kSbMax), and reads it back; it refuses a size below 1. Linux doubles what it is given
 // (its bookkeeping) within net.core.[rw]mem_max and reads that back, so the sizes set are kept
@@ -2903,10 +2971,8 @@ Sys socket_buffer(int fd, const uint64_t* a, bool get, int opt) {
   const int which = opt == SO_RCVBUF;
   int value = 0;
   if (get) {
-    socklen_t n = sizeof value;
-    if (getsockopt(fd, SOL_SOCKET, opt, &value, &n)) return Sys::fail(d::err(errno));
-    if (auto m = socket_meta(fd, false))
-      if (int32_t asked = m->buf_size[which].load(std::memory_order_relaxed)) value = asked;
+    value = guest_buffer(fd, which);
+    if (value < 0) return Sys::fail(d::err(errno));
     return option_result(a, value);
   }
   if (a[4] < sizeof value) return Sys::fail(d::EINVAL_);
@@ -2915,7 +2981,43 @@ Sys socket_buffer(int fd, const uint64_t* a, bool get, int opt) {
   value = std::min(value, d::kSbMax);
   auto m = socket_meta(fd, true);
   if (setsockopt(fd, SOL_SOCKET, opt, &value, sizeof value)) return Sys::fail(d::err(errno));
-  if (m && socket_meta(fd, false) == m) m->buf_size[which].store(value, std::memory_order_relaxed);
+  if (m && socket_meta(fd, false) == m) {
+    m->buf_size[which].store(value, std::memory_order_relaxed);
+    // A smaller buffer lowers the low-water mark to its size, and it stays so (socket_lowat);
+    // the host waits for the receive mark too.
+    int32_t mark = m->lowat[which].load(std::memory_order_relaxed);
+    if ((mark ? mark : kLowatDefault[which]) > value) {
+      if (which && setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &value, sizeof value))
+        return Sys::fail(d::err(errno));
+      m->lowat[which].store(value, std::memory_order_relaxed);
+    }
+  }
+  return Sys::ok();
+}
+
+// SO_SNDLOWAT and SO_RCVLOWAT. XNU takes a mark of 1 or more, keeps it at most the buffer's
+// size, and reads it back (tests/abi/sockopt.c). Linux refuses to set the send mark
+// (ENOPROTOOPT), which Network.framework sets to a datagram's size when the datagram would
+// block, before it waits for room to send it again. So both marks are kept in the socket's
+// SocketMeta; the receive mark also goes to the host, whose readiness on a stream waits for
+// that much. Whatever the send mark, a socket is writable when the host's (epoll's) says so.
+Sys socket_lowat(int fd, const uint64_t* a, bool get, int which) {
+  const int buf = guest_buffer(fd, which);
+  if (buf < 0) return Sys::fail(d::err(errno));
+  if (get) {
+    int32_t mark = 0;
+    if (auto m = socket_meta(fd, false)) mark = m->lowat[which].load(std::memory_order_relaxed);
+    return option_result(a, std::min(mark ? mark : kLowatDefault[which], buf));
+  }
+  int value = 0;
+  if (a[4] < sizeof value) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&value, a[3], sizeof value)) return Sys::fail(d::EFAULT_);
+  if (value < 1) return Sys::fail(d::EINVAL_);
+  value = std::min(value, buf);
+  auto m = socket_meta(fd, true);
+  if (which && setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &value, sizeof value))
+    return Sys::fail(d::err(errno));
+  if (m && socket_meta(fd, false) == m) m->lowat[which].store(value, std::memory_order_relaxed);
   return Sys::ok();
 }
 
@@ -3256,8 +3358,8 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case kSoReusePort: return reuse_socket_option(fd, a, get, true);
       case kSoSndBuf: return socket_buffer(fd, a, get, SO_SNDBUF);
       case kSoRcvBuf: return socket_buffer(fd, a, get, SO_RCVBUF);
-      case kSoSndLowat: opt = SO_SNDLOWAT; break;
-      case kSoRcvLowat: opt = SO_RCVLOWAT; break;
+      case kSoSndLowat: return socket_lowat(fd, a, get, 0);
+      case kSoRcvLowat: return socket_lowat(fd, a, get, 1);
       case kSoSndTimeo: opt = SO_SNDTIMEO; is_timeval = true; break;
       case kSoRcvTimeo: opt = SO_RCVTIMEO; is_timeval = true; break;
       case kSoError:
@@ -3633,12 +3735,18 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   return host(getsockopt(fd, level, opt, gp<void>(a[3]), len));
 }
 
+constexpr size_t kNecpParametersMax = 2048;  // XNU refuses a client with more (EINVAL)
+
 // The process's NECP descriptors. Like XNU's necp_fd_data (bsd/net/necp_client.c),
 // each open description owns its clients and flows. Its eventfd stays readable
 // as long as any client has an unread result.
 struct NecpClient {
   uint8_t id[16];
   bool read;
+  bool offered;      // another process may claim it (necp_offer)
+  uint16_t nparams;
+  uint64_t claimer;  // the unique id of the process its creator delegated it to, or 0
+  uint8_t params[kNecpParametersMax];
 };
 struct NecpFlow {
   uint8_t id[16], client[16];
@@ -3651,6 +3759,7 @@ struct NecpState {
   shm::Lock lock;
   std::atomic<size_t> nclients{0};  // also sampled to decide whether to watch
   size_t nflows = 0;
+  size_t noffered = 0;
   bool signalled = false;
   NetworkRoute route;
   uint32_t generation = 1;
@@ -3668,6 +3777,19 @@ struct NecpState {
     return nullptr;
   }
 
+  // Drops a client with its flows. False: there is none.
+  bool remove(const uint8_t* id) {
+    auto all = clients();
+    auto c = std::find_if(all.begin(), all.end(), [&](const auto& c) { return !memcmp(c.id, id, 16); });
+    if (c == all.end()) return false;
+    auto f = flows();
+    nflows = std::remove_if(f.begin(), f.end(), [&](const auto& f) { return !memcmp(f.client, id, 16); }) - f.begin();
+    noffered -= c->offered;
+    std::move(c + 1, all.end(), c);
+    nclients = all.size() - 1;
+    return true;
+  }
+
   void sync(int fd) {
     auto all = clients();
     bool unread = std::any_of(all.begin(), all.end(), [](const auto& c) { return !c.read; });
@@ -3680,6 +3802,81 @@ struct NecpState {
     if (n == sizeof count || (n < 0 && errno == EAGAIN)) signalled = unread;
   }
 };
+
+// The clients a process may claim from another (NECP_CLIENT_ACTION_CLAIM). Their creators'
+// descriptors are out of the claimer's reach, so a client delegated to another process is
+// also kept here, until its creator removes it or finds it claimed (necp_withdraw_claimed).
+struct NecpOffers {
+  struct Offer {
+    int32_t creator;  // 0: free
+    bool claimed;
+    uint16_t nparams;
+    uint64_t claimer;
+    uint8_t id[16];
+    uint8_t params[kNecpParametersMax];
+  };
+  shm::Lock lock;
+  Offer offer[32];
+
+  static NecpOffers& get() { return *static_cast<NecpOffers*>(proc::shared_slot("necp-offers", sizeof(NecpOffers))); }
+  Offer* find(const uint8_t* id) {
+    for (auto& o : offer)
+      if (o.creator && !memcmp(o.id, id, 16)) return &o;
+    return nullptr;
+  }
+};
+static_assert(sizeof(NecpOffers) <= 72 * 1024);  // its slot (proc::init_first)
+
+// False: no room. An offer whose creator died with its descriptors open is free again.
+bool necp_offer(const NecpClient& c) {
+  auto& offers = NecpOffers::get();
+  shm::Hold hold(offers.lock);
+  for (auto& o : offers.offer) {
+    if (o.creator && proc::host_pid_of(o.creator) > 0) continue;
+    o.claimed = false;
+    o.nparams = c.nparams;
+    o.claimer = c.claimer;
+    memcpy(o.id, c.id, 16);
+    memcpy(o.params, c.params, c.nparams);
+    o.creator = proc::self_pid();
+    return true;
+  }
+  return false;
+}
+
+// Ends an offer with the client it is for. A forked child that shares the descriptor closes
+// its own: the offer stays the creator's.
+void necp_withdraw(const uint8_t* id) {
+  auto& offers = NecpOffers::get();
+  shm::Hold hold(offers.lock);
+  if (auto* o = offers.find(id); o && o->creator == proc::self_pid()) o->creator = 0;
+}
+
+// A claimed client has left its creator's descriptor, and its unread result with it. The
+// claimer cannot take it out of there, so the creator does before it looks at its clients
+// again, and when its timer samples the route (every three seconds); XNU's claimer does at
+// once. `state` is locked; `fd` is one of its descriptors.
+void necp_withdraw_claimed(NecpState& state, int fd) {
+  if (!state.noffered) return;
+  auto& offers = NecpOffers::get();
+  bool withdrawn = false;
+  {
+    shm::Hold hold(offers.lock);
+    for (size_t i = 0; i < state.nclients;) {
+      const auto& c = state.client[i];
+      auto* o = c.offered ? offers.find(c.id) : nullptr;
+      if (!o || !o->claimed) {
+        ++i;
+        continue;
+      }
+      o->creator = 0;
+      state.remove(o->id);
+      withdrawn = true;
+    }
+  }
+  if (withdrawn) state.sync(fd);
+}
+
 struct NecpDescriptor {
   struct Fd {
     int number;
@@ -3688,7 +3885,12 @@ struct NecpDescriptor {
     bool operator==(int fd) const { return number == fd; }
   };
   struct Unmap {
-    void operator()(NecpState* state) const { munmap(state, sizeof *state); }
+    void operator()(NecpState* state) const {
+      if (state->noffered)
+        for (const auto& c : state->clients())
+          if (c.offered) necp_withdraw(c.id);
+      munmap(state, sizeof *state);
+    }
   };
   std::vector<Fd> fds;
   std::unique_ptr<NecpState, Unmap> state;
@@ -3712,7 +3914,8 @@ NecpDescriptor* necp_descriptor(int fd) {
 // network-dns snapshots never override a later network or Private DNS change.
 bool dns_publisher_alive() {
   char lock_path[path::kMax + 32];
-  snprintf(lock_path, sizeof lock_path, "%s/../network-dns.lock", path::root());
+  int llen = snprintf(lock_path, sizeof lock_path, "%s/../network-dns.lock", path::root());
+  if (llen < 0 || static_cast<size_t>(llen) >= sizeof lock_path) return false;
   int fd = open(lock_path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
   struct flock fl{};
@@ -3734,7 +3937,8 @@ bool network_v4_matches_source() {
   uint32_t src = net_ipv4_source();
   if (src == 0) return false;
   char v4_path[path::kMax + 32];
-  snprintf(v4_path, sizeof v4_path, "%s/../network-v4", path::root());
+  int vlen = snprintf(v4_path, sizeof v4_path, "%s/../network-v4", path::root());
+  if (vlen < 0 || static_cast<size_t>(vlen) >= sizeof v4_path) return false;
   FILE* f = fopen(v4_path, "rb");
   if (!f) return false;
   uint32_t rec[4];
@@ -3760,7 +3964,8 @@ size_t read_host_dns4_list(uint32_t out[4]) {
   if (!dns_publisher_alive() || !network_v4_matches_source()) return 0;
   size_t n = 0;
   char dns_path[path::kMax + 32];
-  snprintf(dns_path, sizeof dns_path, "%s/../network-dns", path::root());
+  int dlen = snprintf(dns_path, sizeof dns_path, "%s/../network-dns", path::root());
+  if (dlen < 0 || static_cast<size_t>(dlen) >= sizeof dns_path) return 0;
   FILE* f = fopen(dns_path, "r");
   if (!f) return 0;
   char line[128];
@@ -3875,6 +4080,7 @@ void refresh_route() {
   for (auto& desc : g_necp) {
     auto& state = *desc.state;
     shm::Hold hold(state.lock);
+    necp_withdraw_claimed(state, desc.fds.front().number);
     bool different = state.route != route || state.dns_hash != dns_hash;
     changed |= different || (generation && generation != state.generation);
     generation = std::max(generation, state.generation + different);
@@ -4303,6 +4509,76 @@ size_t necp_result(const uint8_t* id, bool up, uint32_t generation, uint8_t* out
 }
 constexpr size_t kNecpResultMax = 3 * 5 + 16 + 4 + 4 + 3 * 5 + 4 + 4 + 8;
 
+// The process a client's parameters delegate it to: NECP_CLIENT_PARAMETER_DELEGATED_UPID, its
+// unique id. 0: none. A value shorter than the id is not one, as in XNU.
+uint64_t necp_delegated_to(const uint8_t* params, size_t size) {
+  constexpr uint8_t kDelegatedUpid = 210;
+  uint64_t upid = 0;
+  uint32_t length;
+  for (size_t at = 0; at + 5 <= size; at += 5 + length) {
+    memcpy(&length, params + at + 1, 4);
+    if (length > size - at - 5) break;
+    if (params[at] == kDelegatedUpid && length >= sizeof upid) memcpy(&upid, params + at + 5, sizeof upid);
+  }
+  return upid;
+}
+
+// NECP_CLIENT_ACTION_CLAIM: takes over a client that was delegated to this process, from
+// another of its descriptors, with its flows and its result as unread or read as it was, or
+// from another process, where nothing has read it yet. It is gone from where it was.
+// g_necp_lock is held.
+Sys necp_claim(NecpDescriptor& to, const uint8_t* id) {
+  const uint64_t self = static_cast<uint64_t>(proc::self_pid());
+  auto& state = *to.state;
+  if (state.nclients == std::size(state.client)) return Sys::fail(d::ENOMEM_);
+  NecpClient client{};
+  std::vector<NecpFlow> flows;
+  bool found = false;
+  for (auto& desc : g_necp) {
+    auto& from = *desc.state;
+    shm::Hold hold(from.lock);
+    auto all = from.clients();
+    auto c = std::find_if(all.begin(), all.end(), [&](const auto& c) { return !memcmp(c.id, id, 16); });
+    if (c == all.end()) continue;
+    if (c->claimer != self) return Sys::fail(d::ENOENT_);
+    client = *c;
+    for (const auto& f : from.flows())
+      if (!memcmp(f.client, id, 16)) flows.push_back(f);
+    from.remove(client.id);
+    from.sync(desc.fds.front().number);
+    // On a descriptor the creator shares with this process (across fork), so also offered:
+    // the claim uses the offer up, as one through the offers would.
+    if (client.offered) {
+      auto& offers = NecpOffers::get();
+      shm::Hold held(offers.lock);
+      if (auto* o = offers.find(id)) o->creator = 0;
+      client.offered = false;
+    }
+    found = true;
+    break;
+  }
+  if (!found) {
+    auto& offers = NecpOffers::get();
+    shm::Hold hold(offers.lock);
+    auto* o = offers.find(id);
+    if (!o || o->claimed || o->claimer != self || proc::host_pid_of(o->creator) <= 0) return Sys::fail(d::ENOENT_);
+    o->claimed = true;
+    memcpy(client.id, id, 16);
+    client.claimer = self;
+    client.nparams = o->nparams;
+    memcpy(client.params, o->params, o->nparams);
+  }
+  start_route_watch();  // subscribe before sampling
+  refresh_route();
+  shm::Hold hold(state.lock);
+  state.client[state.nclients] = client;
+  ++state.nclients;
+  for (const auto& f : flows)
+    if (state.nflows < std::size(state.flow)) state.flow[state.nflows++] = f;
+  state.sync(to.fds.front().number);
+  return Sys::ok();
+}
+
 Sys necp_action(const uint64_t* a) {
   const int fd = static_cast<int>(a[0]);
   std::lock_guard<std::mutex> lock(g_necp_lock);
@@ -4311,7 +4587,7 @@ Sys necp_action(const uint64_t* a) {
   auto* id = gp<uint8_t>(a[2]);
   auto* buf = gp<uint8_t>(a[4]);
   size_t size = a[5];
-  if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
+  if (a[2] && a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
   if (size && !vm::range_in_guest(a[4], size)) return Sys::fail(d::EFAULT_);
   if (a[1] == 9) {  // COPY_INTERFACE
     // struct necp_interface_details (XNU bsd/net/necp.h): the name is IFXNAMSIZ (24) bytes.
@@ -4321,7 +4597,7 @@ Sys necp_action(const uint64_t* a) {
       uint32_t index, generation, type, delegate, flags, mtu;
     };
     static_assert(sizeof(Interface) == 48);
-    if (a[3] != 4 || size < sizeof(Interface)) return Sys::fail(d::EINVAL_);
+    if (!a[2] || a[3] != 4 || size < sizeof(Interface)) return Sys::fail(d::EINVAL_);
     uint32_t req_index = 0;
     memcpy(&req_index, id, sizeof req_index);
     Interface iface{};
@@ -4344,18 +4620,20 @@ Sys necp_action(const uint64_t* a) {
   static constexpr uint8_t wildcard[16]{};
   // A copy without an id is the wildcard; one with an id of another length is ERANGE.
   if (copy && a[2] && a[3] != 16) return Sys::fail(d::ERANGE_);
-  if (!copy && a[3] != 16) return Sys::fail(d::EINVAL_);
+  if (!copy && (!a[2] || a[3] != 16)) return Sys::fail(d::EINVAL_);
   const uint8_t* want = a[2] ? id : wildcard;
+  if (action == 19) return necp_claim(*owner, id);  // CLAIM
 
   auto& state = *owner->state;
   if (action == 1) {
-    if (!size) return Sys::fail(d::EINVAL_);
+    if (!size || size > kNecpParametersMax) return Sys::fail(d::EINVAL_);
     start_route_watch();  // subscribe before sampling
     refresh_route();
   } else if (copy && (action == 4 || g_route_source < 0 || g_poll_route_reads)) {
     refresh_route();
   }
   shm::Hold hold(state.lock);
+  necp_withdraw_claimed(state, fd);
   auto clients = state.clients();
   auto flows = state.flows();
   Sys result = Sys::ok();
@@ -4365,18 +4643,41 @@ Sys necp_action(const uint64_t* a) {
       NecpClient c{};
       if (!fill_random(c.id, 16)) return Sys::fail(d::EIO_);
       c.id[9] &= ~1;
+      c.nparams = static_cast<uint16_t>(size);
+      memcpy(c.params, buf, size);
+      c.claimer = necp_delegated_to(c.params, size);
+      if (c.claimer && c.claimer != static_cast<uint64_t>(proc::self_pid())) {
+        // XNU's PRIV_NET_PRIVILEGED_SOCKET_DELEGATE: root, or this entitlement.
+        char value[8];
+        if (proc::cred().euid != 0 &&
+            !trap::entitlement(g_exe_path, "com.apple.private.network.socket-delegate", value, sizeof value))
+          return Sys::fail(d::EPERM_);
+        if (!necp_offer(c)) return Sys::fail(d::ENOMEM_);
+        c.offered = true;
+        ++state.noffered;
+      }
       memcpy(id, c.id, 16);
       state.client[clients.size()] = c;
       state.nclients = clients.size() + 1;
       break;
     }
-    case 2:  // REMOVE
-      state.nflows = std::remove_if(flows.begin(), flows.end(),
-          [&](const auto& f) { return !memcmp(f.client, id, 16); }) - flows.begin();
-      state.nclients = std::remove_if(clients.begin(), clients.end(),
-          [&](const auto& c) { return !memcmp(c.id, id, 16); }) - clients.begin();
+    case 2: {  // REMOVE
+      auto c = std::find_if(clients.begin(), clients.end(), [&](const auto& c) { return !memcmp(c.id, id, 16); });
+      if (c == clients.end()) return Sys::fail(d::ENOENT_);
+      if (c->offered) necp_withdraw(c->id);
+      state.remove(c->id);
       stop_unused_route_watch();
       break;
+    }
+    case 3: {  // COPY_PARAMETERS
+      if (!size || !a[4]) return Sys::fail(d::EINVAL_);
+      const auto* c = state.find(id);
+      if (!c) return Sys::fail(d::ENOENT_);
+      if (size < c->nparams) return Sys::fail(d::EINVAL_);
+      memcpy(buf, c->params, c->nparams);
+      result = Sys::ok(c->nparams);
+      break;
+    }
     case 18:  // REMOVE_FLOW
       state.nflows = std::remove_if(flows.begin(), flows.end(),
           [&](const auto& f) { return !memcmp(f.id, id, 16); }) - flows.begin();
@@ -4482,7 +4783,8 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   // and a stale file left after panel exit must not override Private DNS either.
   // Only a standalone root without the app's file uses /etc/resolv.conf.
   char dns_path[path::kMax + 32];
-  snprintf(dns_path, sizeof dns_path, "%s/../network-dns", path::root());
+  int dlen = snprintf(dns_path, sizeof dns_path, "%s/../network-dns", path::root());
+  if (dlen < 0 || static_cast<size_t>(dlen) >= sizeof dns_path) return;
   if (access(dns_path, F_OK) == 0) {
     if (dns_publisher_alive()) {
       if (FILE* f = fopen(dns_path, "r")) {

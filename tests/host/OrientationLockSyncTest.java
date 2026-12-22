@@ -533,6 +533,18 @@ public final class OrientationLockSyncTest {
                 "an unlocked reattached iPad pushes nothing");
     }
 
+    private static void testDiagnosticState() {
+        OrientationLockSyncState s = synced(false, true, 100L);
+        check(s.androidLocked() && s.effectiveLocked(),
+                "diagnostic state reports Android and effective lock after sync");
+        s.onGuestReport(false, 500L);
+        check(s.androidLocked() && !s.effectiveLocked(),
+                "diagnostic state distinguishes Android lock from iOS override");
+        s.onAndroidChanged(false, true, 600L);
+        check(!s.androidLocked() && !s.effectiveLocked(),
+                "diagnostic state reports a live Android unlock");
+    }
+
     private static void testParseReport() {
         check(OrientationLockSyncState.parseReport("0") == 0, "parse '0' -> 0");
         check(OrientationLockSyncState.parseReport("1") == 1, "parse '1' -> 1");
@@ -560,6 +572,7 @@ public final class OrientationLockSyncTest {
         testPushFailureRetry();
         testResumeRunning();
         testReattach();
+        testDiagnosticState();
         testParseReport();
         if (failures != 0) {
             System.err.println(failures + " OrientationLockSyncTest failure(s)");

@@ -10,10 +10,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 /**
- * Each device has its own firmware (tools/fwprep/install.go lists the same members).
+ * Each device has its own firmware. tools/fwprep/install.go lists the downloadable ones.
  * The iPhone uses files/ itself. Apple Watch, iPad and Mac use files/watch/, files/pad/
- * and files/mac/ respectively. The guide's welcome step or Settings selects one device at
- * a time and records its model in files/device, absent for the phone.
+ * and files/mac/ respectively. An imported TV uses files/tv/. The welcome screen or Settings
+ * selects one device at a time and records its model in files/device, absent for the phone.
  */
 enum Device {
     PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
@@ -72,7 +72,11 @@ enum Device {
             // The tree inflates to 43208 bytes and the App cryptex (141-12233-179.dmg) to 54525952 bytes.
             new long[] {43125L, 32865328L, 2415919104L, 11274289152L},
             new long[] {18_000_000_000L, 6_440_000_000L, 10_000_000L, 10_000_000L, 300_000_000L},
-            65_000_000_000L, 16f / 9f, 1920);
+            65_000_000_000L, 16f / 9f, 1920),
+    /** Imported once over ADB. No IPSW exists, so never offer it for download. */
+    TV("AppleTV14,1", "Apple TV 4K", "Apple TV", "tvOS", "27.3", "24K312", "tv",
+            "", 0, new String[] {"DeviceTree.j255ap.im4p"}, new long[] {0},
+            new long[5], 0, 16f / 9f, 3840);
 
     /** The model, as fwprep's `-device` takes it, and what the guide calls the device and its system. */
     final String model, name, kind, system, version, build;
@@ -161,6 +165,10 @@ enum Device {
         return new Device[] {PHONE, PAD, MAC, WATCH};
     }
 
+    static Device[] available(Context c) {
+        return TV.installed(c) ? new Device[] {PHONE, PAD, MAC, WATCH, TV} : listed();
+    }
+
     /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */
     boolean installed(Context c) {
         File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
@@ -175,8 +183,37 @@ enum Device {
         int w = mode == null ? 0 : mode.getPhysicalWidth();
         int h = mode == null ? 0 : mode.getPhysicalHeight();
         android.os.PowerManager power = c.getSystemService(android.os.PowerManager.class);
+        int longSide = Math.max(w, h);
+        int navigation = 0;
+        if (mode != null && android.os.Build.VERSION.SDK_INT >= 30
+                && c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(MainActivity.NAV_BAR, false)) {
+            navigation = navigationHeight(c, d, longSide);
+        }
         return new PhoneDisplay(points, quality, power != null && power.isPowerSaveMode(),
-                Math.min(w, h), Math.max(w, h));
+                Math.min(w, h), longSide, navigation);
+    }
+
+    /** The persistent navigation bar in physical pixels, independent of transient visibility. */
+    @android.annotation.TargetApi(30)
+    private static int navigationHeight(Context c, android.view.Display display, int longSide) {
+        try {
+            // Kernel boots with an application context. Window metrics need a visual
+            // context for the phone display even if Settings is on another display.
+            Context window = c instanceof android.app.Activity && c.getDisplay() != null
+                    && c.getDisplay().getDisplayId() == display.getDisplayId() ? c
+                    : c.createDisplayContext(display).createWindowContext(
+                            android.view.WindowManager.LayoutParams.TYPE_APPLICATION, null);
+            android.view.WindowMetrics metrics = window.getSystemService(android.view.WindowManager.class)
+                    .getMaximumWindowMetrics();
+            android.graphics.Rect bounds = metrics.getBounds();
+            android.graphics.Insets nav = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.navigationBars());
+            int extent = Math.max(bounds.width(), bounds.height());
+            int bar = Math.max(nav.bottom, Math.max(nav.left, nav.right));
+            return extent > 0 ? Math.round((float) bar * longSide / extent) : 0;
+        } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            return 0;
+        }
     }
 
     /** Display metrics {widthPixels, heightPixels, densityDpi} for a specific display (or resources fallback). */
@@ -284,7 +321,7 @@ enum Device {
         d = PHONE;
         try {
             String name = new String(Files.readAllBytes(choice(c).toPath()), StandardCharsets.UTF_8).trim();
-            for (Device x : values()) if (x.model.equals(name)) d = x;
+            for (Device x : values()) if (x.model.equals(name) && (x != TV || x.installed(c))) d = x;
         } catch (IOException e) {
             // no choice made: the phone
         }

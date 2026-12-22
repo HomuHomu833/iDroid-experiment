@@ -35,7 +35,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  create mode 100644 guest/bundle/src/RgfxRotatedSurface.mm
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f328bd7927a 100644
+index d55d3e5fc8a16ee343a22a8dc41ea2548eed58c4..a7893490c94bef2ef1e69cd2cad34073476b0fd0 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
 @@ -66,6 +66,7 @@
@@ -46,7 +46,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  #import "RgfxUnsupported.h"
  #import "RgfxUploads.h"
  
-@@ -1760,7 +1761,7 @@ - (dispatch_group_t)rgfxCommittedGroup
+@@ -1767,7 +1768,7 @@ - (dispatch_group_t)rgfxCommittedGroup
  
  // The delivery entries the reader's handlers call (defined below); declared here so the
  // lambdas in `commit` see their signatures.
@@ -55,7 +55,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  - (void)rgfxHostDone:(const RgfxCbComplete *)msg;
  - (void)rgfxDeliverCompletion:(const RgfxCbComplete *)msg;
  - (void)rgfxWriteBackAndRetire:(uint64_t)seqno;
-@@ -1779,6 +1780,7 @@ - (void)rgfxTakeStopped;
+@@ -1786,6 +1787,7 @@ - (void)rgfxTakeStopped;
  // The encoders' inline bytes go to their command buffer's upload arena, handed over as the
  // command buffer vends them.
  @interface RgfxRenderCommandEncoder ()
@@ -63,7 +63,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  // At a draw: each stage's bound textures over IOSurfaces its function writes, as written. Direct:
  // a draw calls it with no message.
  - (void)rgfxNoteDrawWrites __attribute__((objc_direct));
-@@ -1810,6 +1812,7 @@ - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+@@ -1817,6 +1819,7 @@ - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
  - (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot;
  @end
  @interface RgfxParallelRenderCommandEncoder ()
@@ -71,7 +71,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  // The command buffer that made it (commandBuffer).
  - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
  - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
-@@ -2174,15 +2177,24 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2181,15 +2184,24 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
  
  - (nullable id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:
      (MTLRenderPassDescriptor *)renderPassDescriptor
@@ -99,7 +99,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
-@@ -2196,6 +2208,8 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2203,6 +2215,8 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
  	                                                                           device:self.device];
  	[enc rgfxSetCommandBuffer:self];
  	[enc rgfxSetUploads:_uploads];
@@ -108,7 +108,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
  	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot] begin:YES];
  	return enc;
-@@ -2312,13 +2326,15 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+@@ -2319,13 +2333,15 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
      (MTLRenderPassDescriptor *)renderPassDescriptor
  {
  	[self rgfxEndAtSecondEncoder:"parallelRenderCommandEncoderWithDescriptor:"];
@@ -127,7 +127,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
-@@ -2331,6 +2347,8 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+@@ -2338,6 +2354,8 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
  	    [[RgfxParallelRenderCommandEncoder alloc] initWithEncoder:_encoder device:self.device];
  	[enc rgfxSetCommandBuffer:self];
  	[enc rgfxSetUploads:_uploads];
@@ -136,7 +136,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
  	[enc rgfxSetPass:renderPassDescriptor];
  	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot]];
-@@ -4429,6 +4447,11 @@ - (void)endEncoding
+@@ -4438,6 +4456,11 @@ - (void)endEncoding
  	// What is left of its run of the inline bytes' chunk, for the buffer's next encoder.
  	if (_uploads != nullptr)
  		_uploads->release(_uploadCursor);
@@ -148,7 +148,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  	// Last: the buffer may go with it, and its RgfxEncoder with it.
  	_commandBufferHold = nil;
  }
-@@ -4547,6 +4570,8 @@ - (void)setVertexAmplificationCount:(NSUInteger)count
+@@ -4556,6 +4579,8 @@ - (void)setVertexAmplificationCount:(NSUInteger)count
  
  - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex
  {
@@ -157,7 +157,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  	_enc->renderSetColorStoreAction(static_cast<uint64_t>(storeAction), colorAttachmentIndex);
  }
  - (void)setDepthStoreAction:(MTLStoreAction)storeAction
-@@ -7174,6 +7199,10 @@ - (void)endEncoding
+@@ -7183,6 +7208,10 @@ - (void)endEncoding
  		if (_barrier.fences[_barrier.slot] != 0)
  			_enc->renderUpdateFence(_barrier.fences[_barrier.slot], kRgfxBarrierRenderStages);
  		_enc->endEncoder();
@@ -168,7 +168,7 @@ index f8eeedd88993d1fb0a5b1ba77bc764c9ff62d64a..187b9def52b25f2579863a47051d7f32
  	}
  	// Last: the buffer may go with it, and its RgfxEncoder with it.
  	_commandBufferHold = nil;
-@@ -7181,6 +7210,8 @@ - (void)endEncoding
+@@ -7190,6 +7219,8 @@ - (void)endEncoding
  
  - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex
  {
@@ -263,7 +263,7 @@ index 0000000000000000000000000000000000000000..2ba29a2611d64be199ff30f7ef3c39bd
 +#endif // RGFX_ROTATED_SURFACE_H_
 diff --git a/guest/bundle/src/RgfxRotatedSurface.mm b/guest/bundle/src/RgfxRotatedSurface.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..dbb784af21a41461dc8c00a9187b99eb1c35fa22
+index 0000000000000000000000000000000000000000..5b8f570b33246c61a7b4016dcd76ffbd7e14253f
 --- /dev/null
 +++ b/guest/bundle/src/RgfxRotatedSurface.mm
 @@ -0,0 +1,224 @@
@@ -391,7 +391,7 @@ index 0000000000000000000000000000000000000000..dbb784af21a41461dc8c00a9187b99eb
 +// the library or the pipeline is not made.
 +static id<MTLRenderPipelineState> turnPipeline(id<MTLDevice> device, MTLPixelFormat format)
 +{
-+	static std::mutex lock;
++	static std::mutex &lock = *new std::mutex();
 +	static id<MTLLibrary> library;
 +	static bool libraryTried;
 +	static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pipelines;
@@ -511,10 +511,10 @@ index df349ebfa3d5b291b013535bb23009f3a7ee54fe..85a30ae0693e499bddabd73576ab09f5
  
  /// Ends the process, with Metal's words, at a descriptor Metal's texture descriptor validation
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 249441dfb84782d5b127b038d8688966b9ca82bc..5c82a17f42a2f0713c134a06e96253067a3e2c25 100644
+index ddee2ec122c9845714a4902220738886180bd3ad..396b4ed8c212a2b809f5090d0c0cacf561253e52 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -1449,6 +1449,7 @@ @implementation RgfxTexture {
+@@ -1448,6 +1448,7 @@ @implementation RgfxTexture {
  	MTLTextureCompressionType _compressionType;
  	BOOL _framebufferOnly; // the descriptor's private framebufferOnly (RgfxMetalPrivate.h)
  	BOOL _isDrawable;      // the descriptor's private isDrawable (RgfxMetalPrivate.h)
@@ -522,7 +522,7 @@ index 249441dfb84782d5b127b038d8688966b9ca82bc..5c82a17f42a2f0713c134a06e9625306
  	uint64_t _number;      // uniqueIdentifier
  	// A shared texture's (sharedTextureWithDescriptor:, textureFromSharedHandle:): the kext's
  	// calls, borrowed from the device as the serializer is; its token, made at its first handle,
-@@ -2233,6 +2234,19 @@ - (MTLHazardTrackingMode)hazardTrackingMode
+@@ -2249,6 +2250,19 @@ - (MTLHazardTrackingMode)hazardTrackingMode
  		view->_framebufferOnly = _framebufferOnly;
  		// A view of a drawable's texture is a drawable's, as Metal's are (isDrawable).
  		view->_isDrawable = _isDrawable;
@@ -542,7 +542,7 @@ index 249441dfb84782d5b127b038d8688966b9ca82bc..5c82a17f42a2f0713c134a06e9625306
  	}
  	return view;
  }
-@@ -2641,8 +2655,7 @@ - (NSUInteger)iosurfacePlane
+@@ -2657,8 +2671,7 @@ - (NSUInteger)iosurfacePlane
  	return _parent != nil ? _parent.iosurfacePlane : 0;
  }
  
@@ -552,7 +552,7 @@ index 249441dfb84782d5b127b038d8688966b9ca82bc..5c82a17f42a2f0713c134a06e9625306
  - (BOOL)isFramebufferOnly
  {
  	return _framebufferOnly;
-@@ -3204,11 +3217,22 @@ - (BOOL)isDrawable
+@@ -3220,11 +3233,22 @@ - (BOOL)isDrawable
  	return _isDrawable;
  }
  

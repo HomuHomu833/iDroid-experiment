@@ -717,6 +717,22 @@ void test_scans_and_commands() {
   uint8_t b2[6] = {0x02, 0xd2, 0x7a, 0x44, 0x55, 0x66};
   memcpy(ap2.bssid, b2, 6);
 
+  // The first real batch can race the associated-network fallback. Finish the
+  // fallback before notifying the guest, without requiring another SCAN_REQ.
+  check(!a80211_set(10, nullptr, 0).err, "start fallback while waiting for first batch");
+  check(recv_kev(fd_80211, &msg, 200) && msg.event_code == 10, "fallback scan done");
+  check(!a80211_get(11, fallback_scan.data(), fallback_scan.size()).err, "read fallback AP");
+  wifi::report_scans(11, &ap1, 1);
+  check(!recv_kev(fd_80211, &msg, 60), "first batch waits for fallback EIO");
+  check(a80211_get(11, fallback_scan.data(), fallback_scan.size()).err == darwin::EIO_,
+        "first batch does not extend fallback");
+  check(recv_kev(fd_80211, &msg, 200) && msg.event_code == 10, "announce deferred first batch");
+  check(!a80211_get(11, fallback_scan.data(), fallback_scan.size()).err &&
+            memcmp(fallback_scan.data() + 0x61, ap1.ssid, ap1.ssid_len) == 0,
+        "read first batch without another request");
+  check(a80211_get(11, fallback_scan.data(), fallback_scan.size()).err == darwin::EIO_,
+        "deferred batch drains normally");
+
   check(send_framed_scans(pair[1], 1, {ap1, ap2}), "send 2-AP IDWS scan batch");
   bool saw_scan_done = false;
   while (recv_kev(fd_80211, &msg, 300)) {

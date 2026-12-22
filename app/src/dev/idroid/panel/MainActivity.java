@@ -192,6 +192,7 @@ public final class MainActivity extends Activity {
 
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
     private BootHelp bootHelp;
+    private boolean tv;
     private boolean watch;
     private boolean mac;
     private android.widget.FrameLayout macRoot;
@@ -342,11 +343,14 @@ public final class MainActivity extends Activity {
         maxVolume = Math.max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         sentVolume = getSharedPreferences("volume", MODE_PRIVATE).getFloat("sent", -1);
         Device device = Device.current(this);
+        tv = device == Device.TV;
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
         lastDensityDpi = getResources().getConfiguration().densityDpi;
         if (mac) {
             syncMacDisplay();
+        } else if (tv) {
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         } else if (watch) {
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         } else {
@@ -395,7 +399,7 @@ public final class MainActivity extends Activity {
         if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
-        if (Build.VERSION.SDK_INT >= 34) followBackGestures();
+        if (!tv && Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (!watch) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
@@ -452,6 +456,10 @@ public final class MainActivity extends Activity {
      * not known, so nothing is done rather than a Home that a swipe from the left did not ask for.
      */
     private void backUnseen() {
+        if (tv && panel.showsIos()) {
+            panel.tvPress(TvRemote.BACK);
+            return;
+        }
         if (mac || !panel.showsIos()) {
             backWithoutGesture();
             return;
@@ -578,6 +586,13 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (tv && panel != null && panel.showsIos()) {
+            int key = TvRemote.key(e.getKeyCode());
+            if (key != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) panel.tvPress(key);
+                return true;
+            }
+        }
         if (mac && e.getKeyCode() == KeyEvent.KEYCODE_BACK
                 && (e.isFromSource(InputDevice.SOURCE_MOUSE) || e.isFromSource(InputDevice.SOURCE_TOUCHPAD))) {
             return true;
@@ -635,7 +650,10 @@ public final class MainActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent e) {
         if (!watch && !mac && e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) && gamepad.touch(e)) return true;
-        return super.dispatchTouchEvent(e);
+        boolean wakeAfter = macControls != null && macControls.onPhoneTouchBeforeDispatch(e);
+        boolean handled = super.dispatchTouchEvent(e);
+        if (wakeAfter) macControls.wakeFromBlackout();
+        return handled;
     }
 
     @Override
@@ -787,6 +805,7 @@ public final class MainActivity extends Activity {
                 int cap = Math.round(24 * density);
                 bottom = mandatory > 0 ? Math.min(mandatory, cap) : Math.round(16 * density);
             }
+            panel.setAboveNavigationBar(nav.bottom > 0);
             v.setPadding(nav.left, top, nav.right, bottom);
             return insets;
         });
@@ -951,14 +970,20 @@ public final class MainActivity extends Activity {
         if (orientation != appliedOrientation) {
             appliedOrientation = orientation;
             panel.setPortraitLocked(orientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            int previous = getRequestedOrientation();
             setRequestedOrientation(orientation);
+            android.view.Display display = currentDisplay();
+            android.util.Log.i("iDroid", "orientation window requested=" + orientation
+                    + " previous=" + previous
+                    + " config=" + getResources().getConfiguration().orientation
+                    + " displayRotation=" + (display != null ? display.getRotation() : -1));
         }
     }
 
     private void syncPerformanceOverlay(boolean inPip) {
         if (performance == null) return;
         boolean hidden = !resumed || inPip
-                || (macControls != null && macControls.isBarOpen());
+                || (macControls != null && (macControls.isBarOpen() || macControls.isBlackedOut()));
         performance.sync(hidden);
     }
     @Override
@@ -1008,6 +1033,10 @@ public final class MainActivity extends Activity {
     }
 
     private void applyPanelBrightness() {
+        if (macControls != null && macControls.isBlackedOut()) {
+            WindowBrightness.setBlackout(this, true);
+            return;
+        }
         if (panel != null) panel.applyBrightness(this);
         else WindowBrightness.apply(this);
     }

@@ -23,24 +23,24 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  crates/reims-vgpu-vulkan/src/os.rs            |   4 +-
  crates/reims-vgpu-vulkan/src/os/linux.rs      |  14 +-
  crates/reims-vgpu-vulkan/src/os/wsi.rs        |  21 +-
- .../src/rt_platform/swapchain.rs              |  63 ++--
+ .../src/rt_platform/swapchain.rs              |  63 +--
  .../src/rt_platform/texture.rs                |  30 +-
  crates/reims-vgpu-vulkan/src/swapchain.rs     | 104 ++++-
- crates/reims-vgpu-window/src/lib.rs           |  19 +-
+ crates/reims-vgpu-window/src/lib.rs           |  21 +-
  crates/reims-vgpu-window/src/native.rs        |  11 +
- .../reims-vgpu-window/src/native/android.rs   | 354 ++++++++++++++++++
+ .../reims-vgpu-window/src/native/android.rs   | 358 ++++++++++++++++++
  crates/reims-vgpu-window/src/present.rs       |   4 +-
  crates/reims-vgpu-window/src/told.rs          |   5 +-
  crates/reims-vgpu/src/lib.rs                  |   5 +
  docs/api.md                                   |   3 +-
- 15 files changed, 654 insertions(+), 67 deletions(-)
+ 15 files changed, 660 insertions(+), 67 deletions(-)
  create mode 100644 crates/reims-vgpu-window/src/native/android.rs
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 99b41b58ec4ad980cb95f18e9b40ac9c6727f83f..f8ff99b3d9943e7361f199a11a184667a4fb10cd 100644
+index a01eedb310ee1567e19bf1408b97329448faae06..dd4999cb25182bfbb6ee89dd58f86578eb0f2254 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -818,6 +818,38 @@ extern "C" {
+@@ -1007,6 +1007,38 @@ extern "C" {
  // library does not define. Any thread, inside any callback.
  const char *rvg_status_message(RvgStatus status);
  
@@ -76,9 +76,9 @@ index 99b41b58ec4ad980cb95f18e9b40ac9c6727f83f..f8ff99b3d9943e7361f199a11a184667
 +// `a_native_window` is NULL or a live ANativeWindow.
 +void rvg_android_set_native_window(void *a_native_window);
 +
- // A new graphics device, its region mapped and zeroed, its threads started, with a window for
- // each display where the config gives them. Its config and window configs are read, with their
- // tables, before any table is the library's: a struct_size refusal runs no destroy, and a later
+ // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+ // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+ // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
 diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
 index b742bb5c5a39e78eccedb737bd9b3eae957a2de1..34b1a7ca69b4831949b7fd379b87b2ff240f3f3b 100644
 --- a/crates/reims-vgpu-c/src/window.rs
@@ -415,10 +415,10 @@ index 438ac8fd10e800e5723ae2c73640ad4e528d3971..5dc54463e6a71ab99d41bd9f2433d5a6
              };
              // SAFETY: the command's out pointers, `formats` of `*count` entries where given.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
-index be8cbdd03e96ff80b3d585370a4eff52e73df5b3..a24fb34fd7fb7e178603cd5ddec1f8cf4ec26002 100644
+index d9d1ae189ea8f68ab818736cee3378bec2065eba..6c9d9357cc2834c67da56ba8d5c420dfd4397bbc 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
-@@ -1089,18 +1089,24 @@ pub(super) fn drawable(
+@@ -1091,18 +1091,24 @@ pub(super) fn drawable(
      drawable
  }
  
@@ -609,7 +609,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
      /// does not; never a usage the surface does not list, nor one the swapchain does not ask
      #[test]
 diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
-index c1d100f992df41b8233943d45d23b0a25123e371..aa51d35c4c4a3286df4b4ff8b6ada121ed1335a8 100644
+index 96b4b73aee442cd4fe297d8b3e9dbbc21843003c..b8cc0b878e269dce3439357395eb76b5a689d662 100644
 --- a/crates/reims-vgpu-window/src/lib.rs
 +++ b/crates/reims-vgpu-window/src/lib.rs
 @@ -6,7 +6,9 @@
@@ -642,7 +642,16 @@ index c1d100f992df41b8233943d45d23b0a25123e371..aa51d35c4c4a3286df4b4ff8b6ada121
  pub mod direct;
  pub mod env;
  pub mod game;
-@@ -74,7 +77,11 @@ pub mod winsys;
+@@ -69,6 +72,8 @@ pub mod handle;
+     allow(dead_code)
+ )]
+ pub(crate) mod host_drop;
++// Android renders to the host's ANativeWindow and has no desktop icon decoder.
++#[cfg(not(target_os = "android"))]
+ mod icon;
+ pub mod keymap;
+ pub mod keys;
+@@ -82,7 +87,11 @@ pub mod winsys;
  
  // The SDL3 window: Linux's and Windows's (`native/sdl_thread.rs`), and macOS's with the
  // `macos-sdl` feature, behind `REIMS_VGPU_WINDOW_IMPL`.
@@ -655,7 +664,7 @@ index c1d100f992df41b8233943d45d23b0a25123e371..aa51d35c4c4a3286df4b4ff8b6ada121
  mod sdl;
  
  /// Checks of a window that keeps a shape that need the process's main thread, which AppKit runs
-@@ -92,6 +99,10 @@ pub use config::{
+@@ -100,6 +109,10 @@ pub use config::{
      WheelFn, WindowCallbacks, WindowConfig,
  };
  pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
@@ -698,10 +707,10 @@ index 9853660e7f5bdf0bbced906e28ef32b27928c54b..14e1aaaa865dc1562fc74cc93a0d6dcf
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f704147f5
+index 0000000000000000000000000000000000000000..d79699d9fece95aaea834eee5c9b1fd05f99b0fd
 --- /dev/null
 +++ b/crates/reims-vgpu-window/src/native/android.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,358 @@
 +//! The window on Android: the host's own `ANativeWindow`, which a display is drawn into through
 +//! a Vulkan swapchain over it.
 +//!
@@ -925,6 +934,10 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +        self.update(|s| s.dirty = true);
 +    }
 +
++    /// Android presents through the swapchain. There is no direct plane whose
++    /// release the presenter needs to check between draws (see [`crate::Window::look_now`]).
++    pub(crate) fn request_look(&self) {}
++
 +    /// A change of the guest's cursor: the window draws none (the module doc).
 +    pub(crate) fn request_cursor_draw(&self) {}
 +
@@ -1104,19 +1117,19 @@ index 786bbb9d4fddafb5406cfc579f1c45bfddbff88c..4e7e771349696f5067e5a807f917a226
      BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn,
      MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, WheelFn, WindowCallbacks,
 diff --git a/docs/api.md b/docs/api.md
-index 1a71e2cc98d1c9741c09b72a8849de5ad786ec60..3db2bc2ac037686254b5441384ed081f8f0acf09 100644
+index fe1cf7a7b171a4054869e1f7a112daaa88d4264b..2b2c6f64911a7070e1257953513e36325ea48138 100644
 --- a/docs/api.md
 +++ b/docs/api.md
-@@ -541,7 +541,7 @@ Objective-C.
- | the process's exit | `rvg_quiesce_for_exit` |
- | the process's degradation counts | `rvg_write_counts` |
+@@ -559,7 +559,7 @@ Objective-C.
+ | the Wi-Fi device | `RVG_WIRELESS_PCI_VENDOR_ID` 0x14e4, `RVG_WIRELESS_PCI_CLASS` 0x28000, `RVG_WIRELESS_PCI_BAR_REGISTERS` 0, `RVG_WIRELESS_REGISTERS_SIZE` 32 KiB, `RVG_WIRELESS_PCI_BAR_MEMORY` 2, `RVG_WIRELESS_MEMORY_SIZE` 4 MiB, `RVG_WIRELESS_CONFIG_WINDOW_A` 0x80 and `_B` 0x70, `RVG_WIRELESS_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3; `RvgWirelessDeviceConfig`, `RvgWirelessCallbacks` and its function types; `rvg_wireless_device_create`, `_release`, `_mmio_read`, `_mmio_write`, `_config_write`, `_reset`, `_write_counts` |
+ | the Bluetooth device | `RVG_BLUETOOTH_PCI_VENDOR_ID` 0x8086, `_PCI_DEVICE_ID` 0x6a8, `_PCI_CLASS` 0x78000, `RVG_BLUETOOTH_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3, `RVG_BLUETOOTH_MAX_PENDING` 64 KiB; `RvgBluetoothDeviceConfig`, `RvgBluetoothCallbacks`, `RvgBluetoothBytesWaitingFn`; `rvg_bluetooth_device_create`, `_release`, `_write`, `_read`, `_pending`, `_config_write`, `_reset`, `_write_counts` |
  | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
 -| its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
 +| its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own but `rvg_android_set_native_window`, which on Android gives the library the host's `ANativeWindow` that display 0's window draws into, before the device is made, and does nothing on any other OS: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
  
  ### Windows forms
  
-@@ -637,6 +637,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own
+@@ -655,6 +655,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own
  | `rvg_graphics_device_release` | the window table's `destroy`, on the calling thread unless a window callback runs then; the device table's where it drops the last of its closures, as for a table with no functions | a `pool_add` or `pool_remove` the pool's thread began before the release closed the pool, at its start; the other threads end and the destroy runs afterwards, but the release of the process's last device waits at most 5 s for its threads, its objects and their GPU work ("The process's exit") |
  | `rvg_quiesce_for_exit` | never | the library's calls in progress on other threads, and the GPU's work, until its bound |
  | `rvg_write_counts` | never | nothing |

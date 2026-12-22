@@ -39,9 +39,9 @@ gh release view "$(jq -r '.releases[0].tag' "$TRIAGE_CONTEXT_PATH")" -R "$repo"
 
 Use the snapshot's text for the report itself; do not replace it with a live read.
 
-Every report you see has logs, or what passes for them (a link to an uploaded file or a
-gist): the workflow closes one without them before it reaches you. Whether they are the
-right logs is yours to judge.
+The workflow accepts an upload link, a gist or a pasted excerpt from **Logs as text**.
+Read pasted logs in the report or the reporter's comments even when `attachments` is empty.
+Judge whether the logs cover the reported problem.
 
 ## Where the answers are
 

@@ -31,7 +31,7 @@ index b74299d38a8a1e864db326aa8f4ce74af3b96c9f..a4622446c6eea6b9676f784cabcae353
  
  // A handle that answers its pixel format, as a fill from a color asks the texture's.
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index c22beb9f3fa8d800d12a77c3cea80540204dfa28..16851068cabd0b96172cb25db8e915afc15c3099 100644
+index 9e491cb10546ef8e9464f57f34e1bba31f141a8a..9f8bfed371c901bce3fd26068bb1f25536f57270 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
 @@ -122,6 +122,8 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt

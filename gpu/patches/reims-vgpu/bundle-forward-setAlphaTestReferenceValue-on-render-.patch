@@ -16,7 +16,7 @@ Signed-off-by: khang <pk.duykhang@gmail.com>
  3 files changed, 24 insertions(+), 3 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 28e5924a198b93fc00f975284a90c649f79c75b3..5c9b3859a82249dd91255b4deaf3f6298ad3018d 100644
+index fec8feafa398e3d5eca1a093b5526758974b2f86..b5d675696d175b0114bc6373257adbd537689465 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
 @@ -37,8 +37,8 @@
@@ -30,7 +30,7 @@ index 28e5924a198b93fc00f975284a90c649f79c75b3..5c9b3859a82249dd91255b4deaf3f629
   * dispatches over a region, vertex-amplification modes and GPU-side control flow are refused and
   * logged (RgfxUnsupported.h); the blit fills and the invalidations raise an unrecognized
   * selector, as Metal's x86 encoders do; and the others are absent, as from the x86 Macs'
-@@ -4554,6 +4554,13 @@ RGFX_LOG_UNRECOGNIZED
+@@ -4563,6 +4563,13 @@ - (void)setViewportTransformEnabled:(BOOL)enabled
  		RGFX_UNSUPPORTED("disabling the viewport transform");
  }
  
@@ -58,10 +58,10 @@ index 69123c8e77281035c07d91cce0a932535be59e27..845618c6c5168a31653293e19e226520
  setColorResolveTexture:slice:depthPlane:level:atIndex: absent %spi-neither
  setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex: absent %spi-neither
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 067d85a6d26a6f9fb19f71852814485459bb08cc..79c1e505d2608a583768d3639e2c5e57ae1256fc 100644
+index 3720e17b76af1bfed8c72548fd35c44379de328b..ef150ac6f8cf339bd3ad1da5e21dc52c11a6d956 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -12262,6 +12262,11 @@ void test_command_graph()
+@@ -12592,6 +12592,11 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  	setTransform(renc, transform, NO);
  	CHECK(RgfxUnsupportedWasLogged([renc class], transform));
  	setTransform(renc, transform, YES);
@@ -73,7 +73,7 @@ index 067d85a6d26a6f9fb19f71852814485459bb08cc..79c1e505d2608a583768d3639e2c5e57
  	[renc setViewport:(MTLViewport){ 0.0, 0.0, 1920.0, 1080.0, 0.0, 1.0 }];
  	{
  		id<MTLBuffer> bufs[2] = { handle(10), handle(11) };
-@@ -12332,6 +12337,7 @@ void test_command_graph()
+@@ -12662,6 +12667,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  		RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFER,
  		RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED,
@@ -81,7 +81,7 @@ index 067d85a6d26a6f9fb19f71852814485459bb08cc..79c1e505d2608a583768d3639e2c5e57
  		RGFX_OP_RENDER_SET_VIEWPORT,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFERS,
  		RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-@@ -12380,6 +12386,14 @@ void test_command_graph()
+@@ -12710,6 +12716,14 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  			std::memcpy(&op, body, sizeof(op));
  			CHECK(op.enabled == 1);
  		}

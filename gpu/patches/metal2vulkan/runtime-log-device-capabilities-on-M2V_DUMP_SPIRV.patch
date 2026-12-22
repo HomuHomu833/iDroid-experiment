@@ -15,18 +15,18 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 33 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 56c794251f1791739ac8367fc3df807ff233f6bb..23d2847fa461a8d6454610b75d30c9bbd4e6d5a0 100644
+index 45f5830e4da5f34579b1049c3f16fad1987307d2..51810fc523d779e30cff5d5367a3c90d6f9e5efc 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1019,6 +1019,7 @@ impl Device {
-         // structures.
-         unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
+@@ -1046,6 +1046,7 @@ impl Device {
+             properties.properties = queried.properties;
+         }
          answer(&mut properties.properties.limits);
 +        let driver_version = properties.properties.driver_version;
          let max_allocations = properties.properties.limits.max_memory_allocation_count;
+         let max_color_attachments = properties.properties.limits.max_color_attachments;
          let granularity = properties.properties.limits.buffer_image_granularity;
-         let atom = properties.properties.limits.non_coherent_atom_size;
-@@ -1173,6 +1174,19 @@ impl Device {
+@@ -1215,6 +1216,19 @@ impl Device {
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
              max_vertex_stride: limits.max_vertex_input_binding_stride,
          };
@@ -46,9 +46,9 @@ index 56c794251f1791739ac8367fc3df807ff233f6bb..23d2847fa461a8d6454610b75d30c9bb
          // On aarch64 Android with ARM's proprietary Mali driver, data caches are architecturally
          // PIPT (ARMv8-A/v9-A DDI 0487, D4.4) so cache maintenance to Point of Coherency covers
          // all virtual aliases of the same physical page (including cross-process memfd mappings),
-@@ -1219,7 +1233,7 @@ impl Device {
-             coherence,
+@@ -1263,7 +1277,7 @@ impl Device {
              device_local,
+             lazily_allocated,
              unified_memory,
 -            adreno_two_subpasses: vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY,
 +            adreno_two_subpasses,

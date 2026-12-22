@@ -11,16 +11,16 @@ Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/include/reims_vgpu.h  | 17 +++++
- crates/reims-vgpu-c/src/graphics.rs       | 45 ++++++++++++
- crates/reims-vgpu-c/src/graphics/tests.rs | 90 +++++++++++++++++++++++
- crates/reims-vgpu/src/graphics.rs         | 23 +++++-
- 4 files changed, 174 insertions(+), 1 deletion(-)
+ crates/reims-vgpu-c/src/graphics.rs       | 45 +++++++++++++
+ crates/reims-vgpu-c/src/graphics/tests.rs | 78 +++++++++++++++++++++++
+ crates/reims-vgpu/src/graphics.rs         | 23 ++++++-
+ 4 files changed, 162 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index c08208bf5acab6ccb286bdb515bf2a11af0cf7ba..3d52d34f09f116afa4a9e452d2c4045f94aeb423 100644
+index d13036ae8e8c471fb2fd830d938735d3759819a4..4ac2533852ce6779a945d73b31f9dab166c21036 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1300,6 +1300,23 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
+@@ -1559,6 +1559,23 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
                                              const uint8_t *data,
                                              size_t len);
  
@@ -41,14 +41,14 @@ index c08208bf5acab6ccb286bdb515bf2a11af0cf7ba..3d52d34f09f116afa4a9e452d2c4045f
 +                                                uint8_t *answer_out,
 +                                                size_t answer_cap);
 +
- #ifdef __cplusplus
- }  // extern "C"
- #endif  // __cplusplus
+ // A new Wi-Fi device, as the chip comes out of reset. Its config and table are read before the
+ // table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
+ // Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 3cbef25a311a15973dd4515d3bb7bdfc920ce474..6a3b1899aeaad2a86a2634c676ed950ee166b8a1 100644
+index 9afe4bec69cc31415f35df2768a105e6e27bc9e2..2f9c9469d5c905951a103f1af3bc812e4f7b2ea3 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -1663,5 +1663,50 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
+@@ -1665,5 +1665,50 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
      })
  }
  
@@ -100,10 +100,10 @@ index 3cbef25a311a15973dd4515d3bb7bdfc920ce474..6a3b1899aeaad2a86a2634c676ed950e
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
-index e15514ef445a165f9b34a705c2f4402b51635039..56c7b24016f0df0aeb0761f1454a485ab35dc9e5 100644
+index e15514ef445a165f9b34a705c2f4402b51635039..0e9ae8d4eabc602e2f4a9d0d6578033d90d2c679 100644
 --- a/crates/reims-vgpu-c/src/graphics/tests.rs
 +++ b/crates/reims-vgpu-c/src/graphics/tests.rs
-@@ -1213,3 +1213,93 @@ fn a_stop_request_is_asked_only_of_a_guest_that_took_it() {
+@@ -1213,3 +1213,81 @@ fn a_stop_request_is_asked_only_of_a_guest_that_took_it() {
          rvg_graphics_device_release(device);
      }
  }
@@ -131,7 +131,7 @@ index e15514ef445a165f9b34a705c2f4402b51635039..56c7b24016f0df0aeb0761f1454a485a
 +            },
 +            obj_id: 0,
 +            desc: RgfxTextureDescriptor {
-+                texture_type: 2, // MTLTextureType2D
++                texture_type: 2,  // MTLTextureType2D
 +                pixel_format: 80, // BGRA8Unorm
 +                width: 64,
 +                height: 64,
@@ -139,7 +139,7 @@ index e15514ef445a165f9b34a705c2f4402b51635039..56c7b24016f0df0aeb0761f1454a485a
 +                mipmap_level_count: 1,
 +                sample_count: 1,
 +                array_length: 1,
-+                usage: 1, // ShaderRead
++                usage: 1,      // ShaderRead
 +                options: 0x20, // Private
 +                swizzle: 0,
 +                reserved_2c: 0,
@@ -161,13 +161,7 @@ index e15514ef445a165f9b34a705c2f4402b51635039..56c7b24016f0df0aeb0761f1454a485a
 +            RVG_ERR_INVALID_ARGUMENT
 +        );
 +        assert_eq!(
-+            rvg_graphics_device_heap_texture_size(
-+                device,
-+                bytes_ptr,
-+                4,
-+                ans_ptr,
-+                ans_len,
-+            ),
++            rvg_graphics_device_heap_texture_size(device, bytes_ptr, 4, ans_ptr, ans_len,),
 +            RVG_ERR_INVALID_ARGUMENT
 +        );
 +        assert_eq!(
@@ -181,13 +175,7 @@ index e15514ef445a165f9b34a705c2f4402b51635039..56c7b24016f0df0aeb0761f1454a485a
 +            RVG_ERR_INVALID_ARGUMENT
 +        );
 +        assert_eq!(
-+            rvg_graphics_device_heap_texture_size(
-+                device,
-+                bytes_ptr,
-+                bytes_len,
-+                ans_ptr,
-+                ans_len,
-+            ),
++            rvg_graphics_device_heap_texture_size(device, bytes_ptr, bytes_len, ans_ptr, ans_len,),
 +            RVG_OK
 +        );
 +        assert_eq!(ans.header.r#type, RGFX_EVT_SIZE_AND_ALIGN);
@@ -198,7 +186,7 @@ index e15514ef445a165f9b34a705c2f4402b51635039..56c7b24016f0df0aeb0761f1454a485a
 +    }
 +}
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 859523d9e58e1f897a719bb49e37acdaa15a9671..ff25047239e98a3f27a1e5f423202bd6b555d5a0 100644
+index d1ce3d2265318b1e79738e42a142eb164b7c3bd1..c70fb9b2fbd73a49add53c1f800124731d334fa4 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
 @@ -118,7 +118,7 @@ use reims_vgpu_graphics::wire::{
@@ -210,7 +198,7 @@ index 859523d9e58e1f897a719bb49e37acdaa15a9671..ff25047239e98a3f27a1e5f423202bd6
  };
  use reims_vgpu_graphics::{
      CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
-@@ -1720,6 +1720,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1725,6 +1725,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
          self.pool.as_ref().map(Pool::range)
      }
  

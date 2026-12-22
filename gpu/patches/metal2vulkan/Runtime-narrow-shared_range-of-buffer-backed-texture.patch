@@ -19,24 +19,25 @@ coherence for texture buffers (`Body::Texels`) and two-plane textures (and
 their views) whose second plane lives at a separate offset in the same buffer,
 with a non-coherent two-plane sampling test (`CoherenceTwoPlane`).
 
-RUNTIME_VERSION 2628 -> 2629.
+RUNTIME_VERSION 2646 -> 2647.
 
 Upstream-Status: Pending
 Signed-off-by: Phapoom Saksri <hello@mindhas403.dev>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/README.md         |  7 +-
  crates/metal2vulkan-runtime/src/coherence.rs  |  8 +-
  .../src/tests/coherence.rs                    | 84 +++++++++++++++++++
  .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
- crates/metal2vulkan-runtime/src/texture.rs    | 17 ++++
+ crates/metal2vulkan-runtime/src/texture.rs    | 19 +++++
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- 6 files changed, 113 insertions(+), 6 deletions(-)
+ 6 files changed, 115 insertions(+), 6 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 6ff5e455ffbd9820c66a66a0b06cf7b5159cca02..844423e7c41065518fdc78317c16e5d1e41c153b 100644
+index d7e7e64787827610d9ab8b50f9c1065f49e31ed4..f4fecb17b8d0cf4d7256dc07bd80ca4436f614ad 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -797,8 +797,11 @@ at these points:
+@@ -830,8 +830,11 @@ at these points:
    whole Shared memory of a heap it keeps other than by declaration. Where a command may write
    outside its bound slots (`CommandBuffer::writes_unbound`), it may also write each declared
    heap and every texture it keeps over a Shared buffer in an image of its own. A texture over a
@@ -163,10 +164,10 @@ index 3706bcdaedaf87e831ea875c66d50c3ccf2803cd..ae4337093146c473c8d788d14f3dc4d6
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 0dbbbad9d4ed21100d159848355ed1a5c21b2fa7..eba688cbd63e71f93f1bf1d4bc1a8084603cd71a 100644
+index 8254ca277ed9e150f2d55773f804b84208f0431b..465b21c90aea4188165d61686362ea7d799b2d27 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -187,6 +187,7 @@ labels! {
+@@ -193,6 +193,7 @@ labels! {
      CoherencePoints = "coherence_points",
      CoherenceReadBlock = "coherence_read_block",
      CoherenceRenderOver = "coherence_render_over",
@@ -175,10 +176,10 @@ index 0dbbbad9d4ed21100d159848355ed1a5c21b2fa7..eba688cbd63e71f93f1bf1d4bc1a8084
      CoherenceUnderTheView = "coherence_under_the_view",
      CoherenceUpload = "coherence_upload",
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 87b2154e0e0b600ea9f5f24a63a015f36a3fe3c9..9ad35e3a50e69ca05e316d1c0dab3c9433cc8645 100644
+index 497da57154f30b4fdeffa98f53ef90cb40d0ae1a..54885e5343c5e0736c574040113c7704fe0ad2d1 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -9136,6 +9136,23 @@ pub(crate) trait TextureObject {
+@@ -10243,6 +10243,25 @@ pub(crate) trait TextureObject {
      /// what the flushes and invalidates of Shared memory name (`crate::coherence`).
      fn shared_range(&self, atom: u64) -> Option<crate::coherence::Range> {
          if let Some(named) = &self.object().named {
@@ -192,6 +193,8 @@ index 87b2154e0e0b600ea9f5f24a63a015f36a3fe3c9..9ad35e3a50e69ca05e316d1c0dab3c94
 +            if !has_second_plane {
 +                if let Body::Image(image) = &self.object().body {
 +                    let len = match named.form {
++                        // Tiled views can read levels outside their own row range.
++                        Form::Tiled => return named.buffer.shared_range(atom),
 +                        Form::InPlace => image.bytes,
 +                        Form::Copied(_) => u64::from(self.object().descriptor.height)
 +                            .saturating_mul(named.place.bytes_per_row),
@@ -203,15 +206,15 @@ index 87b2154e0e0b600ea9f5f24a63a015f36a3fe3c9..9ad35e3a50e69ca05e316d1c0dab3c94
          }
          if let Body::Image(image) = &self.object().body {
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 9e9fd34c1139e516fe1267dd0de0df30a0806bb6..a0e4722345380cac28b76dc6f9cee23ae0fb4779 100644
+index 151770fde10b4a0e8f006e26bc63786a833ad39f..d8c978c3cf45cea31912afacc5338562882eb414 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 638;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2628;
-+pub const RUNTIME_VERSION: u32 = 2629;
+-pub const RUNTIME_VERSION: u32 = 2646;
++pub const RUNTIME_VERSION: u32 = 2647;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

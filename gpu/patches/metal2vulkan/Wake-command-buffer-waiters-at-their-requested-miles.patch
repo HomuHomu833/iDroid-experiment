@@ -7,16 +7,17 @@ Use separate condition variables under the state lock so that completion waiters
 
 Upstream-Status: Pending
 Signed-off-by: basic049 <198170029+basic049@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/command.rs    | 70 +++++++++++--------
  .../metal2vulkan-runtime/src/tests/command.rs | 48 +++++++++++--
  2 files changed, 83 insertions(+), 35 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb18b7847b 100644
+index 13f57c7bcfeaaa73bc09abb6f1cda15380b7f582..bb39647f2d2b9c8709bda4441f0758ca0c9ed887 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -208,8 +208,10 @@ pub(crate) struct CbInner {
+@@ -211,8 +211,10 @@ pub(crate) struct CbInner {
      /// The pipeline states its encoders set, for the fault report (`crate::fault::Recent`).
      binds: Binds,
      state: Mutex<CbState>,
@@ -29,7 +30,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
  }
  
  pub(crate) struct CbState {
-@@ -235,9 +237,9 @@ pub(crate) struct CbState {
+@@ -238,9 +240,9 @@ pub(crate) struct CbState {
      sealed: bool,
      /// From its commit until it retires: its pair of timestamp queries, where it took one.
      stamps: Option<Pair>,
@@ -42,7 +43,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
      /// Its mark in its queue's record for the fault report (`crate::fault::Recent`), from its
      /// commit; 0 for one not written there.
      recent: u64,
-@@ -717,12 +719,14 @@ impl CommandBuffer {
+@@ -749,13 +751,15 @@ impl CommandBuffer {
                      encoding: false,
                      sealed: false,
                      stamps: None,
@@ -50,6 +51,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
 +                    schedule_waiters: 0,
 +                    completion_waiters: 0,
                      recent: 0,
+                     submitted_binary_waits: Vec::new(),
                      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
                      queries_reset: None,
                  }),
@@ -59,7 +61,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
              }),
          }
      }
-@@ -918,9 +922,6 @@ impl CommandBuffer {
+@@ -1085,9 +1089,6 @@ impl CommandBuffer {
          if state.status == CommandBufferStatus::NotEnqueued {
              work.enqueue(&self.inner);
              state.status = CommandBufferStatus::Enqueued;
@@ -69,7 +71,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
          }
          Ok(())
      }
-@@ -1092,9 +1093,6 @@ impl CommandBuffer {
+@@ -1259,9 +1260,6 @@ impl CommandBuffer {
              committed: state.times.kernel_start,
          };
          state.status = CommandBufferStatus::Committed;
@@ -79,7 +81,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
          let ended = state.ended;
          // One that runs: written into its queue's record for the fault report, under the work
          // lock the report reads under.
-@@ -1160,7 +1158,13 @@ impl CommandBuffer {
+@@ -1327,7 +1325,13 @@ impl CommandBuffer {
              if own && state.status != CommandBufferStatus::Scheduled {
                  return Err(Error::Refused(Refusal::WaitOnOwnThread));
              }
@@ -94,7 +96,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
          }
          Ok(())
      }
-@@ -1192,7 +1196,13 @@ impl CommandBuffer {
+@@ -1359,7 +1363,13 @@ impl CommandBuffer {
          self.send();
          let mut state = self.state();
          while !state.finished {
@@ -109,7 +111,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
          }
          Ok(())
      }
-@@ -1248,18 +1258,11 @@ impl CommandBuffer {
+@@ -1415,18 +1425,11 @@ impl CommandBuffer {
          self.inner.queue.is(queue)
      }
  
@@ -130,7 +132,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
      }
  
      /// `status`.
-@@ -2840,7 +2843,9 @@ impl CbInner {
+@@ -3101,7 +3104,9 @@ impl CbInner {
          let before = self.queue.last_scheduled.fetch_max(now, Relaxed);
          state.times.kernel_start = state.times.kernel_start.max(before);
          state.times.kernel_end = now;
@@ -141,10 +143,10 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
      }
  
      /// Ended while enqueued and not committed: the commit ends it with `error`.
-@@ -2882,8 +2887,11 @@ pub(crate) fn run_scheduled(inner: Arc<CbInner>, handlers: Vec<Handler>) {
-     impl Drop for Running {
+@@ -3157,8 +3162,11 @@ pub(crate) fn run_scheduled(inner: Arc<CbInner>, handlers: Vec<Handler>) {
+     struct Scheduled(Arc<CbInner>);
+     impl Drop for Scheduled {
          fn drop(&mut self) {
-             IN_SCHEDULED_HANDLER.set(false);
 -            lock(&self.0.state).scheduled_ran = true;
 -            self.0.changed.notify_all();
 +            let mut state = lock(&self.0.state);
@@ -154,8 +156,8 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
 +            }
          }
      }
-     let running = Running(Arc::clone(&inner));
-@@ -2982,7 +2990,9 @@ pub(crate) fn retire(
+     let _scheduled = Scheduled(Arc::clone(&inner));
+@@ -3271,7 +3279,9 @@ pub(crate) fn retire(
          };
          state.error = error;
          inner.queue.recent.retired(state.recent, error);
@@ -166,7 +168,7 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
          (state.stamps.take(), stages, trace_scheduled)
      };
      let Gpu {
-@@ -3075,7 +3085,9 @@ pub(crate) fn retire(
+@@ -3368,7 +3378,9 @@ pub(crate) fn retire(
  fn finish(inner: &CbInner) {
      let mut state = lock(&inner.state);
      state.finished = true;
@@ -178,10 +180,10 @@ index cfd58810a61e48c88768afafede1f6b3f0123793..b55ec0d73908bc503512cf4a5ceafffb
  
  /// The writes `segments` recorded of textures over a Managed buffer's device copy in an image of
 diff --git a/crates/metal2vulkan-runtime/src/tests/command.rs b/crates/metal2vulkan-runtime/src/tests/command.rs
-index a088ada4339be8011b6813e80ee77d965f3a135d..112a04aae9bb84274d24cb676fbd3b3ed9c25914 100644
+index c3faa50fcb0b16af065b85d4b8e2f4559afc0cde..afca499048bbe8f1abfecbb6b197a067dbb5ec54 100644
 --- a/crates/metal2vulkan-runtime/src/tests/command.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/command.rs
-@@ -3836,8 +3836,22 @@ pub(crate) mod on_device {
+@@ -4122,8 +4122,22 @@ pub(crate) mod on_device {
                      "{name}"
                  );
              }
@@ -206,7 +208,7 @@ index a088ada4339be8011b6813e80ee77d965f3a135d..112a04aae9bb84274d24cb676fbd3b3e
              assert_eq!(enqueued.error(), Some(CommandBufferError::NotRun), "{name}");
              let mut lines = log.lines();
              lines.sort();
-@@ -5881,9 +5895,8 @@ pub(crate) mod on_device {
+@@ -6218,9 +6232,8 @@ pub(crate) mod on_device {
          });
      }
  
@@ -218,7 +220,7 @@ index a088ada4339be8011b6813e80ee77d965f3a135d..112a04aae9bb84274d24cb676fbd3b3e
      #[test]
      fn every_device_wakes_a_wait_begun_before_the_commit() {
          each_device(Label::CommandWaitBeforeCommit, |name, _, device| {
-@@ -5892,10 +5905,33 @@ pub(crate) mod on_device {
+@@ -6229,10 +6242,33 @@ pub(crate) mod on_device {
              let queue = queue(&device);
              let command_buffer = queue.command_buffer().expect("a command buffer");
              fill(&command_buffer, &written, 7);

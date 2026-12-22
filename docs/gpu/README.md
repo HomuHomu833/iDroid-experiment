@@ -32,6 +32,10 @@ drivers). For build instructions, architecture overview, and test commands, see
   wait ceiling.
 - [Splitting a 64-bit integer on Adreno 840](adreno-integer-words.md) — how a Vulkan
   bitcast loses half of each word in a buffer copy and how to check the generated code.
+- [Green YCbCr render targets on the Adreno 750](adreno-negative-int64-product.md) — the
+  Qualcomm compiler's wrong high word of a 64-bit product with a negative factor, behind green
+  Screen Mirroring and chroma 0 in a two-plane YCbCr store, its probe, and why the store
+  kernel works rows that fit in 32 bits there.
 - [Stretched Photos thumbnails on the Adreno 750](adreno-narrow-unsigned-to-float.md) — the
   Qualcomm compiler fold of `float(narrow load) >= c` behind the Photos grid's lost aspect fill
   (#915), its probe, and why metal2vulkan converts a narrow unsigned integer as signed.

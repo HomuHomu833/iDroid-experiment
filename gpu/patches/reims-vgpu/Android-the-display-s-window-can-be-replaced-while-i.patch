@@ -16,6 +16,7 @@ replacement is already waiting. Other hosts have the function and answer false.
 iDroid: #292
 Upstream-Status: Pending
 Signed-off-by: wwrrj <54472974+wwrrj@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/include/reims_vgpu.h      |  6 ++
  crates/reims-vgpu-c/src/window.rs             | 24 +++++
@@ -26,10 +27,10 @@ Signed-off-by: wwrrj <54472974+wwrrj@users.noreply.github.com>
  6 files changed, 112 insertions(+), 13 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index f8ff99b3d9943e7361f199a11a184667a4fb10cd..c08208bf5acab6ccb286bdb515bf2a11af0cf7ba 100644
+index dd4999cb25182bfbb6ee89dd58f86578eb0f2254..d13036ae8e8c471fb2fd830d938735d3759819a4 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -850,6 +850,12 @@ const char *rvg_status_message(RvgStatus status);
+@@ -1039,6 +1039,12 @@ const char *rvg_status_message(RvgStatus status);
  // `a_native_window` is NULL or a live ANativeWindow.
  void rvg_android_set_native_window(void *a_native_window);
  
@@ -39,9 +40,9 @@ index f8ff99b3d9943e7361f199a11a184667a4fb10cd..c08208bf5acab6ccb286bdb515bf2a11
 + * alive while the display uses it. False means the display did not take the window. */
 +bool rvg_android_replace_native_window(void *a_native_window);
 +
- // A new graphics device, its region mapped and zeroed, its threads started, with a window for
- // each display where the config gives them. Its config and window configs are read, with their
- // tables, before any table is the library's: a struct_size refusal runs no destroy, and a later
+ // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+ // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+ // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
 diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
 index 34b1a7ca69b4831949b7fd379b87b2ff240f3f3b..53ba7dacd00bbb335deb5aacff1912650331223e 100644
 --- a/crates/reims-vgpu-c/src/window.rs
@@ -77,10 +78,10 @@ index 34b1a7ca69b4831949b7fd379b87b2ff240f3f3b..53ba7dacd00bbb335deb5aacff191265
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
-index aa51d35c4c4a3286df4b4ff8b6ada121ed1335a8..c3133e3202a9420f556a6cfb716a50dafebbc1b3 100644
+index b8cc0b878e269dce3439357395eb76b5a689d662..81388fccfb4e9aba1cb5f30d632385bae8951c31 100644
 --- a/crates/reims-vgpu-window/src/lib.rs
 +++ b/crates/reims-vgpu-window/src/lib.rs
-@@ -99,6 +99,8 @@ pub use config::{
+@@ -109,6 +109,8 @@ pub use config::{
      WheelFn, WindowCallbacks, WindowConfig,
  };
  pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
@@ -109,7 +110,7 @@ index 14e1aaaa865dc1562fc74cc93a0d6dcf70d797c3..f8e2bf6b9ee2d6470bbb793974a77956
  pub(crate) use macos::sdl as sdl_os;
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
-index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52f4d4da63 100644
+index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a616ca8e251 100644
 --- a/crates/reims-vgpu-window/src/native/android.rs
 +++ b/crates/reims-vgpu-window/src/native/android.rs
 @@ -36,7 +36,7 @@
@@ -202,7 +203,7 @@ index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52
  }
  
  impl Surface {
-@@ -229,23 +277,30 @@ impl Surface {
+@@ -233,23 +281,30 @@ impl Surface {
  
      /// The window's end: the render thread ends.
      pub(crate) fn close(&self) {
@@ -238,7 +239,7 @@ index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52
              }
              self.wake.wait(&mut state);
          }
-@@ -256,14 +311,16 @@ impl Surface {
+@@ -260,14 +315,16 @@ impl Surface {
  /// asks for its first draw, which makes its swapchain; where the host gave none, or a display's
  /// window took it already, opens no window and tells the host so.
  pub(crate) fn open(window: &Arc<Window>) {
@@ -257,7 +258,7 @@ index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52
      window.surface().request_draw();
      let window = Arc::clone(window);
      spawn_named(
-@@ -278,17 +335,25 @@ pub(crate) fn open(window: &Arc<Window>) {
+@@ -282,17 +339,25 @@ pub(crate) fn open(window: &Arc<Window>) {
  /// The render thread's body: draws into `native` until the window's end, then lets its
  /// presenter go, and with it the swapchain and the surface, and only then its reference to
  /// `native`, so the surface always goes before the window under it.

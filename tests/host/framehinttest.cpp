@@ -5,10 +5,12 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <map>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -1756,6 +1758,253 @@ void test_session_creates_with_panel_target() {
         "host and guest sessions pass 75% panel refresh target to createSession");
 }
 
+void test_snapshot_filters_exited_threads() {
+  static std::unordered_map<int32_t, bool>* alive_map = nullptr;
+  std::unordered_map<int32_t, bool> alive;
+  alive_map = &alive;
+
+  Fake fake;
+  g = &fake;
+  fake.self = 10;
+  fake.threads = {10, 11};
+  auto seams = test_seams();
+  seams.thread_alive = [](int32_t tid) {
+    auto it = alive_map->find(tid);
+    return it != alive_map->end() && it->second;
+  };
+  FrameHint hint(seam_say, seams, &fake);
+  hint.report(4000000, 8000000, true, true);
+  check(fake.scans == 1 && fake.creates == 1, "initial live scan creates host session");
+
+  // Placement scan captures 35 threads including short-lived rvg-queue TID 5953, which exits
+  // before FrameHint::report() consumes the snapshot within 500 ms.
+  std::vector<FrameHint::Thread> snap;
+  snap.push_back({10, "display-link"});
+  alive[10] = true;
+  snap.push_back({11, "reims-vgpu.wind"});
+  alive[11] = true;
+  snap.push_back({5953, "rvg-queue-7", 50});
+  alive[5953] = false;  // exited after offer_threads()
+  for (int32_t tid = 6000; tid < 6032; ++tid) {
+    snap.push_back({tid, "rvg-queue-" + std::to_string(tid - 6000), 1});
+    alive[tid] = true;
+  }
+  fake.refuse_tid = 5953;  // would fail setThreads with EINVAL if not filtered out first
+  fake.now += 1900000000;
+  hint.offer_threads(snap);
+  fake.now += 200000000;  // 200 ms old snapshot, >= 2 s since last refresh
+  hint.report(4000000, 8000000, true, true);
+
+  check(fake.sets == 1, "stale exited snapshot TID is filtered before setThreads (no failed Binder call)");
+  check(fake.scans == 1, "filtering exited snapshot TID avoids synchronous /proc rescan on present thread");
+  check(fake.set_to.size() == 1 && fake.set_to[0].size() == 31,
+        "all 31 ADPF slots are filled with live threads");
+  const auto& chosen = fake.set_to[0];
+  check(std::find(chosen.begin(), chosen.end(), 5953) == chosen.end(),
+        "exited TID 5953 is omitted from setThreads");
+}
+
+void test_guest_reprunes_on_transient_exit() {
+  // 1) On createSession: newest app (508, ranked at index 2 behind compositor & SpringBoard)
+  // exits right between prune_guests() and createSession. Re-pruning keeps all 9 live threads
+  // instead of collapsing down to cap=5 -> 3 -> 2.
+  {
+    Fake fake;
+    g = &fake;
+    fake.threads = {101};
+    fake.cap = 5;
+    fake.guests[400] = "backboardd";
+    fake.guests[500] = "SpringBoard";
+    for (int32_t tid = 501; tid <= 508; ++tid) fake.guests[tid] = "App";
+    auto seams = test_seams();
+    seams.create = [](void*, const int32_t* tids, size_t size, int64_t target) -> void* {
+      ++g->creates;
+      g->asked.push_back(size);
+      g->made.emplace_back(tids, tids + size);
+      g->made_targets.push_back(target);
+      if (std::find(tids, tids + size, 508) != tids + size) {
+        g->guests.erase(508);  // simulate transient exit during createSession
+        return nullptr;
+      }
+      return static_cast<void*>(g);
+    };
+    FrameHint hint(seam_say, seams, &fake);
+    hint.add_guest(400, true);
+    hint.add_guest(500);
+    for (int32_t tid = 501; tid <= 508; ++tid) hint.add_guest(tid);
+    hint.report(4000000, 8000000);
+    std::vector<int32_t> want = {400, 500, 501, 502, 503, 504, 505, 506, 507};
+    check(fake.asked == std::vector<size_t>({1, 10, 9}),
+          "transient guest exit on createSession re-prunes and retries 9 live threads without shrinking to cap");
+    check(fake.made.back() == want, "retried guest session retains all 9 surviving iOS threads");
+    check(logged("were refused") == 0, "recovered guest transient exit is not logged as a refusal");
+  }
+
+  // 2) On setThreads: two new apps (508 dying, 509 surviving) trigger setThreads failure on 508;
+  // re-prune drops 508 and updates to all 10 live threads without collapsing the session.
+  {
+    Fake fake;
+    g = &fake;
+    fake.threads = {101};
+    fake.cap = 5;
+    fake.guests[400] = "backboardd";
+    fake.guests[500] = "SpringBoard";
+    for (int32_t tid = 501; tid <= 507; ++tid) fake.guests[tid] = "App";
+    auto seams = test_seams();
+    seams.set_threads = [](void*, const pid_t* tids, size_t size) -> int {
+      ++g->sets;
+      g->set_to.emplace_back(tids, tids + size);
+      if (std::find(tids, tids + size, 508) != tids + size) {
+        g->guests.erase(508);
+        return -1;
+      }
+      if (std::find(tids, tids + size, 510) != tids + size) {
+        g->guests.erase(510);
+        return -1;
+      }
+      return 0;
+    };
+    FrameHint hint(seam_say, seams, &fake);
+    hint.add_guest(400, true);
+    hint.add_guest(500);
+    for (int32_t tid = 501; tid <= 507; ++tid) hint.add_guest(tid);
+    hint.report(4000000, 8000000);
+
+    fake.guests[508] = "DyingApp";
+    fake.guests[509] = "LiveApp";
+    hint.add_guest(508);
+    hint.add_guest(509);
+    fake.now += 10000000;
+    hint.report(4000000, 8000000);
+    std::vector<int32_t> want10 = {400, 500, 501, 502, 503, 504, 505, 506, 507, 509};
+    check(fake.sets == 2 && fake.set_to.back() == want10,
+          "setThreads failure from dying guest re-prunes and admits surviving app without shrinking");
+
+    // When the sole newly added app (510) exits during setThreads, re-pruning matches the
+    // existing 10-thread session and avoids an extra setThreads call.
+    fake.guests[510] = "BriefApp";
+    hint.add_guest(510);
+    fake.now += 10000000;
+    hint.report(4000000, 8000000);
+    check(fake.sets == 3, "re-prune matching current guest session skips redundant setThreads");
+  }
+
+  // 3) If the only guest thread exits during createSession, re-prune closes/skips cleanly
+  // without logging a false refusal.
+  {
+    Fake fake;
+    g = &fake;
+    fake.threads = {101};
+    fake.guests[600] = "SoleApp";
+    auto seams = test_seams();
+    seams.create = [](void*, const int32_t* tids, size_t size, int64_t target) -> void* {
+      ++g->creates;
+      g->asked.push_back(size);
+      g->made.emplace_back(tids, tids + size);
+      g->made_targets.push_back(target);
+      if (size == 1 && tids[0] == 600) {
+        g->guests.erase(600);
+        return nullptr;
+      }
+      return static_cast<void*>(g);
+    };
+    FrameHint hint(seam_say, seams, &fake);
+    hint.add_guest(600);
+    hint.report(4000000, 8000000);
+    check(logged("were refused") == 0,
+          "sole guest thread exiting during createSession does not log a false refusal");
+  }
+}
+
+void test_live_proc_drops_vanished_host_tid() {
+  int32_t exited_tid = 0;
+  std::thread t([&] { exited_tid = static_cast<int32_t>(syscall(SYS_gettid)); });
+  t.join();
+  const int32_t self_tid = static_cast<int32_t>(syscall(SYS_gettid));
+  check(exited_tid > 0 && exited_tid != self_tid, "captured a distinct exited Linux TID");
+
+  // Linux wakes pthread_join via CLONE_CHILD_CLEARTID before completing task teardown; wait
+  // briefly until tgkill reports ESRCH and procfs entries are gone before running the test.
+  char stat_path[48];
+  char comm_path[48];
+  snprintf(stat_path, sizeof stat_path, "/proc/self/task/%d/stat", exited_tid);
+  snprintf(comm_path, sizeof comm_path, "/proc/self/task/%d/comm", exited_tid);
+  const pid_t pid = getpid();
+  bool exited_gone = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (true) {
+    errno = 0;
+    const bool tgkill_esrch =
+        syscall(SYS_tgkill, pid, static_cast<pid_t>(exited_tid), 0) != 0 && errno == ESRCH;
+    const bool proc_gone = access(stat_path, F_OK) != 0 && access(comm_path, F_OK) != 0;
+    if (tgkill_esrch && proc_gone) {
+      exited_gone = true;
+      break;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(exited_gone, "joined thread disappears from tgkill (ESRCH) and procfs within timeout");
+  if (!exited_gone) return;
+
+  // 1) Direct /proc/self/task/<tid>/stat+comm classification skips ENOENT/ESRCH exited TIDs
+  // when thread_alive confirms the thread is gone, instead of keeping them as ThreadKind::kHost.
+  {
+    Fake fake;
+    g = &fake;
+    fake.threads = {self_tid, exited_tid};
+    std::sort(fake.threads.begin(), fake.threads.end());
+    FrameHint::Seams seams;
+    seams.threads = seam_threads;
+    seams.now = seam_now;
+    seams.self = []() { return static_cast<int32_t>(syscall(SYS_gettid)); };
+    seams.thread_alive = &FrameHint::proc_thread_alive;
+    seams.guest_comm = seam_guest_comm;
+    seams.create = seam_create;
+    seams.update_target = seam_update_target;
+    seams.report = seam_report;
+    seams.close = seam_close;
+    seams.set_threads = seam_set_threads;
+    seams.preferred_rate = seam_preferred_rate;
+
+    FrameHint hint(seam_say, seams, &fake);
+    hint.report(4000000, 8000000);
+    check(fake.made.size() == 1 && fake.made[0] == std::vector<int32_t>{self_tid},
+          "live direct_proc_stat scan drops exited TID via ENOENT/ESRCH");
+  }
+
+  // 2) Production defaults (seams.threads == nullptr, seams.thread_kind == nullptr) automatically
+  // wire proc_thread_alive (tgkill) and filter exited TIDs out of offer_threads() snapshots.
+  {
+    Fake fake;
+    g = &fake;
+    FrameHint::Seams seams;
+    seams.now = seam_now;
+    seams.guest_comm = seam_guest_comm;
+    seams.create = seam_create;
+    seams.update_target = seam_update_target;
+    seams.report = seam_report;
+    seams.close = seam_close;
+    seams.set_threads = seam_set_threads;
+    seams.preferred_rate = seam_preferred_rate;
+
+    FrameHint hint(seam_say, seams, &fake);
+    hint.report(4000000, 8000000, true, true);
+    check(fake.made.size() == 1 &&
+              std::find(fake.made[0].begin(), fake.made[0].end(), self_tid) != fake.made[0].end(),
+          "production procfs defaults create host session containing self TID");
+    fake.now += 2000000000;
+    hint.offer_threads({{self_tid, "display-link"}, {exited_tid, "rvg-queue-0", 10}});
+    hint.report(4000000, 8000000, true, true);
+    const bool leaked_exited =
+        !fake.set_to.empty() &&
+        std::find(fake.set_to.back().begin(), fake.set_to.back().end(), exited_tid) !=
+            fake.set_to.back().end();
+    check(!leaked_exited,
+          "live production defaults wire tgkill and filter exited snapshot TID before setThreads");
+  }
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -1796,6 +2045,9 @@ int main() {
   test_refused_same_tid_rotation_keeps_session_size();
   test_reporter_handoff_with_vgpu_ticks();
   test_session_creates_with_panel_target();
+  test_snapshot_filters_exited_threads();
+  test_guest_reprunes_on_transient_exit();
+  test_live_proc_drops_vanished_host_tid();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

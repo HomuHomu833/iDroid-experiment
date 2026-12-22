@@ -34,10 +34,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  8 files changed, 131 insertions(+), 60 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 5650a2bd02fa8a179f8a2a3e832950096f4bedfe..733d03f5821f1cf9d8957a939256c3ada6b029ec 100644
+index 7df7e7340754c1243e7e597a57e15093967eae87..451b172581254a6683a54eba70ea9dfdf153fdea 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -8378,7 +8378,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -8762,7 +8762,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `robustImageAccess` | `VkPhysicalDeviceVulkan13Features` | an image write or atomic out of range dropped and a read out of range zero, with no guard in the shader |
  | `independentBlend` | `VkPhysicalDeviceFeatures` | each color attachment of a render pipeline blended by its own state, as Metal's are |
  | `fragmentStoresAndAtomics` | `VkPhysicalDeviceFeatures` | a fragment function's writes and atomics on device memory |
@@ -45,7 +45,7 @@ index 5650a2bd02fa8a179f8a2a3e832950096f4bedfe..733d03f5821f1cf9d8957a939256c3ad
  | `bresenhamLines` | `VkPhysicalDeviceLineRasterizationFeaturesEXT` | a line drawn by Metal's rule, the pixels whose diamond it exits (`VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT`), where Vulkan's default rule is the device's own: the rectangle of the line's width on a device whose `strictLines` is set (lavapipe, NVIDIA's driver); Vulkan 1.4 requires it |
  | `fullDrawIndexUint32` | `VkPhysicalDeviceFeatures` | an indexed draw's 32-bit indices past `2^24 - 1`; Vulkan 1.4 and Roadmap 2022 require it |
  | `imageCubeArray` | `VkPhysicalDeviceFeatures` | a cube array texture and a view as one, a cube array image view; Vulkan 1.4 and Roadmap 2022 require it |
-@@ -8388,7 +8387,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -8772,7 +8771,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `tessellationShader` | `VkPhysicalDeviceFeatures` | a post-tessellation vertex function's patches, drawn through the device's tessellator |
  | `shaderOutputLayer` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[render_target_array_index]]`, stored to `Layer` in every pass; every venue's driver reports it (RADV on the 780M, the RX 550 and the RX 7900 XTX, NVIDIA's on the RTX 3090 and RTX 2080, lavapipe, KosmicKrisp on the M3 Max, and the UHD 630's Windows driver, a Vulkan 1.3 device) |
  | `largePoints` | `VkPhysicalDeviceFeatures` | a draw of points at the `[[point_size]]` its vertex function writes, up to the device's `pointSizeRange`; without it a device draws only points of size 1.0; Vulkan 1.4 and Roadmap 2022 require it |
@@ -53,7 +53,7 @@ index 5650a2bd02fa8a179f8a2a3e832950096f4bedfe..733d03f5821f1cf9d8957a939256c3ad
  | `sampleRateShading` | `VkPhysicalDeviceFeatures` | a fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, run once per covered sample as Metal runs it; Vulkan 1.4 requires it |
  | `occlusionQueryPrecise` | `VkPhysicalDeviceFeatures` | a `Boolean` or `Counting` visibility result (`set_visibility_result_mode`), a precise occlusion query's count; Roadmap 2022 requires it, and every venue's device profile reports it |
  | `multiview` | `VkPhysicalDeviceVulkan11Features` | Vulkan 1.1 requires it; the translator's multiview forms |
-@@ -8538,6 +8536,27 @@ creation enables it; elsewhere the translator refuses the function at creation
+@@ -8922,6 +8920,27 @@ creation enables it; elsewhere the translator refuses the function at creation
  |---|---|---|
  | `vertexPipelineStoresAndAtomics` | `VkPhysicalDeviceFeatures` | a vertex or post-tessellation vertex function's writes and atomics on device memory |
  
@@ -82,10 +82,10 @@ index 5650a2bd02fa8a179f8a2a3e832950096f4bedfe..733d03f5821f1cf9d8957a939256c3ad
  
  A fragment function whose group operations read, combine or count other lanes has one form: its
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index ef1289494b390919e205998e38560a38edf5db8b..5d9da2bc63b1051006262affa4023f4a80c33137 100644
+index e0b444156e1868bd1bc64c3b419df77fa9f32e07..2e446bce78c082666e4a84bc0fd477ebc8108473 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -818,11 +818,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -822,11 +822,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // whose `strictLines` is set (lavapipe, NVIDIA's driver). Vulkan 1.4 requires it of every
      // device.
      feature!(line_rasterization.bresenham_lines => BresenhamLines),
@@ -97,7 +97,7 @@ index ef1289494b390919e205998e38560a38edf5db8b..5d9da2bc63b1051006262affa4023f4a
      // An indexed draw's 32-bit indices past `2^24 - 1`, which Metal draws. Vulkan 1.4 and
      // Roadmap 2022 require it of every device.
      feature!(core.full_draw_index_uint32 => FullDrawIndexUint32),
-@@ -853,10 +848,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -857,10 +852,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
      // of every device.
      feature!(core.large_points),
@@ -108,7 +108,7 @@ index ef1289494b390919e205998e38560a38edf5db8b..5d9da2bc63b1051006262affa4023f4a
      // A fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, runs once
      // per covered sample, as Metal runs it. Vulkan 1.4 and Roadmap 2022 require it of every device.
      feature!(core.sample_rate_shading => SampleRateShading),
-@@ -949,6 +940,19 @@ pub(crate) const OPTIONAL: &[Feature] = &[
+@@ -953,6 +944,19 @@ pub(crate) const OPTIONAL: &[Feature] = &[
      feature!(robustness2.null_descriptor => NullDescriptor),
  ];
  
@@ -128,7 +128,7 @@ index ef1289494b390919e205998e38560a38edf5db8b..5d9da2bc63b1051006262affa4023f4a
  /// The features of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): its layout, its
  /// enable as dynamic state, and local reads inside a dynamic rendering, whose by-region barrier
  /// orders a read through the loop at the fragment's own pixel, enabled where the device lists the
-@@ -1182,6 +1186,8 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+@@ -1186,6 +1190,8 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
      PORTABILITY,
      PORTABILITY_STATED,
      OPTIONAL,
@@ -137,7 +137,7 @@ index ef1289494b390919e205998e38560a38edf5db8b..5d9da2bc63b1051006262affa4023f4a
      ATTACHMENT_READS,
      RASTER_ORDER,
      STEP_RATES,
-@@ -1985,6 +1991,8 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -2001,6 +2007,8 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
          return Err(BelowFloor { missing });
      };
      for feature in (OPTIONAL.iter().chain(PORTABILITY_STATED))
@@ -147,7 +147,7 @@ index ef1289494b390919e205998e38560a38edf5db8b..5d9da2bc63b1051006262affa4023f4a
          .chain(MIN_LOD_CLAMPS)
          .chain(FILL_MODES)
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index b561ab9f1d0ce66147cba8fdeaab9a772d74d395..44294230c120e3b1116ce5553f33f184c4650e4b 100644
+index 68db5999757918a919efafbef5ea232d216f0548..2f611f689a44d40e892f3017b59edcfaf8d7ed6c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -9,13 +9,13 @@ use crate::floor::{
@@ -282,7 +282,7 @@ index c85ec520781ca4328b68eed0d3e8478f25190584..3ea28113e74d3b19cbb9414021d0cb96
            "occlusionQueryPrecise": true
          },
 diff --git a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
-index d225e7e6ec2cb37af12a1e001ef47eb9c58b9caf..104317ff2b6489a3cb5a998884770ead9fa750c0 100644
+index 57e03a6c543f7524f1a6792afd0afe2d90281616..47bcff85af3182affa672b3a1b239b48535d15f1 100644
 --- a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
 +++ b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
 @@ -26,5 +26,5 @@ nvidia-rtx50-linux device 3e60daa1ade446f3c04750a0930210e119a4a0985ceb037d97d129
@@ -294,7 +294,7 @@ index d225e7e6ec2cb37af12a1e001ef47eb9c58b9caf..104317ff2b6489a3cb5a998884770ead
 +runtime-floor device 93d31afb0e6129a01300717cf2165d2b33221233c113c37db20c5c339ca0cc58 members=45 extensions=1
 +runtime-floor restricted f6b925e4fa8dcc91227531a2957b62c5d8754e7cee7244724c4e4c15972495a2 members=53 extensions=1
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs b/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
-index 7eccdcd1227ff3b7eccb7a4282822998f93c083c..e265cd9a6f53c357adfeb4ba28c94c11ef12d1c9 100644
+index 47656d864c32dd00e3853c8b11be6a1cdae7eec0..bf4c9e2e3a3706722963ec62bb471ab4691ecb34 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
 @@ -16,8 +16,8 @@
@@ -394,7 +394,7 @@ index 7eccdcd1227ff3b7eccb7a4282822998f93c083c..e265cd9a6f53c357adfeb4ba28c94c11
              other => panic!("{what}: {:?}", other.map(|_| ())),
          }
 diff --git a/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv b/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
-index 43652ce5337b3fc11fdbc2ef5085db14a27ac08e..02e1184a92f8f7bbb065b9a0d7f8468e78660cd8 100644
+index a1befd91280cb2688c05848cee07a54aa1cd8ecc..afd250b38343f915f4f1817aaad56f4d112eb8a3 100644
 --- a/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
 +++ b/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
 @@ -333,7 +333,7 @@ engine/a8r_targets.air.ll	a8r_read_write	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
@@ -449,7 +449,7 @@ index 43652ce5337b3fc11fdbc2ef5085db14a27ac08e..02e1184a92f8f7bbb065b9a0d7f8468e
  engine/stage_io_gated.air.ll	stage_io_vertex_gated	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
  engine/stage_io_gated.ll	stage_io_vertex_gated	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
  engine/stage_io_tail.air.ll	tail_vertex_bool	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
-@@ -3692,11 +3692,11 @@ engine/xrb_computed.air.ll	xrb_computed_float	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	o
+@@ -3714,11 +3714,11 @@ engine/xrb_computed.air.ll	xrb_computed_float	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	o
  engine/xrb_computed.ll	xrb_computed_vertex	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
  engine/xrb_computed.ll	xrb_computed_float	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
  engine/xrb_dual.air.ll	xrb_dual_vertex	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok

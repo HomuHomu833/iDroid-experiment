@@ -261,7 +261,7 @@ public final class SetupActivity extends Activity {
         TextView choose = text(body, getString(R.string.welcome_choose), 13, GREY);
         choose.setPadding(0, dp(4), 0, 0);
         Device current = Device.current(this);
-        for (Device d : Device.listed()) deviceRow(d, d == current);
+        for (Device d : Device.available(this)) deviceRow(d, d == current);
         // What Start leads to and under whose license (each row says how much it downloads).
         text(body, getText(R.string.welcome_note), 13, GREY);
         // Until the switch is made the app is still the device before: Start waits for it, or
@@ -585,7 +585,10 @@ public final class SetupActivity extends Activity {
         int what = gpu.message(Device.current(this), allowed);
         int color = blocked ? RED : gpu == Gpu.Probe.YES || gpu == Gpu.Probe.APPS ? GREEN
                 : gpu == Gpu.Probe.EXPERIMENTAL ? BLUE : AMBER;
-        item(R.string.gpu_title, getString(what), color);
+        item(R.string.gpu_title, getString(what), color,
+                gpu == Gpu.Probe.EXPERIMENTAL ? Ui.Verdict.INFO
+                        : color == GREEN ? Ui.Verdict.OK
+                        : color == RED ? Ui.Verdict.ERROR : Ui.Verdict.WARN);
         boolean unsupported = blocked && gpu != Gpu.Probe.FAILED;
         if (unsupported) sayWhatChanged();
         if (gpu == Gpu.Probe.NO_HOST || gpu == Gpu.Probe.REFUSED || gpu == Gpu.Probe.FAILED) {
@@ -645,7 +648,7 @@ public final class SetupActivity extends Activity {
             boolean step1 = guide.showStep1();
             text(body, getString(R.string.phantom_steps), 15, WHITE);
             item(R.string.phantom_step1, getString(step1 ? R.string.phantom_step_skip : R.string.phantom_step_done),
-                    step1 ? BLUE : GREEN);
+                    step1 ? BLUE : GREEN, step1 ? Ui.Verdict.INFO : Ui.Verdict.OK);
             if (step1) {
                 text(body, getText(R.string.phantom_how_devoptions), 15, WHITE);
                 button(body, getString(R.string.phantom_open_about), v -> open(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"));
@@ -961,6 +964,11 @@ public final class SetupActivity extends Activity {
     /** A line of the checks: a mark in the colour of the verdict, what was checked, the finding. */
     private void item(int label, String finding, int color) {
         ui.check(body, getText(label), finding, color);
+    }
+
+    /** As {@link #item(int, String, int)}, with the verdict named so the mark never follows colour. */
+    private void item(int label, String finding, int color, Ui.Verdict verdict) {
+        ui.check(body, getText(label), finding, color, verdict);
     }
 
     private void code(String s) {

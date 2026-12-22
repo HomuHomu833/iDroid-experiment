@@ -27,6 +27,7 @@ class PanelListenTest(unittest.TestCase):
                 with patch.object(panel.socket, "create_connection", return_value=client), \
                         patch.object(panel.time, "monotonic", return_value=100), redirect_stdout(output):
                     panel.main(["listen", str(path), "0.02"])
+                self.assertEqual(client.fileno(), -1)
             with wave.open(str(path), "rb") as clip:
                 self.assertEqual(clip.getsampwidth(), 2)
                 self.assertEqual(clip.getnframes(), 20)

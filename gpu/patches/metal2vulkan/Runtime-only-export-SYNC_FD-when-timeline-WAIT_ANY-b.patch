@@ -22,10 +22,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 86 insertions(+)
 
 diff --git a/crates/metal2vulkan-runtime/src/complete.rs b/crates/metal2vulkan-runtime/src/complete.rs
-index 26f3ec803d8e1b079556c3e39af9c2f187c89c0b..45a39195d5dbd8dc6f6831be46455f8a252ae7d6 100644
+index 8bc57fb545d9b157a49a9c178cc342d62aa299e3..d5a91b0d8db45c2b4930e162f587cf644717750b 100644
 --- a/crates/metal2vulkan-runtime/src/complete.rs
 +++ b/crates/metal2vulkan-runtime/src/complete.rs
-@@ -387,6 +387,12 @@ impl Done {
+@@ -410,6 +410,12 @@ impl Done {
          {
              return;
          }
@@ -38,7 +38,7 @@ index 26f3ec803d8e1b079556c3e39af9c2f187c89c0b..45a39195d5dbd8dc6f6831be46455f8a
          // SAFETY: `eventfd` creates a new non-blocking cloexec fd.
          let wake_raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
          if wake_raw < 0 {
-@@ -1455,6 +1461,65 @@ fn nanos(duration: Duration) -> u64 {
+@@ -1491,6 +1497,65 @@ fn nanos(duration: Duration) -> u64 {
      u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
  }
  
@@ -104,7 +104,7 @@ index 26f3ec803d8e1b079556c3e39af9c2f187c89c0b..45a39195d5dbd8dc6f6831be46455f8a
  impl Core {
      /// Waits, up to `deadline`, for the batch of progress `value` and every one before it. True
      /// once they completed, or the device is lost and runs nothing more; false at the deadline.
-@@ -1473,6 +1538,27 @@ impl Core {
+@@ -1509,6 +1574,27 @@ impl Core {
      }
  }
  

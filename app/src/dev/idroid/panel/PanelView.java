@@ -89,6 +89,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * this screen's width to it (the case and the crown take the rest): twice on a phone, so
      * every watch is about as large as the largest is in the hand, and sharp.
      */
+    private final TvRemote remote;
     private final boolean watch;
     private final boolean mac;
     private static final float WATCH_FILL = 0.70f;
@@ -96,6 +97,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private volatile float pixelScale;  // this screen's pixels for one of the panel's
     private final SharedPreferences phoneDisplayPrefs;
     private volatile boolean pixelPerfect;
+    private volatile boolean aboveNavigationBar;
     private boolean nativeSizeLayout;  // guarded by lock, with screen
     private final SharedPreferences.OnSharedPreferenceChangeListener phoneDisplayChanged = (prefs, key) -> {
         if (key == null || PhoneDisplay.PIXEL_PERFECT.equals(key)) refreshPixelPerfect(prefs);
@@ -104,8 +106,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * An iPad's panel is larger than a phone's screen shows well: two fingers make it larger
      * and move it (the view, not iPadOS: its panel keeps its size, and a touch still lands
      * where the finger is on the picture). A button in the corner gives the two fingers back
-     * to iPadOS, for its own pinches, and takes them again. A phone's panel fills this screen
-     * and a watch has its case: neither has this.
+     * to iPadOS, for its own pinches, and takes them again. On TV the remote uses one
+     * finger, so two fingers always control the view without a toggle.
      */
     private final ZoomButton zoomButton;  // iPad only
     private static final float ZOOM_MOST = 4f, ZOOM_BUTTON_DP = 44f, ZOOM_BUTTON_MARGIN_DP = 14f;
@@ -338,6 +340,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
         int slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        remote = device == Device.TV ? new TvRemote(slop) : null;
         menuBar = mac ? new MacMenuBar(device.home(context), slop, this::sendDirect) : null;
         touchMouse = mac ? new MacTouchMouse(slop, this::sendContacts) : null;
         phoneDisplayPrefs = device == Device.PHONE
@@ -448,6 +451,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         onOrientationResynced = r;
     }
 
+    void tvPress(int key) {
+        PanelLink target = link;
+        if (target == null || remote == null) return;
+        int usage = key & 0xffff;
+        target.keyPair(key >>> 16, usage, true, usage, false);
+    }
+
     /**
      * Shows SpringBoard the panel's orientation again (any thread): the resync after the Home
      * Screen appeared went while an orientation lock held it (OrientationLockSync).
@@ -484,7 +494,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private int displayQuarterTurns(int width, int height) {
         int q = 0;
-        if (!watch && !mac && !portraitLocked) {
+        if (!watch && !mac && remote == null && !portraitLocked) {
             Display d = getDisplay();
             int rot = d != null ? d.getRotation() : Surface.ROTATION_0;
             q = rot & 3;
@@ -743,6 +753,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         syncRotation();
     }
 
+    void setAboveNavigationBar(boolean above) {
+        if (aboveNavigationBar == above) return;
+        aboveNavigationBar = above;
+        if (getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
+    }
+
     /** The panel's rectangle, centered in the view. */
     private void layoutScreen(int width, int height) {
         int q = displayQuarterTurns(width, height);
@@ -789,7 +805,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (nativeSize) {
             w = frameWidth;
             h = frameHeight;
-        } else if (!watch && !mac && zoomButton == null && Math.abs(width / displayAspect - height) <= width / 320f) {
+        } else if (!watch && !mac && zoomButton == null
+                && (Math.abs(width / displayAspect - height) <= width / 320f
+                    || (aboveNavigationBar && PhoneDisplay.navigationSeam(width, height, w)))) {
             // A guest height rounded to an even point can leave a hairline at either edge.
             w = width;
             h = height;
@@ -799,7 +817,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int l, t, r, b;
         PanelLink target;
         synchronized (lock) {
-            if (zoomButton != null && zoom > 1f) {
+            if (zoom > 1f) {
                 // Larger, about the point the fingers left in the middle; never further than
                 // its own edge, so no side of the view is empty that the panel could fill.
                 w *= zoom;
@@ -1382,7 +1400,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** iOS is there with its Home Screen (or should be by now). Holds lock. */
     private boolean up(long now) {
-        if (mac) return connected && (DisplayLink.frames() + linkFrames > 0 || now - connectedAt >= readyAtLatest);
+        // Neither WindowServer nor PineBoard writes the iOS home-ready marker.
+        if (mac || remote != null) return connected && (DisplayLink.frames() + linkFrames > 0 || now - connectedAt >= readyAtLatest);
         return BootWait.panelReady(connected, ready, bootShown, now - connectedAt, readyAtLatest);
     }
 
@@ -2024,6 +2043,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     void home() {
         if (!showsIos()) return;
+        if (remote != null) {
+            tvPress(TvRemote.HOME);
+            return;
+        }
         link.key(PanelLink.USAGE_HOME, true);
         link.key(PanelLink.USAGE_HOME, false);
     }
@@ -2307,6 +2330,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (remote != null) {
+            int key = remote.touch(e.getActionMasked(), e.getX(), e.getY(),
+                    e.getEventTime() - e.getDownTime(), ViewConfiguration.getLongPressTimeout());
+            // Let the remote see POINTER_DOWN first so it cancels the pending click.
+            // Keep the entire pinch, including the last finger up, in the view.
+            if (zoomTouch(e)) return true;
+            if (key != 0 && showsIos()) tvPress(key);
+            return true;
+        }
         if (!watch && !mac && Mouse.motion(e)) return mouseEvent(e, false);
         // Each sample of a touch as the screen reports it, not gathered into Android's frames:
         // a frame's batch is handed over as the frame begins, so every move waited for the next

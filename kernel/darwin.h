@@ -43,6 +43,12 @@ enum : int {
 inline constexpr int AT_FDCWD_ = -2;
 inline constexpr int AT_EACCESS_ = 0x10;
 inline constexpr int AT_SYMLINK_NOFOLLOW_ = 0x20;
+inline constexpr int AT_SYMLINK_FOLLOW_ = 0x40;
+// Neither the last component nor any before it may be a link: XNU's namei stops with ELOOP
+// at a link it would have to follow, and a call that does not follow its last component
+// (AT_SYMLINK_NOFOLLOW, unlinkat, linkat's first path without AT_SYMLINK_FOLLOW) is given
+// a last link itself. fstatat, faccessat, fchmodat, fchownat, unlinkat and linkat take it.
+inline constexpr int AT_SYMLINK_NOFOLLOW_ANY_ = 0x800;
 inline constexpr int AT_REMOVEDIR_ = 0x80;
 // The bits fstatat, and fchmodat and fchownat, take for flags: AT_SYMLINK_NOFOLLOW 0x20,
 // AT_SYMLINK_NOFOLLOW_ANY 0x800, AT_RESOLVE_BENEATH 0x2000 and AT_UNIQUE 0x8000, and of

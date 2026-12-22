@@ -44,6 +44,7 @@
 #include "commpage.h"
 #include "diskimage.h"
 #include "cred.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "kevent.h"
@@ -72,6 +73,8 @@ struct ExitWatch {
 const char* g_guest_env[16];
 bool g_guest_env_all[16];
 int g_nguest_env = 0;
+const char* g_p_core_programs = nullptr;
+const char* g_e_core_programs = nullptr;
 bool g_sileo_enabled = false;
 bool g_tweaks_enabled = false;
 const char* g_panel_env = nullptr;
@@ -406,9 +409,16 @@ void release_slot(Proc& p) {
   p.cleanup_pending = false;
 }
 
+// Shared resources belong to the guest PID, not the reusable host PID
+// or task slot. A reaper repeats this cleanup if a process died in it.
+void release_process_state(int32_t pid) {
+  sysv_sem::release(pid);
+  iokit::release_process(pid);
+}
+
 void finish_cleanup(int slot, int task, int32_t pid) {
   // A reaping parent must see SEM_UNDO even if task destruction is deferred.
-  sysv_sem::release(pid);
+  release_process_state(pid);
   if (g_self != 0) {
     int32_t lost_initial = 0;
     Wakes w;  // the initial process's EVFILT_PROC watchers, if this finds it gone
@@ -426,7 +436,7 @@ void finish_cleanup(int slot, int task, int32_t pid) {
         return;
       }
     }
-    if (lost_initial) sysv_sem::release(lost_initial);
+    if (lost_initial) release_process_state(lost_initial);
     w.send();
   }
   // Serialize the handoff with in-flight cleanup and with other survivors.
@@ -597,14 +607,11 @@ Proc* by_host_pid(int32_t hp) {
   return nullptr;
 }
 
-// Copies a NULL-terminated guest string array into the host heap.
-// True when --only names this program (or is not given).
-bool only_matches(const char* gpath) {
-  if (!g_log_only[0]) return true;
+bool program_matches(const char* gpath, const char* names) {
   const char* base = strrchr(gpath, '/');
   base = base ? base + 1 : gpath;
   size_t n = strlen(base);
-  for (const char* p = g_log_only; *p;) {
+  for (const char* p = names; *p;) {
     const char* e = strchr(p, ',');
     size_t len = e ? static_cast<size_t>(e - p) : strlen(p);
     if (len == n && strncmp(p, base, n) == 0) return true;
@@ -613,6 +620,37 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
+bool only_matches(const char* gpath) {
+  return !g_log_only[0] || program_matches(gpath, g_log_only);
+}
+
+// Set the exec thread's affinity before any guest threads are created. An
+// in-process exec and a fork inherit it, so put the original mask back when
+// an unlisted helper (or a command started from Terminal) replaces the image.
+void exec_affinity(const char* path) {
+  if (!g_p_core_programs && !g_e_core_programs) return;
+  static cpu_set_t original;
+  static const cpu_set_t* active;
+  const auto& topo = cpu_topo::info();
+  if (!topo.heterogeneous) return;
+  const cpu_set_t* selected = nullptr;
+  if (g_p_core_programs && program_matches(path, g_p_core_programs)) selected = &topo.p_mask;
+  else if (g_e_core_programs && program_matches(path, g_e_core_programs)) selected = &topo.e_mask;
+  if (selected == active) return;
+  // Keep the original mask across a switch between clusters, including a child
+  // of a selected app that execs a program on the other cluster.
+  if (!active && sched_getaffinity(0, sizeof original, &original) != 0) return;
+  if (selected) {
+    cpu_set_t allowed;
+    CPU_AND(&allowed, &original, selected);
+    if (CPU_COUNT(&allowed) >= 2 && !CPU_EQUAL(&original, &allowed) &&
+        !sched_setaffinity(0, sizeof allowed, &allowed)) {
+      active = selected;
+      return;
+    }
+  }
+  if (active && !sched_setaffinity(0, sizeof original, &original)) active = nullptr;
+}
 
 // The strings added to a program's environment, into `out` (room for 19): the --system-env
 // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
@@ -704,7 +742,7 @@ int linux_signal_to_darwin(int sig) {
 }
 
 namespace {
-const char* const kSlotNames[8] = {"personas", "audit", "loopback", "ptys"};
+const char* const kSlotNames[8] = {"personas", "audit", "loopback", "ptys", "necp-offers"};
 }
 
 void* shared_slot(const char* name, size_t size) {
@@ -785,6 +823,7 @@ void init_first(int32_t pid) {
   shared_slot("audit", 16 * 1024);
   shared_slot("loopback", sizeof(shm::Lock));
   shared_slot("ptys", sizeof(uint32_t) * kMaxPtys);
+  shared_slot("necp-offers", 72 * 1024);
   Proc& p = g->procs[0];
   p.used = true;
   p.pid = pid;
@@ -1255,6 +1294,7 @@ static void prepare_exec_replace();
   ipc::set_reclaim_buffer(0, 0);
   char resolved[path::kMax];
   record_exec_image(path_buf, resolved, sizeof resolved, argc, argv);
+  exec_affinity(resolved);
   snprintf(g_exe_path, 1024, "%s", resolved);
   // Opt-in rootless ElleKit / TweakInject injection into SpringBoard, UIKit apps and the
   // daemons tweaks name (load_tweak_daemons). Disabled by default. Both --sileo and --tweaks must be enabled; a guest process
@@ -1333,9 +1373,25 @@ static void prepare_exec_replace();
             char msg[384];
             int n = snprintf(msg, sizeof msg, "crashes=%u\nexact=%d\nculprit=%s\n",
                              crashes, exact ? 1 : 0, culprit[0] ? culprit : "unknown");
-            if (n > 0) (void)write(sfd, msg, static_cast<size_t>(n));
-            close(sfd);
-            rename(part_hp, final_hp);
+            bool ok = n > 0;
+            size_t total = ok ? std::min<size_t>(static_cast<size_t>(n), sizeof msg - 1) : 0;
+            size_t off = 0;
+            while (ok && off < total) {
+              ssize_t w = write(sfd, msg + off, total - off);
+              if (w < 0) {
+                if (errno == EINTR) continue;
+                ok = false;
+                break;
+              }
+              if (w == 0) {
+                ok = false;
+                break;
+              }
+              off += static_cast<size_t>(w);
+            }
+            if (close(sfd) != 0) ok = false;
+            if (ok) rename(part_hp, final_hp);
+            else unlink(part_hp);
           }
         }
       }
@@ -1486,7 +1542,9 @@ static void prepare_exec_replace();
   // Publish the new thread port key after guest_signals_on_exec, which clears the old image's.
   __atomic_store_n(&th->thread_port_key, ipc::kobject_key(th->thread_port, mig::Kobj::kThread),
                    __ATOMIC_RELEASE);
-  threads::qos_nice_reset_self();
+  // libpthread learns this class at bsdthread_register and need never set it again.
+  // Initialize it only on exec so a later registration cannot replace an explicit policy.
+  threads::qos_nice_reset_self(qos_nice::main_class(spawned_as_app()));
 
   uint64_t lo, hi;
   auto stack = [&] { return loader::build_stack(exe, resolved, argc, argv, envp, &lo, &hi, th->thread_port); };
@@ -1700,7 +1758,7 @@ void on_exit(int status) {
         handoff.bump();
       }
     }
-    if (lost_initial) sysv_sem::release(lost_initial);
+    if (lost_initial) release_process_state(lost_initial);
     for (int k = 0; k < count; ++k)
       finish_cleanup(pending[k].slot, pending[k].task, pending[k].pid);
     if (task >= 0) ipc::task_destroy(task, self().pid);
@@ -1710,7 +1768,7 @@ void on_exit(int status) {
   // Finish them before parking siblings that may still own those locks.
   shm::quiesce_others();
   // A sibling blocked in semop must not consume an adjustment as we exit.
-  if (g) sysv_sem::release(self_pid());
+  if (g) release_process_state(self_pid());
   if (g && g_self != 0) {
     Wakes w;
     {
@@ -1953,11 +2011,14 @@ bool is_early_shed_appex(const char* path) {
   if (appex == std::string_view::npos || is_webkit_helper(gp)) return false;
   // macOS WallpaperAgent keeps these providers attached to the desktop and does
   // not request them again after a kill, leaving a gray desktop; Wallpaper.appex
-  // is the interactive System Settings Wallpaper pane. Give them the interactive
+  // is the interactive System Settings Wallpaper pane. On iOS,
+  // PhotosPosterProvider.appex serves interactive photo-wallpaper selection and
+  // editing as well as active custom photo wallpapers. Give them the interactive
   // extension threshold even during a burst of widget launches.
   if (gp.starts_with("/System/Library/ExtensionKit/Extensions/Wallpaper.appex/") ||
       gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperImageExtension.appex/") ||
-      gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/"))
+      gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/") ||
+      gp.starts_with("/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex/"))
     return false;
   const size_t slash = gp.rfind('/', appex);
   const std::string_view bundle =
@@ -3466,7 +3527,7 @@ uint32_t persona_of_pid(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   if (!p) return kNoPersona;
-  if (p->persona == kNoPersona && identity::watch()) return kSystemPersona;
+  if (p->persona == kNoPersona && (identity::watch() || identity::tv())) return kSystemPersona;
   return p->persona;
 }
 

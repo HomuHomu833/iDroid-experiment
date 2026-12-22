@@ -23,10 +23,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 357 insertions(+), 5 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 697b9d98c1f9590e9e76181b5ef4eebe1f36e3bb..37bfab434ecee67fb3a30901102ea4e0a955cf84 100644
+index 211ddda02d3c7e1eecca290d1be0c28eab6dd727..ed3286fefabc3869ada47209f9f8f7f57e735b6d 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -598,6 +598,9 @@ pub struct RtCommandBuffer {
+@@ -603,6 +603,9 @@ pub struct RtCommandBuffer {
      /// Whether its commit is a cut's (`split`, `commit_part`), its part not its command buffer's
      /// last.
      cut: AtomicBool,
@@ -36,7 +36,7 @@ index 697b9d98c1f9590e9e76181b5ef4eebe1f36e3bb..37bfab434ecee67fb3a30901102ea4e0
  }
  
  /// A command buffer's error as Metal's (the module's docs, "What a completed handler learns"):
-@@ -931,6 +934,7 @@ impl RtCommandBuffer {
+@@ -936,6 +939,7 @@ impl RtCommandBuffer {
              resets,
              parts: Arc::default(),
              cut: AtomicBool::new(false),
@@ -44,7 +44,7 @@ index 697b9d98c1f9590e9e76181b5ef4eebe1f36e3bb..37bfab434ecee67fb3a30901102ea4e0
          }
      }
  
-@@ -1029,6 +1033,7 @@ impl RtCommandBuffer {
+@@ -1034,6 +1038,7 @@ impl RtCommandBuffer {
                      RtCommandBuffer::new(made, self.queue.clone(), self.device.clone_ref());
                  part.resets = self.resets;
                  part.parts = Arc::clone(&self.parts);
@@ -52,7 +52,7 @@ index 697b9d98c1f9590e9e76181b5ef4eebe1f36e3bb..37bfab434ecee67fb3a30901102ea4e0
                  if let Some(escapes) = self.escapes.get() {
                      let _ = part.escapes.set(escapes.clone());
                  }
-@@ -1506,7 +1511,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1511,7 +1516,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                      settles,
                  ))?;
                  super::copied::declare(&self.rt, &escaped, writes_unbound)?;
@@ -65,7 +65,7 @@ index 697b9d98c1f9590e9e76181b5ef4eebe1f36e3bb..37bfab434ecee67fb3a30901102ea4e0
                  self.kept.takes().take(&self.device);
                  // Not complete until its first completed handler runs, which a refusal never runs.
                  let loss = &self.failure.loss;
-@@ -1655,7 +1664,10 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1660,7 +1669,10 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
              let sel = "encodeWaitForEvent:value:";
              if let Some(event) = rt_event(sel, event) {
                  match self.rt.encode_wait_for_event(event, value) {
@@ -78,10 +78,10 @@ index 697b9d98c1f9590e9e76181b5ef4eebe1f36e3bb..37bfab434ecee67fb3a30901102ea4e0
                          rt_refused(sel, &error);
                      }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 663917a2fd52a32632721cd9ed9fbc5d7e2dcbf2..442f06152b9d545025296b9c45ed9b0b55cb4a07 100644
+index 84a97e66816f3577d3ee0ed5352b74ced4742234..b12fe503c0725b40932e4623dffa45bf96b5b642 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -789,6 +789,8 @@ pub(super) struct CopyUse {
+@@ -791,6 +791,8 @@ pub(super) struct CopyUse {
      /// noted, each once: the ranges each holds pending join `reads` at the commit
      /// ([`take_named`]; the module's docs, "Named to a device copy").
      named: Vec<Arc<Pending>>,
@@ -90,7 +90,7 @@ index 663917a2fd52a32632721cd9ed9fbc5d7e2dcbf2..442f06152b9d545025296b9c45ed9b0b
  }
  
  impl CopyUse {
-@@ -882,6 +884,154 @@ impl Ranges {
+@@ -884,6 +886,154 @@ impl Ranges {
              None
          })
      }
@@ -245,7 +245,7 @@ index 663917a2fd52a32632721cd9ed9fbc5d7e2dcbf2..442f06152b9d545025296b9c45ed9b0b
  }
  
  /// The copies a command buffer uses, each once, with the ranges it can read or write ("Synced
-@@ -918,6 +1068,7 @@ impl Used {
+@@ -920,6 +1070,7 @@ impl Used {
                      writes: Ranges::EMPTY,
                      writes_live: true,
                      named: Vec::new(),
@@ -253,7 +253,7 @@ index 663917a2fd52a32632721cd9ed9fbc5d7e2dcbf2..442f06152b9d545025296b9c45ed9b0b
                  };
                  note(&mut use_);
                  if !use_.reads.is_empty() || !use_.writes.is_empty() || !use_.named.is_empty() {
-@@ -1238,13 +1389,26 @@ static STORE_OUT_SAID: AtomicBool = AtomicBool::new(false);
+@@ -1240,13 +1391,26 @@ static STORE_OUT_SAID: AtomicBool = AtomicBool::new(false);
  /// its uses reach or the whole of the pages ("Writes dropped"), gives each chunk a use that can
  /// write it reaches its base where it has none ("The base"), and counts them: at its commit,
  /// before rt is handed it. Nothing where it uses none.
@@ -281,7 +281,7 @@ index 663917a2fd52a32632721cd9ed9fbc5d7e2dcbf2..442f06152b9d545025296b9c45ed9b0b
      if copies.is_empty() {
          return;
      }
-@@ -1275,9 +1439,42 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
+@@ -1277,9 +1441,42 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
          let at = clock.now_mono();
          // A write needs the pre-submit CPU bytes in the base too. Otherwise merge_back
          // would see those bytes as CPU writes made during the submission.
@@ -326,7 +326,7 @@ index 663917a2fd52a32632721cd9ed9fbc5d7e2dcbf2..442f06152b9d545025296b9c45ed9b0b
          tally.note(&u.copied, copied_in, (&clock, at));
      }
      tally.count(commit);
-@@ -1470,6 +1667,7 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
+@@ -1472,6 +1669,7 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
              for run in list {
                  u.reads.add_chunks(run.clone());
              }
@@ -334,7 +334,7 @@ index 663917a2fd52a32632721cd9ed9fbc5d7e2dcbf2..442f06152b9d545025296b9c45ed9b0b
              taken.push((pending, ranges));
          }
      }
-@@ -3562,4 +3760,146 @@ mod tests {
+@@ -3694,4 +3892,146 @@ mod tests {
          );
          Ok(())
      }

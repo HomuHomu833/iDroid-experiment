@@ -20,14 +20,14 @@ launches: m2v-complete from 13.4% to 3.7% of a core and from about
 Upstream-Status: Pending
 Signed-off-by: hadobedo <34556645+hadobedo@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/src/complete.rs | 12 +++++++-----
- 1 file changed, 7 insertions(+), 5 deletions(-)
+ crates/metal2vulkan-runtime/src/complete.rs | 23 +++++++++++----------
+ 1 file changed, 12 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/complete.rs b/crates/metal2vulkan-runtime/src/complete.rs
-index c0f478d37322971e5bec8f552b4a7753a2f1dc1c..759a41419a16a426072d14ae55ac98a40bd18712 100644
+index d5a91b0d8db45c2b4930e162f587cf644717750b..a52321f510d92fb282b878a7fd61a906d48a4e1e 100644
 --- a/crates/metal2vulkan-runtime/src/complete.rs
 +++ b/crates/metal2vulkan-runtime/src/complete.rs
-@@ -1400,12 +1400,14 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1413,18 +1413,19 @@ pub(crate) fn run(core: Arc<Core>) {
          };
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          state.waits_for.clone_from(&values);
@@ -43,7 +43,18 @@ index c0f478d37322971e5bec8f552b4a7753a2f1dc1c..759a41419a16a426072d14ae55ac98a4
 -            .is_empty()
 -            .then_some(target)
 -            .flatten()
-+        let sync_target = target
-             .and_then(|t| {
-                 let sync = done.sync_wait.get()?;
-                 let (_, fd) = state.syncs.iter().find(|(v, _)| *v == t)?;
+-            .and_then(|t| {
+-                let sync = done.sync_wait.get()?;
+-                let (_, fd) = state.syncs.iter().find(|(v, _)| *v == t)?;
+-                drain_eventfd(&sync.wake_fd);
+-                Some((sync, Arc::clone(fd)))
+-            });
++        let sync_target = target.and_then(|t| {
++            let sync = done.sync_wait.get()?;
++            let (_, fd) = state.syncs.iter().find(|(v, _)| *v == t)?;
++            drain_eventfd(&sync.wake_fd);
++            Some((sync, Arc::clone(fd)))
++        });
+         drop(state);
+         let wait_timelines = || {
+             let wait = vk::SemaphoreWaitInfo::default()

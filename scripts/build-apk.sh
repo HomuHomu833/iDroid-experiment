@@ -187,6 +187,14 @@ if [ -f build/camera/ISP.mediacapture ]; then
 else
   echo "build-apk.sh: no build/camera/ISP.mediacapture: guest camera unavailable"
 fi
+# The screen mirroring encoder (scripts/build-airplay.sh), put into the root at every boot as well.
+if [ -f build/guest-airplay/H264H7.videoencoder ]; then
+  mkdir -p "$O/assets/airplay"
+  cp build/guest-airplay/H264H7.videoencoder "$O/assets/airplay/"
+  (cd "$O" && zip -q base.apk assets/airplay/H264H7.videoencoder)
+else
+  echo "build-apk.sh: no build/guest-airplay: iOS cannot mirror its screen to an AirPlay receiver"
+fi
 # The speaker's driver (scripts/build-audio.sh), which the app puts into the root at every boot
 # (app/src/.../GuestFiles.java).
 if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
@@ -245,6 +253,13 @@ fi
 # The app's own license, for the settings' license page.
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
 (cd "$O" && zip -q base.apk assets/LICENSE)
+# Tag names and overridden version names can hide the packaging revision.
+# Exclude all tags so even an exact tag gives the full object ID. An unpacked
+# archive inside another checkout must not pick up its parent's revision.
+if [ -e .git ] && revision=$(git describe --always --exclude='*' --abbrev=64 --dirty 2>/dev/null); then
+  printf '%s\n' "$revision" > "$O/assets/revision.txt"
+  (cd "$O" && zip -q base.apk assets/revision.txt)
+fi
 "$ZIPALIGN" -f 4 "$O/base.apk" "$O/aligned.apk"
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore

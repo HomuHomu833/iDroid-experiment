@@ -18,17 +18,17 @@ Signed-off-by: beeper32 <256769088+beeper32@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/render.rs     |   9 +
- .../src/render_encoder.rs                     |  82 +++++++
- .../metal2vulkan-runtime/src/tests/fetch.rs   | 228 +++++++++++++++++-
+ .../src/render_encoder.rs                     |  82 ++++++
+ .../metal2vulkan-runtime/src/tests/fetch.rs   | 247 +++++++++++++++++-
  .../src/tests/indirect.rs                     |   2 +
  .../metal2vulkan-runtime/src/tests/labels.rs  |   2 +
- 5 files changed, 313 insertions(+), 10 deletions(-)
+ 5 files changed, 331 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index e36a580609b624c9f3daa31e39f3df75e8fd6759..32ffd820e7f91a7f0b3a429c725a768be610005d 100644
+index a007164f39de1cbdb00c8a1bfe2a24b32752bfa3..e92085cf6f70d0cd0e66a753c6074efaae8eb1b0 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -471,6 +471,10 @@ pub(crate) struct Draws {
+@@ -478,6 +478,10 @@ pub(crate) struct Draws {
      /// (`GraphicsState::writes_viewport_index`): its primitives reach every viewport the encoder
      /// set, where any other function's reach viewport 0.
      pub(crate) selects_viewport: bool,
@@ -39,7 +39,7 @@ index e36a580609b624c9f3daa31e39f3df75e8fd6759..32ffd820e7f91a7f0b3a429c725a768b
      /// The push offset of the bit the fragment function keeps its fragments for
      /// (`PushField::StencilBit`), where its stencil output is drawn by bits
      /// (`RuntimeFact::StencilBitDraws`): each draw takes the draws of
-@@ -1974,6 +1978,11 @@ fn draws(
+@@ -2004,6 +2008,11 @@ fn draws(
                  t.control_point_index_type
              }),
          selects_viewport: pipeline.graphics.writes_viewport_index,
@@ -52,10 +52,10 @@ index e36a580609b624c9f3daa31e39f3df75e8fd6759..32ffd820e7f91a7f0b3a429c725a768b
      };
      Ok((draws, (numbered, constexprs)))
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 19aa0ef3df9e5bdf1e4fdb79b9f90bee6ed70fe4..18993f17f3829d97b267b625f38f9c5c687e15a8 100644
+index 6d652c3b275b07e62f114a0d729f33521c534a15..edc07f51b5aa1a7a53024e044045367018edd34c 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3187,6 +3187,17 @@ impl RenderCommandEncoder {
+@@ -3366,6 +3366,17 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -73,7 +73,7 @@ index 19aa0ef3df9e5bdf1e4fdb79b9f90bee6ed70fe4..18993f17f3829d97b267b625f38f9c5c
      /// The pass writes memory outside its draws, a copy of a texture over a buffer or of a
      /// Managed buffer (`crate::over`) or a move of a heap texture an alias left stale
      /// (`crate::alias`), which may reach an image a draw reads through its shadow: every shadow
-@@ -4247,6 +4258,77 @@ impl RenderCommandEncoder {
+@@ -4482,6 +4493,77 @@ impl RenderCommandEncoder {
                  Some((buffer, reached, place, vk::IndexType::from_raw(ty.as_raw())))
              }
          };
@@ -152,7 +152,7 @@ index 19aa0ef3df9e5bdf1e4fdb79b9f90bee6ed70fe4..18993f17f3829d97b267b625f38f9c5c
          // A function of the draw's that uses a texture slot holding a texture of `Memoryless`
          // storage: plain Metal fails the command buffer, and the draw records nothing.
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 658308e378ec93788eeffbca436e6ad826d9f8db..980db289f1ab44e120d266330d39dc5803637847 100644
+index 0fd5d8effe9fd67972f75bb467f558625e2c7a35..206661871d54e8dc06242324705280809ee3b867 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
 @@ -14,18 +14,18 @@ pub(crate) mod on_device {
@@ -181,39 +181,56 @@ index 658308e378ec93788eeffbca436e6ad826d9f8db..980db289f1ab44e120d266330d39dc58
  
      /// The draw counts of the passes, each over a target of its own.
      const DRAWS: [u32; 2] = [1, 4];
-@@ -136,11 +136,29 @@ pub(crate) mod on_device {
-         clear: ClearColor,
+@@ -149,12 +149,46 @@ pub(crate) mod on_device {
          draws: u32,
          instances: u32,
+         red: &[f32],
 +    ) -> (Result<(), Error>, Counted) {
-+        pass_with_triangles(
++        pass_vertices(
 +            (name, device, queue),
 +            state,
 +            (color, [slice, layers]),
 +            clear,
 +            draws,
 +            (1, instances, None),
++            red,
 +        )
 +    }
 +
 +    fn pass_with_triangles(
++        at: (&str, &Device, &CommandQueue),
++        state: &crate::RenderPipelineState,
++        place: (&Texture, [u32; 2]),
++        clear: ClearColor,
++        draws: u32,
++        geometry: (u32, u32, Option<&Buffer>),
++    ) -> (Result<(), Error>, Counted) {
++        pass_vertices(at, state, place, clear, draws, geometry, &[0.0])
++    }
++
++    fn pass_vertices(
 +        (name, device, queue): (&str, &Device, &CommandQueue),
 +        state: &crate::RenderPipelineState,
 +        (color, [slice, layers]): (&Texture, [u32; 2]),
 +        clear: ClearColor,
 +        draws: u32,
 +        (triangles, instances, visibility): (u32, u32, Option<&Buffer>),
++        red: &[f32],
      ) -> (Result<(), Error>, Counted) {
          let mut buffers = Buffers::new(device);
          let whole = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
 -        let positions = buffers.of(device, &floats(&whole));
--        let colors = buffers.of(device, &floats(&[0.0; 12]));
 +        let positions = buffers.of(device, &floats(&whole.repeat(triangles as usize)));
-+        let colors = buffers.of(device, &floats(&vec![0.0; 12 * triangles as usize]));
+         assert!(red.len() == 1 || red.len() == draws as usize);
+-        let values: Vec<_> = red.iter().flat_map(|&x| [[x, 0.0, 0.0, 0.0]; 3]).collect();
++        let values: Vec<_> = red
++            .iter()
++            .flat_map(|&x| [[x, 0.0, 0.0, 0.0]; 3].repeat(triangles as usize))
++            .collect();
+         let colors = buffers.of(device, &floats(values.as_flattened()));
          let upload = queue.command_buffer().expect("a command buffer");
          (upload.record_for_test(&[], |_, _| {})).expect("a command buffer's commands");
-         run(name, &upload);
-@@ -154,6 +172,7 @@ pub(crate) mod on_device {
+@@ -169,6 +203,7 @@ pub(crate) mod on_device {
          c.load_action = LoadAction::Clear;
          c.clear_color = clear;
          d.render_target_array_length = layers;
@@ -221,7 +238,7 @@ index 658308e378ec93788eeffbca436e6ad826d9f8db..980db289f1ab44e120d266330d39dc58
          let command_buffer = queue.command_buffer().expect("a command buffer");
          let mut encoder = (command_buffer.render_command_encoder(&d))
              .unwrap_or_else(|error| panic!("{name}: {error}"));
-@@ -161,9 +180,12 @@ pub(crate) mod on_device {
+@@ -176,13 +211,17 @@ pub(crate) mod on_device {
          set(encoder.set_vertex_buffer(Some(&positions), 0, 0));
          set(encoder.set_vertex_buffer(Some(&colors), 0, 1));
          set(encoder.set_render_pipeline_state(state));
@@ -229,13 +246,19 @@ index 658308e378ec93788eeffbca436e6ad826d9f8db..980db289f1ab44e120d266330d39dc58
 +            set(encoder.set_visibility_result_mode(VisibilityResultMode::Counting, 0));
 +        }
          let mut drew = Ok(());
-         for _ in 0..draws {
+         for draw in 0..draws {
+             if red.len() > 1 && draw != 0 {
+-                let offset = u64::from(draw) * size_of::<[[f32; 4]; 3]>() as u64;
++                let offset =
++                    u64::from(draw) * u64::from(triangles) * size_of::<[[f32; 4]; 3]>() as u64;
+                 set(encoder.set_vertex_buffer_offset(offset, 1));
+             }
 -            drew = encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, instances, 0);
 +            drew = encoder.draw_primitives(PrimitiveType::Triangle, 0, 3 * triangles, instances, 0);
              if drew.is_err() {
                  break;
              }
-@@ -294,6 +316,192 @@ pub(crate) mod on_device {
+@@ -313,6 +352,192 @@ pub(crate) mod on_device {
          }
      }
  
@@ -429,10 +452,10 @@ index 658308e378ec93788eeffbca436e6ad826d9f8db..980db289f1ab44e120d266330d39dc58
      /// after N draws over a target cleared to `(0, 0, 0, 1)` every texel holds
      /// `c * 3^N + (k + 1)(3^N - 1) / 2` in channel `k`, exact only where each draw read what the
 diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-index c3063723f60a5bf4141025cebe58f2b47ed2fe26..0dfd68adbda7bf6d853ffa6b20cc45a04991930f 100644
+index 40ddbc38d763d83f97fc17b8a1b5527594d15269..f9191f5e79314191e285713bfda0e22af39a06cb 100644
 --- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-@@ -127,6 +127,8 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
+@@ -128,6 +128,8 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
          patches: false,
          control_point_index_type: metal2vulkan::metal::TessellationControlPointIndexType::None,
          selects_viewport: false,
@@ -442,13 +465,13 @@ index c3063723f60a5bf4141025cebe58f2b47ed2fe26..0dfd68adbda7bf6d853ffa6b20cc45a0
      }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index f2249f56519b9b3045c01e2a7853214f887ab021..a2590898c92fda2418da1605a4feccb8e21ede7c 100644
+index 42a778bd7eeedcde8dcffb8838154e27e34a9e64..67dabe74a35f99100d939dca885690503690ad3b 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -491,6 +491,8 @@ labels! {
-     FetchArray = "fetch_array",
-     FetchModifierPlane = "fetch_modifier_plane",
+@@ -505,6 +505,8 @@ labels! {
      FetchOrdered = "fetch_ordered",
+     FetchOrderedAdd = "fetch_ordered_add",
+     FetchNativeAdd = "fetch_native_add",
 +    FetchOverlapping = "overlapping_fetch",
 +    FetchMixed = "mixed_fetch",
      FetchOver = "fetch_over",

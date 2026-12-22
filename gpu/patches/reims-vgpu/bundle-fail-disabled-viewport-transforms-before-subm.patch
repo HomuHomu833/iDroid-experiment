@@ -155,10 +155,10 @@ index 735ade61e1a548e971b398a0e1b423dd4df9fcad..a2bdf243449df6fde609a16b09e8e052
  useResidencySets:count: partial %x86-residency
  useResourceGroup:usage:stages: absent %spi-neither
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index a6759e307df4e50ebd402f5f2606f39c8b102542..c22beb9f3fa8d800d12a77c3cea80540204dfa28 100644
+index 3c457a73bfc652adfac30cf08eeb98c8cb4f0c31..9e491cb10546ef8e9464f57f34e1bba31f141a8a 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -12259,8 +12259,6 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -12589,8 +12589,6 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  	SEL transform = NSSelectorFromString(@"setViewportTransformEnabled:");
  	CHECK([renc respondsToSelector:transform]);
  	auto setTransform = (void (*)(id, SEL, BOOL))objc_msgSend;
@@ -167,7 +167,7 @@ index a6759e307df4e50ebd402f5f2606f39c8b102542..c22beb9f3fa8d800d12a77c3cea80540
  	setTransform(renc, transform, YES);
  	SEL alphaTest = NSSelectorFromString(@"setAlphaTestReferenceValue:");
  	CHECK([renc respondsToSelector:alphaTest]);
-@@ -13420,6 +13418,144 @@ uint64_t nextSeqno()
+@@ -13770,6 +13768,144 @@ uint64_t nextSeqno()
  	}
  };
  
@@ -312,7 +312,7 @@ index a6759e307df4e50ebd402f5f2606f39c8b102542..c22beb9f3fa8d800d12a77c3cea80540
  // A command buffer's event ops go in its stream between its encoders, in order, each naming
  // its event and value, an event and a shared event alike; one naming an event no device of
  // ours made is not carried.
-@@ -26183,6 +26319,11 @@ void test_separate_depth_stencil_failures()
+@@ -26835,6 +26971,11 @@ void test_separate_depth_stencil_failures()
  int main(int argc, char **argv)
  {
  	g_self = argv[0];
@@ -324,7 +324,7 @@ index a6759e307df4e50ebd402f5f2606f39c8b102542..c22beb9f3fa8d800d12a77c3cea80540
  	if (argc == 3 && std::strcmp(argv[1], "--dies") == 0)
  		return dies_case(argv[2]);
  	if (argc == 2 && std::strcmp(argv[1], "--log-line") == 0) {
-@@ -26325,6 +26466,7 @@ int main(int argc, char **argv)
+@@ -26980,6 +27121,7 @@ int main(int argc, char **argv)
  		test_library_members_as_metal();
  		test_library_type_and_install_name();
  		test_command_graph();

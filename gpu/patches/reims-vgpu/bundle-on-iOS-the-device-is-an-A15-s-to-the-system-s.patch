@@ -86,10 +86,10 @@ index 4b20e9f0f96aa9b6a932790f675fae31be94e330..360720083235cd9958f8456d9db70331
  
  } // namespace rgfx_profile
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 7beb533be101a25555696f1fe006ae9ed8258608..7340576b85d692d3104c4beb13c80fd4447c8e3c 100644
+index 378f408200b62ac44c7f48d3871657be803404f9..7406251802ea044ccb3f4766626752f152508c8f 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2221,7 +2221,11 @@ - (BOOL)supportsPlacementSparse
+@@ -2292,7 +2292,11 @@ - (BOOL)supportsPlacementSparse
  - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
  {
  	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
@@ -102,7 +102,7 @@ index 7beb533be101a25555696f1fe006ae9ed8258608..7340576b85d692d3104c4beb13c80fd4
  	return _caps.supportsFamily(static_cast<int64_t>(gpuFamily));
  }
  
-@@ -2236,6 +2240,9 @@ - (BOOL)rgfxAppleRules
+@@ -2307,6 +2311,9 @@ - (BOOL)rgfxAppleRules
  
  - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet
  {

@@ -651,6 +651,120 @@ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
 	}
 }
 
+func macIconRetryFixture(t *testing.T) (string, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	write := func(rel string, data []byte) {
+		t.Helper()
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("System/Library/CoreServices/SystemVersion.plist", []byte(`<plist version="1.0"><dict><key>ProductName</key><string>macOS</string></dict></plist>`))
+	write("System/Library/Caches/idroid/cache-patches.version", []byte("mac-4\n"))
+	header := make([]byte, 0x2000)
+	copy(header, "dyld_v1  arm64e")
+	uuid, _ := hex.DecodeString("c208f2eb29b03d9eba5645fd90e37b16")
+	copy(header[0x58:], uuid)
+	le.PutUint32(header[0x10:], 0x100)
+	le.PutUint32(header[0x14:], 1)
+	le.PutUint64(header[0x100:], macNativeGlyphAddr&^0xfff)
+	le.PutUint64(header[0x108:], 0x1000)
+	le.PutUint64(header[0x110:], 0x1000)
+	le.PutUint32(header[0x1000+(macNativeGlyphAddr&0xfff):], 0x5280001A)
+	write("System/Library/dyld/dyld_shared_cache_arm64e", header)
+	const index = "private/var/folders/ab/user/C/com.apple.iconservices/store.index"
+	write(index, []byte("stale"))
+	return root, filepath.Join(root, index), filepath.Join(root, filepath.Dir(index))
+}
+
+// A retry state that cannot be written must not defer the removal to a later
+// boot: that boot would take an index IconServices rebuilt after the patch for
+// a stale one and delete it.
+func TestMacIconIndexRemovedWhenRetryStateCannotBeWritten(t *testing.T) {
+	root, index, _ := macIconRetryFixture(t)
+	// The state file is replaced by an atomic rename, which cannot replace a
+	// directory, so this makes the write fail while the stamp's directory stays
+	// writable.
+	if err := os.MkdirAll(filepath.Join(root, macIconIndexRetryFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshMacCachePatches(root); err != nil {
+		t.Fatalf("a retry state that cannot be written must not fail the upgrade: %v", err)
+	}
+	if _, err := os.Stat(index); !os.IsNotExist(err) {
+		t.Fatalf("expected the index to be removed, got %v", err)
+	}
+	stamp, err := os.ReadFile(filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stamp) != macCachePatchVersion {
+		t.Fatalf("expected the upgrade stamp to advance to %q, got %q", macCachePatchVersion, stamp)
+	}
+}
+
+func TestMacIconIndexRetriesOnlyUnchangedIndexes(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	old := activePatches
+	defer func() { activePatches = old }()
+
+	t.Run("retry failed removal", func(t *testing.T) {
+		root, index, indexDir := macIconRetryFixture(t)
+		if err := os.Chmod(indexDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(indexDir, 0o755) })
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(index); err != nil {
+			t.Fatalf("expected failed removal to leave index for retry: %v", err)
+		}
+		if err := os.Chmod(indexDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(index); !os.IsNotExist(err) {
+			t.Fatalf("stale icon index survived retry: %v", err)
+		}
+	})
+
+	t.Run("keep regenerated index", func(t *testing.T) {
+		root, index, indexDir := macIconRetryFixture(t)
+		if err := os.Chmod(indexDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(indexDir, 0o755) })
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(indexDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(index, index+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(index, []byte("fresh"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(index); err != nil || string(b) != "fresh" {
+			t.Fatalf("regenerated icon index was removed or changed: %q, %v", b, err)
+		}
+	})
+}
+
 func TestMacIconIndexUpgrade(t *testing.T) {
 	old := activePatches
 	defer func() { activePatches = old }()

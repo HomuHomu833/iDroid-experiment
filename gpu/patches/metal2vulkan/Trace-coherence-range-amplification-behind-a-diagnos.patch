@@ -40,10 +40,10 @@ index 95e7e64967b38547417f2d96b09555f0a9ebb62d..5f823ce3779e9274b792e68f5930bd4c
  # The Vulkan API. Nothing is linked at build time: the instance opens the loader with `dlopen`.
  ash = { workspace = true, features = ["std", "loaded"] }
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 15bf362c36957da98c1623388df5dac08a299c6f..2a888995c30df1e037fd5a29fac74f160f3a16ac 100644
+index da3990336a15f14aa5b64abdeeeee815e65aafa4..43d7aea0b2209e627d2ec150fa22d8bb83b17f0f 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -838,6 +838,17 @@ the host time inside the calls, read at each call and its return. These are the
+@@ -871,6 +871,17 @@ the host time inside the calls, read at each call and its return. These are the
  measures; Metal has no counterpart. On a device whose Shared type is host-coherent all eleven stay
  0, and no clock is read for them.
  

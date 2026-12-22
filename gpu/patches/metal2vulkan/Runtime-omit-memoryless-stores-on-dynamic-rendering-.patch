@@ -31,22 +31,23 @@ MultisampleResolve store actions:
 
 Upstream-Status: Pending
 Signed-off-by: google-labs-stitch[bot] <315546542+google-labs-stitch[bot]@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/README.md         |  15 +-
- crates/metal2vulkan-runtime/src/pass.rs       | 264 ++++++++++++++++--
+ crates/metal2vulkan-runtime/src/pass.rs       | 292 ++++++++++++++++--
  crates/metal2vulkan-runtime/src/pass_trace.rs |  90 +++++-
- .../src/render_encoder.rs                     |  50 ++--
- .../metal2vulkan-runtime/src/render_pass.rs   | 112 ++------
+ .../src/render_encoder.rs                     |  50 ++-
+ .../metal2vulkan-runtime/src/render_pass.rs   | 112 ++-----
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
- .../src/tests/memoryless.rs                   | 191 ++++++++++++-
+ .../src/tests/memoryless.rs                   | 191 +++++++++++-
  .../src/tests/render_pass.rs                  |  62 +++-
- 8 files changed, 650 insertions(+), 135 deletions(-)
+ 8 files changed, 661 insertions(+), 152 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 2a888995c30df1e037fd5a29fac74f160f3a16ac..59712be3e59f59f958fc38453802a9e7259b0bfc 100644
+index 43d7aea0b2209e627d2ec150fa22d8bb83b17f0f..c52d9f4b0bd4a99d06df572f1c4963307674299b 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -7742,13 +7742,14 @@ cache is answered compile-required on both.
+@@ -8102,13 +8102,14 @@ cache is answered compile-required on both.
    80,906 passes over 1,115 frames, 7.9%, and 4,886 of 73,212 over 1,036 frames, 6.7%).
    Each of those passes stores one colour attachment and does not care about a second one
    or its stencil attachment.
@@ -69,7 +70,7 @@ index 2a888995c30df1e037fd5a29fac74f160f3a16ac..59712be3e59f59f958fc38453802a9e7
    Floor: Image layouts), an attachment whose home layout is shader-read-only (a texture of
    shader-read and render-target usage) is moved to the attachment layout and back by every pass that
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index fa3e2437f468cb9686892660999558b603c6d713..d86a73b500dc9861902ca86f71f56b6d8269ed9f 100644
+index 28de9994440a5582adbde28e9dc705c86e6ef71d..07534388de5fb0e6b2a544bc0c99b858262f2244 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
 @@ -8,11 +8,12 @@
@@ -267,14 +268,10 @@ index fa3e2437f468cb9686892660999558b603c6d713..d86a73b500dc9861902ca86f71f56b6d
  }
  
  #[cfg(test)]
-@@ -1165,15 +1299,110 @@ impl Pass {
+@@ -1175,36 +1309,125 @@ impl Pass {
              unsafe { objects.begin(device, command, self, resumed) };
              return;
          }
--        let colors: Vec<vk::RenderingAttachmentInfo> = (self.colors.iter())
--            .map(|c| {
--                c.as_ref()
--                    .map_or_else(Default::default, |t| t.info(resumed))
 +        // SAFETY: as the caller states.
 +        unsafe {
 +            self.begin_dynamic(
@@ -350,19 +347,55 @@ index fa3e2437f468cb9686892660999558b603c6d713..d86a73b500dc9861902ca86f71f56b6d
 +        flags: vk::RenderingFlags,
 +        discard: DiscardMask,
 +    ) {
-+        let colors: Vec<vk::RenderingAttachmentInfo> = (self.colors.iter().enumerate())
-+            .map(|(i, c)| {
-+                c.as_ref().map_or_else(Default::default, |t| {
-+                    let info = t.info(resumed);
-+                    if discard.color(i) {
-+                        info.store_op(vk::AttachmentStoreOp::DONT_CARE)
-+                    } else {
-+                        info
-+                    }
-+                })
-             })
-             .chain(self.planes.iter().map(|t| t.info(resumed)))
-             .collect();
++        let color_info = |(i, c): (usize, &Option<Target>)| {
++            c.as_ref().map_or_else(Default::default, |t| {
++                let info = t.info(resumed);
++                if discard.color(i) {
++                    info.store_op(vk::AttachmentStoreOp::DONT_CARE)
++                } else {
++                    info
++                }
++            })
++        };
++        let attachments = self
++            .colors
++            .iter()
++            .enumerate()
++            .map(color_info)
++            .chain(self.planes.iter().map(|t| t.info(resumed)));
+         let color_count = self.colors.len() + self.planes.len();
+         let mut stack = [vk::RenderingAttachmentInfo::default(); MAX_COLOR_ATTACHMENTS];
+-        let mut spilled;
++        let spilled;
+         let colors: &[vk::RenderingAttachmentInfo] = if color_count <= MAX_COLOR_ATTACHMENTS {
+-            let mut n = 0;
+-            for c in &self.colors {
+-                stack[n] = c
+-                    .as_ref()
+-                    .map_or_else(Default::default, |t| t.info(resumed));
+-                n += 1;
+-            }
+-            for t in &self.planes {
+-                stack[n] = t.info(resumed);
+-                n += 1;
++            for (slot, info) in stack.iter_mut().zip(attachments) {
++                *slot = info;
+             }
+-            &stack[..n]
++            &stack[..color_count]
+         } else {
+-            spilled = Vec::with_capacity(color_count);
+-            spilled.extend(
+-                (self.colors.iter())
+-                    .map(|c| {
+-                        c.as_ref()
+-                            .map_or_else(Default::default, |t| t.info(resumed))
+-                    })
+-                    .chain(self.planes.iter().map(|t| t.info(resumed))),
+-            );
++            spilled = attachments.collect::<Vec<_>>();
+             &spilled
+         };
 -        let depth = self.depth.as_ref().map(|t| t.info(resumed));
 -        let stencil = self.stencil.as_ref().map(|t| t.info(resumed));
 +        let depth = self.depth.as_ref().map(|t| {
@@ -384,15 +417,15 @@ index fa3e2437f468cb9686892660999558b603c6d713..d86a73b500dc9861902ca86f71f56b6d
          let area = align_render_area(
              self.render_area,
              vk::Extent2D {
-@@ -1183,6 +1412,7 @@ impl Pass {
+@@ -1214,6 +1437,7 @@ impl Pass {
              self.reach,
          );
          let mut info = vk::RenderingInfo::default()
 +            .flags(flags)
              .render_area(area)
              .layer_count(self.layers)
-             .color_attachments(&colors);
-@@ -1624,6 +1854,7 @@ impl Pass {
+             .color_attachments(colors);
+@@ -1688,6 +1912,7 @@ impl Pass {
              boxes_draws,
              positions: None,
              objects: None,
@@ -400,7 +433,7 @@ index fa3e2437f468cb9686892660999558b603c6d713..d86a73b500dc9861902ca86f71f56b6d
          };
          let colors = pass.colors.iter().flatten();
          let resolves = (any_resolve.then(|| colors.clone()).into_iter().flatten())
-@@ -1769,6 +2000,7 @@ impl Pass {
+@@ -1833,6 +2058,7 @@ impl Pass {
              pass.depth.is_some(),
          )?;
          pass.input_layouts(core.feedback_loop);
@@ -521,7 +554,7 @@ index 1c46ca3b25a1af7f3a2da5fe27b163d00d5fe13f..62b419300ff0bccd345dcf3c130eb476
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664e9528f62 100644
+index 6335e2cd533648ac56071952446211d1cbd19053..295351d15ea579ddc90d4656598963fa3b3d45be 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -10,9 +10,9 @@
@@ -537,7 +570,7 @@ index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664
  //!
  //! The pass orders itself as a blit's copy does. Its first barrier runs it after every earlier
  //! command, makes their writes visible to it, and moves each attachment whose home is
-@@ -1339,7 +1339,7 @@ fn begin(
+@@ -1506,7 +1506,7 @@ fn begin(
      let can_upgrade_own_inputs =
          !core.feedback_loop && crate::render_pass::can_defer_own_inputs(core, &pass, descriptor);
      if !core.feedback_loop && !can_upgrade_own_inputs {
@@ -546,7 +579,7 @@ index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664
      }
      // The attachments, and where the pass resolves the resolve textures, which the pass writes:
      // a pass that resolves nothing walks no resolve.
-@@ -1599,12 +1599,18 @@ fn begin(
+@@ -1759,12 +1759,18 @@ fn begin(
      if let Some(trace) = building.pass_trace() {
          trace.render(device, command, &pass, descriptor);
      }
@@ -571,7 +604,7 @@ index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664
          return Ok(Recording {
              pass,
              command: secondary,
-@@ -3098,7 +3104,11 @@ impl RenderCommandEncoder {
+@@ -3270,7 +3276,11 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_depth_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
@@ -584,7 +617,7 @@ index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664
      }
  
      /// `setStencilStoreAction:`: the store action of the stencil attachment, as
-@@ -3106,7 +3116,11 @@ impl RenderCommandEncoder {
+@@ -3278,7 +3288,11 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_stencil_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
@@ -597,7 +630,7 @@ index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664
      }
  
      /// `memoryBarrierWithScope:afterStages:beforeStages:` and
-@@ -3424,6 +3438,9 @@ impl RenderCommandEncoder {
+@@ -3585,6 +3599,9 @@ impl RenderCommandEncoder {
          if (moves.iter()).any(|m| self.pass.clears(m.moved.image)) {
              self.rendering()?;
          }
@@ -607,7 +640,7 @@ index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664
          let mut images = Vec::new();
          for m in &moves {
              let Moved {
-@@ -6337,15 +6354,14 @@ impl RenderCommandEncoder {
+@@ -6607,15 +6624,14 @@ impl RenderCommandEncoder {
          self.command = primary;
          let device = &self.core.device;
          if ready {
@@ -628,7 +661,7 @@ index cb7e53561d9ce38dd4ff74721b7b31edef5cfc87..9f4abb7271a05b07087242a3d6a6d664
                  );
                  device.cmd_execute_commands(primary, &[secondary]);
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c97373697 100644
+index 8a28397e5a4d8bc6cade5ff53a5d2914adf024af..d3150fa8a4c49d0dc63cf38ec6eef8882f485d29 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
 @@ -63,7 +63,7 @@
@@ -640,7 +673,7 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
  use crate::reaper::{Free, Job};
  use crate::texture::AttachmentView;
  use ash::vk;
-@@ -196,13 +196,21 @@ impl Shape {
+@@ -194,13 +194,21 @@ impl Shape {
  
      /// Store operations do not participate in render pass compatibility. Colour slots may
      /// have holes, whereas attachment descriptions are packed.
@@ -664,7 +697,7 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
          shape
      }
  
-@@ -713,6 +721,10 @@ impl Shape {
+@@ -730,6 +738,10 @@ impl Shape {
          self.attachments.iter().map(|a| a.store).collect()
      }
  
@@ -675,7 +708,7 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
      /// Each attachment's load and its stencil load.
      pub(crate) fn loads(&self) -> Vec<(vk::AttachmentLoadOp, vk::AttachmentLoadOp)> {
          (self.attachments.iter())
-@@ -760,8 +772,8 @@ pub(crate) struct BegunHeld {
+@@ -771,8 +783,8 @@ pub(crate) struct BegunHeld {
      shape: Shape,
      /// The twin that loads every attachment, once the encoder ended the rendering early.
      resume: OnceLock<Arc<Object>>,
@@ -686,7 +719,7 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
      framebuffer: Arc<Framebuffer>,
  }
  
-@@ -845,10 +857,10 @@ impl Begun {
+@@ -856,10 +868,10 @@ impl Begun {
          command: vk::CommandBuffer,
          pass: &Pass,
          final_store: bool,
@@ -699,7 +732,7 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
          };
          // SAFETY: the caller records only the matching secondary in the drawing subpass.
          unsafe {
-@@ -893,70 +905,6 @@ impl Begun {
+@@ -904,70 +916,6 @@ impl Begun {
      }
  }
  
@@ -770,7 +803,7 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
  /// The depth a depth target clears to.
  fn depth_clear(t: &Target) -> f32 {
      // SAFETY: a depth target's clear value is a depth and stencil one (`Pass::check`).
-@@ -1038,18 +986,14 @@ pub(crate) fn can_defer_own_inputs(core: &Core, pass: &Pass, desc: &RenderPassDe
+@@ -1049,18 +997,14 @@ pub(crate) fn can_defer_own_inputs(core: &Core, pass: &Pass, desc: &RenderPassDe
          && !pass.resolving
          && pass.colors.iter().flatten().count() >= 1
          && desc.visibility_result_buffer.is_none()
@@ -792,7 +825,7 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
  }
  
  /// What a pass's begins name, in the explicit `inputs` form (`own_inputs` when true, `no_inputs`
-@@ -1057,13 +1001,13 @@ pub(crate) fn begun(
+@@ -1068,13 +1012,13 @@ pub(crate) fn begun(
  ///
  /// Err: [`Error::Vulkan`] where a render pass object or a framebuffer cannot be made.
  pub(crate) fn begun_for(core: &Arc<Core>, pass: &Pass, inputs: bool) -> Result<Begun, Error> {
@@ -808,10 +841,10 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
      inputs: bool,
  ) -> Result<Begun, Error> {
      let passes = &core.render_passes;
-@@ -1158,8 +1102,12 @@ fn begun_form(
+@@ -1171,8 +1115,12 @@ fn begun_form(
      };
      let begin = kept.pass(core, &shape)?;
-     let framebuffer = kept.framebuffer(core, &begin, pass, &laid)?;
+     let framebuffer = kept.framebuffer(core, &begin, pass, &laid, &mut gone)?;
 -    let mask = desc.map_or(0, |d| discardable(pass, d));
 -    let discard = if mask != 0 {
 +    let mask = if allow_discard {
@@ -824,10 +857,10 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..d7618ae8551465c580b478b5f1aac69c
          kept.pass(core, &shape.discarding(mask))
              .ok()
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 84dbe8e9aa2e2c007673de0f3a1495029ad633b9..3873f2b782939c15222b65c415678e33349d7771 100644
+index 23bba0537616d33fceb254fc14664acc187c5e2c..0482ce4b5d65f4de4bd3bc34e592f94fc479cd96 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -724,6 +724,7 @@ labels! {
+@@ -741,6 +741,7 @@ labels! {
      MemoryAllocationCount = "memory_allocation_count",
      Memoryless = "memoryless",
      MemorylessBytes = "memoryless_bytes",
@@ -836,10 +869,10 @@ index 84dbe8e9aa2e2c007673de0f3a1495029ad633b9..3873f2b782939c15222b65c415678e33
      MemorylessErrorTimes = "memoryless_error_times",
      MemorylessGpuRun = "memoryless_gpu_run",
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 235843cc1530981860d59a6d4e9d89fc18a14a8c..061b212c7e04034ec5864e81313a5f09803fcb00 100644
+index ce0d761d0f0c1049a94fe4b903b4abb9432b3828..3f43439a59ff289408f10c540e0e75e3ee36811a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -118,9 +118,6 @@ mod on_device {
+@@ -128,9 +128,6 @@ mod on_device {
          let step = pipeline(tag.function("mli_tag_step").unwrap());
          let fold = pipeline(fold.function("exf2_fetch_unwritten").unwrap());
          each_device(Label::MemorylessStores, |name, _, device| {
@@ -849,7 +882,7 @@ index 235843cc1530981860d59a6d4e9d89fc18a14a8c..061b212c7e04034ec5864e81313a5f09
              device.grant_indices(IndexClass::Texture, 4096, 2).unwrap();
              let output = readable(&device, format, 1, 4096);
              let mut td = TextureDescriptor::new(TextureType::Type2D, format, SIDE, SIDE);
-@@ -208,9 +205,6 @@ mod on_device {
+@@ -218,9 +215,6 @@ mod on_device {
          let mut pd = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
          pd.raster_sample_count = 4;
          each_device(Label::MemorylessMsaaResolve, |name, _, device| {
@@ -859,7 +892,7 @@ index 235843cc1530981860d59a6d4e9d89fc18a14a8c..061b212c7e04034ec5864e81313a5f09
              let drawn = state(name, &device, &pd);
              let mut td = TextureDescriptor::new(
                  TextureType::Type2DMultisample,
-@@ -291,6 +285,191 @@ mod on_device {
+@@ -301,6 +295,191 @@ mod on_device {
          });
      }
  
@@ -1052,7 +1085,7 @@ index 235843cc1530981860d59a6d4e9d89fc18a14a8c..061b212c7e04034ec5864e81313a5f09
      fn every_device_fails_a_memoryless_texture_s_blits_refuses_its_views_and_runs_the_rest() {
          each_device(Label::MemorylessRefusals, |name, _, device| {
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 2b9bfe82d6ab69b4cabbfc770d87a3edddc2a3e2..3e560d8ce57eb8e83d8859825c796dcc25a9bd03 100644
+index 9797554b6e140561b98d1afdc1325716a1bbd958..eee097e5d3c5bbeff73152cad9cb4ad537f617d8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 @@ -24,6 +24,7 @@
@@ -1063,7 +1096,7 @@ index 2b9bfe82d6ab69b4cabbfc770d87a3edddc2a3e2..3e560d8ce57eb8e83d8859825c796dcc
  use crate::render_pass::{Form, Kept, Shape, KEPT};
  use ash::vk;
  
-@@ -127,7 +128,11 @@ fn optional_stores_only_change_the_selected_colour_descriptions() {
+@@ -125,7 +126,11 @@ fn optional_stores_only_change_the_selected_colour_descriptions() {
      let skip = vk::AttachmentStoreOp::DONT_CARE;
      for inputs in [false, true] {
          let initial = Shape::of(&form, inputs);
@@ -1076,7 +1109,7 @@ index 2b9bfe82d6ab69b4cabbfc770d87a3edddc2a3e2..3e560d8ce57eb8e83d8859825c796dcc
          assert!(initial != final_pass);
          assert!(initial.references() == final_pass.references());
          assert!(initial.loads() == final_pass.loads());
-@@ -145,7 +150,11 @@ fn optional_stores_for_multisample_resolve_keep_the_resolve_store() {
+@@ -143,7 +148,11 @@ fn optional_stores_for_multisample_resolve_keep_the_resolve_store() {
      let skip = vk::AttachmentStoreOp::DONT_CARE;
      for inputs in [false, true] {
          let initial = Shape::of(&form, inputs).with_resolve(0);
@@ -1089,13 +1122,13 @@ index 2b9bfe82d6ab69b4cabbfc770d87a3edddc2a3e2..3e560d8ce57eb8e83d8859825c796dcc
          assert!(initial != final_pass);
          assert!(initial.references() == final_pass.references());
          assert!(initial.loads() == final_pass.loads());
-@@ -157,6 +166,55 @@ fn optional_stores_for_multisample_resolve_keep_the_resolve_store() {
+@@ -155,6 +164,55 @@ fn optional_stores_for_multisample_resolve_keep_the_resolve_store() {
      }
  }
  
 +#[test]
 +fn optional_stores_update_depth_and_stencil_independently() {
-+    let mut form = form(&[A, B], 0, D, D);
++    let mut form = form(&[A, B], D, D);
 +    form.samples = vk::SampleCountFlags::TYPE_1;
 +    let store = vk::AttachmentStoreOp::STORE;
 +    let skip = vk::AttachmentStoreOp::DONT_CARE;

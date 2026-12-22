@@ -19,14 +19,14 @@ Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/pass.rs       |  14 +-
- .../metal2vulkan-runtime/src/render_pass.rs   |  21 ++-
+ .../metal2vulkan-runtime/src/render_pass.rs   |  30 ++++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../metal2vulkan-runtime/src/tests/layouts.rs | 124 ++++++++++++++++++
  .../src/tests/memoryless.rs                   |  10 +-
- 5 files changed, 154 insertions(+), 16 deletions(-)
+ 5 files changed, 163 insertions(+), 16 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 411af94ae2e45b54e3b0ff3f10a74238e3220ec1..567b2ddadd956d6cd0e1aab7e174b0331b91d34e 100644
+index a5debc42b248de43f80d1fed0553e357abb1505d..99ddbf8fa803c649c4cc31ae1d98936debf8750c 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
 @@ -488,7 +488,7 @@ pub struct RenderPassDescriptor {
@@ -38,7 +38,7 @@ index 411af94ae2e45b54e3b0ff3f10a74238e3220ec1..567b2ddadd956d6cd0e1aab7e174b033
      /// any depth/stencil attachment loads or has `StoreAction::DontCare`, no resolves, no YCbCr or
      /// stand-in copies). `None` renders the full pass reach.
      pub render_area_hint: Option<[u32; 4]>,
-@@ -1399,7 +1399,7 @@ impl Pass {
+@@ -1409,7 +1409,7 @@ impl Pass {
      // A scratch clear may be clipped only if it will actually be discarded.
      // On an interruption, late store or inline fallback, the clear must cover
      // the full attachment so that resumed draws can read it anywhere.
@@ -47,7 +47,7 @@ index 411af94ae2e45b54e3b0ff3f10a74238e3220ec1..567b2ddadd956d6cd0e1aab7e174b033
          if self.discard.colors & !discard.colors != 0 {
              vk::Rect2D {
                  offset: vk::Offset2D::default(),
-@@ -1451,7 +1451,7 @@ impl Pass {
+@@ -1476,7 +1476,7 @@ impl Pass {
              }
          });
          let area = align_render_area(
@@ -56,7 +56,7 @@ index 411af94ae2e45b54e3b0ff3f10a74238e3220ec1..567b2ddadd956d6cd0e1aab7e174b033
              vk::Extent2D {
                  width: REACH,
                  height: REACH,
-@@ -1987,11 +1987,9 @@ impl Pass {
+@@ -2045,11 +2045,9 @@ impl Pass {
              let mut has_target = false;
              let mut safe = !pass.resolving;
              if safe {
@@ -72,10 +72,10 @@ index 411af94ae2e45b54e3b0ff3f10a74238e3220ec1..567b2ddadd956d6cd0e1aab7e174b033
                      && pass.stencil.is_none();
                  for (i, t) in pass
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 6195b2ef15bbd4c7a42375420da5f9a8d9cfc22f..209076ed67414fc20172aecdcb80de6ca22e16a3 100644
+index 7faf49d0230fb597f5232a9eb6088d794293b8ac..47d12d6518eec858da6d36fe75c71d05f0c5d8aa 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -861,7 +861,16 @@ impl Begun {
+@@ -882,7 +882,16 @@ impl Begun {
              false => &held.begin,
          };
          // SAFETY: the caller records inline commands in this rendering.
@@ -93,16 +93,25 @@ index 6195b2ef15bbd4c7a42375420da5f9a8d9cfc22f..209076ed67414fc20172aecdcb80de6c
      }
  
      /// Record only the drawing subpass. Its pipeline and framebuffer are compatible with
-@@ -892,7 +901,7 @@ impl Begun {
+@@ -913,7 +922,16 @@ impl Begun {
              None => (&self.held.begin, DiscardMask::EMPTY),
          };
          // SAFETY: the caller records inline commands in this final rendering.
 -        unsafe { self.begin_with(device, command, pass, object, vk::SubpassContents::INLINE) };
-+        unsafe { self.begin_with(device, command, pass, object, mask, vk::SubpassContents::INLINE) };
++        unsafe {
++            self.begin_with(
++                device,
++                command,
++                pass,
++                object,
++                mask,
++                vk::SubpassContents::INLINE,
++            )
++        };
          mask
      }
  
-@@ -918,6 +927,7 @@ impl Begun {
+@@ -939,6 +957,7 @@ impl Begun {
                  command,
                  pass,
                  object,
@@ -110,7 +119,7 @@ index 6195b2ef15bbd4c7a42375420da5f9a8d9cfc22f..209076ed67414fc20172aecdcb80de6c
                  vk::SubpassContents::SECONDARY_COMMAND_BUFFERS,
              )
          };
-@@ -930,10 +940,15 @@ impl Begun {
+@@ -951,10 +970,15 @@ impl Begun {
          command: vk::CommandBuffer,
          pass: &Pass,
          object: &Object,
@@ -128,10 +137,10 @@ index 6195b2ef15bbd4c7a42375420da5f9a8d9cfc22f..209076ed67414fc20172aecdcb80de6c
              .render_pass(object.pass)
              .framebuffer(held.framebuffer.framebuffer)
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index e44d7e5d42094df500a363e63cfa1e7e4814e0be..c087387bcd11a8e3a75ceb30568ee0bc20d0a8e2 100644
+index be8de22e46592215889317b313d1d4611dfc9aba..09124e26073cf7f355b31a41176e096fa2a2fab8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -663,6 +663,7 @@ labels! {
+@@ -678,6 +678,7 @@ labels! {
      LaterCellsLines = "later_cells_lines",
      LaterCellsPoints = "later_cells_points",
      Layered = "layered",
@@ -140,10 +149,10 @@ index e44d7e5d42094df500a363e63cfa1e7e4814e0be..c087387bcd11a8e3a75ceb30568ee0bc
      RenderAreaHintAndClearUndefined = "render_area_hint_and_clear_undefined",
      Layouts = "layouts",
 diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-index 24c6b84159f26300591a9dec95cc453ea5ff2990..b4ccfe5ecef940cb9b058a958501b40d9faa9b58 100644
+index 7bea9465ed5ec430600478b524a62a9f3881eeb6..21e2a72951529ed0187758ad5060d2429f37a9b6 100644
 --- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-@@ -265,6 +265,8 @@ struct Record {
+@@ -270,6 +270,8 @@ struct Record {
      /// Every colour attachment of a rendering recorded whose view and image were made while
      /// recording, in the order recorded.
      rendered: Vec<Rendered>,
@@ -152,7 +161,7 @@ index 24c6b84159f26300591a9dec95cc453ea5ff2990..b4ccfe5ecef940cb9b058a958501b40d
      /// Each render pass object made while recording: each attachment's layout as a pass begins
      /// it, where its begin names it, and whether its subpass renders it as a colour attachment.
      render_passes: HashMap<(vk::Device, vk::RenderPass), Begins>,
-@@ -1588,6 +1590,11 @@ unsafe extern "system" fn cmd_begin_render_pass2(
+@@ -1659,6 +1661,11 @@ unsafe extern "system" fn cmd_begin_render_pass2(
      let (device, driver) = driver_of(command_buffer);
      // SAFETY: the caller's begin info.
      let info = unsafe { &*begin };
@@ -164,7 +173,7 @@ index 24c6b84159f26300591a9dec95cc453ea5ff2990..b4ccfe5ecef940cb9b058a958501b40d
      let (laid, views) = {
          let record = record();
          (
-@@ -2582,6 +2589,123 @@ mod on_device {
+@@ -2785,6 +2792,123 @@ mod on_device {
          });
      }
  
@@ -289,10 +298,10 @@ index 24c6b84159f26300591a9dec95cc453ea5ff2990..b4ccfe5ecef940cb9b058a958501b40d
      /// when `LoadAction::Clear` is set (clearing the full attachment), and a full-extent 2D color
      /// `Clear` transitions from `UNDEFINED` cleanly.
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 30be9bc0c7a2a1acac029ba6f468e289911e0088..bc4b2aa01fc753d4dd748ff06e2a2e565c430dd5 100644
+index cde63eebc78c92dabbbc71132946defcea596a4a..4c130b4910d6d343a586278205b79175fe98ecd9 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -128,7 +128,7 @@ mod on_device {
+@@ -138,7 +138,7 @@ mod on_device {
              pass.color_attachments[0].texture = Some(output.clone());
              pass.color_attachments[1].texture = Some(scratch);
              pass.color_attachments[1].store_action = StoreAction::DontCare;
@@ -301,7 +310,7 @@ index 30be9bc0c7a2a1acac029ba6f468e289911e0088..bc4b2aa01fc753d4dd748ff06e2a2e56
                  let mut clipped = pass.clone();
                  clipped.render_area_hint = Some([1, 2, 3, 4]);
                  clipped.color_attachments[0].load_action = LoadAction::Load;
-@@ -136,7 +136,7 @@ mod on_device {
+@@ -146,7 +146,7 @@ mod on_device {
                      crate::pass::Pass::check(device.core(), desc).unwrap()
                  };
                  let p = check(&clipped);
@@ -310,7 +319,7 @@ index 30be9bc0c7a2a1acac029ba6f468e289911e0088..bc4b2aa01fc753d4dd748ff06e2a2e56
                  assert_eq!(
                      (
                          area.offset.x,
-@@ -146,15 +146,15 @@ mod on_device {
+@@ -156,15 +156,15 @@ mod on_device {
                      ),
                      (1, 2, 3, 4)
                  );

@@ -16,7 +16,10 @@ class FramePhase {
   uint64_t lead(uint64_t measured) const { return active_ ? lead_ : measured; }
 
   void observe(uint64_t glass, uint64_t period, uint64_t measured, int64_t slack, bool valid) {
-    if (!period || !measured || period != period_ || glass <= last_ || glass - last_ > 300 * period) {
+    // Two swaps can share a refresh, and feedback can arrive out of order.
+    // Neither observation should reset a phase learned from newer feedback.
+    if (period && period == period_ && glass <= last_) return;
+    if (!period || !measured || period != period_ || glass - last_ > 300 * period) {
       *this = {};
       period_ = period;
     }

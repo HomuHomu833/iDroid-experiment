@@ -1,0 +1,1084 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 10:01:03 -0800
+Subject: [PATCH] Sample single-level BGR10 XR sRGB images in linear light
+
+Keep UNORM feedback and linear sibling views, decode packed texels at direct sampling slots and match the signed grid measured on M6. Preserve the generic texture buffer shader. Bump semantics for the 2D shader changes and runtime for image acceptance, view selection and blend limits.
+
+Keep the precision notices and exact texel comparisons in the replay. Refuse partial RGB blends where the previous draw would need to retain its half tile.
+
+Upstream-Status: Pending
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../known-gaps-rt.tsv                         |  16 +--
+ .../src/cases/extended_range_targets.rs       |  17 +++
+ crates/metal2vulkan-runtime/README.md         |  18 ++-
+ crates/metal2vulkan-runtime/src/encoder.rs    |   5 +
+ crates/metal2vulkan-runtime/src/reaper.rs     |   2 +-
+ crates/metal2vulkan-runtime/src/render.rs     |  24 ++++
+ .../src/tests/extended_range.rs               | 113 ++++++++++++++--
+ crates/metal2vulkan-runtime/src/texture.rs    | 106 ++++++++++++---
+ crates/metal2vulkan/src/cache/mod.rs          |   4 +-
+ .../src/lower/arith/extended_range.rs         | 128 +++++++++++++++++-
+ .../src/lower/sampler/extended.rs             |  16 +++
+ .../metal2vulkan/src/lower/sampler/select.rs  |  10 +-
+ .../lower/stage_io/extended_unorm_color.rs    |  23 +++-
+ .../src/lower/texture/extended_unorm.rs       |   3 +
+ crates/metal2vulkan/src/lower/texture/mod.rs  |   3 +
+ crates/metal2vulkan/src/lower/texture/slot.rs |   6 +-
+ .../metal2vulkan/src/lower/texture/words.rs   |   4 +-
+ .../src/tests/engine_extended_range/levels.rs |  13 +-
+ 18 files changed, 439 insertions(+), 72 deletions(-)
+
+diff --git a/crates/metal2vulkan-conformance/known-gaps-rt.tsv b/crates/metal2vulkan-conformance/known-gaps-rt.tsv
+index 0a72a05ffdb091d286335347482c14e5371f286e..41d40b24c60a728bcca9e5ee1bd5bc19bdee0ef7 100644
+--- a/crates/metal2vulkan-conformance/known-gaps-rt.tsv
++++ b/crates/metal2vulkan-conformance/known-gaps-rt.tsv
+@@ -3837,9 +3837,7 @@ xr-masked-bgr10xr-red-over	Iris(R) Xe	divergent	case/texels	277 elements differ
+ xr-masked-bgr10xr-red-over	Apple M3 Max	divergent	case/texels	114 elements differ (U32), the largest difference 1048576	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the case's llvmpipe row records; the counts are this device's.
+ xr-masked-bgr10xr-red-over	RX 550	divergent	case/texels	157 elements differ (U32), the largest difference 1048576	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the case's llvmpipe row records; the counts are this device's.
+ xr-masked-bgr10xr-red-over	780M	divergent	case/texels	158 elements differ (U32), the largest difference 1048576	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the case's llvmpipe row records; the counts are this device's.
+-xr-masked-bgr10xr-srgb-blue-green	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes and makes its render pipelines, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures), so the case stops at its target.
+-xr-masked-bgr10xr-srgb-red	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes and makes its render pipelines, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures), so the case stops at its target.
+-xr-masked-bgr10xr-srgb-red-over	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes and makes its render pipelines, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures), so the case stops at its target.
++xr-masked-bgr10xr-srgb-red-over	*	refused	case/pipeline/second	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	A masked blend over a previous draw needs tile precision.
+ xr-masked-bgra10xr-rgb-over	llvmpipe	divergent	case/texels	2919 elements differ (U16), the largest difference 64	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md): premultiplied source-over of a premultiplied extended-range source, inside the window, whose result the device rounds to the 16-bit field where Metal blends `half` values and stores a code: a field one code from Metal's, or Metal's code with the blend's fraction in the six low bits Metal writes as zero.
+ xr-masked-bgra10xr-rgb-over	NVIDIA	divergent	case/texels	2924 elements differ (U16), the largest difference 64	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the case's llvmpipe row records; the counts are this device's.
+ xr-masked-bgra10xr-rgb-over	RX 7900 XTX	divergent	case/texels	2925 elements differ (U16), the largest difference 64	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the case's llvmpipe row records; the counts are this device's.
+@@ -4031,10 +4029,7 @@ half-output-blends-rgba32f	Apple M3 Max	divergent	case/blended/sas-1msa	39 eleme
+ # bind Metal's own validation refuses, and a getter of the consumer's.
+ buffer-bind-off-alignment	*	refused	case/outcome/dispatch_type	Err(TheConsumers("an encoder's dispatchType is the argument it was made with: metal2vulkan-runtime keeps no getter and leaves it to its consumer"))	refused: the consumer's own (dispatchType)
+ buffer-bind-off-alignment	*	refused	case/outcome/step/3/dispatchThreadgroups	Err(Error::Refused("the buffer at index 0, bound at offset 2, is not at a multiple of 4 bytes, the alignment its function holds it to"))	Metal itself refuses the bind: its API validation stops the pass ("Compute Function(vwp_words): the offset into the buffer src that is bound at Buffer index 0 must be a multiple of 4 but was set to 2", the recording's validated fact), where plain Metal ran it (Ok). rt refuses the dispatch as Metal's validation does (docs/API.md section 10, "A dispatch that reaches a buffer bound off its argument's alignment is refused").
+-xr-clear-routes-bgr10xr-srgb	*	refused	case/plain-16/target/0	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (every-stream census 11-19, m3-max-51200..51246: 17 streams, no extended-range texture, drawable or layer). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures).
+ xr-clear-routes-bgra10xr-srgb	*	refused	case/plain-16/target/0	Err(Error::Unsupported("no texture of BGRA10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (every-stream census 11-19, m3-max-51200..51246: 17 streams, no extended-range texture, drawable or layer). The translator holds `BGRA10XRSRGB` raw in R16G16B16A16_UINT, its texels decoded and encoded in the shader (FormatEmulation::ExtendedRange), and rt's texture refuses that emulation (its identity domains make no extended-range conversion) before the device's format query is asked: the device is not asked about the integer format.
+-xr-draw-bgr10xr-srgb-float	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (every-stream census 11-19, m3-max-51200..51246: 17 streams, no extended-range texture, drawable or layer). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures).
+-xr-draw-bgr10xr-srgb-half	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (every-stream census 11-19, m3-max-51200..51246: 17 streams, no extended-range texture, drawable or layer). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures).
+ xr-draw-bgra10xr-srgb-float	*	refused	case/target	Err(Error::Unsupported("no texture of BGRA10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (every-stream census 11-19, m3-max-51200..51246: 17 streams, no extended-range texture, drawable or layer). The translator holds `BGRA10XRSRGB` raw in R16G16B16A16_UINT, its texels decoded and encoded in the shader (FormatEmulation::ExtendedRange), and rt's texture refuses that emulation (its identity domains make no extended-range conversion) before the device's format query is asked: the device is not asked about the integer format.
+ xr-draw-bgra10xr-srgb-half	*	refused	case/target	Err(Error::Unsupported("no texture of BGRA10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (every-stream census 11-19, m3-max-51200..51246: 17 streams, no extended-range texture, drawable or layer). The translator holds `BGRA10XRSRGB` raw in R16G16B16A16_UINT, its texels decoded and encoded in the shader (FormatEmulation::ExtendedRange), and rt's texture refuses that emulation (its identity domains make no extended-range conversion) before the device's format query is asked: the device is not asked about the integer format.
+ xr-draw-planes-float	llvmpipe	divergent	case/reads	3439 elements differ (F32), the largest difference 0.00000005960464477539063	The device's own answer (rule 1): the alpha plane's `R8_UNORM` byte read as `float`: the device converts an 8-bit code by the reciprocal product, so a code's value is one `f32` ulp high (the site's largest difference is that ulp). Note `device-texel-conversion`.
+@@ -6453,7 +6448,7 @@ etc2-rgb8a1-srgb	llvmpipe	refused	case/zero-blocks/texture	Err(Error::Unsupporte
+ etc2-rgb8a1-srgb	AMD Radeon 780M	refused	case/zero-blocks/texture	Err(Error::Unsupported("no texture of ETC2RGB8A1SRGB is made on this device for the usage"))	The device's own answer (rule 2): this device's format queries offer no image of MTLPixelFormatETC2_RGB8A1_sRGB with the usage the case asks, so rt makes no such texture (Gap::TextureFormat, or the creator's NotMade).
+ etc2-rgb8a1-srgb	RX 7900 XTX	refused	case/zero-blocks/texture	Err(Error::Unsupported("no texture of ETC2RGB8A1SRGB is made on this device for the usage"))	The device's own answer (rule 2): this device's format queries offer no image of MTLPixelFormatETC2_RGB8A1_sRGB with the usage the case asks, so rt makes no such texture (Gap::TextureFormat, or the creator's NotMade).
+ etc2-rgb8a1-srgb	NVIDIA	refused	case/zero-blocks/texture	Err(Error::Unsupported("no texture of ETC2RGB8A1SRGB is made on this device for the usage"))	The device's own answer (rule 2): this device's format queries offer no image of MTLPixelFormatETC2_RGB8A1_sRGB with the usage the case asks, so rt makes no such texture (Gap::TextureFormat, or the creator's NotMade).
+-extended-swizzles-bgr10xr-srgb	*	refused	case/rgba/texture	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture of MTLPixelFormatBGR10_XR_sRGB for the usage the case asks on any venue (Gap::TextureFormat, or the creator's NotMade).
++extended-swizzles-bgr10xr-srgb	*	refused	case/ar10/texture	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	The packed-code sampling path requires the default swizzle.
+ extended-swizzles-bgra10xr-srgb	*	refused	case/rgba/texture	Err(Error::Unsupported("no texture of BGRA10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGRA10_XR_sRGB). rt makes no texture of MTLPixelFormatBGRA10_XR_sRGB for the usage the case asks on any venue (Gap::TextureFormat, or the creator's NotMade).
+ extended-swizzles-r10unormx6	*	refused	case/ar10/texture	Err(Error::Unsupported("no texture of R10UnormX6 is made on this device for the usage"))	The runtime only makes an unswizzled padded plane. Metal applies the swizzle after decoding the texel, which needs the shader to select decoded channels and the constants 0 and 1.
+ extended-swizzles-r10unormx6	llvmpipe	divergent	case/rgba/g0	24 elements differ (U32), the largest difference 1	The shader decodes the high ten bits by multiplying by the float nearest 1/1023 (DevicePackConversion). Metal rounds the quotient, one float step away for some codes.
+@@ -8119,9 +8114,6 @@ visible-tables-stage-object	*	refused	case/outcome	Err(Error::Unsupported("a ren
+ visible-tables-stage-tile	*	refused	case/outcome	Err(Error::Unsupported("a render pipeline state with DrawInput { cause: Slot } is not built"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no visible function table). rt refuses it (a render pipeline state with DrawInput { cause: Slot } is not built), and no replay stream asks it.
+ visible-tables-stage-vertex	*	refused	case/outcome	Err(Error::Unsupported("a render pipeline state with DrawInput { cause: Slot } is not built"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no visible function table). rt refuses it (a render pipeline state with DrawInput { cause: Slot } is not built), and no replay stream asks it.
+ visible-tables-stage-vertex-and-fragment	*	refused	case/outcome	Err(Error::Unsupported("a render pipeline state with DrawInput { cause: Slot } is not built"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no visible function table). rt refuses it (a render pipeline state with DrawInput { cause: Slot } is not built), and no replay stream asks it.
+-xr-blend-bgr10xr-srgb-add	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes and makes its render pipelines, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures), so the case stops at its target.
+-xr-blend-bgr10xr-srgb-one-zero	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes and makes its render pipelines, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures), so the case stops at its target.
+-xr-blend-bgr10xr-srgb-premul	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture or view of MTLPixelFormatBGR10_XR_sRGB on any venue (Gap::TextureFormat, cause Conversion): the translator holds it as BGR10_XR's UNORM codes and makes its render pipelines, but its conversions of the codes are not yet Metal's (rt README, Known gaps of textures), so the case stops at its target.
+ xr-blend-bgra10xr-srgb-add	llvmpipe	refused	case/pipeline	Err(Error::Translation("the translator made no pipeline: unsupported: Format; needs NotImplemented at metadata of entry rt6_fill_rgba16float, color attachment 0"))	refused: no stream uses it yet (rt play-report census 11-19: 158 rt reports across the matrix streams, no render pipeline refused for framebuffer fetch). The translator refuses the pipeline: a blend into one of Apple's extended-range formats (Format) is not implemented on any device, as Metal's tile holds such an attachment as half through the render pass, which the codes the attachment stores do not keep.
+ xr-blend-bgra10xr-srgb-add	Iris(R) Xe	refused	case/pipeline	Err(Error::Translation("the translator made no pipeline: unsupported: Format; needs NotImplemented at metadata of entry rt6_fill_rgba16float, color attachment 0"))	refused: no stream uses it yet (rt play-report census 11-19: 158 rt reports across the matrix streams, no render pipeline refused for framebuffer fetch). The translator refuses the pipeline: a blend into one of Apple's extended-range formats (Format) is not implemented on any device, as Metal's tile holds such an attachment as half through the render pass, which the codes the attachment stores do not keep.
+ xr-blend-bgra10xr-srgb-add	UHD Graphics 630	refused	case/pipeline	Err(Error::Translation("the translator made no pipeline: unsupported: Format; needs NotImplemented at metadata of entry rt6_fill_rgba16float, color attachment 0"))	refused: no stream uses it yet (rt play-report census 11-19: 158 rt reports across the matrix streams, no render pipeline refused for framebuffer fetch). The translator refuses the pipeline: a blend into one of Apple's extended-range formats (Format) is not implemented on any device, as Metal's tile holds such an attachment as half through the render pass, which the codes the attachment stores do not keep.
+@@ -8223,7 +8215,6 @@ xr-multiply-planes-masked	NVIDIA	divergent	case/reads	714 elements differ (F32),
+ xr-multiply-planes-masked	RADV	divergent	case/reads	663 elements differ (F32), the largest difference 0.5274509787559509	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the row of `xr-multiply-planes-clear-a` at case/texels on llvmpipe records; the counts are RADV's, the same on the RX 7900 XTX, the RX 550 and the Radeon 780M.
+ xr-multiply-planes-masked	Iris(R) Xe	divergent	case/texels	646 elements differ (U32), the largest difference 80740379	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the row of `xr-multiply-planes-clear-a` at case/texels on llvmpipe records; the counts are this device's.
+ xr-multiply-planes-masked	Iris(R) Xe	divergent	case/reads	765 elements differ (F32), the largest difference 0.5274509787559509	The device's blend of the codes (`PrecisionNote::ExtendedRangeBlend` and `PrecisionNote::ExtendedRangeBlendWindow`, docs/API.md), as the row of `xr-multiply-planes-clear-a` at case/texels on llvmpipe records; the counts are this device's.
+-xr-clears-bgr10xr-srgb	*	refused	case/target	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture of MTLPixelFormatBGR10_XR_sRGB for the usage the case asks on any venue (Gap::TextureFormat, or the creator's NotMade).
+ xr-clears-bgra10xr-srgb	*	refused	case/target	Err(Error::Unsupported("no texture of BGRA10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGRA10_XR_sRGB). rt makes no texture of MTLPixelFormatBGRA10_XR_sRGB for the usage the case asks on any venue (Gap::TextureFormat, or the creator's NotMade).
+ xr-clears-planes	llvmpipe	divergent	case/reads	132 elements differ (F32), the largest difference 0.00000005960464477539063	The device's own answer (rule 1): the alpha plane's `R8_UNORM` byte read as `float`: the device converts an 8-bit code by the reciprocal product, so a code's value is one `f32` ulp high (the site's largest difference is that ulp). Note `device-texel-conversion`.
+ xr-clears-planes-srgb	*	refused	case/target	Err(Error::Unsupported("no texture of RGB10A82PXR10SRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatRGB10A8_2P_XR10_sRGB). rt makes no texture of MTLPixelFormatRGB10A8_2P_XR10_sRGB for the usage the case asks on any venue (Gap::TextureFormat, or the creator's NotMade).
+@@ -8325,8 +8316,7 @@ storage-alias-writes	*	divergent	case/MTLPixelFormatBGR10_XR/fpv_srgb_write/stor
+ storage-alias-writes	*	divergent	case/MTLPixelFormatBGR10_XR/fpv_srgb_fragment_write/stored	5 elements differ (U8), the largest difference 16	The device-pack-conversion note (`PrecisionNote::DevicePackConversion`), every venue's, as the shader converts on every device: at a value a half code past a code's own in `f32` (row 1's `0.5 / 510`, `100.5 / 510` and their kin), Metal stores the code nearest the exact `v * 510 + 384`, which lies just past the tie, and the translator's encode (`lower::arith::extended_range`) rounds the `f32` product first, to the tie, then to even, so where even lies on the tie's other side its code is one off (Metal 385 and 383 where the `f32` sums are 384.5 and 383.5). Matching Metal takes a fused multiply-add, which Vulkan does not promise. Open: nothing.
+ storage-alias-writes	*	divergent	case/MTLPixelFormatBGRA10_XR/fpv_srgb_write/stored	8 elements differ (U8), the largest difference 192	The device-pack-conversion note (`PrecisionNote::DevicePackConversion`), every venue's, as the shader converts on every device: at a value a half code past a code's own in `f32` (row 1's `0.5 / 510`, `100.5 / 510` and their kin), Metal stores the code nearest the exact `v * 510 + 384`, which lies just past the tie, and the translator's encode (`lower::arith::extended_range`) rounds the `f32` product first, to the tie, then to even, so where even lies on the tie's other side its code is one off (Metal 385 and 383 where the `f32` sums are 384.5 and 383.5). Matching Metal takes a fused multiply-add, which Vulkan does not promise. Open: nothing.
+ storage-alias-writes	*	divergent	case/MTLPixelFormatBGRA10_XR/fpv_srgb_fragment_write/stored	8 elements differ (U8), the largest difference 192	The device-pack-conversion note (`PrecisionNote::DevicePackConversion`), every venue's, as the shader converts on every device: at a value a half code past a code's own in `f32` (row 1's `0.5 / 510`, `100.5 / 510` and their kin), Metal stores the code nearest the exact `v * 510 + 384`, which lies just past the tie, and the translator's encode (`lower::arith::extended_range`) rounds the `f32` product first, to the tie, then to even, so where even lies on the tie's other side its code is one off (Metal 385 and 383 where the `f32` sums are 384.5 and 383.5). Matching Metal takes a fused multiply-add, which Vulkan does not promise. Open: nothing.
+-xr-planes-bgr10xr-srgb-bgra10xr	*	refused	case/texture/plane0	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture of MTLPixelFormatBGR10_XR_sRGB for the usage the case asks on any venue (Gap::TextureFormat, or the creator's NotMade).
+-xr-planes-bgr10xr-srgb-bgra10xr-srgb	*	refused	case/texture/plane0	Err(Error::Unsupported("no texture of BGR10XRSRGB is made on this device for the usage"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatBGR10_XR_sRGB). rt makes no texture of MTLPixelFormatBGR10_XR_sRGB for the usage the case asks on any venue (Gap::TextureFormat, or the creator's NotMade).
++xr-planes-bgr10xr-srgb-bgra10xr-srgb	*	refused	case/texture/joined-out	Err(Error::Unsupported("no texture of BGRA10XRSRGB is made on this device for the usage"))	The joined BGRA10_XR_sRGB texture remains unsupported.
+ xr-two-plane-samples-p2-lr-h	*	refused	case/fill/dispatch	Err(Error::Unsupported("texture slot 0, which a function writes or reads as storage, bound to a RGB10A82PXR10 texture with no storage element on this device, or one it cannot read without a format, is not built"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatRGB10A8_2P_XR10). rt makes no storage element of MTLPixelFormatRGB10A8_2P_XR10 on any venue: a function's write of its alpha plane is not built (the runtime's README), so a dispatch of the case's kernel that writes the texture is refused.
+ xr-two-plane-samples-p2-lr-f	*	refused	case/fill/dispatch	Err(Error::Unsupported("texture slot 0, which a function writes or reads as storage, bound to a RGB10A82PXR10 texture with no storage element on this device, or one it cannot read without a format, is not built"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatRGB10A8_2P_XR10). rt makes no storage element of MTLPixelFormatRGB10A8_2P_XR10 on any venue: a function's write of its alpha plane is not built (the runtime's README), so a dispatch of the case's kernel that writes the texture is refused.
+ xr-two-plane-samples-p2-nr-h	*	refused	case/fill/dispatch	Err(Error::Unsupported("texture slot 0, which a function writes or reads as storage, bound to a RGB10A82PXR10 texture with no storage element on this device, or one it cannot read without a format, is not built"))	refused: no stream uses it yet (full selector census 11-19, m3-max-53207-53208, 53213, 53217-53221: 26 streams, no texture or view of MTLPixelFormatRGB10A8_2P_XR10). rt makes no storage element of MTLPixelFormatRGB10A8_2P_XR10 on any venue: a function's write of its alpha plane is not built (the runtime's README), so a dispatch of the case's kernel that writes the texture is refused.
+diff --git a/crates/metal2vulkan-conformance/src/cases/extended_range_targets.rs b/crates/metal2vulkan-conformance/src/cases/extended_range_targets.rs
+index 9806f33b9535826cf56482bc2108ca9d4c9e1be6..ac164cf4fee6b30ad2b90b4b4f57d2180584b4bd 100644
+--- a/crates/metal2vulkan-conformance/src/cases/extended_range_targets.rs
++++ b/crates/metal2vulkan-conformance/src/cases/extended_range_targets.rs
+@@ -283,6 +283,23 @@ pub(super) fn half_bytes() -> Vec<u8> {
+ /// exactly: a difference is the gap the notes describe.
+ pub(super) fn blend_notices(format: PixelFormat, blend: Option<&Blend>) -> Vec<Allowance> {
+     use metal2vulkan::metal::BlendFactor as F;
++    // The sRGB full-mask adds fetch one destination per pixel. Keep these
++    // notices visible even though no fragments overlap within either draw.
++    // The recorded texels, including padding, still compare exactly.
++    if format == PixelFormat::BGR10XRSRGB
++        && blend.is_some_and(|b| {
++            b.source_rgb == F::One && matches!(b.destination_rgb, F::One | F::OneMinusSourceAlpha)
++        })
++    {
++        return [
++            Degradation::ExtendedRangeBlend,
++            Degradation::ExtendedRangeFetch,
++            Degradation::UnorderedFetchWithinDraw,
++        ]
++        .into_iter()
++        .map(|kind| crate::replay::notice_allowance(kind.code()))
++        .collect();
++    }
+     let codes = matches!(
+         format,
+         PixelFormat::BGR10XR | PixelFormat::BGRA10XR | PixelFormat::RGB10A82PXR10
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 179c625edc6e618b4f04c58efa6416c7dd5ba619..03b6c83a113e7dfddb4cf564c26c8c86967d9c88 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -2562,7 +2562,7 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+   or read to Metal's values where the texture's word names them. A fragment function
+   writes the codes and a pass clears to them. For linear XR a pass can resolve the codes, and a
+   blend whose source the function can correct is Vulkan's blend of the codes (docs/API.md).
+-  No texture or view of `BGR10_XR_sRGB` is made (Known gaps of textures); the translator's
++  For direct 2D `BGR10_XR_sRGB` textures (Known gaps of textures), the translator's
+   pipelines encode its attachments' colour channels by the signed sRGB transfer and blend them
+   in linear light, and the runtime refuses resolves (`RenderPassKind::Resolve`) of it because
+   averaging the stored codes would mix nonlinear values.
+@@ -3234,15 +3234,13 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+   sample across the edge blends toward it. A sample of a `BGRA10_XR` texel whose fields'
+   low 6 bits, which Metal neither reads nor writes, hold ones (bytes a CPU copy or a blit wrote)
+   filters them in, within `63/64` of a code step (`1 / 510`) of Metal's.
+-- No texture or view of `BGR10_XR_sRGB` is made, on every device (`Gap::TextureFormat`, cause
+-  `Conversion`), and so no drawable of it. No sample, gather or read of a sampled image decodes
+-  its codes: an identity function's word test names no `_sRGB` format, so no sample site pays
+-  an sRGB transfer. Its attachments' clears,
+-  stores, reads and blends, which the pipeline knows when it is made, are the translator's
+-  (docs/API.md); a texture of it waits for a form of its samples that costs other formats
+-  nothing.
+-- A `BGR10_XR_sRGB` shader blend decodes any required destination, blends in `float`
+-  and stores the encoded result at each draw. Metal keeps `half` values through the pass
++- `BGR10_XR_sRGB` supports standalone single-level 2D images with default swizzle.
++  Its own and same-format views sample the packed word through a dedicated integer
++  view. The shader decodes each tap before filtering. Attachment feedback and linear
++  sibling views keep UNORM views. A view from another format into sRGB, indirect
++  sampling, heaps, buffer overlays, surfaces and partial RGB blends are refused.
++- A `BGR10_XR_sRGB` shader blend decodes any required destination, rounds inputs,
++  weights and result to half and stores the encoded result at each draw. Metal keeps `half` values through the pass
+   (`PrecisionNote::ExtendedRangeBlend`). The destination uses the colour input path,
+   with its precision and ordering limits (`PrecisionNote::ExtendedRangeFetch`).
+   Without ordered reads, overlapping fragments of one draw can miss earlier writes.
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index b4191a4e8abb2c5eae0a9533c2722d9a0f3bdf74..b4fabbfd7d07dc015434890cf9d1e9acb1dd32a6 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -1058,6 +1058,11 @@ impl ComputeCommandEncoder {
+                 if !texture.is_of(building.device.core()) {
+                     return Err(Error::Refused(Refusal::OtherDevice));
+                 }
++                // Only padded photo planes have a handle tag for decoding their codes.
++                // XR sRGB needs a direct texture slot to select the conversion.
++                if texture.descriptor().pixel_format == crate::PixelFormat::BGR10XRSRGB {
++                    return Err(texture.conversion_gap());
++                }
+                 // A texture of `Memoryless` storage: plain Metal fails the command buffer.
+                 if texture.memoryless() {
+                     building.invalid_resource();
+diff --git a/crates/metal2vulkan-runtime/src/reaper.rs b/crates/metal2vulkan-runtime/src/reaper.rs
+index 1c714c5a340048d8b0177dfb331afe03c02cecd1..8e3547fa7701f942271d1ca99411120f2ae7e989 100644
+--- a/crates/metal2vulkan-runtime/src/reaper.rs
++++ b/crates/metal2vulkan-runtime/src/reaper.rs
+@@ -83,7 +83,7 @@ pub(crate) enum Free {
+     /// own with the blocks gauge; a drawable's views alone, its image being the consumer's
+     /// swapchain's. The textures gauge falls with it.
+     Texture {
+-        views: [Option<vk::ImageView>; 2],
++        views: [Option<vk::ImageView>; 3],
+         image: vk::Image,
+         backing: Backing,
+     },
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index afbaf690e9a31950e859b52fe24c0a814f6982e1..96e7a93a5316a0d98462f1178fe7e7962d2a0411 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1484,6 +1484,7 @@ impl crate::Device {
+         descriptor: &MeshPipelineDescriptor,
+         sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
+     ) -> Result<RenderPipelineState, Error> {
++        check_xr_masks(&descriptor.color_attachments)?;
+         let samples = descriptor.raster_sample_count;
+         if !(samples.is_power_of_two() && samples <= 64) {
+             return Err(Error::Unsupported(Gap::RenderPipeline {
+@@ -1541,6 +1542,7 @@ impl crate::Device {
+         sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
+     ) -> Result<RenderPipelineState, Error> {
+         refuse(descriptor)?;
++        check_xr_masks(&descriptor.color_attachments)?;
+         let core = self.core();
+         if encode {
+             core.counters.count(Metric::ContentLookupsAtEncode);
+@@ -2212,6 +2214,28 @@ fn vertex_textures(sets: &[DescriptorSetLayout]) -> bool {
+     })
+ }
+ 
++/// The UNORM backing stores each draw's codes. A masked blend would
++/// need Metal's unquantized half tile to merge the second draw with the first.
++fn check_xr_masks(colors: &[Option<crate::ColorAttachmentDescriptor>]) -> Result<(), Error> {
++    use metal2vulkan::metal::{ColorWriteMask as M, PixelFormat};
++    let rgb = M::RED | M::GREEN | M::BLUE;
++    for c in colors.iter().flatten() {
++        let mask = c.write_mask & rgb;
++        if c.pixel_format == PixelFormat::BGR10XRSRGB
++            && c.blending_enabled
++            && !c.write_mask.contains(M::UNSPECIALIZED)
++            && !mask.is_empty()
++            && mask != rgb
++        {
++            return Err(Error::Unsupported(Gap::TextureFormat {
++                pixel_format: c.pixel_format,
++                cause: crate::TextureFormatCause::Conversion,
++            }));
++        }
++    }
++    Ok(())
++}
++
+ /// What the descriptor asks that the runtime does not build. Its tessellation state is not
+ /// among them: Metal reads it only for a post-tessellation vertex function, and ignores it for any
+ /// other, as the translator does; the translation states such a function (`unbuilt`).
+diff --git a/crates/metal2vulkan-runtime/src/tests/extended_range.rs b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
+index 041b15c1b60848445cc6619b7b7224ede5ca5789..50fe73c2e9a98c4000d3b4224daea1c02e6f5213 100644
+--- a/crates/metal2vulkan-runtime/src/tests/extended_range.rs
++++ b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
+@@ -37,8 +37,7 @@
+ //!   border of opaque white reads alpha 1, the plane's border; through an argument buffer's `float`
+ //!   member, a nearest sample answers the same.
+ //!
+-//! - no texture of `BGR10_XR_sRGB` is made, of the usages a `BGR10_XR` one is made with, nor a
+-//!   view of a `BGR10_XR` texture as it (the runtime's README, Known gaps of textures).
++//! - single-level BGR10_XR_sRGB decodes its packed codes before filtering.
+ //!
+ //! `llvm-as` assembles the kernels; without it the test skips visibly.
+ 
+@@ -256,11 +255,8 @@ mod on_device {
+         x.map(f32::to_bits)
+     }
+ 
+-    /// No texture of `BGR10_XR_sRGB` is made, of any usage `BGR10_XR` is made with, nor a view of
+-    /// a `BGR10_XR` texture as it: each is `Gap::TextureFormat` of the format, cause `Conversion`
+-    /// (the runtime's README, Known gaps of textures).
+     #[test]
+-    fn bgr10_xr_srgb_textures_and_views_are_refused() {
++    fn bgr10_xr_srgb_accepts_direct_single_level_textures() {
+         use crate::{Error, Gap, TextureFormatCause};
+         const SRGB: PixelFormat = PixelFormat::BGR10XRSRGB;
+         let refused = |made: &Result<Texture, Error>| {
+@@ -296,10 +292,48 @@ mod on_device {
+                     );
+                     d.pixel_format = SRGB;
+                     let made = device.new_texture(&d, Some(3));
++                    let srgb = made.unwrap_or_else(|error| panic!("{name}: {usage:?}: {error}"));
++                    let view =
++                        srgb.new_texture_view(SRGB, TextureType::Type2D, 0..1, 0..1, Some(2));
++                    let view = view.unwrap_or_else(|error| panic!("{name}: {usage:?}: {error}"));
++                    // Direct slots can decode the XR codes. Argument-buffer handles cannot.
++                    let queue = device.new_command_queue(1).unwrap();
++                    let command = queue.command_buffer().unwrap();
++                    let mut encoder = command
++                        .compute_command_encoder(DispatchType::Serial)
++                        .unwrap();
++                    for t in [&srgb, &view] {
++                        let result =
++                            encoder.use_resource(Resource::Texture(t), ResourceUsage::READ);
++                        assert!(
++                            matches!(
++                                result,
++                                Err(Error::Unsupported(Gap::TextureFormat {
++                                    pixel_format: PixelFormat::BGR10XRSRGB,
++                                    cause: TextureFormatCause::Conversion,
++                                }))
++                            ),
++                            "{name}: {result:?}"
++                        );
++                    }
++                    encoder.end_encoding();
++                    drop(command);
++                    drop(view);
++                    let view = srgb.new_texture_view(
++                        PixelFormat::BGR10XR,
++                        TextureType::Type2D,
++                        0..1,
++                        0..1,
++                        Some(2),
++                    );
++                    drop(view.unwrap_or_else(|error| panic!("{name}: linear {usage:?}: {error}")));
++                    drop(srgb);
++                    d.mipmap_level_count = 2;
++                    let made = device.new_texture(&d, Some(3));
+                     assert!(refused(&made), "{name}: {usage:?}: {:?}", made.map(|_| ()));
+                 }
+             }
+-            println!("{name}: no texture or view of BGR10_XR_sRGB");
++            println!("{name}: single-level BGR10_XR_sRGB");
+         });
+     }
+ 
+@@ -746,8 +780,16 @@ mod on_device {
+             let gathers = ["x", "y", "z", "w"]
+                 .map(|c| state(&device, &library, &format!("fpv_swz_gather_{c}")));
+             use TextureSwizzle::{Alpha, Blue, Red, Zero};
+-            for format in [PixelFormat::BGR10XR, PixelFormat::BGRA10XR] {
+-                let texel_bytes = if format == PixelFormat::BGR10XR { 4 } else { 8 };
++            for format in [
++                PixelFormat::BGR10XR,
++                PixelFormat::BGRA10XR,
++                PixelFormat::BGR10XRSRGB,
++            ] {
++                let texel_bytes = if format == PixelFormat::BGRA10XR {
++                    8
++                } else {
++                    4
++                };
+                 let mut d = TextureDescriptor::new(TextureType::Type2D, format, W, H);
+                 d.usage = TextureUsage::SHADER_READ;
+                 d.storage_mode = StorageMode::Shared;
+@@ -757,7 +799,11 @@ mod on_device {
+                     origin: [0; 3],
+                     size: [W, H, 1],
+                 };
+-                let written = bytes(format);
++                let written = bytes(if format == PixelFormat::BGR10XRSRGB {
++                    PixelFormat::BGR10XR
++                } else {
++                    format
++                });
+                 let row = u64::from(W) * texel_bytes;
+                 (texture.replace_region(
+                     whole,
+@@ -773,7 +819,24 @@ mod on_device {
+                     .unwrap_or_else(|error| panic!("{name}: {format:?}: {error}"));
+                 assert_eq!(back, written, "{name}: {format:?}: the bytes come back");
+ 
+-                let want: Vec<[f32; 4]> = CODES.iter().map(|&c| texel(format, c)).collect();
++                let want: Vec<[f32; 4]> = CODES
++                    .iter()
++                    .map(|&c| {
++                        if format != PixelFormat::BGR10XRSRGB {
++                            return texel(format, c);
++                        }
++                        let decode = |x: u32| {
++                            let v = (f64::from(x) - 384.0) / 510.0;
++                            let t = if v.abs() <= 0.04045 {
++                                v / 12.92
++                            } else {
++                                ((v.abs() + 0.055) / 1.055).powf(2.4).copysign(v)
++                            };
++                            (t * 8192.0).round_ties_even() as f32 / 8192.0
++                        };
++                        [decode(c[0]), decode(c[1]), decode(c[2]), 1.0]
++                    })
++                    .collect();
+                 let texels: Vec<[u8; 8]> = (0..H)
+                     .flat_map(|y| (0..W).map(move |x| texel_at(x, y)))
+                     .collect();
+@@ -793,7 +856,7 @@ mod on_device {
+                     // within `63/64` of a code step (the runtime's known gaps).
+                     match format == PixelFormat::BGRA10XR && i % 2 == 1 {
+                         false => {
+-                            let w = match lavapipe {
++                            let w = match lavapipe && format != PixelFormat::BGR10XRSRGB {
+                                 true => lavapipe_sample(format, CODES[i]),
+                                 false => *w,
+                             };
+@@ -817,6 +880,32 @@ mod on_device {
+                     assert_eq!(bits(got), bits(w), "{name}: {format:?}: gather {c}");
+                 }
+                 let got = run(&device, (&sample, &texture, &linear), &between)[0];
++                if format == PixelFormat::BGR10XRSRGB {
++                    for c in 0..4 {
++                        let mean = quad.iter().map(|v| v[c]).sum::<f32>() * 0.25;
++                        assert_eq!(got[c], (mean * 8192.0 + 0.5).floor() / 8192.0);
++                    }
++                    // Weather also makes a linear view of the same image.
++                    // It must see the packed channels without the sRGB transfer.
++                    let view = texture
++                        .new_texture_view(
++                            PixelFormat::BGR10XR,
++                            TextureType::Type2D,
++                            0..1,
++                            0..1,
++                            Some(2),
++                        )
++                        .unwrap();
++                    let got = run(&device, (&read, &view, &nearest), &texels);
++                    for (i, &codes) in CODES.iter().enumerate() {
++                        assert_eq!(
++                            bits(got[i]),
++                            bits(texel(PixelFormat::BGR10XR, codes)),
++                            "{name}: linear view {i}"
++                        );
++                    }
++                    continue;
++                }
+                 let codes = |x: usize, y: usize| CODES[y * W as usize + x];
+                 for c in 0..3 {
+                     let mean = [(1, 0), (2, 0), (1, 1), (2, 1)]
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 95d75f32c2dccb638ad581615eae7c7a54843ee7..4276dc1c22dec702becd4bcb43b65fbcf8875577 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -964,6 +964,8 @@ impl Drop for Views {
+ /// A texture's Vulkan objects: its image, its memory and its views. The texture and each upload
+ /// that moves or copies it hold them; the reaper frees them once the last is gone.
+ pub(crate) struct Image {
++    /// Packed codes for filtering in linear light. Attachment feedback keeps the UNORM view.
++    raw_sampled: Option<vk::ImageView>,
+     core: Arc<Core>,
+     image: vk::Image,
+     backing: Backing,
+@@ -1744,6 +1746,7 @@ impl Image {
+         core.counters.rise(Gauge::Shadows);
+         core.counters.rise_by(Gauge::ShadowBytes, bytes);
+         let made = Arc::new(Image {
++            raw_sampled: None,
+             core: Arc::clone(core),
+             image,
+             backing,
+@@ -1793,7 +1796,7 @@ impl Drop for Image {
+                 bytes: self.bytes,
+             },
+             false => Free::Texture {
+-                views: [self.sampled, self.storage],
++                views: [self.sampled, self.storage, self.raw_sampled],
+                 image: self.image,
+                 backing: self.backing,
+             },
+@@ -2533,6 +2536,10 @@ impl Device {
+     ) -> Result<Texture, Error> {
+         let d = *descriptor;
+         let (shape, usage) = own_checks(&d)?;
++        // A drawable cannot guarantee the additional sampled R32_UINT view.
++        if d.pixel_format == PixelFormat::BGR10XRSRGB {
++            return Err(xr_conversion_gap());
++        }
+         let extent = swapchain.image_extent;
+         if d.texture_type != TextureType::Type2D
+             || d.mipmap_level_count != 1
+@@ -2587,6 +2594,7 @@ impl Device {
+         });
+         core.counters.rise(Gauge::Textures);
+         let image = Arc::new(Image {
++            raw_sampled: None,
+             core: Arc::clone(core),
+             image,
+             backing: Backing::Drawable,
+@@ -2746,6 +2754,9 @@ impl Device {
+     ) -> Result<Texture, Error> {
+         let d = *descriptor;
+         let (shape, mut plan, usage) = self.prepare(&d)?;
++        if d.pixel_format == PixelFormat::BGR10XRSRGB && !matches!(source, Source::Plain) {
++            return Err(xr_conversion_gap());
++        }
+         let (index, borrowed_index) = match reach {
+             Reach::Index(index) if reached(d.pixel_format, usage) != index.is_some() => {
+                 return Err(Error::Refused(Refusal::TextureIndex { index }));
+@@ -3069,7 +3080,8 @@ impl Device {
+         if let Some(plane) = plane.as_ref().filter(|_| unmoved) {
+             plane.homed.store(true, Ordering::Relaxed);
+         }
+-        let image = Arc::new(Image {
++        let mut image = Image {
++            raw_sampled: None,
+             core: Arc::clone(core),
+             image,
+             backing,
+@@ -3109,7 +3121,23 @@ impl Device {
+             copied_over: (named.as_ref())
+                 .is_some_and(|named| matches!(named.form, Form::Copied(_))),
+             _under: block,
+-        });
++        };
++        if d.pixel_format == PixelFormat::BGR10XRSRGB && plan.read && sampled.is_some() {
++            // SAFETY: a single-level, single-layer colour image with the compatible
++            // sampled word format listed at creation. Image owns both views.
++            image.raw_sampled = Some(unsafe {
++                image_view(
++                    core,
++                    image.image,
++                    shape.view_type,
++                    vk::Format::R32_UINT,
++                    Default::default(),
++                    whole(vk::ImageAspectFlags::COLOR),
++                    Some(vk::ImageUsageFlags::SAMPLED),
++                )?
++            });
++        }
++        let image = Arc::new(image);
+         if image.copied_over {
+             core.counters.copied_over_made(image.image);
+         }
+@@ -3179,7 +3207,11 @@ impl Device {
+         // image as `image` drops, and the rows' view here.
+         let index = match index {
+             Some(index) => {
+-                let element = sampled.filter(|_| plan.read).map(|view| (view, home));
++                let element = image
++                    .raw_sampled
++                    .or(sampled)
++                    .filter(|_| plan.read)
++                    .map(|view| (view, home));
+                 let looped = sampled.filter(|_| image.looped());
+                 // SAFETY: the texture's views are live; its image, and a chroma plane's or its
+                 // second plane's, are in their home layouts whenever work uses them, the upload
+@@ -4800,6 +4832,13 @@ struct Kept<'a> {
+     counters: Option<&'a Counters>,
+ }
+ 
++fn xr_conversion_gap() -> Error {
++    Error::Unsupported(Gap::TextureFormat {
++        pixel_format: PixelFormat::BGR10XRSRGB,
++        cause: TextureFormatCause::Conversion,
++    })
++}
++
+ /// [`plan`]'s plan, its answers from `kept`.
+ fn plan_from(
+     core: &Core,
+@@ -4837,8 +4876,17 @@ fn planned(
+             cause,
+         })
+     };
++    if pf == PixelFormat::BGR10XRSRGB
++        && usage.contains(TextureUsage::SHADER_READ)
++        && !profile.supports_format(
++            ExtendedRange::Bgr10 { srgb: true }.raw_format(),
++            FormatUsage::SampledImage,
++        )
++    {
++        return Err(xr_conversion_gap());
++    }
+     // FormKey omits levels. Check even on a cache hit. Views call form directly.
+-    if d.mipmap_level_count != 1 && padded_plane(pf).is_some() {
++    if d.mipmap_level_count != 1 && (padded_plane(pf).is_some() || pf == PixelFormat::BGR10XRSRGB) {
+         return Err(gap(TextureFormatCause::Conversion));
+     }
+     // The parts the device profile alone decides, from the descriptor's format, type, swizzle and
+@@ -5068,6 +5116,12 @@ fn listed(
+             view_formats.push(alias.format);
+         }
+     }
++    if pf == PixelFormat::BGR10XRSRGB && !view_formats.contains(&vk::Format::R32_UINT) {
++        if view_formats.is_empty() {
++            view_formats.push(plan.format);
++        }
++        view_formats.push(vk::Format::R32_UINT);
++    }
+     plan.view_formats = view_formats;
+     plan.extended = extend && written && !plan.storage && (stored || alias.is_some());
+     if plan.extended {
+@@ -5293,13 +5347,6 @@ fn form(
+     if matches!(pf, PixelFormat::GBGR422 | PixelFormat::BGRG422) {
+         chroma_pairs_use(d, usage)?;
+     }
+-    // `BGR10_XR_sRGB` would be held as `BGR10_XR`'s UNORM codes, but the shader's conversion of
+-    // them is not yet Metal's for its reads, samples, gathers, clears and draws (the README's
+-    // Known gaps of textures): no texture or view of it is made, on every device, as before the
+-    // format shared `BGR10_XR`'s image.
+-    if pf == PixelFormat::BGR10XRSRGB {
+-        return Err(gap(TextureFormatCause::Conversion));
+-    }
+     let word = (TextureWord::of(pf, d.swizzle))
+         .ok_or_else(|| gap(TextureFormatCause::Word))?
+         .0;
+@@ -5316,8 +5363,10 @@ fn form(
+     }
+     let mapping = (formats::vk_format(pf, &usages, profile))
+         .map_err(|_| gap(TextureFormatCause::FormatQuery))?;
+-    if mapping.emulation == FormatEmulation::ExtendedRange && padded_plane(pf).is_some() {
+-        // A runtime sampler of a linear padded plane reads level zero in the shader.
++    if (mapping.emulation == FormatEmulation::ExtendedRange && padded_plane(pf).is_some())
++        || pf == PixelFormat::BGR10XRSRGB
++    {
++        // These direct sampled-code slots read level zero in the shader.
+         if d.texture_type != TextureType::Type2D || d.mipmap_level_count != 1 {
+             return Err(gap(TextureFormatCause::Conversion));
+         }
+@@ -5900,6 +5949,7 @@ fn second_plane(
+         unsafe { make(core, d, shape, plan, bind) }.map_err(|unmade| unmade.error(d))?;
+     core.counters.rise(Gauge::Textures);
+     let plane = Arc::new(Image {
++        raw_sampled: None,
+         core: Arc::clone(core),
+         image,
+         backing,
+@@ -8267,6 +8317,9 @@ impl Texture {
+         let inner = &self.inner;
+         let p = &inner.descriptor;
+         let gap = |kind| Err(Error::Unsupported(Gap::TextureView { kind }));
++        if pixel_format == PixelFormat::BGR10XRSRGB && p.pixel_format != PixelFormat::BGR10XRSRGB {
++            return Err(xr_conversion_gap());
++        }
+         // Metal answers nil for every view of a memoryless texture.
+         if p.storage_mode == StorageMode::Memoryless {
+             return Err(Error::Refused(Refusal::MemorylessView));
+@@ -8554,7 +8607,15 @@ impl Texture {
+         let shadow = ShadowView::of(image, &plan, index, shape.view_type, range);
+         let index = match index {
+             Some(index) => {
+-                let element = (sampled.filter(|_| plan.read)).map(|view| (view, image.home));
++                // A same-format XR view spans the single level and slice of its parent.
++                // The parent retains the integer sampling view for the view's lifetime.
++                // A linear sibling view uses its own UNORM view and no shader conversion.
++                let sample = if pixel_format == PixelFormat::BGR10XRSRGB {
++                    image.raw_sampled
++                } else {
++                    sampled
++                };
++                let element = sample.filter(|_| plan.read).map(|view| (view, image.home));
+                 let looped = sampled.filter(|_| image.looped());
+                 // SAFETY: the view's image views are live; the image, and its second plane, are in
+                 // their home layouts whenever work uses them; a second plane is made only where
+@@ -10186,9 +10247,13 @@ pub(crate) trait TextureObject {
+         self.object().alias
+     }
+ 
+-    /// A sampled slot of an integer-backed photo plane must decode the codes.
+-    /// Precompiled functions cannot select a conversion variant.
++    /// Sampled slots for padded photo planes and BGR10_XR_sRGB decode their codes.
+     fn sampled_codes(&self) -> Option<AliasForm> {
++        if self.descriptor().texture_type == TextureType::Type2D
++            && self.descriptor().pixel_format == PixelFormat::BGR10XRSRGB
++        {
++            return Some(AliasForm::Codes(ExtendedRange::Bgr10 { srgb: true }));
++        }
+         if self.emulation() != FormatEmulation::ExtendedRange {
+             return None;
+         }
+@@ -12137,6 +12202,9 @@ impl Device {
+         d: &TextureDescriptor,
+     ) -> Result<crate::surface::PlanePlan, Error> {
+         let plan = self.prepare(d)?.1.unextended();
++        if d.pixel_format == PixelFormat::BGR10XRSRGB {
++            return Err(xr_conversion_gap());
++        }
+         if plan.attachment_word.is_some() {
+             return Err(Error::Unsupported(Gap::TextureFormat {
+                 pixel_format: d.pixel_format,
+@@ -12180,6 +12248,9 @@ impl Device {
+         let core = self.core();
+         let d = *descriptor;
+         let checked = self.prepare(&d).and_then(|(shape, plan, usage)| {
++            if d.pixel_format == PixelFormat::BGR10XRSRGB {
++                return Err(xr_conversion_gap());
++            }
+             // With no index, a plane shaders reach is reached through its views alone.
+             if index.is_some() && !reached(d.pixel_format, usage) {
+                 return Err(Error::Refused(Refusal::TextureIndex { index }));
+@@ -12240,6 +12311,7 @@ impl Device {
+                 })
+             });
+         let image = Arc::new(Image {
++            raw_sampled: None,
+             core: Arc::clone(core),
+             image: made.image,
+             backing: made.backing,
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 33d5bb3553ec8f61c927f1e34566e0216a8023ce..c3034eb9923113b6b89fbc69ebb58a6f81dd4f86 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2508;
++pub const SEMANTICS_VERSION: u32 = 2509;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 641;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2659;
++pub const RUNTIME_VERSION: u32 = 2660;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/crates/metal2vulkan/src/lower/arith/extended_range.rs b/crates/metal2vulkan/src/lower/arith/extended_range.rs
+index d1ba0c31fd1be9a7ec51755b739a0504d24953af..1822138eb4acf2a89fbe892bce8e68afd70f7103 100644
+--- a/crates/metal2vulkan/src/lower/arith/extended_range.rs
++++ b/crates/metal2vulkan/src/lower/arith/extended_range.rs
+@@ -185,7 +185,42 @@ pub fn decode(
+         return bfloat_value(fb, form, raw, half);
+     }
+     let c = codes(fb, form, raw)?;
+-    value_of_codes(fb, form, c, half)
++    value_of_codes(
++        fb,
++        form,
++        c,
++        half,
++        matches!(form, ExtendedRange::Bgr10 { srgb: true }),
++    )
++}
++
++/// A texture buffer's generic word switch includes this format for every
++/// float buffer. Keep its existing arithmetic. The measured grid is for 2D images.
++pub(crate) fn decode_word(
++    fb: &mut FunctionBuilder<'_>,
++    form: ExtendedRange,
++    raw: Value,
++) -> BResult<Value> {
++    if matches!(form, ExtendedRange::Bgr10 { srgb: true }) {
++        let c = codes(fb, form, raw)?;
++        value_of_codes(fb, form, c, false, false)
++    } else {
++        decode(fb, form, raw, false)
++    }
++}
++
++/// The store corresponding to [`decode_word`].
++pub(crate) fn encode_word(
++    fb: &mut FunctionBuilder<'_>,
++    form: ExtendedRange,
++    v: Value,
++) -> BResult<Value> {
++    if matches!(form, ExtendedRange::Bgr10 { srgb: true }) {
++        let code = linear_codes(fb, form, v, false)?;
++        pack(fb, form, code)
++    } else {
++        encode(fb, form, v)
++    }
+ }
+ 
+ /// The `ivec4` type.
+@@ -225,6 +260,65 @@ fn srgb_lanes(form: ExtendedRange) -> [bool; 4] {
+     }
+ }
+ 
++/// Metal's single-word sRGB XR format uses a signed linear grid. A read
++/// of every code and a store of every finite half agree with this grid on M6.
++pub(crate) fn xr_grid(fb: &mut FunctionBuilder<'_>, v: Value) -> BResult<Value> {
++    let scale = fsplat(fb, floats(), 8192.0)?;
++    let scaled = fb.binary(BinOp::FMul, v, scale)?;
++    let rounded = fb.glsl(GlslOp::RoundEven, &[scaled])?;
++    let step = fsplat(fb, floats(), 1.0 / 8192.0)?;
++    fb.binary(BinOp::FMul, rounded, step)
++}
++
++/// Half reads take ties away from zero. On the grid the smallest nonzero
++/// distance to a half midpoint exceeds one f32 ULP, so only ties move.
++pub(crate) fn xr_half_input(fb: &mut FunctionBuilder<'_>, v: Value) -> BResult<Value> {
++    let k = fsplat(fb, floats(), 1.0 + f64::from(f32::EPSILON))?;
++    fb.binary(BinOp::FMul, v, k)
++}
++
++/// Boundaries where Metal's transfer rounds differently from analytic
++/// sRGB. Sweep i/8192 for -32768 <= i < 32768 with metalmoon's xr_store.
++/// Compare the low ten bits with clamp(roundEven(384 + 510 * signed_sRGB(x))).
++/// Each pair gives |i| and the measured unsigned distance from code 384.
++/// The negative side saturates earlier. No other format emits these selects.
++const XR_BOUNDARIES: [(u16, u16); 32] = [
++    (123, 66),
++    (136, 70),
++    (254, 99),
++    (338, 115),
++    (477, 137),
++    (484, 138),
++    (596, 153),
++    (713, 167),
++    (953, 192),
++    (1321, 224),
++    (1372, 228),
++    (1746, 255),
++    (1867, 263),
++    (2276, 288),
++    (2453, 298),
++    (3072, 330),
++    (4083, 375),
++    (4535, 393),
++    (4613, 396),
++    (5640, 433),
++    (5878, 441),
++    (6659, 466),
++    (6921, 474),
++    (8694, 523),
++    (10707, 573),
++    (11359, 588),
++    (11671, 595),
++    (11716, 596),
++    (12496, 613),
++    (12731, 618),
++    (13257, 629),
++    (13354, 631),
++];
++
++pub(crate) const XR_STORE_WORDS: u32 = 32 * (5 + 6 + 2 * 12) + 64;
++
+ /// Decode extended sRGB color, applying the transfer to the magnitude and restoring the sign.
+ pub(crate) fn signed_srgb_decode(
+     fb: &mut FunctionBuilder<'_>,
+@@ -245,6 +339,7 @@ fn value_of_codes(
+     form: ExtendedRange,
+     c: Value,
+     half: bool,
++    xr_image: bool,
+ ) -> BResult<Value> {
+     let f = floats();
+     let ft = crate::lower::arith::ops::ty(fb, f)?;
+@@ -281,10 +376,16 @@ fn value_of_codes(
+         // The transfer of the magnitude, signed.
+         true => {
+             let t = signed_srgb_decode(fb, f, v)?;
++            let t = if xr_image { xr_grid(fb, t)? } else { t };
+             colour_lanes(fb, t, v, colour)?
+         }
+         false => v,
+     };
++    let v = if half && xr_image {
++        xr_half_input(fb, v)?
++    } else {
++        v
++    };
+     match half {
+         true => narrow::round_texel(fb, halves(), v),
+         false => Ok(v),
+@@ -375,7 +476,12 @@ pub(crate) fn write_codes(
+ ) -> BResult<Value> {
+     match form.padded() {
+         true => padded_codes(fb, form, v),
+-        false => linear_codes(fb, form, v),
++        false => linear_codes(
++            fb,
++            form,
++            v,
++            matches!(form, ExtendedRange::Bgr10 { srgb: true }),
++        ),
+     }
+ }
+ 
+@@ -464,14 +570,28 @@ pub(crate) fn bfloat_stored(
+ /// stores ([`encode`]): the value, a NaN 0, an `_sRGB` color channel's magnitude through the
+ /// transfer, signed, clamped to the linear values of codes 0 and 1023 (alpha to `[0, 1]`), times
+ /// 510, `RoundEven`, plus 384; a two-plane form's alpha byte `RoundEven(255 a)`.
+-fn linear_codes(fb: &mut FunctionBuilder<'_>, form: ExtendedRange, v: Value) -> BResult<Value> {
++fn linear_codes(
++    fb: &mut FunctionBuilder<'_>,
++    form: ExtendedRange,
++    v: Value,
++    xr_image: bool,
++) -> BResult<Value> {
+     let f = floats();
+     let v = clean(fb, v)?;
++    let v = if xr_image { xr_grid(fb, v)? } else { v };
+     let colour = srgb_lanes(form);
+     let v = match colour.contains(&true) {
+         true => {
+             let m = fb.glsl(GlslOp::FAbs, &[v])?;
+-            let t = srgb_encode(fb, f, m)?;
++            let mut t = srgb_encode(fb, f, m)?;
++            if xr_image {
++                for (q, c) in XR_BOUNDARIES {
++                    let val = fsplat(fb, f, q as f64 / 8192.0)?;
++                    let eq = fb.binary(BinOp::FOrdEqual, m, val)?;
++                    let out = fsplat(fb, f, c as f64 / 510.0)?;
++                    t = fb.select(eq, out, t)?;
++                }
++            }
+             let minus = fb.unary(UnOp::FNegate, t)?;
+             let zero = fsplat(fb, f, 0.0)?;
+             let neg = fb.binary(BinOp::FOrdLessThan, v, zero)?;
+diff --git a/crates/metal2vulkan/src/lower/sampler/extended.rs b/crates/metal2vulkan/src/lower/sampler/extended.rs
+index 09d965da31b4cd0ea3e9367d13a9fc3ffce23e51..d37b0b3ad96e0bb2188dc29c9fcf7003aab01a89 100644
+--- a/crates/metal2vulkan/src/lower/sampler/extended.rs
++++ b/crates/metal2vulkan/src/lower/sampler/extended.rs
+@@ -1081,6 +1081,22 @@ pub(super) fn filtered(
+             bilinear(fb, [t00, t01, t10, t11], (fx, fy))?
+         }
+     };
++    let x = if matches!(
++        tex.form,
++        crate::metal::format::ExtendedRange::Bgr10 { srgb: true }
++    ) {
++        // Filtering interpolates the decoded values and rounds ties up on the same grid.
++        use crate::lower::arith::extended_range::per_lane_f;
++        let scale = per_lane_f(fb, [8192.0; 4])?;
++        let v = fb.binary(BinOp::FMul, x, scale)?;
++        let half = per_lane_f(fb, [0.5; 4])?;
++        let v = fb.binary(BinOp::FAdd, v, half)?;
++        let v = fb.glsl(GlslOp::Floor, &[v])?;
++        let step = per_lane_f(fb, [1.0 / 8192.0; 4])?;
++        fb.binary(BinOp::FMul, v, step)?
++    } else {
++        x
++    };
+     super::bicubic::narrowed(fb, x, at.half)
+ }
+ 
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+index d95b9324d233bdee6f11fa4a499133dd45af42a6..f3e2da577edf3a07c0d3375a10b5f76443370787 100644
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1281,9 +1281,15 @@ fn select_extended(
+                     return Err(cx.invariant("an unplanned sampler slot"));
+                 };
+                 s.linear = true;
+-                // A direct linear padded plane has exactly one level. Every mip
++                // A direct padded plane or BGR10_XR_sRGB slot has one level. Every mip
+                 // filter and clamp selects that level, without specializing the sampler.
+-                let plane = form.linear_padded_plane() && shape.dim == ImageDim::D2 && !shape.array;
++                let plane = (form.linear_padded_plane()
++                    || matches!(
++                        form,
++                        crate::metal::format::ExtendedRange::Bgr10 { srgb: true }
++                    ))
++                    && shape.dim == ImageDim::D2
++                    && !shape.array;
+                 if gather.is_none() && !plane {
+                     s.fetch_levels = true;
+                     s.min_level |= form.blends_levels();
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index dc87c6c4c7344aa94a09e9a31c277b332aa604e6..010a83bcabd6fdfe126125d02470d1a71f46f9e7 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -356,7 +356,15 @@ pub(super) fn encode(
+                 }
+             };
+             // `write_codes` clamps the stored result to the full ten-bit range.
+-            linear_blend(cx, fb, &b, v, dst)?
++            let half = Form {
++                held: Held::Float(FloatFmt::Half),
++                lanes: 4,
++            };
++            let src = narrow::round(fb, half, v)?;
++            let dst = clamped(cx, fb, codes_form, dst)?;
++            let dst = narrow::round(fb, half, dst)?;
++            let mixed = linear_blend(cx, fb, &b, src, dst)?;
++            narrow::round(fb, half, mixed)?
+         }
+         _ => v,
+     };
+@@ -453,7 +461,12 @@ fn clamped(
+     codes: ExtendedRange,
+     v: Value,
+ ) -> BResult<Value> {
+-    // The endpoints are linear-light values even when the attachment holds sRGB codes.
++    // The blend clamp uses the linear XR endpoints even for the sRGB attachment.
++    let codes = if matches!(codes, ExtendedRange::Bgr10 { srgb: true }) {
++        PLANE_CODES
++    } else {
++        codes
++    };
+     let (Some(low), Some(high)) = (codes.read_value(0, false), codes.read_value(1022, false))
+     else {
+         return Err(cx.fail("an extended UNORM blend without XR color codes"));
+@@ -493,8 +506,14 @@ fn linear_blend(
+         }
+         _ => factor(fb, f, false, src),
+     };
++    let half = Form {
++        held: Held::Float(FloatFmt::Half),
++        lanes: 4,
++    };
+     let fs = weight(fb, b.source_rgb)?;
+     let fd = weight(fb, b.destination_rgb)?;
++    let fs = narrow::round(fb, half, fs)?;
++    let fd = narrow::round(fb, half, fd)?;
+     let s = fb.binary(BinOp::FMul, fs, src)?;
+     let d = fb.binary(BinOp::FMul, fd, dst)?;
+     match b.rgb_operation {
+diff --git a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
+index a0e027046bd86210b015916b268a9781f5250d46..ae572ca80ac83cc0222b136adcbadc89f8791d5b 100644
+--- a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
++++ b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
+@@ -712,6 +712,9 @@ pub(crate) fn fetched(fb: &mut FunctionBuilder<'_>, fields: Fields, x: SValue) -
+             lanes: 4,
+         };
+         let rgb = signed_srgb_decode(fb, form, v)?;
++        use crate::lower::arith::extended_range::{xr_grid, xr_half_input};
++        let rgb = xr_grid(fb, rgb)?;
++        let rgb = xr_half_input(fb, rgb)?;
+         fb.vector_shuffle(rgb, v, &[0, 1, 2, 7])?
+     } else {
+         v
+diff --git a/crates/metal2vulkan/src/lower/texture/mod.rs b/crates/metal2vulkan/src/lower/texture/mod.rs
+index 90c4aec523c062a56b02bf6c88d16d59afd0ec52..137659f5deddad2eb0eccfb03b3f7f6bb71427c4 100644
+--- a/crates/metal2vulkan/src/lower/texture/mod.rs
++++ b/crates/metal2vulkan/src/lower/texture/mod.rs
+@@ -827,6 +827,9 @@ impl TextureStrategy {
+             TextureStrategy::Write(w) => {
+                 96 + if w.guard { 48 } else { 0 }
+                     + if w.image.heap() { 40 } else { 0 }
++                    + if matches!(w.extended, Some(crate::metal::format::ExtendedRange::Bgr10 { srgb: true })) {
++                        crate::lower::arith::extended_range::XR_STORE_WORDS
++                    } else { 0 }
+                     + if w.extended.is_some() {
+                         crate::lower::arith::extended_range::ENCODE_WORDS
+                     } else {
+diff --git a/crates/metal2vulkan/src/lower/texture/slot.rs b/crates/metal2vulkan/src/lower/texture/slot.rs
+index 204e3a0546a3852ef2981f7fa2f775e85fa149c8..b2a5969906980b763d39355eff1164de76961304 100644
+--- a/crates/metal2vulkan/src/lower/texture/slot.rs
++++ b/crates/metal2vulkan/src/lower/texture/slot.rs
+@@ -1463,9 +1463,9 @@ pub(crate) fn identity_class(decl: &ImageDecl) -> Option<ImageHandleClass> {
+         && decl.dim == Dim::D2
+         && !decl.arrayed
+         && !decl.multisampled
+-        && decl
+-            .extended
+-            .is_some_and(ExtendedRange::linear_padded_plane);
++        && decl.extended.is_some_and(|form| {
++            form.linear_padded_plane() || matches!(form, ExtendedRange::Bgr10 { srgb: true })
++        });
+     let plain = !(decl.cube_as_array && !storage)
+         && (run
+             || ((plane || decl.extended.is_none())
+diff --git a/crates/metal2vulkan/src/lower/texture/words.rs b/crates/metal2vulkan/src/lower/texture/words.rs
+index eb4a69bd7078dc87766e3ca000d0c370e9051e77..debdff0a71b4a1176200b8998c39794f9ac2a315 100644
+--- a/crates/metal2vulkan/src/lower/texture/words.rs
++++ b/crates/metal2vulkan/src/lower/texture/words.rs
+@@ -1093,7 +1093,7 @@ fn read_texel(
+         }
+         WordLayout::Extended(form) => {
+             let raw = extended_raw(fb, form, (t, hi))?;
+-            crate::lower::arith::extended_range::decode(fb, form, raw, false)
++            crate::lower::arith::extended_range::decode_word(fb, form, raw)
+         }
+     }
+ }
+@@ -1255,7 +1255,7 @@ fn write_texel(
+             )
+         }
+         WordLayout::Extended(form) => {
+-            let raw = crate::lower::arith::extended_range::encode(fb, form, v)?;
++            let raw = crate::lower::arith::extended_range::encode_word(fb, form, v)?;
+             extended_words(fb, form, raw)
+         }
+     }
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs b/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
+index 17a5e6216e84aba88bce5e15e2eac96d6a569819..274d60593717c44981b8c1832bf38993bca81d1e 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
+@@ -18,9 +18,9 @@ fn constexpr_words(linear: bool, mip: SamplerMipFilter) -> u64 {
+ }
+ 
+ /// Each measured form's sample through a constexpr sampler of a nearest and a linear mip filter,
+-/// under a nearest and a linear filter, `float` and `half`. Only linear padded planes compile.
++/// under a nearest and a linear filter, `float` and `half`. Linear padded planes and BGR10_XR_sRGB compile.
+ #[test]
+-fn only_linear_padded_planes_have_a_sampled_extended_range_slot() {
++fn linear_padded_planes_and_srgb_bgr_have_a_sampled_extended_range_slot() {
+     let forms = [
+         ExtendedRange::Bgr10 { srgb: false },
+         ExtendedRange::Bgr10 { srgb: true },
+@@ -57,7 +57,12 @@ fn only_linear_padded_planes_have_a_sampled_extended_range_slot() {
+                             &mut meter(),
+                             SPIRV_WORDS,
+                         );
+-                        if matches!(form, ExtendedRange::R10X6 | ExtendedRange::Rg10X12) {
++                        if matches!(
++                            form,
++                            ExtendedRange::R10X6
++                                | ExtendedRange::Rg10X12
++                                | ExtendedRange::Bgr10 { srgb: true }
++                        ) {
+                             r.unwrap_or_else(|e| panic!("{what}: {e}"));
+                             continue;
+                         }
+@@ -76,7 +81,7 @@ fn only_linear_padded_planes_have_a_sampled_extended_range_slot() {
+             }
+         }
+     }
+-    assert_eq!(refused, 2 * 2 * 2 * 3 * (forms.len() - 2));
++    assert_eq!(refused, 2 * 2 * 2 * 3 * (forms.len() - 3));
+ }
+ 
+ /// [`sample_kernel`]'s nearest or linear sample through `through`, of `texture3d<float, sample>`

@@ -10,7 +10,7 @@ Signed-off-by: Everett <everettjf@live.com>
  1 file changed, 12 insertions(+), 1 deletion(-)
 
 diff --git a/guest/bundle/src/RgfxRotatedSurface.mm b/guest/bundle/src/RgfxRotatedSurface.mm
-index dbb784af21a41461dc8c00a9187b99eb1c35fa22..ecb4fe95e46c284e2101c2ee116edcc09a286b9a 100644
+index 5b8f570b33246c61a7b4016dcd76ffbd7e14253f..ca0e417a927f55ea7098a6862d563a9e464a7117 100644
 --- a/guest/bundle/src/RgfxRotatedSurface.mm
 +++ b/guest/bundle/src/RgfxRotatedSurface.mm
 @@ -4,6 +4,10 @@

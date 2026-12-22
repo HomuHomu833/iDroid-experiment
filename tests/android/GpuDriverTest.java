@@ -13,6 +13,11 @@ public class GpuDriverTest {
             throw new AssertionError(a.name() + " / small=" + a.small + " / " + a.probe);
     }
 
+    private static void checkCachedDriver(String expected, String... lines) {
+        String actual = Gpu.cachedDriver(Arrays.asList(lines), "install fingerprint AUTO");
+        if (!expected.equals(actual)) throw new AssertionError(actual);
+    }
+
     private static void checkAttempts() {
         List<Gpu.Driver> system = Arrays.asList(Gpu.Driver.SYSTEM);
         List<Gpu.Driver> bundled = Arrays.asList(Gpu.Driver.TURNIP, Gpu.Driver.SYSTEM, Gpu.Driver.PANVK);
@@ -498,6 +503,15 @@ public class GpuDriverTest {
         checkDriverPolicy();
         checkProbeMessages();
         checkAttempts();
+        checkCachedDriver("none");
+        checkCachedDriver("system/small (stamp matches)", "system", "install fingerprint AUTO", "small");
+        checkCachedDriver("system/small (stale)", "system", "install fingerprint PANVK", "small");
+        checkCachedDriver("turnip/adapt (stale)", "turnip", "other fingerprint AUTO", "adapt");
+        checkCachedDriver("panvk (stamp matches)", "panvk", "install fingerprint AUTO");
+        checkCachedDriver("invalid", "turnip");
+        checkCachedDriver("invalid", "unknown", "private");
+        checkCachedDriver("invalid", "system", "private", "unexpected");
+        checkCachedDriver("invalid", "panvk", "private", "adapt", "extra");
         checkDriverOrder();
         checkRenderBoxGpu();
         Gpu.Attempt system = new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);

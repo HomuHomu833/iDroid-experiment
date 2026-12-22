@@ -420,4 +420,18 @@
     <string name="settings_priv_status_shizuku_root">사용 중(Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">사용 중(Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · 탭하여 연결하거나 모드 변경</string>
+    <string name="status_failed_phantom">Android의 하위 프로세스 32개 제한 때문에 중지되었을 가능성이 있습니다. 개발자 옵션 또는 ADB에서 제한을 해제하세요.</string>
+    <string name="phantom_step_skip">이미 보이면 건너뛰기</string>
+    <string name="settings_bottom_room">Android 하단 제스처 여백</string>
+    <string name="settings_bottom_room_on">Android 바가 숨겨진 동안 하단의 검은 띠를 Android용으로 남겨 두어, iOS 하단 가장자리에서 위로 스와이프해도 Android 홈으로 이동하지 않습니다</string>
+    <string name="settings_bottom_room_off">화면이 하단 가장자리까지 표시됩니다. 이곳에서 위로 스와이프하면 Android 홈 스와이프로 처리될 수 있습니다</string>
+    <string name="settings_right_edge_home">오른쪽 가장자리 뒤로 가기 제스처로 홈 이동</string>
+    <string name="settings_right_edge_home_on">Android 오른쪽 가장자리에서 안쪽으로 스와이프하면 iOS에 전달하는 대신 iOS 홈을 누릅니다</string>
+    <string name="settings_right_edge_home_off">오른쪽 가장자리 스와이프는 Android 뒤로 가기에서 제외되어 iOS로 전달됩니다</string>
+    <string name="settings_pin_screen">Android 제스처를 차단하도록 화면 고정</string>
+    <string name="settings_pin_screen_on">열 때 Android 화면 고정을 요청하여 Android 홈, 최근 앱, 알림 창 스와이프를 차단합니다</string>
+    <string name="settings_pin_screen_off">상단 및 하단 가장자리에서 Android 시스템 제스처가 계속 작동합니다</string>
+    <string name="settings_mac_resolution">디스플레이 해상도</string>
+    <string name="settings_mac_resolution_auto_detail">자동(%1$s)</string>
+    <string name="settings_mac_resolution_desktop_override">컴퓨터에서 데스크톱 사용 설정이 우선 적용됩니다</string>
 </resources>

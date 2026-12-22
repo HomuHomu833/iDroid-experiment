@@ -16,10 +16,14 @@ import java.util.zip.ZipOutputStream;
 
 // Run against the panel APK with app_process. Change the file just after tail samples its length.
 public class LogTailTest {
+    // Odd seconds need the ZIP extended timestamp in addition to the DOS time.
+    private static final long MODIFIED = 1760000001000L;
+
     private static void check(String initial, int limit, String append, String expected) throws Exception {
         File log = File.createTempFile("tail", ".log");
         try {
             Files.write(log.toPath(), initial.getBytes(StandardCharsets.UTF_8));
+            if (!log.setLastModified(MODIFIED)) throw new AssertionError("mtime");
             ByteArrayOutputStream zip = new ByteArrayOutputStream();
             try (ZipOutputStream out = new ZipOutputStream(zip) {
                 @Override public void putNextEntry(ZipEntry entry) throws IOException {
@@ -31,7 +35,8 @@ public class LogTailTest {
                 LogShare.tail(out, "test.log", log, limit);
             }
             try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(zip.toByteArray()))) {
-                if (in.getNextEntry() == null) throw new AssertionError();
+                ZipEntry entry = in.getNextEntry();
+                if (entry == null || entry.getTime() != MODIFIED) throw new AssertionError("source time");
                 ByteArrayOutputStream data = new ByteArrayOutputStream();
                 for (int b; (b = in.read()) >= 0;) data.write(b);
                 String actual = data.toString("UTF-8").replaceFirst("^\\[the first [^\\n]+\\]\\n", "");
@@ -59,7 +64,9 @@ public class LogTailTest {
             large[large.length - 2] = '\n';
             large[large.length - 1] = 'a';
             Files.write(log.toPath(), large);
+            if (!log.setLastModified(MODIFIED)) throw new AssertionError("mtime");
             LogShare.beforeBoot(dir);
+            if (previous.lastModified() != MODIFIED) throw new AssertionError("previous boot time");
             if (previous.length() != 65536) throw new AssertionError("exact line boundary");
             large[3] = 'x';
             Files.write(log.toPath(), large);

@@ -11,8 +11,8 @@ which MTLPixelFormatGetInfoForDevice reports as color-renderable and blendable.
 Metal makes those pipeline states while a render pass into one hangs the GPU,
 so they map to R16_SFLOAT and R16G16_SFLOAT under FormatEmulation::PackedPassRefused
 for ColorAttachment and ColorAttachmentBlend alone; runtime texture creation,
-views, sampling and storage stay refused. SEMANTICS_VERSION 2473,
-RUNTIME_VERSION 2624.
+views, sampling and storage stay refused. SEMANTICS_VERSION 2494,
+RUNTIME_VERSION 2642.
 
 Test: packed_ten_bit_attachments_link_render_pipelines.
 
@@ -30,32 +30,32 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  6 files changed, 128 insertions(+), 17 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index e689164d21ec2e63ef6180719926103e4956eabb..065457a7637fe7b20b294bfbc6a8b9e4bd1b3472 100644
+index 8d7410b0da8728023d02ac42d0e6fcd4bb9a3280..47522173eaeaea31ffdef68cb707be5fb8ceb031 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2472;
-+pub const SEMANTICS_VERSION: u32 = 2473;
+-pub const SEMANTICS_VERSION: u32 = 2493;
++pub const SEMANTICS_VERSION: u32 = 2494;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 632;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2623;
-+pub const RUNTIME_VERSION: u32 = 2624;
+-pub const RUNTIME_VERSION: u32 = 2628;
++pub const RUNTIME_VERSION: u32 = 2642;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
-index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab59605c500d7d 100644
+index 01c30635cd11422600d5d002cacd0887e2fd8f19..4b229576294991cd565c10da9bb8025a91ae0d8f 100644
 --- a/crates/metal2vulkan/src/metal/format/mod.rs
 +++ b/crates/metal2vulkan/src/metal/format/mod.rs
-@@ -204,6 +204,14 @@ pub enum FormatEmulation {
+@@ -207,6 +207,14 @@ pub enum FormatEmulation {
      /// [`ycbcr_pass_refused`] states), so the pipeline is made and the runtime refuses the pass
      /// at its start. Admitted for a color attachment only (no blend: the pipeline refuses one).
      YCbCrPassRefused,
@@ -70,7 +70,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
      /// One of Apple's RGBX formats ([`x_channel`]): the bytes of its RGBA twin, whose fourth
      /// field (Metal's X) Metal reads as alpha 1 and its GPU writes as the green field's bits,
      /// held in the twin's Vulkan format. [`FormatMapping::components`] reads alpha as one for
-@@ -306,6 +314,9 @@ impl FormatEmulation {
+@@ -309,6 +317,9 @@ impl FormatEmulation {
                  matches!(usage, U::ColorAttachment | U::ColorAttachmentBlend)
              }
              FormatEmulation::YCbCrPassRefused => usage == U::ColorAttachment,
@@ -80,7 +80,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
              FormatEmulation::XChannel => matches!(
                  usage,
                  U::SampledImage
-@@ -1012,8 +1023,6 @@ macro_rules! formats_named_not_held {
+@@ -1027,8 +1038,6 @@ macro_rules! formats_named_not_held {
              | PixelFormat::RGB32Uint
              | PixelFormat::RGB32Sint
              | PixelFormat::RGB32Float
@@ -89,7 +89,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
              | PixelFormat::RGB10A82P
              | PixelFormat::RGB10A82PSRGB
              | PixelFormat::RGB10A82PPQ
-@@ -1601,6 +1610,11 @@ fn make_repr(pf: PixelFormat) -> Repr {
+@@ -1616,6 +1625,11 @@ fn make_repr(pf: PixelFormat) -> Repr {
              FormatEmulation::Decoded,
          )]),
          formats_named_not_held!() => Repr::NotImplemented,
@@ -101,7 +101,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
          formats_held_for_copies!() => copies_only_repr(pf),
          P::Depth16Unorm => Repr::Candidates(depth, vec![direct(F::D16_UNORM)]),
          P::Depth32Float => Repr::Candidates(
-@@ -1930,12 +1944,18 @@ pub fn bound_texel_format(pf: PixelFormat) -> u32 {
+@@ -1945,12 +1959,18 @@ pub fn bound_texel_format(pf: PixelFormat) -> u32 {
  
  /// The direct Vulkan format of `pf` (its first candidate), independent of any device: `None` for
  /// a format held only through its decoded twin's view ([`FormatEmulation::Decoded`], the PVRTC
@@ -122,7 +122,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
              .map(|c| c.format),
          _ => None,
      }
-@@ -2307,8 +2327,9 @@ pub(crate) fn color_output_components(pf: PixelFormat) -> Option<u8> {
+@@ -2322,8 +2342,9 @@ pub(crate) fn color_output_components(pf: PixelFormat) -> Option<u8> {
          | P::R32Float
          | P::R10UnormX6
          | P::R10UnormX6SRGB
@@ -133,7 +133,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
          P::RG8Unorm
          | P::RG8UnormSRGB
          | P::RG8Snorm
-@@ -2443,7 +2464,7 @@ pub(crate) fn write_conversion(pf: PixelFormat) -> Option<WriteConversion> {
+@@ -2458,7 +2479,7 @@ pub(crate) fn write_conversion(pf: PixelFormat) -> Option<WriteConversion> {
          });
          return Some(WriteConversion::Rules([nearest, nearest, nearest, None]));
      }
@@ -142,7 +142,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
          return Some(WriteConversion::Exact);
      }
      let rules = match pf {
-@@ -2525,8 +2546,11 @@ pub(crate) fn out_of_bounds_alpha_one(pf: PixelFormat) -> Option<bool> {
+@@ -2540,8 +2561,11 @@ pub(crate) fn out_of_bounds_alpha_one(pf: PixelFormat) -> Option<bool> {
      use PixelFormat as P;
      Some(match pf {
          P::Invalid | P::Unspecialized => return None,
@@ -156,7 +156,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
          formats_named_not_held!() => return None,
          // Nothing reads one (`copies_only`).
          formats_held_for_copies!() => return None,
-@@ -3039,12 +3063,16 @@ fn held_storage_choice(
+@@ -3054,12 +3078,16 @@ fn held_storage_choice(
      // into: Metal drops a write-only slot's writes to a 4:2:0 or 4:2:2 format
      // ([`writes_dropped`]); the 4:4:4 formats' writes, which Metal stores into both planes, and a
      // slot that reads and writes any of them, are not modelled.
@@ -176,7 +176,7 @@ index a6b780a62f0b5094fcbe9ecd85ffb53e50597d7a..9407c9f829f3beda2535ee14e0ab5960
          return Err(Unsupported::not_implemented(Feature::Format).into());
      }
 diff --git a/crates/metal2vulkan/src/metal/format/tests.rs b/crates/metal2vulkan/src/metal/format/tests.rs
-index 1ef7ec16297060efac360f838d2bfc59bc4f4381..e5bc9ba2c24469dee135768f5d04be5136ed3444 100644
+index 625f713ea223becfd738ff1a3bd86534326fe45e..ee0fbbd5452edbc7fdc8e317b45900ff39977e03 100644
 --- a/crates/metal2vulkan/src/metal/format/tests.rs
 +++ b/crates/metal2vulkan/src/metal/format/tests.rs
 @@ -89,7 +89,8 @@ fn refused_formats_are_exactly_the_documented_set() {
@@ -205,7 +205,7 @@ index 1ef7ec16297060efac360f838d2bfc59bc4f4381..e5bc9ba2c24469dee135768f5d04be51
          assert_eq!(direct_format(pf), Some(candidates[0].format));
          // `storage_image_choice` relies on it: a storage image ignores the view's mapping. The
          // first candidate is direct but for an extended-range format's raw bytes and
-@@ -1103,6 +1113,7 @@ fn formats_metal_names_are_named_and_refused_typed() {
+@@ -1125,6 +1135,7 @@ fn formats_metal_names_are_named_and_refused_typed() {
      // And `BGRA4Unorm`, held in the 4-bit word of its bits (`A4R4G4B4_UNORM_PACK16`, or
      // `ABGR4Unorm`'s word through a rotating view).
      // And the twenty held for copies alone (`copies_only`).
@@ -213,7 +213,7 @@ index 1ef7ec16297060efac360f838d2bfc59bc4f4381..e5bc9ba2c24469dee135768f5d04be51
      let bfloat = |pf| ExtendedRange::of(pf).is_some_and(ExtendedRange::bfloat);
      let rgb10a2_srgb = |pf| ExtendedRange::of(pf) == Some(ExtendedRange::Rgb10A2Srgb);
      assert_eq!(
-@@ -1110,7 +1121,7 @@ fn formats_metal_names_are_named_and_refused_typed() {
+@@ -1132,7 +1143,7 @@ fn formats_metal_names_are_named_and_refused_typed() {
              .iter()
              .filter(|&&pf| matches!(pf, formats_named_not_held!()))
              .count(),
@@ -222,7 +222,7 @@ index 1ef7ec16297060efac360f838d2bfc59bc4f4381..e5bc9ba2c24469dee135768f5d04be51
      );
      for (raw, name) in named {
          let pf = PixelFormat::try_from(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
-@@ -1129,6 +1140,29 @@ fn formats_metal_names_are_named_and_refused_typed() {
+@@ -1151,6 +1162,29 @@ fn formats_metal_names_are_named_and_refused_typed() {
          if pf == PixelFormat::BGRA4Unorm || copies_only(pf) {
              continue;
          }
@@ -252,7 +252,7 @@ index 1ef7ec16297060efac360f838d2bfc59bc4f4381..e5bc9ba2c24469dee135768f5d04be51
          assert!(matches!(pf, formats_named_not_held!()), "{name}");
          assert_eq!(aspects(pf), None, "{name}");
          assert_eq!(direct_format(pf), None, "{name}");
-@@ -2063,7 +2097,8 @@ fn out_of_bounds_alpha_follows_the_measured_formats() {
+@@ -2085,7 +2119,8 @@ fn out_of_bounds_alpha_follows_the_measured_formats() {
          let held_none = (ycbcr_format(pf).is_some() && !ycbcr(pf))
              || matches!(pf, P::RGBA16FloatXR | P::AnyDepth | P::AnyStencil)
              || matches!(pf, formats_named_not_held!())
@@ -262,7 +262,7 @@ index 1ef7ec16297060efac360f838d2bfc59bc4f4381..e5bc9ba2c24469dee135768f5d04be51
          assert_eq!(
              out_of_bounds_alpha_one(pf).is_none(),
              placeholder || held_none,
-@@ -2523,7 +2558,7 @@ fn footprint_answers_where_no_image_does() {
+@@ -2545,7 +2580,7 @@ fn footprint_answers_where_no_image_does() {
          };
          answered += 1;
          assert!(
@@ -272,21 +272,21 @@ index 1ef7ec16297060efac360f838d2bfc59bc4f4381..e5bc9ba2c24469dee135768f5d04be51
          );
          // Every candidate of the format is refused, so no device can hold its texture, whatever
 diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
-index 21e6c5a2d42431ff837fc70d6455d731e61083c9..7df8faaa6a70c6e68c04f4198e0c3025f154d130 100644
+index 6027624f217ca06c4ca23de900c7cf85ff6d6d70..f2e7e74fec722d73996a473c56600ed1cfbb1fa7 100644
 --- a/crates/metal2vulkan/src/pipeline/color_writes.rs
 +++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
-@@ -600,7 +600,8 @@ pub(crate) fn input_attachments(
-                 let pf = c.as_ref()?.pixel_format;
-                 let held_otherwise = words.contains_key(&(i as u32))
-                     || metal::format::ExtendedRange::of(pf).is_some()
--                    || metal::format::ycbcr_format(pf).is_some();
-+                    || metal::format::ycbcr_format(pf).is_some()
-+                    || metal::format::packed_codes(pf);
-                 match held_otherwise {
-                     true => None,
-                     false => Some((i as u32, metal::format::sampled_type(pf)?)),
+@@ -628,7 +628,8 @@ pub(crate) fn input_attachments(
+             let held_otherwise = words.contains_key(&(i as u32))
+                 || metal::format::ExtendedRange::of(pf).is_some()
+                 || metal::format::second_plane(pf).is_some()
+-                || metal::format::ycbcr_format(pf).is_some();
++                || metal::format::ycbcr_format(pf).is_some()
++                || metal::format::packed_codes(pf);
+             match held_otherwise {
+                 true => None,
+                 false => Some((i as u32, metal::format::sampled_type(pf)?)),
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index 4278a52435fb1ec9a64ffa584c515ca40d66c6ee..c70085f5f03461359df9ca063b8128d88e025975 100644
+index 5b95412273e6202877c78193f6bff20f0648b839..bdaae0ff917fddaf1dcef5cf78ba78035123959d 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
 @@ -228,6 +228,7 @@ fn textured_fetches(r: &RenderLinkInputs, fs: Option<&StageInterface>) -> Result
@@ -298,10 +298,10 @@ index 4278a52435fb1ec9a64ffa584c515ca40d66c6ee..c70085f5f03461359df9ca063b8128d8
              let refused = Unsupported::not_implemented(Feature::Format);
              return Err(refused.at_attachment(Attachment::Color(color)).into());
 diff --git a/crates/metal2vulkan/src/pipeline/link/tests/render.rs b/crates/metal2vulkan/src/pipeline/link/tests/render.rs
-index 6880d527d8a4cb2e9ac268d8e83ecf7b71dd22e4..9d28dce7bc4ce1bcf6356011c24d1b29fb9acbd4 100644
+index e8117ef4ed91f3454d89f758524a8e36e1b01f27..7a65e3583b68ffcc418c3b74e0b7bf4755bf1112 100644
 --- a/crates/metal2vulkan/src/pipeline/link/tests/render.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/tests/render.rs
-@@ -2479,6 +2479,52 @@ fn the_graphics_state_masks_the_colors_the_fragment_function_writes() {
+@@ -2525,6 +2525,52 @@ fn the_graphics_state_masks_the_colors_the_fragment_function_writes() {
      assert_eq!(outputs(None), 0, "no fragment function");
  }
  

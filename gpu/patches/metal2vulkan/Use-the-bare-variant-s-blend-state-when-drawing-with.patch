@@ -23,29 +23,34 @@ blend state and the rendered colour/alpha pixels.
 
 Upstream-Status: Pending
 Signed-off-by: Misaka-Zhao <129380099+Misaka-Zhao@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/render.rs     |  96 ++++++++----
+ crates/metal2vulkan-runtime/src/render.rs     |  91 ++++++----
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
- .../src/tests/two_plane_targets.rs            | 147 ++++++++++++++++++
+ .../src/tests/two_plane_targets.rs            | 156 ++++++++++++++++++
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- crates/metal2vulkan/tests/golden_hashes.tsv   |   2 +-
- 5 files changed, 215 insertions(+), 33 deletions(-)
+ 4 files changed, 219 insertions(+), 31 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 28a0d05b83dbe25385f836de723d676594b00a94..161f3a5443778af5df35e6ae741e94bfe7245fe3 100644
+index 3e5ef498e542b6900cf640362177f6ce1d4db549..5dfa167ccf6e47629b106ea445c1bfbdc8164b4c 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -127,7 +127,8 @@ use metal2vulkan::metal::{
+@@ -127,10 +127,10 @@ use metal2vulkan::metal::{
      BindingAccess, PrimitiveTopologyClass, TessellationControlPointIndexType, TextureUsage,
  };
  use metal2vulkan::pipeline::{
 -    specialize, Axis, BufferKind, CombinedSampler, DescriptorSetLayout, MeshPipelineDescriptor,
+-    NumberedSampler, PrecisionNote, PushField, PushLoc, RenderPipeline, RenderPipelineDescriptor,
+-    RenderPipelineKeys, RuntimeFact, SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey, Stage,
+-    StageEntries, StageSource, VertexStride,
 +    specialize, Axis, BufferKind, CombinedSampler, DescriptorSetLayout, GraphicsState,
-+    MeshPipelineDescriptor,
-     NumberedSampler, PrecisionNote, PushField, PushLoc, RenderPipeline, RenderPipelineDescriptor,
-     RenderPipelineKeys, RuntimeFact, SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey, Stage,
-     StageEntries, StageSource, VertexStride,
-@@ -179,6 +180,16 @@ impl RenderPipelineState {
++    MeshPipelineDescriptor, NumberedSampler, PrecisionNote, PushField, PushLoc, RenderPipeline,
++    RenderPipelineDescriptor, RenderPipelineKeys, RuntimeFact, SamplerRef, SlotClass,
++    SlotInterface, SlotRef, SpecKey, Stage, StageEntries, StageSource, VertexStride,
+ };
+ use metal2vulkan::Budget;
+ use std::ffi::CString;
+@@ -179,6 +179,16 @@ impl RenderPipelineState {
              })
          })
      }
@@ -62,7 +67,7 @@ index 28a0d05b83dbe25385f836de723d676594b00a94..161f3a5443778af5df35e6ae741e94bf
  }
  
  pub(crate) struct RenderInner {
-@@ -920,6 +931,9 @@ struct Bare {
+@@ -925,6 +935,9 @@ struct Bare {
      /// The second translation's stage modules, and its words twin's where the content has one
      /// (empty where it has none); `None` where the content's own modules serve.
      modules: Option<(Vec<Module>, Vec<Module>)>,
@@ -72,7 +77,7 @@ index 28a0d05b83dbe25385f836de723d676594b00a94..161f3a5443778af5df35e6ae741e94bf
      cells: Cells,
      /// The words twin's `VkPipeline`s of this form, where the content has a words twin.
      word_cells: Cells,
-@@ -2199,6 +2213,30 @@ impl Fixed {
+@@ -2224,6 +2237,30 @@ impl Fixed {
          }
      }
  
@@ -103,7 +108,7 @@ index 28a0d05b83dbe25385f836de723d676594b00a94..161f3a5443778af5df35e6ae741e94bf
      /// The fixed-function state the translator states for `pipeline`.
      fn of(pipeline: &RenderPipeline) -> Fixed {
          let g = &pipeline.graphics;
-@@ -2229,26 +2267,7 @@ impl Fixed {
+@@ -2254,26 +2291,7 @@ impl Fixed {
                  offset: attribute.offset,
              })
              .collect();
@@ -131,41 +136,31 @@ index 28a0d05b83dbe25385f836de723d676594b00a94..161f3a5443778af5df35e6ae741e94bf
          let colors = (g.color_attachments.iter())
              .map(|attachment| {
                  attachment
-@@ -2781,20 +2800,24 @@ impl RenderCompiled {
-                     None
-                 }
-                 (inputs_used, bare_pipe) => {
--                    let modules = match (inputs_used, bare_pipe) {
--                        (false, _) => None,
--                        (true, Some(bare_pipe)) => Some(Bare::modules(
--                            core,
--                            bare_pipe,
--                            &draws,
--                            (window, twin),
--                            &content,
--                        )?),
-+                    let (modules, blends) = match (inputs_used, bare_pipe) {
-+                        (false, _) => (None, None),
-+                        (true, Some(bare_pipe)) => (
-+                            Some(Bare::modules(
-+                                core,
-+                                bare_pipe,
-+                                &draws,
-+                                (window, twin),
-+                                &content,
-+                            )?),
-+                            Some(Fixed::blends(&bare_pipe.graphics)),
-+                        ),
-                         (true, None) => unreachable!(),
-                     };
-                     Some(Box::new(Bare {
-                         pass: bare_pass,
-                         modules,
-+                        blends,
-                         cells: Cells::default(),
-                         word_cells: Cells::default(),
-                     }))
-@@ -3034,6 +3057,16 @@ impl RenderCompiled {
+@@ -2829,16 +2847,18 @@ impl RenderCompiled {
+             }
+             let bare_pass = passes.compat(core, &fixed.form(), false)?;
+             let twin = words.is_some();
+-            let modules = match (draws.inputs, bare) {
+-                (false, _) => None,
+-                (true, Some(bare)) => {
+-                    Some(Bare::modules(core, bare, &draws, (window, twin), &content)?)
+-                }
++            let (modules, blends) = match (draws.inputs, bare) {
++                (false, _) => (None, None),
++                (true, Some(bare)) => (
++                    Some(Bare::modules(core, bare, &draws, (window, twin), &content)?),
++                    Some(Fixed::blends(&bare.graphics)),
++                ),
+                 (true, None) => return Err(draw_input(DrawInputCause::DescriptorSet)),
+             };
+             let bare = Bare {
+                 pass: bare_pass,
+                 modules,
++                blends,
+                 cells: Cells::default(),
+                 word_cells: Cells::default(),
+             };
+@@ -3099,6 +3119,16 @@ impl RenderCompiled {
          }
      }
  
@@ -182,7 +177,7 @@ index 28a0d05b83dbe25385f836de723d676594b00a94..161f3a5443778af5df35e6ae741e94bf
      /// Whether a draw with `tables` bound runs the words twin: where a stage declares
      /// `SpecKey::TexelBufferWords`, a texture buffer held as words bound at a texture buffer slot
      /// a function declares, or, where one reaches a texture buffer through a handle, a live texture
-@@ -3549,7 +3582,8 @@ impl RenderCompiled {
+@@ -3615,7 +3645,8 @@ impl RenderCompiled {
              multisample = multisample.push_next(&mut locations);
          }
          let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
@@ -193,10 +188,10 @@ index 28a0d05b83dbe25385f836de723d676594b00a94..161f3a5443778af5df35e6ae741e94bf
              blend = blend.logic_op_enable(true).logic_op(op);
          }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 395705d455c64cfa1c9e47dd346d2d309763a27d..d1fe2954430b00147ea15a90d750447b58d29eca 100644
+index 8723c0cdc72e5e5f986bdc0f4fe09e83fc22afc8..13a34b92c7e67833603ffe9ffd5ff2a697ae974c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1068,6 +1068,7 @@ labels! {
+@@ -1117,6 +1117,7 @@ labels! {
      TwoPlaneHeapTarget = "two_plane_heap_target",
      TwoPlaneKernels = "two_plane_kernels",
      TwoPlaneMultiply = "two_plane_multiply",
@@ -205,10 +200,10 @@ index 395705d455c64cfa1c9e47dd346d2d309763a27d..d1fe2954430b00147ea15a90d750447b
      TwoPlaneRefusals = "two_plane_refusals",
      TwoPlaneSurface = "two_plane_surface",
 diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-index 3f36828f2213388ea62cf7d56683d797f086c012..1b479a4b01c4fe82d412f6b3ed8d9a2bf37c6d47 100644
+index af370624ab8d47fcb0ad573007f84fe9220e736a..5b7757f747742fd00dce4441b122895fd8c32be8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-@@ -1338,4 +1338,151 @@ mod on_device {
+@@ -1350,4 +1350,160 @@ mod on_device {
              drop((color0, c1, c2, c3, state, queue));
          });
      }
@@ -356,33 +351,29 @@ index 3f36828f2213388ea62cf7d56683d797f086c012..1b479a4b01c4fe82d412f6b3ed8d9a2b
 +                 mixed={} both planes exact",
 +                core.render_pass_inputs, core.raster_order, mixed
 +            );
-+            drop((state, command_buffer, queue, target0, source, other, buffer, block));
++            drop((
++                state,
++                command_buffer,
++                queue,
++                target0,
++                source,
++                other,
++                buffer,
++                block,
++            ));
 +        });
 +    }
  }
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 43392ae23293aea3c8f40fb353f1cc68de52074f..0c946563ba82eeb5af50c12c2e3fe4ddeab3ec10 100644
+index 2836bc8a14b540836b8725b725c0cf2bfeb577fc..64becb19d9a61722381083bc61db5964463ec2ea 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 636;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 641;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2632;
-+pub const RUNTIME_VERSION: u32 = 2633;
+-pub const RUNTIME_VERSION: u32 = 2649;
++pub const RUNTIME_VERSION: u32 = 2650;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
-diff --git a/crates/metal2vulkan/tests/golden_hashes.tsv b/crates/metal2vulkan/tests/golden_hashes.tsv
-index 622e6e7593c4e3d101b13adfc99cd197b9d13bd6..4adffa5d56696b7efd5fdd524114e7e172b65dd2 100644
---- a/crates/metal2vulkan/tests/golden_hashes.tsv
-+++ b/crates/metal2vulkan/tests/golden_hashes.tsv
-@@ -4,7 +4,7 @@
- # A cell is the first 64 bits of SHA-256 over the final SPIR-V of its subject, or its
- # refusal class. A cell that changes under an unchanged fixture source and profile
- # fingerprint needs cache::SEMANTICS_VERSION above the semantics line, its bless's.
--semantics	2486
-+semantics	2489
- profile	amd-780m-hawkpoint-radv	d7a544dfc4bc3e5c
- profile	amd-780m-radv	d7a544dfc4bc3e5c
- profile	amd-rdna2-apu-radv	97743e61c7d2d5e5

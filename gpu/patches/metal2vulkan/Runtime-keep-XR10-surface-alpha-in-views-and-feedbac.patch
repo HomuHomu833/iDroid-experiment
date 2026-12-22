@@ -8,17 +8,18 @@ Give the cache a two-plane constructor for storage-capable colour with a separat
 
 Signed-off-by: Everett <everettjf@live.com>
 Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/render_encoder.rs                     |   7 +-
  .../src/tests/two_plane_targets.rs            | 140 +++++++++++-------
- crates/metal2vulkan-runtime/src/texture.rs    | 124 +++++++++++-----
- 3 files changed, 175 insertions(+), 96 deletions(-)
+ crates/metal2vulkan-runtime/src/texture.rs    | 127 +++++++++++-----
+ 3 files changed, 177 insertions(+), 97 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index ad47f3680dc9e79d9119a60c069269e976cc09c8..240dea6763cc64dfd849d280993611cb578fe8fc 100644
+index 1ddd9dad8d532d1413c03cb313cfc9abb9eef532..fe2d9bd6d67d3d38378dc5aa0921f47ae5e78310 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -6035,7 +6035,12 @@ impl RenderCommandEncoder {
+@@ -6288,7 +6288,12 @@ impl RenderCommandEncoder {
              // format query made the plane so (`Plan::plane_loop`).
              if draws.planes_fetched.binary_search(&color).is_ok() {
                  let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
@@ -33,10 +34,10 @@ index ad47f3680dc9e79d9119a60c069269e976cc09c8..240dea6763cc64dfd849d280993611cb
                      return fetched();
                  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-index 1b479a4b01c4fe82d412f6b3ed8d9a2bf37c6d47..37e897c79a41eefc1b9d7239c25406e7833bdd4d 100644
+index 5b7757f747742fd00dce4441b122895fd8c32be8..785ead93a500a3fae76e434504e23552110af99d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-@@ -1274,68 +1274,98 @@ mod on_device {
+@@ -1286,68 +1286,98 @@ mod on_device {
              let state = state(name, &device, &d);
              let _textures = (device.grant_indices(IndexClass::Texture, 1, 2))
                  .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -191,10 +192,10 @@ index 1b479a4b01c4fe82d412f6b3ed8d9a2bf37c6d47..37e897c79a41eefc1b9d7239c25406e7
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f772cc8e1e 100644
+index 9413ba42c84c4a6f65eed30312bf7796f0ff4d5e..f27e21e0b10cb71698cbe96a63629c5eb7a32271 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -308,7 +308,7 @@ pub(crate) struct TextureInner {
+@@ -339,7 +339,7 @@ impl TextureInner {
  struct Planes {
      plane: Texture,
      /// An alpha plane's view that is the texture's element of set 2, read with its byte in every
@@ -203,33 +204,36 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
      /// `None` for one they do not read, which has no element there, and for a chroma plane, whose
      /// element is its own sampled view (`Device::texture_answered` names the element's readers).
      /// It goes before the plane's image.
-@@ -2431,8 +2431,24 @@ impl Device {
-                 (None, vk::ImageLayout::UNDEFINED, plan.home())
-             }
-             Source::Over(buffer, offset, bytes_per_row, _) => {
--                let checked =
-+                let mut checked =
-                     check_over(core, &d, &shape, &mut plan, buffer, *offset, *bytes_per_row)?;
-+                // A linear image lives in GENERAL. Fetch needs the second plane
-+                // at home in the feedback layout throughout the render pass.
-+                if matches!(unplaced, Unplaced::FeedbackAlpha)
-+                    && plan
-+                        .usage
-+                        .contains(vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT)
-+                {
-+                    checked = Err(OverCause::LinearFeatures);
-+                    plan.home = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
-+                } else if plan.plane_loop
-+                    && answered.is_some()
-+                    && !plan.linear_loop
-+                    && checked.is_ok()
-+                {
-+                    checked = Err(OverCause::LinearFeatures);
-+                }
-                 if let (Err(cause), Unplaced::Refuse) = (checked, unplaced) {
-                     return Err(Error::Refused(Refusal::TextureNotInPlace { cause }));
-                 }
-@@ -2690,18 +2706,16 @@ impl Device {
+@@ -2831,9 +2831,26 @@ impl Device {
+                         }
+                         Form::Tiled
+                     }
+-                    Unplaced::Copy | Unplaced::Refuse => {
++                    Unplaced::Copy | Unplaced::Refuse | Unplaced::FeedbackAlpha => {
+                         let (at, pitch) = (*offset, *bytes_per_row);
+-                        let checked = check_over(core, &d, &shape, &mut plan, buffer, at, pitch)?;
++                        let mut checked =
++                            check_over(core, &d, &shape, &mut plan, buffer, at, pitch)?;
++                        // A linear image lives in GENERAL. Fetch needs the second plane
++                        // at home in the feedback layout throughout the render pass.
++                        if matches!(unplaced, Unplaced::FeedbackAlpha)
++                            && plan
++                                .usage
++                                .contains(vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT)
++                        {
++                            checked = Err(OverCause::LinearFeatures);
++                            plan.home = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
++                        } else if plan.plane_loop
++                            && answered.is_some()
++                            && !plan.linear_loop
++                            && checked.is_ok()
++                        {
++                            checked = Err(OverCause::LinearFeatures);
++                        }
+                         if let (Err(cause), Unplaced::Refuse) = (checked, unplaced) {
+                             return Err(Error::Refused(Refusal::TextureNotInPlace { cause }));
+                         }
+@@ -3118,18 +3135,16 @@ impl Device {
          //   (`LoweringInputs::two_plane_slots`, `two_plane_handles`), where shaders read the
          //   texture: its usage has `ShaderRead`, Metal's unknown usage among them;
          // - a draw's `[[color(n)]]` read of its attachment's alpha (`PushField::FetchedPlane`),
@@ -252,7 +256,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
          // second image of a texture whose own image holds the first plane ([`Image`]'s `plane`)
          // is the element where it has a sampled view, made for the first reader or the second
          // (`Plan::second_plane`). A reader added later names itself here, with the view it reads.
-@@ -5979,6 +5993,8 @@ enum Unplaced {
+@@ -6710,6 +6725,8 @@ enum Unplaced {
      /// It makes the counted copy, an image of its own ([`Form::Copied`]):
      /// [`Buffer::new_texture`].
      Copy,
@@ -260,8 +264,8 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
 +    FeedbackAlpha,
      /// It refuses ([`Refusal::TextureNotInPlace`]): [`Buffer::new_texture_in_place`].
      Refuse,
- }
-@@ -6695,7 +6711,10 @@ impl TextureInner {
+     /// It makes none in place: a tiled texture is an image of its own whatever the linear image
+@@ -7441,7 +7458,10 @@ impl TextureInner {
      /// a two-plane YCbCr texture's chroma plane or an alpha plane, which a command that reaches
      /// the texture reaches too; `None` for any other texture.
      pub(crate) fn plane_texture(&self) -> Option<&Arc<TextureInner>> {
@@ -273,7 +277,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
      }
  
      /// The alpha plane over a surface's second plane of a texture of a format with a second plane
-@@ -6703,7 +6722,9 @@ impl TextureInner {
+@@ -7449,7 +7469,9 @@ impl TextureInner {
      /// renders as an attachment of its own; `None` for any other texture.
      pub(crate) fn alpha_plane(&self) -> Option<&Texture> {
          let second = formats::second_plane(self.descriptor.pixel_format).is_some();
@@ -284,7 +288,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
              .filter(|_| second)
              .map(|planes| &planes.plane)
      }
-@@ -7483,9 +7504,8 @@ impl Texture {
+@@ -8239,9 +8261,8 @@ impl Texture {
          if p.storage_mode == StorageMode::Memoryless {
              return Err(Error::Refused(Refusal::MemorylessView));
          }
@@ -296,7 +300,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
          if inner.planes.is_some() && inner.alpha_plane().is_none() {
              return Err(Error::Unsupported(Gap::YCbCrPlanes {
                  pixel_format: p.pixel_format,
-@@ -7590,7 +7610,12 @@ impl Texture {
+@@ -8346,7 +8367,12 @@ impl Texture {
          // does not make.
          let reaches = plan.read || plan.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
          let second = formats::second_plane(pixel_format).is_some();
@@ -310,7 +314,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
          if (second || inner.imaged().plane.is_some()) && reaches && !own_plane {
              return gap(TextureViewKind::SecondPlane);
          }
-@@ -7702,11 +7727,13 @@ impl Texture {
+@@ -8458,11 +8484,13 @@ impl Texture {
          ));
          // Where shaders read it over a second plane, its element of set 2: a view of the plane of
          // its levels and slices, through the plane's own mapping, as the texture's element is.
@@ -329,7 +333,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
          let plane = planes.zip(plan.second_of(&d).and_then(|second| second.sampled));
          let plane_view = |(plane, (components, aspect)): (&Arc<Image>, _)| {
              let usage = sampled_view_usage(plane.made_usage, None, components);
-@@ -10091,13 +10118,10 @@ impl Buffer {
+@@ -11124,13 +11152,10 @@ impl Buffer {
      /// size, each in place where the device's linear image takes it and the counted copy elsewhere,
      /// as [`Buffer::new_texture`] makes them. Where its usage has `ShaderRead`, the alpha plane's
      /// view, its byte in every lane, is the texture's element of the second-plane array, from which
@@ -347,7 +351,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
      ///
      /// Err: [`Gap::TextureFormat`] for a format not held as its planes;
      /// [`Refusal::YCbCrTargetExtent`] for an `RGB8_420_2P` texture of `RenderTarget` usage, or of
-@@ -10119,7 +10143,7 @@ impl Buffer {
+@@ -11152,7 +11177,7 @@ impl Buffer {
          let d = self.over_descriptor(descriptor);
          let pf = d.pixel_format;
          if formats::second_plane(pf).is_some() {
@@ -356,7 +360,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
          }
          let gap = || {
              Error::Unsupported(Gap::TextureFormat {
-@@ -10240,28 +10264,42 @@ impl Buffer {
+@@ -11273,28 +11298,42 @@ impl Buffer {
          Ok(texture)
      }
  
@@ -409,7 +413,7 @@ index 8d6ae6efd5fc213c65825646f7cb6654324f2287..3594713dbeccfcbf6ba79a2ab75d96f7
              || d.texture_type != TextureType::Type2D
              || d.mipmap_level_count != 1
              || d.sample_count != 1
-@@ -10281,10 +10319,16 @@ impl Buffer {
+@@ -11314,10 +11353,16 @@ impl Buffer {
              swizzle: TextureSwizzleChannels::DEFAULT,
              ..*d
          };

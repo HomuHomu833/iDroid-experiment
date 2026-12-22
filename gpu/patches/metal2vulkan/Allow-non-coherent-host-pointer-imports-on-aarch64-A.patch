@@ -42,19 +42,19 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  crates/metal2vulkan-runtime/src/coherence.rs  |  27 +-
  crates/metal2vulkan-runtime/src/device.rs     |  17 +-
  crates/metal2vulkan-runtime/src/import.rs     |  98 ++++-
- crates/metal2vulkan-runtime/src/memory.rs     |  46 +++
+ crates/metal2vulkan-runtime/src/memory.rs     |  46 ++
  .../src/tests/coherence.rs                    |  32 +-
  .../src/tests/host_in_place.rs                |  96 ++++-
- .../metal2vulkan-runtime/src/tests/import.rs  | 391 +++++++++++++++++-
+ .../metal2vulkan-runtime/src/tests/import.rs  | 393 +++++++++++++++++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   2 +
  crates/metal2vulkan-runtime/src/texture.rs    |  13 +
- 12 files changed, 699 insertions(+), 87 deletions(-)
+ 12 files changed, 700 insertions(+), 88 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 0626347f87ca544f2d44b0fb757b41d30ce576d4..6465c170e93120887422adca7d5cf8ba6593c345 100644
+index e982d275a6bc2dc53bf3fe896ae15624d7339aef..9ce89bc878a2db30cc511543ae636a1c3fd93f7e 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -821,8 +821,8 @@ until it retires, and where the Shared type is not host-coherent its submissions
+@@ -854,8 +854,8 @@ until it retires, and where the Shared type is not host-coherent its submissions
  its completion settles none of it. Unlike `use_heap`, it orders no hazard and moves no heap
  texture an alias's write left stale.
  
@@ -65,7 +65,7 @@ index 0626347f87ca544f2d44b0fb757b41d30ce576d4..6465c170e93120887422adca7d5cf8ba
  `shared_invalidates` count the calls, `shared_flushed_bytes` and `shared_invalidated_bytes` their
  bytes, and `shared_coherence_failures` the calls that did not return success; the work goes on
  after one. `shared_reach_flushed_bytes`, `shared_retire_flushed_bytes`,
-@@ -836,13 +836,12 @@ measures; Metal has no counterpart. On a device whose Shared type is host-cohere
+@@ -869,13 +869,12 @@ measures; Metal has no counterpart. On a device whose Shared type is host-cohere
  0, and no clock is read for them.
  
  On a device whose Shared type is not host-coherent, a range that a command buffer reaches only
@@ -85,7 +85,7 @@ index 0626347f87ca544f2d44b0fb757b41d30ce576d4..6465c170e93120887422adca7d5cf8ba
  
  ### Imported blocks
  
-@@ -855,9 +854,12 @@ consumer's.
+@@ -888,9 +887,12 @@ consumer's.
  - `Device::import_host_memory(pointer, len, release)` (unsafe) imports host memory by its address
    (`VK_EXT_external_memory_host`), at a multiple of the device's
    `minImportedHostPointerAlignment`, into the first memory type the pointer's query offers that is
@@ -101,7 +101,7 @@ index 0626347f87ca544f2d44b0fb757b41d30ce576d4..6465c170e93120887422adca7d5cf8ba
    instead. On NVIDIA's Linux driver (620.70.06, an RTX 3090), a pointer into a mapping of a
    udmabuf is refused with `VK_ERROR_OUT_OF_DEVICE_MEMORY` in each type its query offers, and the
    process's later allocations fail too: a device-local one after either refusal, and a host-cached
-@@ -948,8 +950,8 @@ consumer writes a dma-buf's pages through its own cached mapping. No Vulkan quer
+@@ -983,8 +985,8 @@ consumer writes a dma-buf's pages through its own cached mapping. No Vulkan quer
  driver's GPU mapping of a dma-buf from another driver sees the CPU's caches. So the dma-buf rule's
  coherence condition is a proxy: the Shared type's flag, which tells whether the device's
  host-cached memory is coherent. Where it is not, the rule refuses every dma-buf
@@ -112,7 +112,7 @@ index 0626347f87ca544f2d44b0fb757b41d30ce576d4..6465c170e93120887422adca7d5cf8ba
  Mesa's Intel driver and the i915 kernel driver (read in the sources of Mesa 26.3.1 and Linux 7.3,
  not run), the fd's query offers a write-combined, host-coherent type first, and the kernel driver
  maps a dma-buf from another driver with no cache coherency, so the GPU can read bytes older than
-@@ -962,9 +964,9 @@ as a host write to that memory. rt imports a dma-buf only into a host-visible, h
+@@ -997,9 +999,9 @@ as a host write to that memory. rt imports a dma-buf only into a host-visible, h
  memory type, on a device whose Shared type is host-coherent, and refuses otherwise
  (`Limit::ImportCoherence`, `Limit::ImportType`), so no flush or invalidate is owed.
  
@@ -153,10 +153,10 @@ index 10a94fe0a92cdef6e0b9315135d9cefc8533007b..dc6468219532500b9331681a39f8e886
      pub(crate) fn is_of(&self, core: &Arc<Core>) -> bool {
          Weak::as_ptr(&self.claim.core) == Arc::as_ptr(core)
 diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
-index 78521859d1cab865ba28bb571c24fe251e897141..e61efcf37fa0a760013f394c6670b86317014786 100644
+index f85cc24c7a57f7b43de6c8de35e0fc67ed665c62..64e498bc91878dbbd5f4a07489b377788dfc0d7b 100644
 --- a/crates/metal2vulkan-runtime/src/buffer.rs
 +++ b/crates/metal2vulkan-runtime/src/buffer.rs
-@@ -670,12 +670,12 @@ pub(crate) trait BufferObject {
+@@ -677,12 +677,12 @@ pub(crate) trait BufferObject {
          self.object().contents.map(Mapping::get)
      }
  
@@ -222,10 +222,10 @@ index 89564c133a1306fc4374da12deb6aed5d71c4074..f5e2f878d46a57351402d399c655838c
          }
          let base = memory.base();
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index b496fd0ae903866fc1709e91e210e8c18c99cbf3..56c794251f1791739ac8367fc3df807ff233f6bb 100644
+index b272f80e75d025744773d4374331e6e3f7a2b4d4..45f5830e4da5f34579b1049c3f16fad1987307d2 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1085,6 +1085,7 @@ impl Device {
+@@ -1127,6 +1127,7 @@ impl Device {
              &device,
              &capabilities.extensions,
          );
@@ -233,7 +233,7 @@ index b496fd0ae903866fc1709e91e210e8c18c99cbf3..56c794251f1791739ac8367fc3df807f
          // SAFETY: the device was made from `raw` with `capabilities.extensions`.
          let imports = unsafe {
              Imports::new(
-@@ -1093,13 +1094,16 @@ impl Device {
+@@ -1135,13 +1136,16 @@ impl Device {
                  &device,
                  &capabilities.extensions,
                  &capabilities.memory,
@@ -251,7 +251,7 @@ index b496fd0ae903866fc1709e91e210e8c18c99cbf3..56c794251f1791739ac8367fc3df807f
          // SAFETY: as above.
          let exports = unsafe { Exports::new(vk_instance, raw, &device, &capabilities.extensions) };
          let fault = (capabilities
-@@ -1169,6 +1173,15 @@ impl Device {
+@@ -1211,6 +1215,15 @@ impl Device {
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
              max_vertex_stride: limits.max_vertex_input_binding_stride,
          };
@@ -267,17 +267,17 @@ index b496fd0ae903866fc1709e91e210e8c18c99cbf3..56c794251f1791739ac8367fc3df807f
          let resolve_modes = ResolveModes {
              depth: vulkan12.supported_depth_resolve_modes,
              stencil: vulkan12.supported_stencil_resolve_modes,
-@@ -1203,7 +1216,7 @@ impl Device {
+@@ -1246,7 +1259,7 @@ impl Device {
              consumer_features,
              queue,
              memory_types,
 -            coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
 +            coherence,
              device_local,
+             lazily_allocated,
              unified_memory,
-             adreno_two_subpasses: vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY,
 diff --git a/crates/metal2vulkan-runtime/src/import.rs b/crates/metal2vulkan-runtime/src/import.rs
-index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5e8d3df0d 100644
+index de0c00c70d8df39faa83fe2d739d78b703a52463..089abbd6960ef1cd56573f7efdf600f20fad9746 100644
 --- a/crates/metal2vulkan-runtime/src/import.rs
 +++ b/crates/metal2vulkan-runtime/src/import.rs
 @@ -25,11 +25,12 @@
@@ -352,7 +352,7 @@ index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5
              #[cfg(unix)]
              dma_buf_types,
          }
-@@ -567,6 +595,32 @@ pub(crate) fn host_type(offered: u32, listed: u32, coherent: u32) -> Option<u32>
+@@ -678,6 +706,32 @@ pub(crate) fn host_type(offered: u32, listed: u32, coherent: u32) -> Option<u32>
      (bits != 0).then(|| bits.trailing_zeros())
  }
  
@@ -385,7 +385,7 @@ index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5
  impl Device {
      /// `newBufferWithBytesNoCopy:length:options:deallocator:`'s memory, from a Linux dma-buf: a
      /// block over the first `len` bytes of the dma-buf `fd`, for the consumer to place buffers in
-@@ -610,8 +664,8 @@ impl Device {
+@@ -721,8 +775,8 @@ impl Device {
      /// the rule does not take refuses it, and so does a device whose Shared memory type is not
      /// host-coherent, whatever it offers: the consumer writes the pages through its own cached
      /// mapping, and no Vulkan query says whether the driver's mapping of the dma-buf sees the
@@ -396,7 +396,7 @@ index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5
      ///
      /// Err: [`Limit::NoImport`] where the device does not import a dma-buf;
      /// [`Limit::ImportCoherence`] where the device's Shared memory type is not host-coherent;
-@@ -681,6 +735,7 @@ impl Device {
+@@ -791,6 +845,7 @@ impl Device {
          let own = Own::Import {
              handle,
              memory_type: index,
@@ -404,7 +404,7 @@ index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5
          };
          match unsafe { memory::import(core, &info, handle.vk(), None, own) } {
              Ok(memory) => {
-@@ -932,8 +987,14 @@ impl Device {
+@@ -1041,8 +1096,14 @@ impl Device {
      ///
      /// It imports into the first memory type the pointer's query
      /// (`vkGetMemoryHostPointerPropertiesEXT`) offers that is host-visible and host-coherent and
@@ -421,7 +421,7 @@ index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5
      /// driver may refuse memory of some kinds at the import itself (RADV, Mesa 26.2, refused the
      /// pages of a shared mapping of a memfd with `VK_ERROR_INVALID_EXTERNAL_HANDLE`, after its
      /// query offered a type), which returns its [`Error::Vulkan`] with nothing imported.
-@@ -1004,13 +1065,19 @@ impl Device {
+@@ -1113,13 +1174,19 @@ impl Device {
          .map_err(Error::vulkan("vkGetMemoryHostPointerPropertiesEXT"))?;
          let needs = memory::import_requirements(core, len, handle.vk());
          let offered = properties.memory_type_bits;
@@ -448,7 +448,7 @@ index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5
          check_size(handle, len, &needs)?;
          let mut import = vk::ImportMemoryHostPointerInfoEXT::default()
              .handle_type(handle.vk())
-@@ -1033,6 +1100,7 @@ impl Device {
+@@ -1141,6 +1208,7 @@ impl Device {
                  Own::Import {
                      handle,
                      memory_type: index,
@@ -457,7 +457,7 @@ index 0c2e08db8a27e335891c9326878a2cc6627ef42d..ca411ff601705ba287c67f9af44d9ed5
              )
          }
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index e716ead46a0830d3fb10740c2141337d2fc8db2b..8d22b67580877c78bab0e03f7359d7ce16ed3aab 100644
+index 6dc0f15476c39f05bfc4386351931c38cc9f8581..157337788015ef30a404ee756e458c42c2bfd570 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
 @@ -549,6 +549,10 @@ pub(crate) enum Own {
@@ -471,7 +471,7 @@ index e716ead46a0830d3fb10740c2141337d2fc8db2b..8d22b67580877c78bab0e03f7359d7ce
      },
      /// A dedicated allocation the consumer shares by a handle of `handle`'s kind ([`export`],
      /// [`export_surface`]), of `bytes`, its allocation size.
-@@ -3963,6 +3967,38 @@ pub(crate) unsafe fn import(
+@@ -4060,6 +4064,38 @@ pub(crate) unsafe fn import(
          }));
      }
      let (id, allocation) = core.pool.own_numbers();
@@ -510,7 +510,7 @@ index e716ead46a0830d3fb10740c2141337d2fc8db2b..8d22b67580877c78bab0e03f7359d7ce
      let address = vk::BufferDeviceAddressInfo::default().buffer(buffer);
      // SAFETY: the buffer has device-address usage and is bound.
      let address = unsafe { device.get_buffer_device_address(&address) };
-@@ -4446,6 +4482,16 @@ fn free_own(core: &Core, memory: &Memory, release: Option<Release>) {
+@@ -4555,6 +4591,16 @@ fn free_own(core: &Core, memory: &Memory, release: Option<Release>) {
          core.counters.fall(Gauge::SurfaceBuffers);
          return;
      }
@@ -774,7 +774,7 @@ index b762f9f40b4f81df196f8ab237173d85caa39d4b..0b6548984a32ba9555837a291e9421e3
                  drop(import);
                  wait_until(&device, "the release", || released.load(Ordering::SeqCst));
 diff --git a/crates/metal2vulkan-runtime/src/tests/import.rs b/crates/metal2vulkan-runtime/src/tests/import.rs
-index 67c20f0c99da87572e8dff971670c424524c2232..e14099524ef1e91e920642be73c20c0adedf29f1 100644
+index 67c20f0c99da87572e8dff971670c424524c2232..9b9a383d166354983334e6db91909e648f8d55d7 100644
 --- a/crates/metal2vulkan-runtime/src/tests/import.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/import.rs
 @@ -13,7 +13,7 @@
@@ -830,6 +830,15 @@ index 67c20f0c99da87572e8dff971670c424524c2232..e14099524ef1e91e920642be73c20c0a
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  pub(crate) mod on_device {
      use crate::memory::Release;
+@@ -1198,7 +1235,7 @@ pub(crate) mod on_device {
+     #[cfg(target_os = "linux")]
+     #[test]
+     fn every_device_under_the_view_refuses_a_dma_buf_and_keeps_the_pointer_rule() {
+-        use crate::import::{dma_buf_type, host_type};
++        use crate::import::dma_buf_type;
+         use crate::tests::command::on_device::each_device_under_the_view;
+         use crate::tests::labels::Label;
+         use std::os::fd::AsRawFd;
 @@ -1280,10 +1317,8 @@ pub(crate) mod on_device {
              match unsafe { device.import_host_memory(pointer, len, release) } {
                  Ok((block, memory_type)) => {
@@ -1206,10 +1215,10 @@ index 67c20f0c99da87572e8dff971670c424524c2232..e14099524ef1e91e920642be73c20c0a
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 9a2cc07e2fad175c617e52a0d732be84fa33036e..b7b3ff79c90b8ebcfd91ee19e662f9deccc4b428 100644
+index 63fe40c9590ec5384fcbb7fa544c8f042099353f..65f80abe5db8e0b70471048aa52d02431aaf367e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -614,6 +614,8 @@ labels! {
+@@ -632,6 +632,8 @@ labels! {
      ImportManagedDrop = "import_managed_drop",
      ImportOvers = "import_overs",
      ImportOversDraw = "import_overs_draw",
@@ -1219,10 +1228,10 @@ index 9a2cc07e2fad175c617e52a0d732be84fa33036e..b7b3ff79c90b8ebcfd91ee19e662f9de
      ImportSharedFile = "import_shared_file",
      ImportTexture = "import_texture",
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 05082d94a03c5df95111e638b8abb2019dc32d83..d17c2bd2115addd7f74de430be6b24c7ff7e8f98 100644
+index c38fd009143345f2d99a3bbb94ac9f07f3723aa8..c677e0d1f6470775a18ab1ff3f053165f4366e83 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -2789,6 +2789,14 @@ impl Device {
+@@ -3303,6 +3303,14 @@ impl Device {
              }
              _ => None,
          };
@@ -1237,7 +1246,7 @@ index 05082d94a03c5df95111e638b8abb2019dc32d83..d17c2bd2115addd7f74de430be6b24c7
          if !unmoved {
              core.work.home(core, texture.inner.imaged())?;
              if let Some(plane) = &texture.inner.imaged().plane {
-@@ -2809,6 +2817,9 @@ impl Device {
+@@ -3323,6 +3331,9 @@ impl Device {
              let completed = core.done.completed();
              let value = core.work.flush();
              core.done.wait(core, value)?;
@@ -1247,7 +1256,7 @@ index 05082d94a03c5df95111e638b8abb2019dc32d83..d17c2bd2115addd7f74de430be6b24c7
              let waited = crate::host_time().saturating_sub(began);
              let behind = shared.load(Ordering::Acquire);
              let submissions = value.saturating_sub(completed);
-@@ -3390,6 +3401,7 @@ fn check_over(
+@@ -3888,6 +3899,7 @@ fn check_over(
              Some(Own::Import {
                  handle: ImportHandle::DmaBuf,
                  memory_type,
@@ -1255,7 +1264,7 @@ index 05082d94a03c5df95111e638b8abb2019dc32d83..d17c2bd2115addd7f74de430be6b24c7
              }),
          ) if core.exports.foreign => Laid::DmaBuf {
              memory_type,
-@@ -3400,6 +3412,7 @@ fn check_over(
+@@ -3898,6 +3910,7 @@ fn check_over(
              Some(Own::Import {
                  handle: ImportHandle::HostMemory,
                  memory_type,

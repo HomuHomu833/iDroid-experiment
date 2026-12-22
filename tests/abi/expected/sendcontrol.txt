@@ -1,0 +1,64 @@
+IPv4 ready: 1
+IPv4, no control: sent=1 errno=0 arrived=1
+IPv4, traffic class 700: sent=1 errno=0 arrived=1
+IPv4, traffic class 200: sent=1 errno=0 arrived=1
+IPv4, a class there is not: sent=1 errno=0 arrived=1
+IPv4, a negative class: sent=1 errno=0 arrived=1
+IPv4, a class of one byte: sent=1 errno=0 arrived=1
+IPv4, a class of eight bytes: sent=1 errno=0 arrived=1
+IPv4, service type 4: sent=1 errno=0 arrived=1
+IPv4, a service type there is not: sent=1 errno=0 arrived=1
+IPv4, an unknown socket type: sent=1 errno=0 arrived=1
+IPv4, an unknown IP type: sent=1 errno=0 arrived=1
+IPv4, an unknown IPv6 type: sent=1 errno=0 arrived=1
+IPv4, an unknown level: sent=1 errno=0 arrived=1
+IPv4, IP_TOS: sent=1 errno=0 arrived=1
+IPv4, IPV6_TCLASS: sent=1 errno=0 arrived=1
+IPv4, IPV6_HOPLIMIT: sent=1 errno=0 arrived=1
+IPv4, a class and IP_TOS: sent=1 errno=0 arrived=1
+IPv4, a class and a length past the end: sent=1 errno=0 arrived=1
+IPv4, a length within the header: sent=1 errno=0 arrived=1
+IPv4, part of a header: sent=-1 errno=22 arrived=-1
+IPv6 ready: 1
+IPv6, no control: sent=1 errno=0 arrived=1
+IPv6, traffic class 700: sent=1 errno=0 arrived=1
+IPv6, traffic class 200: sent=1 errno=0 arrived=1
+IPv6, a class there is not: sent=1 errno=0 arrived=1
+IPv6, a negative class: sent=1 errno=0 arrived=1
+IPv6, a class of one byte: sent=1 errno=0 arrived=1
+IPv6, a class of eight bytes: sent=1 errno=0 arrived=1
+IPv6, service type 4: sent=1 errno=0 arrived=1
+IPv6, a service type there is not: sent=1 errno=0 arrived=1
+IPv6, an unknown socket type: sent=1 errno=0 arrived=1
+IPv6, an unknown IP type: sent=1 errno=0 arrived=1
+IPv6, an unknown IPv6 type: sent=-1 errno=42 arrived=-1
+IPv6, an unknown level: sent=1 errno=0 arrived=1
+IPv6, IP_TOS: sent=1 errno=0 arrived=1
+IPv6, IPV6_TCLASS: sent=1 errno=0 arrived=1
+IPv6, IPV6_HOPLIMIT: sent=1 errno=0 arrived=1
+IPv6, a class and IP_TOS: sent=1 errno=0 arrived=1
+IPv6, a class and a length past the end: sent=1 errno=0 arrived=1
+IPv6, a length within the header: sent=1 errno=0 arrived=1
+IPv6, part of a header: sent=-1 errno=22 arrived=-1
+local datagram ready: 1
+local datagram, no control: sent=1 errno=0 arrived=1
+local datagram, traffic class 700: sent=-1 errno=22 arrived=-1
+local datagram, traffic class 200: sent=-1 errno=22 arrived=-1
+local datagram, a class there is not: sent=-1 errno=22 arrived=-1
+local datagram, a negative class: sent=-1 errno=22 arrived=-1
+local datagram, a class of one byte: sent=-1 errno=22 arrived=-1
+local datagram, a class of eight bytes: sent=-1 errno=22 arrived=-1
+local datagram, service type 4: sent=-1 errno=22 arrived=-1
+local datagram, a service type there is not: sent=-1 errno=22 arrived=-1
+local datagram, an unknown socket type: sent=-1 errno=22 arrived=-1
+local datagram, an unknown IP type: sent=-1 errno=22 arrived=-1
+local datagram, an unknown IPv6 type: sent=-1 errno=22 arrived=-1
+local datagram, an unknown level: sent=-1 errno=22 arrived=-1
+local datagram, IP_TOS: sent=-1 errno=22 arrived=-1
+local datagram, IPV6_TCLASS: sent=-1 errno=22 arrived=-1
+local datagram, IPV6_HOPLIMIT: sent=-1 errno=22 arrived=-1
+local datagram, a class and IP_TOS: sent=-1 errno=22 arrived=-1
+local datagram, a class and a length past the end: sent=-1 errno=22 arrived=-1
+local datagram, a length within the header: sent=-1 errno=22 arrived=-1
+local datagram, part of a header: sent=-1 errno=22 arrived=-1
+end: reached

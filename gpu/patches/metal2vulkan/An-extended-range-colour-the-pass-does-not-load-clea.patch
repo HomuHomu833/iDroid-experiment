@@ -11,14 +11,14 @@ iDroid: 51a400f (#128)
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/pass.rs | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ crates/metal2vulkan-runtime/src/pass.rs | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 33946da85ed8ce26f6e9961b24866d0043062eb1..1d9357c512dd98dce5564751f56cdf49a1031eaf 100644
+index a40090d376ce6315501dd79c3cc14d176d32da1e..450d335c852c03eed5b690131d1237e6fd8b045c 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1415,6 +1415,14 @@ impl Pass {
+@@ -1479,6 +1479,18 @@ impl Pass {
                              .ok_or_else(|| gap(RenderPassKind::ClearFormat))?,
                      },
                  },
@@ -26,8 +26,12 @@ index 33946da85ed8ce26f6e9961b24866d0043062eb1..1d9357c512dd98dce5564751f56cdf49
 +                    if texture.emulation() == FormatEmulation::ExtendedRangeUnorm =>
 +                {
 +                    vk::ClearValue {
-+                        color: clear_color(pf, texture.emulation(), ClearColor::new(0.0, 0.0, 0.0, 0.0))
-+                            .unwrap_or_default(),
++                        color: clear_color(
++                            pf,
++                            texture.emulation(),
++                            ClearColor::new(0.0, 0.0, 0.0, 0.0),
++                        )
++                        .unwrap_or_default(),
 +                    }
 +                }
                  LoadAction::Load | LoadAction::DontCare => vk::ClearValue::default(),

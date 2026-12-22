@@ -7,8 +7,9 @@ Checks:
   1. DCO sign-off (`Signed-off-by: Name <email>`) on every commit in BASE..HEAD,
      including merge commits.
   2. SPDX-License-Identifier header (and license zone) on newly added source,
-     script, and app/res XML files in BASE...HEAD, plus newly added source files
-     inside added or modified gpu/patches/**/*.patch files.
+     script, and app/res XML files in BASE...HEAD, on a modified or renamed file
+     that no longer carries the header it had at the merge base, plus newly added
+     source files inside added or modified gpu/patches/**/*.patch files.
   3. gpu/patches/<series>/ series manifest integrity, unnumbered <slug>.patch
      filenames, and Upstream-Status: trailers across the tree.
 """
@@ -491,10 +492,19 @@ def check_diff_spdx(
             is_xml = PurePosixPath(entry.path).suffix.lower() == ".xml"
             before = base_blob.decode("utf-8", errors="replace").splitlines()
             after = blob.decode("utf-8", errors="replace").splitlines()
-            if check_spdx_lines(entry.path, entry.path, before, is_xml=is_xml) is None and \
-                    check_spdx_lines(entry.path, entry.path, after, is_xml=is_xml) is not None:
-                checked_added += 1
-                errors.append(f"{entry.path}: the SPDX-License-Identifier header was removed")
+            before_err = check_spdx_lines(entry.path, entry.path, before, is_xml=is_xml)
+            after_err = check_spdx_lines(entry.path, entry.path, after, is_xml=is_xml)
+            if before_err is None and after_err is not None:
+                identifier, misplaced = extract_spdx(after, is_xml=is_xml)
+                # A header that is still there but names another license, or sits outside its
+                # zone, says what is wrong with it; only a file carrying none at all lost it.
+                if identifier is not None or misplaced:
+                    errors.append(after_err)
+                else:
+                    checked_added += 1
+                    errors.append(
+                        f"{entry.path}: the SPDX-License-Identifier header was removed"
+                    )
 
         if (
             code in ("A", "M", "R", "C")

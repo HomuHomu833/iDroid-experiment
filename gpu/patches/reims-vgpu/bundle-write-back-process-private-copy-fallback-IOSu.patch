@@ -13,10 +13,10 @@ Signed-off-by: tqmane <nomu78@iwink.jp>
  1 file changed, 17 insertions(+)
 
 diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.mm
-index a9227f0985f50c906e5c8a19e67ebb65599a9ae1..ea50c461dfe58f695bcb29420dd005b4c14699f0 100644
+index c5838fdb2061c2163f77889f86e6eda0d9b637a1..c2c47f6bb6d70a26fe6a70fde81cd1e5af042450 100644
 --- a/guest/bundle/src/RgfxIOSurface.mm
 +++ b/guest/bundle/src/RgfxIOSurface.mm
-@@ -2448,6 +2448,23 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
+@@ -2486,6 +2486,23 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
  			continue;
  		}
  		done.push_back(s);

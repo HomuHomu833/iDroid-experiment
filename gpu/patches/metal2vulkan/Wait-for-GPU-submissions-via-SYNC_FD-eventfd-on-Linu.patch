@@ -21,18 +21,20 @@ Upstream-Status: Pending
 Signed-off-by: citrine <111177829+ci-r@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/README.md       |   1 +
- crates/metal2vulkan-runtime/src/complete.rs | 339 +++++++++++++++++++-
- crates/metal2vulkan-runtime/src/device.rs   |   2 +
- crates/metal2vulkan-runtime/src/floor.rs    |   1 +
- crates/metal2vulkan-runtime/src/submit.rs   |  59 +++-
- 5 files changed, 379 insertions(+), 23 deletions(-)
+ crates/metal2vulkan-runtime/README.md         |   1 +
+ crates/metal2vulkan-runtime/src/complete.rs   | 339 +++++++++++++++++-
+ crates/metal2vulkan-runtime/src/device.rs     |   7 +
+ .../metal2vulkan-runtime/src/driver_bugs.rs   |  10 +
+ crates/metal2vulkan-runtime/src/floor.rs      |   4 +
+ crates/metal2vulkan-runtime/src/submit.rs     |  55 ++-
+ .../src/tests/driver_bugs.rs                  |   3 +
+ 7 files changed, 397 insertions(+), 22 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 409c66fcb0e7e53b18153082c409d796899598e1..06b5383552d8071c60d9739f047179936cc113c8 100644
+index 44eef7dd7c458718c64c9abd59b2a76f371f1282..f012d1be362e397cab793d4a0819d32172e45382 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -8320,6 +8320,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -8702,6 +8702,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `VK_EXT_vertex_attribute_divisor` | device, where listed | the same, on a device that lists only this extension, which the KHR was promoted from with the same feature and pipeline structures |
  | `VK_EXT_external_memory_host` | device, where listed | importing host memory by its address (`Device::import_host_memory`) |
  | `VK_KHR_external_memory_fd` | device, where listed | importing a dma-buf by its fd, with the extension below, and exporting a block as an opaque fd or, with it, a dma-buf (`Device::new_exported_block`) |
@@ -41,7 +43,7 @@ index 409c66fcb0e7e53b18153082c409d796899598e1..06b5383552d8071c60d9739f04717993
  | `VK_KHR_external_memory_win32` | device, where listed | exporting a block as an NT handle (`Device::new_exported_block`) |
  | `VK_EXT_queue_family_foreign` | device, where listed | the foreign queue family that a dma-buf export's ownership transfers name |
 diff --git a/crates/metal2vulkan-runtime/src/complete.rs b/crates/metal2vulkan-runtime/src/complete.rs
-index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f187c89c0b 100644
+index 7f37e25ae9a40b5b5cfaf6995f4af454aff2c66a..8bc57fb545d9b157a49a9c178cc342d62aa299e3 100644
 --- a/crates/metal2vulkan-runtime/src/complete.rs
 +++ b/crates/metal2vulkan-runtime/src/complete.rs
 @@ -37,6 +37,10 @@ use crate::submit::{Ended, Finished, Upload};
@@ -55,7 +57,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
  use std::sync::atomic::{AtomicU64, Ordering};
  use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
  use std::time::{Duration, Instant};
-@@ -83,6 +87,10 @@ pub(crate) struct Done {
+@@ -86,6 +90,10 @@ pub(crate) struct Done {
      pub(crate) progress: vk::Semaphore,
      /// The host signals it to wake the completion thread from a GPU wait.
      wake: vk::Semaphore,
@@ -66,7 +68,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
      /// The highest progress value the completion thread has seen reached, or, at a loss, that
      /// the lost device's idle wait covered.
      completed: AtomicU64,
-@@ -95,6 +103,10 @@ pub(crate) struct Done {
+@@ -98,6 +106,10 @@ pub(crate) struct Done {
  struct DoneState {
      /// Work submitted, by progress value: each retires once the progress semaphore reaches it.
      flight: VecDeque<Retiree>,
@@ -77,7 +79,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
      /// Command buffers that ended without anything in flight: they retire at once.
      ended: Vec<Retiree>,
      /// Events with submitted signals the completion thread has not yet seen.
-@@ -157,6 +169,89 @@ struct Retiree {
+@@ -160,6 +172,89 @@ struct Retiree {
  pub(crate) struct Sent {
      pub(crate) value: u64,
      pub(crate) held: bool,
@@ -167,7 +169,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
  }
  
  enum Item {
-@@ -241,6 +336,8 @@ impl Done {
+@@ -264,6 +359,8 @@ impl Done {
          Ok(Done {
              state: Mutex::new(DoneState {
                  flight: VecDeque::new(),
@@ -176,7 +178,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
                  ended: Vec::new(),
                  watched: Vec::new(),
                  fire: Vec::new(),
-@@ -258,12 +355,111 @@ impl Done {
+@@ -281,12 +378,111 @@ impl Done {
              changed: Condvar::new(),
              progress,
              wake,
@@ -288,7 +290,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
      /// Destroys the semaphores.
      ///
      /// # Safety
-@@ -272,6 +468,10 @@ impl Done {
+@@ -295,6 +491,10 @@ impl Done {
      pub(crate) unsafe fn destroy(&mut self, device: &ash::Device) {
          // SAFETY: the caller's contract.
          unsafe {
@@ -299,7 +301,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
              device.destroy_semaphore(self.progress, None);
              device.destroy_semaphore(self.wake, None);
          }
-@@ -432,6 +632,10 @@ impl Done {
+@@ -455,6 +655,10 @@ impl Done {
                  if state.owed {
                      return;
                  }
@@ -310,7 +312,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
              }
          }
          state.waiting = Waiting::Not;
-@@ -470,10 +674,21 @@ impl Done {
+@@ -493,10 +697,21 @@ impl Done {
          finished: Vec<Finished>,
          watch: Vec<Arc<EventInner>>,
      ) {
@@ -332,7 +334,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
          let flight_only = watch.is_empty();
          state.cbs_in_flight += finished.len() as u64;
          if part {
-@@ -888,6 +1103,8 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -920,6 +1135,8 @@ pub(crate) fn run(core: Arc<Core>) {
                  state.cbs_in_flight -= commands as u64;
                  retire.extend(state.flight.drain(..idle).map(Retiree::lost));
              }
@@ -341,7 +343,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
          } else {
              if let (Some(front), Some(back)) = (state.flight.front(), state.flight.back()) {
                  // A retirement tells the guest its command buffer completed and lets it read
-@@ -930,6 +1147,14 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -962,6 +1179,14 @@ pub(crate) fn run(core: Arc<Core>) {
                          {
                              retire.extend(state.flight.pop_front());
                          }
@@ -356,7 +358,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
                          // A round that took work: its time, with the command buffers still in
                          // flight, for a loss's timing (`Done::loss_timing`).
                          if retire.len() > before {
-@@ -1146,19 +1371,39 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1182,19 +1407,39 @@ pub(crate) fn run(core: Arc<Core>) {
          };
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          state.waits_for.clone_from(&values);
@@ -407,7 +409,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          let result =
              match (core.fail_gpu_waits).try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-@@ -1173,6 +1418,16 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1209,6 +1454,16 @@ pub(crate) fn run(core: Arc<Core>) {
          state.waiting = Waiting::Not;
          // The round reads every change, an owed wake's among them.
          state.owed = false;
@@ -424,7 +426,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
          match result {
              Err(vk::Result::TIMEOUT) | Ok(()) => {}
              Err(result) => {
-@@ -1190,6 +1445,8 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1226,6 +1481,8 @@ pub(crate) fn run(core: Arc<Core>) {
      }
      let watched = std::mem::take(&mut state.watched);
      let fired = std::mem::take(&mut state.fire);
@@ -433,7 +435,7 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
      drop(state);
      drop((watched, fired));
  }
-@@ -1215,3 +1472,63 @@ impl Core {
+@@ -1251,3 +1508,63 @@ impl Core {
          result != Err(vk::Result::TIMEOUT)
      }
  }
@@ -498,23 +500,49 @@ index 523c6509a371df7f824a3532883932e7e0ca322a..26f3ec803d8e1b079556c3e39af9c2f1
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 6c9b9f098e202710cb607e070d3c0752fb621092..fe1bdb08e48398aa8624c9218ad6f972cec69adc 100644
+index cad07fdccc94ab581b6ccc4dd4d2f53e1de729f7..1f2ee98a8ddd3e10e58f96e7da1af3b6804423c0 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1235,6 +1235,8 @@ impl Device {
+@@ -1278,6 +1278,13 @@ impl Device {
          );
          let submit_calls = Arc::new(SubmitCalls::new(counters.clone()));
          let reaper = Reaper::new(counters.clone());
 +        #[cfg(any(target_os = "linux", target_os = "android"))]
-+        done.init_sync_wait(vk_instance, raw, &device, &capabilities.extensions);
++        if !capabilities
++            .driver_bugs
++            .contains(&crate::floor::DriverBug::BlockingSyncFdExport)
++        {
++            done.init_sync_wait(vk_instance, raw, &device, &capabilities.extensions);
++        }
          let live = instance.teardowns().live();
          let core = Arc::new(Core {
              instance,
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index 9fe84cea549103a9463cbfe05c86bae0ea22d20c..f53ecd0cce39905294a519424526d0a1261bae4a 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -69,6 +69,16 @@ const ROWS: &[Row] = rows! {
+         versions: 0..,
+         repro: "crates/metal2vulkan-devtools/examples/pipeline_library_repro/main.rs",
+     },
++    // Lavapipe, Mesa 26.2.4: in event_values::a_host_wait_is_met_by_a_later_signal_or_by_the_host_value
++    // the first vkQueueSubmit2 returns, but vkGetFenceFdKHR(SYNC_FD) blocks until the host opens
++    // the gate. The host needs the next submission first. EXPORTABLE does not promise that the
++    // export will return before the gate opens. No fixed version is known.
++    DriverBug {
++        bug: DriverBug::BlockingSyncFdExport,
++        driver: vk::DriverId::MESA_LLVMPIPE,
++        versions: 0..,
++        repro: "crates/metal2vulkan-runtime/src/tests/event_values.rs",
++    },
+     // AMD's proprietary driver (Windows Vulkan / AMDGPU-PRO, sharing the XGL/LLPC backend with
+     // AMDVLK): on a Radeon RX 6750 XT (1002:73df) at AMD proprietary driver 26.11.2
+     // (`feedback_loop: false`, render-pass-object colour attachment reads), fast-linked graphics
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 21df28462e01f95b8e690742dcc90022017fdffc..7f0d461bf9246c6c56d15feaf3e2e2351b4c243f 100644
+index 46c2ae38dd44e327083b473d8008beb4ad0c1b15..b727b4d5019104ad0674838352f7048a83b397ba 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -88,6 +88,7 @@ pub const OPTIONAL_EXTENSIONS: &[&CStr] = &[
+@@ -89,6 +89,7 @@ pub const OPTIONAL_EXTENSIONS: &[&CStr] = &[
      ash::ext::vertex_attribute_divisor::NAME,
      ash::ext::external_memory_host::NAME,
      ash::khr::external_memory_fd::NAME,
@@ -522,11 +550,21 @@ index 21df28462e01f95b8e690742dcc90022017fdffc..7f0d461bf9246c6c56d15feaf3e2e235
      ash::ext::external_memory_dma_buf::NAME,
      ash::khr::external_memory_win32::NAME,
      ash::ext::queue_family_foreign::NAME,
+@@ -1326,6 +1327,9 @@ pub(crate) struct Queried {
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ #[non_exhaustive]
+ pub enum DriverBug {
++    /// Exporting a pending fence as a sync file can block submission until an earlier
++    /// semaphore wait completes. Keep the completion thread on the timeline wait.
++    BlockingSyncFdExport,
+     /// AMD's open-source driver (AMDVLK, `VK_DRIVER_ID_AMD_OPEN_SOURCE`), every version: a
+     /// `VkPipeline` linked from graphics pipeline libraries writes the colour of fragments its
+     /// fragment shader demoted where the shader needs the quad, and a library's creation can end
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063955a3149 100644
+index 3cddab4f3982905c5e7b71ae3ee8c5f7768662cc..e62eda3532c5229bedc2be26bb827e912e97033d 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -3958,6 +3958,8 @@ fn submit(
+@@ -4023,6 +4023,8 @@ fn submit(
              None => core.recorders.give_back(core, recorder),
          }
      }
@@ -535,7 +573,7 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
      if ok.is_ok() {
          // The host's writes to the Shared memory its command buffers and copy-ins reach are the
          // GPU's before it runs, where the Shared type is not host-coherent (`crate::coherence`).
-@@ -4005,12 +4007,13 @@ fn submit(
+@@ -4070,12 +4072,13 @@ fn submit(
          // buffers and each copy-in ahead of the one that takes it: counted before the calls, as
          // each call is.
          (core.counters).runtime_command_buffers((uploads.len() + copy_ins.len()) as u64);
@@ -550,7 +588,7 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
              Err((_, result, timing)) if !short_of_memory(result) => ok = Err(lost(result, timing)),
              Err((from, _, _)) => {
                  core.counters.count(Metric::SubmitRetries);
-@@ -4030,7 +4033,7 @@ fn submit(
+@@ -4095,7 +4098,7 @@ fn submit(
                  (core.pool).free_idle_now(std::time::Instant::now() + complete::LOSS_POLL);
                  queue = lock(&core.queue);
                  match calls(core, &queue, &parts, from) {
@@ -559,7 +597,7 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
                      Err((_, result, timing)) if !short_of_memory(result) => {
                          ok = Err(lost(result, timing))
                      }
-@@ -4045,14 +4048,21 @@ fn submit(
+@@ -4110,14 +4113,21 @@ fn submit(
                          uploads.extend(settles);
                          queue = lock(&core.queue);
                          if ok.is_ok() {
@@ -583,7 +621,7 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
          drop(queue);
      }
      // A command buffer withdrawn from the submission sent none of its commands, so its pair of
-@@ -4091,7 +4101,12 @@ fn submit(
+@@ -4164,7 +4174,12 @@ fn submit(
      }
      core.done.submitted(
          core,
@@ -597,7 +635,7 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
          uploads,
          copy_ins,
          finished,
-@@ -4126,11 +4141,13 @@ fn calls(
+@@ -4199,11 +4214,13 @@ fn calls(
      queue: &vk::Queue,
      parts: &[(u64, Vec<Staged>)],
      from: usize,
@@ -614,7 +652,7 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
  }
  
  /// Whether a failed Vulkan call answered out of host or device memory: a `vkQueueSubmit2` that so
-@@ -4151,7 +4168,12 @@ pub(crate) fn short_of_memory(result: vk::Result) -> bool {
+@@ -4224,7 +4241,12 @@ pub(crate) fn short_of_memory(result: vk::Result) -> bool {
  /// began beside as it returns. A failed call answers its result with its own time in the driver
  /// and whether it met a free, for a loss's timing (`LossTiming::call_nanos`), from the reads
  /// already made for the counts.
@@ -628,7 +666,7 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
      let merged = infos(part);
      let infos: Vec<vk::SubmitInfo2<'_>> = merged
          .iter()
-@@ -4187,13 +4209,24 @@ fn call(core: &Core, queue: &vk::Queue, part: &[Staged]) -> Result<(), (vk::Resu
+@@ -4260,6 +4282,16 @@ fn call(core: &Core, queue: &vk::Queue, part: &[Staged]) -> Result<(), (vk::Resu
      };
      #[cfg(not(all(test, any(m2v_gpu, m2v_cpu_icd))))]
      let failed = false;
@@ -645,24 +683,50 @@ index 3c8c28842a7eb6b1fc685c42d2ce7b6138bad368..0ee4476029cf84d2f81edbbf66ae7063
      let result = match failed {
          true => Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
          // SAFETY: every command buffer is executable and in no other pending submission; each
-         // wait is a sparse bind's, on a signal submitted earlier, or an exported surface's
-         // release point, a sync file imported into its own binary semaphore for this one wait
--        // (`crate::release`), and every signal raises its semaphore; the queue is held.
+@@ -4267,8 +4299,8 @@ fn call(core: &Core, queue: &vk::Queue, part: &[Staged]) -> Result<(), (vk::Resu
+         // point (a sync file imported into its own binary semaphore for this one wait,
+         // `crate::release`), or a consumer drawable acquire binary semaphore
+         // (`CommandBuffer::acquire_drawable`), and every signal raises its semaphore; the queue is
+-        // held.
 -        false => unsafe { core.device.queue_submit2(*queue, &infos, vk::Fence::null()) },
-+        // (`crate::release`), and every signal raises its semaphore; the queue is held. The last
-+        // part alone can take an unsignaled fence with no outstanding submission.
++        // held. Only the last part takes an unsignaled fence with no outstanding submission.
 +        false => unsafe { core.device.queue_submit2(*queue, &infos, fence) },
      };
      let nanos = times::host_time().saturating_sub(began);
      core.counters.submit_call(nanos);
-@@ -4205,7 +4238,9 @@ fn call(core: &Core, queue: &vk::Queue, part: &[Staged]) -> Result<(), (vk::Resu
-         core.counters.submit_call_during_free(nanos);
-     }
-     let met_free = Some(met_free);
--    result.map_err(|result| (result, Timed { nanos, met_free }))
-+    result
-+        .map(|()| fence != vk::Fence::null())
-+        .map_err(|result| (result, Timed { nanos, met_free }))
+@@ -4288,6 +4320,7 @@ fn call(core: &Core, queue: &vk::Queue, part: &[Staged]) -> Result<(), (vk::Resu
+             {
+                 cb.record_submitted_binary_waits(waits);
+             }
++            fence != vk::Fence::null()
+         })
+         .map_err(|result| (result, Timed { nanos, met_free }))
  }
- 
- /// Withdraws the command buffers of the guest's from `parts`, the parts of a submission whose
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index 282e0a613b55544879320789b41d04850ee59660..73fb92411b04f5d452fc4bd3959781ecf0df3676 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -23,6 +23,7 @@ const MESA_26_3_2: u32 = vk::make_api_version(0, 26, 3, 2);
+ /// elsewhere.
+ fn rows_of(driver: vk::DriverId) -> &'static [DriverBug] {
+     match driver {
++        vk::DriverId::MESA_LLVMPIPE => &[DriverBug::BlockingSyncFdExport],
+         vk::DriverId::AMD_OPEN_SOURCE | vk::DriverId::AMD_PROPRIETARY => {
+             &[DriverBug::PipelineLibraries]
+         }
+@@ -46,6 +47,7 @@ fn each_row_applies_to_its_own_driver_alone() {
+         AMDVLK_2025_Q2_1 + 1,
+         (2 << 22) | 400,
+         (3 << 22) | 1,
++        vk::make_api_version(0, 26, 2, 4),
+         MESA_26_3_2 - 1,
+         MESA_26_3_2,
+         MESA_26_3_2 + 1,
+@@ -53,6 +55,7 @@ fn each_row_applies_to_its_own_driver_alone() {
+         u32::MAX,
+     ];
+     let named = [
++        vk::DriverId::MESA_LLVMPIPE,
+         vk::DriverId::AMD_OPEN_SOURCE,
+         vk::DriverId::MESA_RADV,
+         vk::DriverId::AMD_PROPRIETARY,

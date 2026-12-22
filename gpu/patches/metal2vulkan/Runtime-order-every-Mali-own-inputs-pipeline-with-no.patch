@@ -29,26 +29,26 @@ driver.
 The device tests expect it: every ordered pipeline flagged, and one
 in-pass barrier a pass where the blended draws read nothing. Also
 check the barrier count after a plain draw in the texture-read tests.
-Bump RUNTIME_VERSION to 2635 for the changed pipeline flags and barriers.
+Bump RUNTIME_VERSION to 2652 for the changed pipeline flags and barriers.
 
 Upstream-Status: Pending
 Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/device.rs     | 19 ++++++++---
- crates/metal2vulkan-runtime/src/render.rs     |  6 ++--
- .../src/render_encoder.rs                     |  9 +++--
- crates/metal2vulkan-runtime/src/tests/draw.rs | 22 ++++++------
- .../src/tests/in_place_reads.rs               | 34 +++++++++++++------
- .../src/tests/pipeline_libraries.rs           |  8 +++--
+ crates/metal2vulkan-runtime/src/device.rs     | 19 +++++---
+ crates/metal2vulkan-runtime/src/render.rs     |  6 ++-
+ .../src/render_encoder.rs                     |  9 +++-
+ crates/metal2vulkan-runtime/src/tests/draw.rs | 32 +++++++-------
+ .../src/tests/in_place_reads.rs               | 43 +++++++++++++------
+ .../src/tests/pipeline_libraries.rs           |  8 ++--
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- 7 files changed, 65 insertions(+), 35 deletions(-)
+ 7 files changed, 78 insertions(+), 41 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index e7b7610b3e31e67009d38ce9afc969ccd5c09c2a..eb535015471e67b605537844cc0b8217b8562145 100644
+index 88dd67d83208135d6c01b90d010b1940b813d6c4..2ecccec1685a31794209a66c48b3b62f15f6b7b9 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -326,6 +326,15 @@ pub(crate) struct Core {
+@@ -330,6 +330,15 @@ pub(crate) struct Core {
      /// Whether the own inputs form orders its colour reads in primitive order
      /// ([`floor::Capabilities::raster_order`]).
      pub(crate) raster_order: bool,
@@ -64,7 +64,7 @@ index e7b7610b3e31e67009d38ce9afc969ccd5c09c2a..eb535015471e67b605537844cc0b8217
      /// `core.shader_clip_distance` enabled on this device: required for the render encoder's
      /// depth-range folding twin (`render_encoder.rs`).
      pub(crate) shader_clip_distance: bool,
-@@ -1209,7 +1218,9 @@ impl Device {
+@@ -1243,7 +1252,9 @@ impl Device {
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
              max_vertex_stride: limits.max_vertex_input_binding_stride,
          };
@@ -75,7 +75,7 @@ index e7b7610b3e31e67009d38ce9afc969ccd5c09c2a..eb535015471e67b605537844cc0b8217
          let adreno_two_subpasses = qualcomm;
          let rebinds_arrays = qualcomm;
          let adreno_drain_compute_bda = qualcomm;
-@@ -1237,10 +1248,7 @@ impl Device {
+@@ -1271,10 +1282,7 @@ impl Device {
          imports.non_coherent_host_import =
              cfg!(all(target_os = "android", target_arch = "aarch64"))
                  && coherence.is_some()
@@ -87,7 +87,7 @@ index e7b7610b3e31e67009d38ce9afc969ccd5c09c2a..eb535015471e67b605537844cc0b8217
          let resolve_modes = ResolveModes {
              depth: vulkan12.supported_depth_resolve_modes,
              stencil: vulkan12.supported_stencil_resolve_modes,
-@@ -1292,6 +1300,7 @@ impl Device {
+@@ -1333,6 +1341,7 @@ impl Device {
              tile_image_color_read: capabilities.tile_image_color_read,
              unified_layouts: capabilities.unified_layouts,
              raster_order: capabilities.raster_order,
@@ -96,10 +96,10 @@ index e7b7610b3e31e67009d38ce9afc969ccd5c09c2a..eb535015471e67b605537844cc0b8217
              multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
              render_passes,
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 379a91f6494fad94db9a6343075aacf956ca4f75..f120d0e4a39d11c88422627b84d2cfed12dcf30d 100644
+index d03b09d8bae20408bd89f97b531db397d2124d36..1fbd4b21c8e589570dcf2b991c77350043c101ce 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -3649,8 +3649,10 @@ impl RenderCompiled {
+@@ -3712,8 +3712,10 @@ impl RenderCompiled {
                  // the subpass's flag needs no pipeline's (the subpass "supports pipelines created
                  // with" it); and the second scope of the flag's dependency is the input attachment
                  // reads of its own pipeline's fragments, so a pipeline that reads none gains
@@ -113,10 +113,10 @@ index 379a91f6494fad94db9a6343075aacf956ca4f75..f120d0e4a39d11c88422627b84d2cfed
                          vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT,
                      );
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 23f491a6310d9a239946d45d1e18028503d12356..7f217a22139d03c2f61f9337e2ea6ced260ec199 100644
+index a8d5ea519f71e83a641d5648a7edbf37c90a8e0f..0f8fff71c45cae84cbe312a7c2999cecb57e371a 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3255,6 +3255,9 @@ impl RenderCommandEncoder {
+@@ -3416,6 +3416,9 @@ impl RenderCommandEncoder {
          // input read. Rasterization order covers the later input reads in this subpass, except
          // after draws whose pipeline carries no rasterization-order flag (a fragment function
          // that reads no input attachment): their writes need a by-region barrier first.
@@ -126,7 +126,7 @@ index 23f491a6310d9a239946d45d1e18028503d12356..7f217a22139d03c2f61f9337e2ea6ced
          self.pixel_owed = self.in_place_first_pending
              // Qualcomm's two-subpass path also needs the by-region barrier between reads.
              || (self.pixel_owed && (!self.core.raster_order || self.core.adreno_two_subpasses))
-@@ -5154,8 +5157,10 @@ impl RenderCommandEncoder {
+@@ -5381,8 +5384,10 @@ impl RenderCommandEncoder {
          }
          (self.drew, self.pass_drew, self.drew_here) = (true, true, true);
          // A pipeline that reads no input attachment takes no rasterization-order flag
@@ -140,12 +140,12 @@ index 23f491a6310d9a239946d45d1e18028503d12356..7f217a22139d03c2f61f9337e2ea6ced
              self.fetch_colors = fetch_colors;
          }
 diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
-index d4db7e53cfca75f9b7dc82837395c01473327ce3..3aa741a0ded8b7b40a5f94614e27257a37fcd501 100644
+index cf8b788661a8b97c5d404c33510066dab27ffb97..db24f815f94111f3440ede208e87de06dd2666d0 100644
 --- a/crates/metal2vulkan-runtime/src/tests/draw.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
 @@ -4208,9 +4208,9 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
      /// shadow goes before the rendering begins (`Metrics::rendering_interrupts`). In
-     /// place, on a device without the loop whose target takes the input usage, the read at the
+     /// place, where the pass takes input attachments and the target has that usage, the read at the
      /// fragment's own pixel goes through the pass's input attachment: nothing ends the rendering
 -    /// or is copied, and the barriers, the first read's and the memory barrier's, are inside the
 -    /// subpass. The copies,
@@ -156,7 +156,7 @@ index d4db7e53cfca75f9b7dc82837395c01473327ce3..3aa741a0ded8b7b40a5f94614e27257a
      /// (`floor::Capabilities::unified_layouts`) the target is at home in the general layout, which
      /// the pass renders it in, so the pass, which opens its command buffer, records no start
      /// barrier, and its end records a barrier only for the feedback layout's move home: through
-@@ -4285,14 +4285,15 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+@@ -4287,16 +4287,19 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                  // around the copy, the segment's end, and the upload's two, which the submission
                  // records ahead of the pass: the one that moves the new shadow home, from
                  // undefined to shader-read-only, where the copies' barriers take it from, and the
@@ -169,14 +169,22 @@ index d4db7e53cfca75f9b7dc82837395c01473327ce3..3aa741a0ded8b7b40a5f94614e27257a
 +                let in_place_barriers = if device.core().raster_order_all { 1 } else { 2 };
                  let start = u64::from(!color.renders_at_home());
                  let home = u64::from(start != 0 || looped);
-                 let barriers = start + home + match (looped, in_place) {
-                     (true, _) => 3,
+-                let barriers = start + home + match (looped, in_place) {
+-                    (true, _) => 3,
 -                    (false, true) => 3,
-+                    (false, true) => 1 + in_place_barriers,
-                     (false, false) => 7,
-                 };
+-                    (false, false) => 7,
+-                };
++                let barriers = start
++                    + home
++                    + match (looped, in_place) {
++                        (true, _) => 3,
++                        (false, true) => 1 + in_place_barriers,
++                        (false, false) => 7,
++                    };
                  assert_eq!(
-@@ -4322,7 +4323,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+                     (
+                         after.barriers - before.barriers,
+@@ -4324,7 +4327,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                      .collect();
                  let expected = match (looped, in_place) {
                      (true, _) => [start, home, 0, 0, 1, 0, 2],
@@ -185,7 +193,7 @@ index d4db7e53cfca75f9b7dc82837395c01473327ce3..3aa741a0ded8b7b40a5f94614e27257a
                      (false, false) => [start, home, 0, 0, 1, 2, 4],
                  };
                  assert_eq!(grown, expected, "{name} {case}: barriers by cause");
-@@ -4352,13 +4353,12 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+@@ -4354,13 +4357,12 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                          "{name} {case}: home moves under unified layouts"
                      );
                  }
@@ -202,10 +210,10 @@ index d4db7e53cfca75f9b7dc82837395c01473327ce3..3aa741a0ded8b7b40a5f94614e27257a
                          u64::from(looped && own_pixel)
                      },
 diff --git a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-index c1f7968e452a637f88ab642e051e098083641522..444f759d703e11dea694589ba4548b6b09e9fd36 100644
+index eb1f947e87fbec8a614b1e3826fd5558b52c4267..50d035abafa336b3f4bb9cd508c3524bb6d138fc 100644
 --- a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-@@ -41,10 +41,9 @@ mod on_device {
+@@ -36,10 +36,9 @@ mod on_device {
      /// (`Metrics::in_pass_barriers` 1, `Metrics::rendering_interrupts` 1), and at the first texel
      /// on the rendering ended and begun again (`Metrics::rendering_interrupts` 2). Without it,
      /// where the target's image takes the input attachment usage, the own-pixel reads go in
@@ -219,7 +227,7 @@ index c1f7968e452a637f88ab642e051e098083641522..444f759d703e11dea694589ba4548b6b
      /// the rendering begins, the one after the barrier copies the target into it, the rendering
      /// ended and begun again around the copy: one copy, one interrupt) and read nothing in place.
      /// In every form the draws make no pipeline and wait on none (`Metrics::pipelines_created`,
-@@ -122,8 +121,12 @@ mod on_device {
+@@ -117,8 +116,12 @@ mod on_device {
                      after.first_use_waits - before.first_use_waits,
                      after.rendering_interrupts - before.rendering_interrupts,
                  ];
@@ -233,7 +241,7 @@ index c1f7968e452a637f88ab642e051e098083641522..444f759d703e11dea694589ba4548b6b
                      (false, true, true) => (
                          "the feedback loop, ordered at its pixels",
                          [2, 0, 1, 0, 0, 0, 1],
-@@ -302,9 +305,10 @@ mod on_device {
+@@ -299,9 +302,10 @@ mod on_device {
      /// alone (`Metrics::in_pass_barriers` 1); the third reads another pixel, so the barrier it
      /// is still owed ends the rendering, records one barrier and begins it again
      /// (`Metrics::rendering_interrupts` 2). Without the loop, where the target's image takes the
@@ -247,13 +255,18 @@ index c1f7968e452a637f88ab642e051e098083641522..444f759d703e11dea694589ba4548b6b
      /// the first clears it before the rendering begins, the second copies the target into it, the
      /// rendering ended and begun again around the copy, and the third finds it up to date. Each
      /// device prints its form.
-@@ -376,9 +380,13 @@ mod on_device {
+@@ -373,13 +377,17 @@ mod on_device {
                  after.attachment_read_copies - before.attachment_read_copies,
                  after.rendering_interrupts - before.rendering_interrupts,
              ];
 +            let barriers = if device.core().raster_order_all { 1 } else { 2 };
              let (form, want) = match (looped, inputs) {
-                 (true, _) => ("the feedback loop", [3, 0, 1, 0, 2]),
+                 (true, true) => (
+                     "the input attachment, then the feedback loop",
+-                    [1, 2, 2, 0, 1],
++                    [1, 2, barriers, 0, 1],
+                 ),
+                 (true, false) => ("the feedback loop", [3, 0, 1, 0, 2]),
 -                (false, true) => ("the input attachment, then its shadow", [0, 2, 2, 1, 1]),
 +                (false, true) => (
 +                    "the input attachment, then its shadow",
@@ -262,7 +275,7 @@ index c1f7968e452a637f88ab642e051e098083641522..444f759d703e11dea694589ba4548b6b
                  (false, false) => ("its shadow", [0, 0, 0, 1, 1]),
              };
              assert_eq!(
-@@ -405,6 +413,8 @@ mod on_device {
+@@ -406,6 +414,8 @@ mod on_device {
      /// drawn several times. On the in-place form with a device that blends `R32Float` natively,
      /// each round's read pays an in-pass barrier (`Metrics::in_pass_barriers` grows by `ROUNDS`
      /// per pass): the read after the blended draws that read none, or the pass's first read.
@@ -271,11 +284,19 @@ index c1f7968e452a637f88ab642e051e098083641522..444f759d703e11dea694589ba4548b6b
      #[test]
      fn every_device_reads_in_place_what_the_blended_draws_before_wrote() {
          use ash::vk;
-@@ -492,10 +502,12 @@ mod on_device {
+@@ -491,12 +501,19 @@ mod on_device {
+                 encoder.end_encoding();
+                 run(name, &command_buffer);
                  let after = counters.metrics();
-                 let in_place = core.render_pass_inputs && color.takes_input() && other.takes_input();
+-                let in_place = core.render_pass_inputs && color.takes_input() && other.takes_input();
++                let in_place =
++                    core.render_pass_inputs && color.takes_input() && other.takes_input();
                  if in_place && native_blend {
-+                    let want = if core.raster_order_all { 1 } else { u64::from(ROUNDS) };
++                    let want = if core.raster_order_all {
++                        1
++                    } else {
++                        u64::from(ROUNDS)
++                    };
                      assert_eq!(
                          after.in_pass_barriers - before.in_pass_barriers,
 -                        u64::from(ROUNDS),
@@ -287,7 +308,7 @@ index c1f7968e452a637f88ab642e051e098083641522..444f759d703e11dea694589ba4548b6b
                  }
                  let mut bytes = vec![0; (WIDE * WIDE * 4) as usize];
 diff --git a/crates/metal2vulkan-runtime/src/tests/pipeline_libraries.rs b/crates/metal2vulkan-runtime/src/tests/pipeline_libraries.rs
-index c0d74d88fcd6eefc4e64ed62b59c9749176c233e..65f07726ad253f82b5511eb2baa7120d3e9fe3be 100644
+index d3465f3e41d121bc8e258e23bcd0929d173cb7e7..6367ba89ff98a1edf75419ace4898f75a31413c8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/pipeline_libraries.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/pipeline_libraries.rs
 @@ -260,8 +260,9 @@ mod on_device {
@@ -320,15 +341,15 @@ index c0d74d88fcd6eefc4e64ed62b59c9749176c233e..65f07726ad253f82b5511eb2baa7120d
                  );
              }
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 206ba7245e1575609063d1ef7f4b7934222cfb55..5ee608d73d078d43500b03d1ef6144f4407635a5 100644
+index b531887a249af215beaaa2a07a999818629d3d4c..0a3dd41b6bf7601b786c8bb87cfbf0b58ca80495 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 636;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 641;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2634;
-+pub const RUNTIME_VERSION: u32 = 2635;
+-pub const RUNTIME_VERSION: u32 = 2651;
++pub const RUNTIME_VERSION: u32 = 2652;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

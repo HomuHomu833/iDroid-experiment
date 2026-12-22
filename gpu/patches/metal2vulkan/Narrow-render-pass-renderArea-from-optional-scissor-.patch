@@ -35,7 +35,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  4 files changed, 362 insertions(+), 10 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index b74e4961ad363d0eee85304666935c673c579542..867846e4888b617077b714ec0e4b13aa2142536a 100644
+index c74ac73e41976a4843e1e22aa77f3166a198fb25..87822ddce8dba425657340c1e4958b87da67d482 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
 @@ -477,6 +477,12 @@ pub struct RenderPassDescriptor {
@@ -62,8 +62,8 @@ index b74e4961ad363d0eee85304666935c673c579542..867846e4888b617077b714ec0e4b13aa
      /// Every attachment's samples, one bit: the pass refuses attachments of two counts.
      pub(crate) samples: vk::SampleCountFlags,
      /// The layers every attachment and resolve renders from its own slice:
-@@ -1152,12 +1162,16 @@ impl Pass {
-             .collect();
+@@ -1183,12 +1193,16 @@ impl Pass {
+         };
          let depth = self.depth.as_ref().map(|t| t.info(resumed));
          let stencil = self.stencil.as_ref().map(|t| t.info(resumed));
 -        let [width, height] = self.reach;
@@ -82,9 +82,9 @@ index b74e4961ad363d0eee85304666935c673c579542..867846e4888b617077b714ec0e4b13aa
 -            })
 +            .render_area(area)
              .layer_count(self.layers)
-             .color_attachments(&colors);
+             .color_attachments(colors);
          if let Some(depth) = &depth {
-@@ -1591,6 +1605,7 @@ impl Pass {
+@@ -1655,6 +1669,7 @@ impl Pass {
              stencil,
              area: [u32::MAX; 2],
              reach: [u32::MAX; 2],
@@ -92,7 +92,7 @@ index b74e4961ad363d0eee85304666935c673c579542..867846e4888b617077b714ec0e4b13aa
              samples: vk::SampleCountFlags::empty(),
              layers,
              resolving: any_resolve,
-@@ -1670,6 +1685,71 @@ impl Pass {
+@@ -1734,6 +1749,71 @@ impl Pass {
              pass.area[axis] = area;
              pass.reach[axis] = area.next_multiple_of(REACH).min(level[axis]);
          }
@@ -164,7 +164,7 @@ index b74e4961ad363d0eee85304666935c673c579542..867846e4888b617077b714ec0e4b13aa
          pass.positions = crate::positions::check(
              core.sample_locations.as_ref(),
              &d.sample_positions,
-@@ -1957,6 +2037,49 @@ pub(crate) fn rendered_in(home: vk::ImageLayout) -> vk::ImageLayout {
+@@ -2020,6 +2100,49 @@ pub(crate) fn rendered_in(home: vk::ImageLayout) -> vk::ImageLayout {
      }
  }
  
@@ -215,10 +215,10 @@ index b74e4961ad363d0eee85304666935c673c579542..867846e4888b617077b714ec0e4b13aa
  /// clear value and its resolve.
  ///
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index fd49a01c7aec6467f9582852982955e416c279e4..b413408fd48ee7c31fd9f033fcbb192eead77dc2 100644
+index 31b25ee4f41511f9ac1432b7a7942d7e1e1f2186..a7c17056ad5aea88ddf259ead95978907c4957ec 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -377,12 +377,15 @@ impl Shape {
+@@ -375,12 +375,15 @@ impl Shape {
          // uses framebuffer-space stages by region.
          let pass = unsafe { core.device.create_render_pass2(&info, None) }
              .map_err(Error::vulkan("vkCreateRenderPass2"))?;
@@ -234,7 +234,7 @@ index fd49a01c7aec6467f9582852982955e416c279e4..b413408fd48ee7c31fd9f033fcbb192e
          }))
      }
  }
-@@ -399,6 +402,7 @@ pub(crate) struct Object {
+@@ -397,6 +400,7 @@ pub(crate) struct Object {
      /// (`RenderCompiled::create`), and one that reads none takes none.
      pub(crate) ordered: bool,
      subpass: u32,
@@ -242,7 +242,7 @@ index fd49a01c7aec6467f9582852982955e416c279e4..b413408fd48ee7c31fd9f033fcbb192e
  }
  
  impl Object {
-@@ -847,14 +851,11 @@ impl Begun {
+@@ -858,14 +862,11 @@ impl Begun {
          contents: vk::SubpassContents,
      ) {
          let held = &self.held;
@@ -260,10 +260,10 @@ index fd49a01c7aec6467f9582852982955e416c279e4..b413408fd48ee7c31fd9f033fcbb192e
          let contents = vk::SubpassBeginInfo::default().contents(contents);
          // SAFETY: as the caller states; the framebuffer was made with a render pass object
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index aaa62a54c607552ed492fbb818a97fd55597f8c3..3ea225f2fe41e95a344859ee658181adf9234ead 100644
+index aef39950a4aaad280d4476ddb3f0e0c51778354b..174446df803667970c4150bb6c2f8909f3b69840 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -648,6 +648,8 @@ labels! {
+@@ -667,6 +667,8 @@ labels! {
      LaterCellsLines = "later_cells_lines",
      LaterCellsPoints = "later_cells_points",
      Layered = "layered",
@@ -273,11 +273,11 @@ index aaa62a54c607552ed492fbb818a97fd55597f8c3..3ea225f2fe41e95a344859ee658181ad
      LineFirstDraw = "line_first_draw",
      LineWidth = "line_width",
 diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-index b0fee6ff38036a82a9eb2efcae6c673d15468f6f..e04c1665906b03de8d12ec5167df459252ba7660 100644
+index 6f85d8da72cd1885a80841dbe722a8a03b42c257..b4c4ec7189d7fd4ceb00b02bf09c2bb9a4d4d959 100644
 --- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-@@ -2447,4 +2447,230 @@ mod on_device {
-             (device.release_block(block)).unwrap_or_else(|error| panic!("{name}: {error}"));
+@@ -2650,4 +2650,230 @@ mod on_device {
+             drop((texture, queue));
          });
      }
 +

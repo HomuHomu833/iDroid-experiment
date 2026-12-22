@@ -5,12 +5,16 @@
 // properties in binary and XML form, iterators and user-client connections.
 #pragma once
 #include <string>
+
 #include "mig.h"
 
 namespace idroid::iokit {
 
 // Allocates the shared input queue before guest processes fork.
 void init_input();
+
+// An exiting or reaped guest process may still own the display digitizer.
+void release_process(int32_t pid);
 
 // Built-in panel geometry reported by IOMobileFramebufferShim and touch rim detection
 // (defaults to iPhone14,7: 1170 x 2532 at 460 ppi; overridable with --panel WxH[@PPI]).
@@ -46,6 +50,10 @@ bool chosen_data(const char* key, std::string* out);
 // The UUID of the system volume (the AppleAPFSVolume "Macintosh HD"), as kern.bootuuid gives it:
 // apfs_boot_util looks the boot device up by it. nullptr where there is none (iOS).
 const char* boot_volume_uuid();
+
+// An APFS volume of the registry by its BSD name (disk0s1s1): its name and UUID, as apfs.util's
+// probes give them to diskarbitrationd (diskimage::plan_exec). False for any other name.
+bool apfs_volume(const char* bsd, std::string* name, std::string* uuid);
 
 // iokit_user_client_trap(connect, index, p1..p6): a[0] is the connection's name.
 uint64_t user_client_trap(const uint64_t* a);

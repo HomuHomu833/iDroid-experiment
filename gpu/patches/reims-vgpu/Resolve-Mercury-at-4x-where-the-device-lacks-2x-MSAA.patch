@@ -15,10 +15,10 @@ Upstream-Status: Inappropriate [iDroid-specific Mercury renderer compatibility]
  4 files changed, 24 insertions(+), 4 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 0f51b8345318889d420357af3e93a31ef2896bd6..385b6e2a7bece044468d919a1d472b5005d52e22 100644
+index 23bca8fb9f5dfdccaf36421f37a8bf5557055c45..3bdd4e948d8af5262e134b62de67fa3cb2f4f7f3 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -27,6 +27,7 @@
+@@ -28,6 +28,7 @@
  
  #include <algorithm>
  #include <atomic>
@@ -26,7 +26,7 @@ index 0f51b8345318889d420357af3e93a31ef2896bd6..385b6e2a7bece044468d919a1d472b50
  #include <cstring>
  #include <mach/mach.h>
  #include <mach/mach_vm.h>
-@@ -1225,6 +1226,13 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+@@ -1294,6 +1295,13 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
  		             "this process's device has no video codec",
  		             (unsigned)blob.video.version, (unsigned)RGFX_VIDEO_CAPS_VERSION);
  	}
@@ -40,7 +40,7 @@ index 0f51b8345318889d420357af3e93a31ef2896bd6..385b6e2a7bece044468d919a1d472b50
  	// Where the host orders command buffers of different queues over the surfaces they share,
  	// this process names each one's order (rgfxIOSurfaceNameOrder).
  	rgfxIOSurfaceSetOrder((_caps.features() & RGFX_FEATURE_SURFACE_ORDER) != 0);
-@@ -2268,7 +2276,7 @@ - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount
+@@ -2339,7 +2347,7 @@ - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount
  
  - (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount
  {
@@ -95,7 +95,7 @@ index 85a30ae0693e499bddabd73576ab09f522f9d91d..3a65c94a1bfde7a54a6a85d559c94c43
  #import <Metal/Metal.h>
  
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 5c82a17f42a2f0713c134a06e96253067a3e2c25..aac8c6ff2bfaa334b6d49ca7466ec86c99a92b95 100644
+index 396b4ed8c212a2b809f5090d0c0cacf561253e52..4cfd8f2a8d282ad46288dc8d5e0808eef5fdbcdb 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
 @@ -44,7 +44,7 @@ RgfxTextureDescriptor rgfxTextureDescriptorFromMTL(MTLTextureDescriptor *d)

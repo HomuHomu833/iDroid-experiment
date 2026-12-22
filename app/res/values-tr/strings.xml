@@ -235,6 +235,12 @@
     <string name="settings_status_room">Android durum çubuğu kaydırması için alan</string>
     <string name="settings_status_room_on">Üstte bir şerit Android\'e ayrılır; böylece iOS\'un üst kenarındaki kaydırma ve dokunuşların Android tarafından alınma olasılığı azalır</string>
     <string name="settings_status_room_off">Görüntü üst kenara ulaşır; Android\'in durum çubuğu kaydırması oradaki kaydırma ve dokunuşları alabilir</string>
+    <string name="settings_bottom_room">Android\'in alt kenar hareketine yer ayır</string>
+    <string name="settings_bottom_room_on">Alt kenardaki siyah şerit Android\'e ayrılır ve gezinme çubuğu gizli kalır. Böylece iOS\'un alt kenarından yukarı kaydırınca Android\'in Ana Ekranı açılmaz</string>
+    <string name="settings_bottom_room_off">Görüntü alt kenara kadar uzanır; Android oradaki yukarı kaydırmaları Ana Ekran hareketi olarak algılayabilir</string>
+    <string name="settings_pin_screen">Android hareketlerini engellemek için ekranı sabitle</string>
+    <string name="settings_pin_screen_on">Açılışta Android\'den ekran sabitleme istenir. Sabitleme, Ana Ekran\'a ve Son uygulamalar ekranına gitmek veya bildirim panelini açmak için yapılan kaydırmaları engeller</string>
+    <string name="settings_pin_screen_off">Android\'in sistem hareketleri üst ve alt kenarlarda etkin kalır</string>
     <string name="location_access">Android konum izni</string>
     <string name="location_allowed">İzin verildi. Konuk sistemde de her uygulamaya ayrı ayrı izin vermeniz gerekir.</string>
     <string name="location_denied">Kapalı. Konumunuzu Harita\'da kullanmak için İzinler → Konum bölümünü açıp iDroid\'i kullanırken konumunuza erişilmesine izin verin.</string>

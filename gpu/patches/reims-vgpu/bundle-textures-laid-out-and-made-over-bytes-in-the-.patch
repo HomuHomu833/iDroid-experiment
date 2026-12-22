@@ -140,10 +140,10 @@ index 5d1818f90e67a543f095a84fa2dde893cdaec900..5cd6d9a7406c8b3b40db92119098fe5b
  
  // An equal descriptor's sampler where the device holds it, as Metal's (RgfxStateCache.h); none
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 7340576b85d692d3104c4beb13c80fd4447c8e3c..0f51b8345318889d420357af3e93a31ef2896bd6 100644
+index 7406251802ea044ccb3f4766626752f152508c8f..23bca8fb9f5dfdccaf36421f37a8bf5557055c45 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2811,13 +2811,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
+@@ -2882,13 +2882,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
  	return nil;
  }
  
@@ -187,7 +187,7 @@ index c4514d774855fd9531863e736bbb1fcaa9fb6424..df349ebfa3d5b291b013535bb23009f3
  /// (rgfxAppleGPU) PVRTC, EAC, ETC2 and ASTC too.
  bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index e9b4fa4c61efb5e93c80510959dc0abcf1cc82c7..249441dfb84782d5b127b038d8688966b9ca82bc 100644
+index e5a3b2ea915ff2871612db19403ab11ddb2642a6..ddee2ec122c9845714a4902220738886180bd3ad 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
 @@ -262,6 +262,201 @@ void rgfxNoteCopyRefused(std::atomic<bool> &logged, NSString *what, RgfxTexture

@@ -53,8 +53,7 @@ const TRIAGE_LABELS = {
 };
 const TRIAGE_LABEL_NAMES = Object.values(TRIAGE_LABELS).map(label => label.name);
 const LOGS_LABEL = { name: 'needs-logs', color: 'FBCA04', description: 'A bug report waiting for its logs' };
-// What counts as logs given: a link to an uploaded file or a gist, in the issue or in a comment
-// of its author's. A ZIP's name alone is not: it is what is left when the upload failed.
+// A ZIP's name alone is what is left when the upload failed. Look for an upload or gist URL.
 const LOGS = /(github\.com\/user-attachments\/files\/|github\.com\/[^/ ]+\/[^/ ]+\/files\/|gist\.github\.com\/)/i;
 const ATTACHMENT = /https:\/\/github\.com\/user-attachments\/files\/\d+\/[^\s)\]>"'`]+/g;
 // The issue form's fields (ISSUE_TEMPLATE/bug.yml), as GitHub renders them.
@@ -149,8 +148,30 @@ function pendingTriage(comments, id, env) {
     return triageComments(comments, env).find(comment => comment.body.includes(marker(id, 'pending')));
 }
 
+// LogShare.excerpt emits up to 100 lines per section. A heading or one quoted error
+// on its own is too little to distinguish an excerpt from a description.
+function containsLogs(body) {
+    if (!body) return false;
+    if (LOGS.test(body)) return true;
+    let prefix, remaining = 0, matches = 0;
+    for (const line of body.split(/\r?\n/)) {
+        const text = line.trim();
+        if (text.startsWith('--- ')) {
+            if (text === '--- ikernel.log ---') prefix = /^ikernel:\s+\S/;
+            else if (text === '--- gpu-probe.log ---') prefix = /^(gpu-host|libidroid_vulkan):\s+\S/;
+            else prefix = null;
+            remaining = 100;
+            matches = 0;
+        } else if (prefix && remaining > 0) {
+            remaining--;
+            if (prefix.test(text) && ++matches === 2) return true;
+        }
+    }
+    return false;
+}
+
 function hasLogs(issue, comments) {
-    return LOGS.test(issue.body || '') || authorComments(issue, comments).some(comment => LOGS.test(comment.body || ''));
+    return containsLogs(issue.body) || authorComments(issue, comments).some(comment => containsLogs(comment.body));
 }
 
 function attachments(issue, comments) {

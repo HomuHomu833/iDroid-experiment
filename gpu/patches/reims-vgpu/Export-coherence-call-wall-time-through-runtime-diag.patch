@@ -16,12 +16,13 @@ differences outside the added code are preserved.
 
 Upstream-Status: Pending
 Signed-off-by: basic049 <198170029+basic049@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-vulkan/Cargo.toml           |  2 ++
  crates/reims-vgpu-vulkan/src/rt_platform.rs   |  2 +-
  .../src/rt_platform/command.rs                | 11 +++++-
- .../src/rt_platform/device.rs                 | 34 ++++++++++++++++++-
- 4 files changed, 46 insertions(+), 3 deletions(-)
+ .../src/rt_platform/device.rs                 | 36 +++++++++++++++++--
+ 4 files changed, 47 insertions(+), 4 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/Cargo.toml b/crates/reims-vgpu-vulkan/Cargo.toml
 index 6de7cf8ff2e6dbe34f58860ca74472a39f12d7b0..f64610c155a9597a6b392d271539109ad08383c2 100644
@@ -37,10 +38,10 @@ index 6de7cf8ff2e6dbe34f58860ca74472a39f12d7b0..f64610c155a9597a6b392d271539109a
  [dependencies]
  # core (`core`): its locks (`core::sync`), and the guest's physical ranges as bytes (`core::host`).
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 5b14bcc9b43e71adaf0382c1ec48769268a0fc38..e248c15453768c27f07bfa193e0fd989e2da1817 100644
+index 6c71b2841685c2ee350bfbbbe416702c401e977f..73c3fe45f443ba24edff091d066dad9148f04a7f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-@@ -799,7 +799,7 @@ mod tests {
+@@ -800,7 +800,7 @@ mod tests {
          }
          let metrics = lines("rtmetrics");
          assert!(!metrics.is_empty(), "{text}");
@@ -50,10 +51,10 @@ index 5b14bcc9b43e71adaf0382c1ec48769268a0fc38..e248c15453768c27f07bfa193e0fd989
          assert_eq!(counts.len(), metrics.len(), "{text}");
          assert!(
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 3fce7d09528c36702bc351a0974b79e89824d0d6..697b9d98c1f9590e9e76181b5ef4eebe1f36e3bb 100644
+index 6905920a5afe5390980e81504cf4d3765090bbae..211ddda02d3c7e1eecca290d1be0c28eab6dd727 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -317,7 +317,9 @@ fn trace_metrics(now: u64) {
+@@ -322,7 +322,9 @@ fn trace_metrics(now: u64) {
      // of them that waited first for a `vkQueueSubmit2` call inside the driver; the states' main
      // pipelines their finishes made and the finishes' nanoseconds; and the first-use waits for a
      // main pipeline no finish had made, their nanoseconds and the longest. A value added goes at
@@ -64,7 +65,7 @@ index 3fce7d09528c36702bc351a0974b79e89824d0d6..697b9d98c1f9590e9e76181b5ef4eebe
      trace::event_at(
          now,
          "rtmetrics",
-@@ -340,6 +342,13 @@ fn trace_metrics(now: u64) {
+@@ -345,6 +347,13 @@ fn trace_metrics(now: u64) {
              m.first_use_unfinished_waits,
              m.first_use_unfinished_wait_nanos,
              m.first_use_unfinished_wait_max_nanos,
@@ -79,10 +80,10 @@ index 3fce7d09528c36702bc351a0974b79e89824d0d6..697b9d98c1f9590e9e76181b5ef4eebe
      );
      trace::event_at(now, "rtcounts", &counts(&m));
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index e38fb30b487ed4e782918630cf5312b85522770b..1c8a4e667580b1aa91d49b1d470aab889920eeaa 100644
+index fcd4fbc51eef8688d008de4928b41b5cc37152ce..d312b3b80d3a3c686adbe88242f767d9bfb6c5a4 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -952,6 +952,12 @@ pub const SHARED_INVALIDATED_BYTES_CODE: &str = "rt-shared-invalidated-bytes";
+@@ -1049,6 +1049,12 @@ pub const SHARED_INVALIDATED_BYTES_CODE: &str = "rt-shared-invalidated-bytes";
  /// work goes on as after a success.
  pub const SHARED_COHERENCE_FAILURES_CODE: &str = "rt-shared-coherence-failures";
  
@@ -95,16 +96,18 @@ index e38fb30b487ed4e782918630cf5312b85522770b..1c8a4e667580b1aa91d49b1d470aab88
  /// The code of rt's makes of a texture in place over host memory that copied the bytes under it
  /// out and back, each counted once its wait returned (`Metrics::restoring_makes`), an amount on
  /// the counts line ([`fold_metrics`]; the module's docs, "Its restoring makes' waits").
-@@ -1412,7 +1418,7 @@ const UNKEPT_KIND_METRICS: usize = 16;
- /// Private memory, the render makes' parts, and the command buffers by their wait to their
- /// scheduling, the waits' sum and the segments held for an event by their hold, and the
- /// submissions during frees and their time.
--const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 127;
-+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 129;
+@@ -1516,8 +1522,8 @@ const UNKEPT_KIND_METRICS: usize = 16;
+ /// scheduling, the waits' sum and the segments held for an event by their hold, the submissions
+ /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
+ /// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
+-/// runs and the dispatches that reached rows.
+-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 137;
++/// runs and the dispatches that reached rows, and the coherence calls' wall time.
++const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 139;
  
  /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
  /// a device was made.
-@@ -2061,6 +2067,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
+@@ -2183,6 +2189,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
          (SHARED_INVALIDATES_CODE, m.shared_invalidates),
          (SHARED_INVALIDATED_BYTES_CODE, m.shared_invalidated_bytes),
          (SHARED_COHERENCE_FAILURES_CODE, m.shared_coherence_failures),
@@ -113,8 +116,8 @@ index e38fb30b487ed4e782918630cf5312b85522770b..1c8a4e667580b1aa91d49b1d470aab88
          (RESTORING_MAKES_CODE, m.restoring_makes),
          (RESTORING_MAKE_DRAIN_NS_CODE, m.restoring_make_drain_nanos),
          (RESTORING_MAKE_WAIT_NS_CODE, m.restoring_make_wait_nanos),
-@@ -5147,6 +5155,30 @@ mod tests {
-         assert_eq!(rose, [5, 50_500_000]);
+@@ -5370,6 +5378,30 @@ mod tests {
+         assert_eq!(count() - before, 6_800_000);
      }
  
 +    /// Coherence call durations are cumulative wall time, folded once per rise.

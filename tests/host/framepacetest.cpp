@@ -211,6 +211,11 @@ int main() {
     for (int i = 0; i < 80; ++i) frame(period / 5);
     const uint64_t steady = phase.lead(measured);
     check(steady >= period / 4 && steady <= period / 2, "slack moves the beat later with a margin");
+    for (uint64_t stamp : {now, now - period}) {
+      auto copy = phase;
+      copy.observe(stamp, period, measured, 0, true);
+      check(copy.lead(measured) == steady, "duplicate or stale feedback keeps the learned phase");
+    }
     frame(period);
     for (int i = 0; i < 40; ++i) frame(period / 5);
     check(phase.lead(measured) == steady, "one spike cannot hold the phase back");

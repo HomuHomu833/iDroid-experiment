@@ -216,6 +216,8 @@
     <string name="theme_system">Follow system</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
+    <string name="settings_color_style">Dynamic color</string>
+    <string name="settings_color_style_detail">Use wallpaper colors (Monet) instead of default green</string>
     <string name="settings_device">Device</string>
     <string name="settings_cat_display">Display and graphics</string>
     <string name="settings_cat_controls">Navigation and input</string>
@@ -282,6 +284,7 @@
     <string name="settings_delete_system_choose">Delete which system?</string>
     <string name="settings_delete_system_confirm">Delete %2$s\'s %1$s?</string>
     <string name="settings_delete_system_confirm_detail">Its apps and data are deleted with it. To use %1$s again, its firmware is downloaded and prepared again.</string>
+    <string name="settings_delete_tv_confirm_detail">Its apps and data are deleted with it. To use Apple TV again, import tvOS from your computer.</string>
     <string name="settings_delete_system_running">%1$s is powered off first.</string>
     <string name="settings_delete_system_delete">Delete</string>
     <string name="settings_delete_system_done">System deleted: %1$s freed</string>

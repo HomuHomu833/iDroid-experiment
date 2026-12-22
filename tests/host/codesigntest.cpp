@@ -12,6 +12,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../../kernel/codesign_der.h"
 #include "../../kernel/codesign_parse.h"
 
 namespace cp = idroid::trap::codesign_parse;
@@ -475,6 +476,122 @@ int main() {
     check(!cp::parse_cdhash_at(fd, 0, 64, fast_cdhash), "parse_cdhash_at rejects non-superblob offset");
     if (fd >= 0) close(fd);
     cp::free_parsed_sig(&sig);
+  }
+
+  // 9. Entitlements as XML only get the DER form XNU answers CS_OPS_DER_ENTITLEMENTS_BLOB
+  //    with; a signature with a DER blob keeps its own, and XML with no DER form gets none.
+  {
+    auto tlv = [](uint8_t tag, const std::vector<uint8_t>& content) {
+      std::vector<uint8_t> out = {tag, static_cast<uint8_t>(content.size())};  // all under 128 bytes
+      out.insert(out.end(), content.begin(), content.end());
+      return out;
+    };
+    auto text = [&](const char* str) {
+      return tlv(0x0c, std::vector<uint8_t>(str, str + strlen(str)));
+    };
+    auto entry = [&](const char* key, const std::vector<uint8_t>& value) {
+      std::vector<uint8_t> pair = text(key);
+      pair.insert(pair.end(), value.begin(), value.end());
+      return tlv(0x30, pair);
+    };
+    auto join = [](std::initializer_list<std::vector<uint8_t>> parts) {
+      std::vector<uint8_t> out;
+      for (const auto& part : parts) out.insert(out.end(), part.begin(), part.end());
+      return out;
+    };
+    // Not in the keys' order, as a signer may write them.
+    const char* xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\">\n<dict>\n"
+        "\t<key>com.apple.developer.icloud-services</key>\n"
+        "\t<array>\n\t\t<string>CloudKit</string>\n\t</array>\n"
+        "\t<key>application-identifier</key>\n\t<string>TEAMID1234.com.example.test</string>\n"
+        "\t<key>get-task-allow</key>\n\t<true/>\n"
+        "\t<key>a-count</key>\n\t<integer>3</integer>\n"
+        "</dict>\n</plist>\n";
+    const std::vector<uint8_t> want_dict = tlv(0xb0, join({
+        entry("a-count", tlv(0x02, {3})),
+        entry("application-identifier", text("TEAMID1234.com.example.test")),
+        entry("com.apple.developer.icloud-services", tlv(0x30, text("CloudKit"))),
+        entry("get-task-allow", tlv(0x01, {0xff})),
+    }));
+    // [APPLICATION 16] { INTEGER 1, [CONTEXT 16] { the entries } }: over 127 bytes, so a long length.
+    const std::vector<uint8_t> body = join({tlv(0x02, {1}), {want_dict[0], 0x81, want_dict[1]},
+                                            std::vector<uint8_t>(want_dict.begin() + 2, want_dict.end())});
+    std::vector<uint8_t> want = {0x70, 0x81, static_cast<uint8_t>(body.size())};
+    want.insert(want.end(), body.begin(), body.end());
+    check(want_dict[1] == want_dict.size() - 2 && want_dict.size() - 2 > 127 && body.size() < 256,
+          "the expected DER is laid out as the test means it");
+
+    auto cd = build_codedir(0x20400, 2, "com.example.test", true, "TEAMID1234", true);
+    auto xml_only = build_thin_macho(build_superblob({{0, cd}, {5, build_blob(0xfade7171, xml, strlen(xml))}}));
+    int fd = make_memfd(xml_only);
+    cp::ParsedSig sig{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &sig) && sig.ents && !sig.der && sig.der_len == 0,
+          "a signature with XML entitlements only parses without a DER blob");
+    if (fd >= 0) close(fd);
+    check(cp::add_der_entitlements(&sig), "XML-only entitlements get a DER form");
+    check(sig.der && sig.der_len == 8 + want.size() && cp::be32(sig.der) == 0xfade7172 &&
+              cp::be32(sig.der + 4) == sig.der_len && memcmp(sig.der + 8, want.data(), want.size()) == 0,
+          "the DER form is a blob of the entitlements, keys in order");
+    check(sig.ents_len == 8 + strlen(xml) && memcmp(sig.ents + 8, xml, strlen(xml)) == 0,
+          "the XML blob stays as the signature has it");
+    const uint8_t* first = sig.der;
+    check(!cp::add_der_entitlements(&sig) && sig.der == first, "a DER blob is not made twice");
+    cp::free_parsed_sig(&sig);
+
+    const char* der = "SIGNERS";
+    auto both = build_thin_macho(build_superblob({
+        {0, cd},
+        {5, build_blob(0xfade7171, xml, strlen(xml))},
+        {7, build_blob(0xfade7172, der, strlen(der))},
+    }));
+    fd = make_memfd(both);
+    cp::ParsedSig sig_both{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &sig_both) && !cp::add_der_entitlements(&sig_both) &&
+              sig_both.der_len == 8 + strlen(der) && memcmp(sig_both.der + 8, der, strlen(der)) == 0,
+          "a signature's own DER entitlements are kept");
+    if (fd >= 0) close(fd);
+    cp::free_parsed_sig(&sig_both);
+
+    for (const char* bad : {"<plist><dict><key>k</key><data>AAAA</data></dict></plist>",
+                            "<plist><dict><key>k</key><true/>", "<plist><array/></plist>", ""}) {
+      auto img = build_thin_macho(build_superblob({{0, cd}, {5, build_blob(0xfade7171, bad, strlen(bad))}}));
+      fd = make_memfd(img);
+      cp::ParsedSig sig_bad{};
+      check(fd >= 0 && cp::parse_macho_signature(fd, &sig_bad) && !cp::add_der_entitlements(&sig_bad) &&
+                !sig_bad.der && sig_bad.der_len == 0,
+            "XML entitlements with no DER form get none");
+      if (fd >= 0) close(fd);
+      cp::free_parsed_sig(&sig_bad);
+    }
+
+    // Room for the two blobs together, each rounded up to 8 bytes as the cache keeps them:
+    // one byte short and the XML stays alone.
+    auto kept = [](size_t n) { return (n + 7u) & ~size_t{7}; };
+    const size_t both_kept = kept(8 + strlen(xml)) + kept(8 + want.size());
+    for (size_t room : {both_kept - 1, kept(8 + strlen(xml)), size_t{0}}) {
+      fd = make_memfd(xml_only);
+      cp::ParsedSig tight{};
+      check(fd >= 0 && cp::parse_macho_signature(fd, &tight) && !cp::add_der_entitlements(&tight, room) &&
+                !tight.der && tight.der_len == 0 && tight.ents_len == 8 + strlen(xml),
+            "no DER form where it does not fit beside the XML, which stays");
+      if (fd >= 0) close(fd);
+      cp::free_parsed_sig(&tight);
+    }
+    fd = make_memfd(xml_only);
+    cp::ParsedSig fits{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &fits) && cp::add_der_entitlements(&fits, both_kept) &&
+              fits.der_len == 8 + want.size(),
+          "the DER form where the two just fit");
+    if (fd >= 0) close(fd);
+    cp::free_parsed_sig(&fits);
+
+    cp::ParsedSig none{};
+    check(!cp::add_der_entitlements(&none) && !cp::add_der_entitlements(nullptr),
+          "no entitlements, no DER form");
   }
 
   printf("codesigntest: %s\n", failures == 0 ? "PASS" : "FAIL");

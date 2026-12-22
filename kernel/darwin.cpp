@@ -389,10 +389,12 @@ bool is_macos_sealed_guest_path(const char* guest_path) {
   auto pfx = [&](const char* s, size_t len) {
     return strncmp(guest_path, s, len) == 0 && (guest_path[len] == 0 || guest_path[len] == '/');
   };
+  // /usr/local is a firmlink into the Data volume (/usr/share/firmlinks): installers and
+  // package managers write there.
   return (pfx("/System", 7) && !pfx("/System/Volumes/Data", 20) &&
           !pfx("/System/Volumes/Hardware", 24) &&
           !pfx(kMacCoreTypesData, sizeof(kMacCoreTypesData) - 1)) ||
-         pfx("/usr", 4) || pfx("/bin", 4) || pfx("/sbin", 5);
+         (pfx("/usr", 4) && !pfx("/usr/local", 10)) || pfx("/bin", 4) || pfx("/sbin", 5);
 }
 
 bool is_macos_sealed_host_path(const char* host_path) {
@@ -569,7 +571,10 @@ Owner default_owner(const char* host_path, int fd) {
     host_path = buf;
   }
   const size_t rl = path::root_len();
-  const char* p = (rl > 1 && strncmp(host_path, path::root(), rl) == 0) ? host_path + rl : host_path;
+  const char* p = (rl > 1 && strncmp(host_path, path::root(), rl) == 0 &&
+                   (host_path[rl] == '/' || !host_path[rl]))
+                      ? host_path + rl
+                      : host_path;
   // A Mac's /Applications is root:admin (and 775): the admin users install apps there.
   constexpr uint32_t kAdmin = 80;
   if (g_macos_ssv && (!strcmp(p, "/Applications") || !strcmp(p, "/Applications/")))
@@ -579,7 +584,7 @@ Owner default_owner(const char* host_path, int fd) {
       if (strncmp(s + 13, "mobile", 6) == 0 && (s[19] == 0 || s[19] == '/')) return user;
       if (strncmp(s + 13, "jb/var/mobile", 13) == 0 && (s[26] == 0 || s[26] == '/')) return user;
     } else if (s[1] == 'U' && strncmp(s, "/Users/", 7) == 0 && s[7] != 0 &&
-               strncmp(s + 7, "Shared", 6) != 0) {
+               !(strncmp(s + 7, "Shared", 6) == 0 && (s[13] == 0 || s[13] == '/'))) {
       return user;
     }
   }
@@ -729,9 +734,12 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
   // WebKit counts a body once while its Blobs entry has at least one record link.
   if (!immutable && host_path && st.st_nlink && S_ISREG(st.st_mode)) {
     const size_t rl = path::root_len();
-    const char* rel = (rl > 1 && strncmp(host_path, path::root(), rl) == 0) ? host_path + rl : host_path;
+    const char* rel = (rl > 1 && strncmp(host_path, path::root(), rl) == 0 &&
+                       (host_path[rl] == '/' || !host_path[rl]))
+                          ? host_path + rl
+                          : host_path;
     for (const char* b = strchr(rel, 'B'); b; b = strchr(b + 1, 'B')) {
-      if (b > host_path && b[-1] == '/' && strncmp(b, "Blobs/.idroid/", 14) == 0) {
+      if (b > rel && b[-1] == '/' && strncmp(b, "Blobs/.idroid/", 14) == 0) {
         uint32_t links;
         ssize_t n = fd >= 0 ? fgetxattr(fd, kBlobLinks, &links, sizeof links)
                             : lgetxattr(host_path, kBlobLinks, &links, sizeof links);

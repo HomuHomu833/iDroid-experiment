@@ -25,10 +25,10 @@ Signed-off-by: Ronald Baker <38157959+johnson020202@users.noreply.github.com>
  3 files changed, 34 insertions(+), 1 deletion(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 5c9b3859a82249dd91255b4deaf3f6298ad3018d..bae01c2f0281505b6f3f8596bde04cf05d695c74 100644
+index b5d675696d175b0114bc6373257adbd537689465..4d888f476a2d4862e67ec00c1e4ded388cf54f90 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -5981,6 +5981,25 @@ - (void)setLineWidth:(float)width
+@@ -5990,6 +5990,25 @@ - (void)setLineWidth:(float)width
  
  // --- what the GL renderer (AppleMetalOpenGLRenderer) sends a render encoder beyond its protocol
  
@@ -68,10 +68,10 @@ index 845618c6c5168a31653293e19e2265206848b4ad..735ade61e1a548e971b398a0e1b423dd
  setProvokingVertexMode: implemented
  setStencilCleared gap what Metal's encoder does with it is not established; this does nothing
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 79c1e505d2608a583768d3639e2c5e57ae1256fc..67b6dc960d8cc78804513d2c38afdf72bd5f2a9c 100644
+index ef150ac6f8cf339bd3ad1da5e21dc52c11a6d956..ffde9122582bfcdbe76b11fd7fb4129da299a00c 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -12267,6 +12267,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -12597,6 +12597,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  	auto setAlphaTest = (void (*)(id, SEL, float))objc_msgSend;
  	setAlphaTest(renc, alphaTest, 0.25f);
  	CHECK(!RgfxUnsupportedWasLogged([renc class], alphaTest));
@@ -84,7 +84,7 @@ index 79c1e505d2608a583768d3639e2c5e57ae1256fc..67b6dc960d8cc78804513d2c38afdf72
  	[renc setViewport:(MTLViewport){ 0.0, 0.0, 1920.0, 1080.0, 0.0, 1.0 }];
  	{
  		id<MTLBuffer> bufs[2] = { handle(10), handle(11) };
-@@ -12338,6 +12344,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -12668,6 +12674,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  		RGFX_OP_RENDER_SET_VERTEX_BUFFER,
  		RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED,
  		RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE,
@@ -92,7 +92,7 @@ index 79c1e505d2608a583768d3639e2c5e57ae1256fc..67b6dc960d8cc78804513d2c38afdf72
  		RGFX_OP_RENDER_SET_VIEWPORT,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFERS,
  		RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-@@ -12394,6 +12401,13 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -12724,6 +12731,13 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  			std::memcpy(&ref, &op.reference_value_bits, sizeof(ref));
  			CHECK(ref == 0.25f);
  		}

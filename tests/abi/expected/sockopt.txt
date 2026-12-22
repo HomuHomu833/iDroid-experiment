@@ -24,6 +24,42 @@ set RCVBUF -1: r=-1 errno=22
 set SNDBUF 50000: r=0 errno=0
 SNDBUF after 50000: r=0 len=4 value=50000
 set SNDBUF, 2 bytes: r=-1 errno=22
+SNDLOWAT of a new socket: r=0 len=4 value=2048
+set SNDLOWAT 1367: r=0 errno=0
+SNDLOWAT after 1367: r=0 len=4 value=1367
+set SNDLOWAT 0: r=-1 errno=22
+set SNDLOWAT -1: r=-1 errno=22
+SNDLOWAT after 0 and -1: r=0 len=4 value=1367
+set SNDLOWAT 1 MiB: r=0 errno=0
+SNDLOWAT after 1 MiB: r=0 len=4 value=50000
+set SNDBUF 10000: r=0 errno=0
+SNDLOWAT after SNDBUF 10000: r=0 len=4 value=10000
+set SNDBUF 50000 again: r=0 errno=0
+SNDLOWAT after SNDBUF 50000 again: r=0 len=4 value=10000
+set SNDLOWAT, 2 bytes: r=-1 errno=22
+RCVLOWAT of a new socket: r=0 len=4 value=1
+set RCVLOWAT 100: r=0 errno=0
+RCVLOWAT after 100: r=0 len=4 value=100
+set RCVLOWAT 0: r=-1 errno=22
+set RCVLOWAT -1: r=-1 errno=22
+RCVLOWAT after 0 and -1: r=0 len=4 value=100
+set RCVBUF 20000: r=0 errno=0
+set RCVLOWAT 1 MiB: r=0 errno=0
+RCVLOWAT after 1 MiB: r=0 len=4 value=20000
+set SNDBUF 50000 of a stream socket: r=0 errno=0
+SNDLOWAT of a new stream socket: r=0 len=4 value=2048
+set SNDLOWAT 4096 of a stream socket: r=0 errno=0
+SNDLOWAT of the stream socket after 4096: r=0 len=4 value=4096
+stream pair: 1
+set RCVLOWAT 4096 of the receiving end: r=0 errno=0
+send 3000 bytes: 1
+readable, 3000 bytes of a mark of 4096: 0
+set RCVBUF 2048 of the receiving end: r=0 errno=0
+RCVLOWAT after RCVBUF 2048: r=0 len=4 value=2048
+readable after RCVBUF 2048: 1
+set RCVBUF 50000 of the receiving end: r=0 errno=0
+RCVLOWAT after RCVBUF 50000: r=0 len=4 value=2048
+readable after RCVBUF 50000: 1
 ERROR of a closed descriptor: r=-1 errno=9
 set NOSIGPIPE on a closed descriptor: r=-1 errno=9
 end: reached

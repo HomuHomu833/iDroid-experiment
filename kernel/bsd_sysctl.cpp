@@ -935,32 +935,33 @@ Sys motion_value(const uint64_t* a) {
 constexpr char kLocationName[] = "net.idroid.location";
 constexpr char kLocationWaitName[] = "net.idroid.location.wait";
 
+pthread_mutex_t g_location_reader_mu = PTHREAD_MUTEX_INITIALIZER;
+char g_location_reader_checked[sizeof g_exe_path];
+bool g_location_reader_allowed = false;
+
+__attribute__((constructor)) void register_location_reader_atfork() {
+  pthread_atfork(nullptr, nullptr, []() {
+    pthread_mutex_init(&g_location_reader_mu, nullptr);
+    g_location_reader_checked[0] = 0;
+    g_location_reader_allowed = false;
+  });
+}
+
 // Whether this process's program may read net.idroid.location: its signature carries
 // sensors::kReaderEntitlement. Asked again only after an exec has put another program here.
 bool location_reader() {
-  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-  static char checked[sizeof g_exe_path];
-  static bool allowed;
-  static bool atfork_registered = []() {
-    pthread_atfork(nullptr, nullptr, []() {
-      pthread_mutex_init(&mu, nullptr);
-      checked[0] = 0;
-      allowed = false;
-    });
-    return true;
-  }();
-  (void)atfork_registered;
-  pthread_mutex_lock(&mu);
+  pthread_mutex_lock(&g_location_reader_mu);
   struct Unlock {
     pthread_mutex_t* m;
     ~Unlock() { pthread_mutex_unlock(m); }
-  } guard{&mu};
-  if (strcmp(checked, g_exe_path) != 0) {
+  } guard{&g_location_reader_mu};
+  if (strcmp(g_location_reader_checked, g_exe_path) != 0) {
     char value[8];
-    allowed = trap::entitlement(g_exe_path, sensors::kReaderEntitlement, value, sizeof value);
-    std::snprintf(checked, sizeof checked, "%s", g_exe_path);
+    g_location_reader_allowed =
+        trap::entitlement(g_exe_path, sensors::kReaderEntitlement, value, sizeof value);
+    std::snprintf(g_location_reader_checked, sizeof g_location_reader_checked, "%s", g_exe_path);
   }
-  return allowed;
+  return g_location_reader_allowed;
 }
 
 // net.idroid.location: the host's last location fix (kernel/sensors.h) for guest/location,

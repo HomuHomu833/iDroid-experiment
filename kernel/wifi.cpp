@@ -562,6 +562,13 @@ static constexpr uint16_t kSupportedFreqs[] = {
 };
 constexpr size_t kNumSupportedFreqs = sizeof(kSupportedFreqs) / sizeof(kSupportedFreqs[0]);
 
+void snapshot_scans_locked() {
+  g_shared->has_active_scans = g_shared->has_latest_scans;
+  g_shared->active_scan_count = g_shared->latest_scan_count;
+  g_shared->scan_index = 0;
+  std::copy_n(g_shared->latest_scans, g_shared->active_scan_count, g_shared->active_scans);
+}
+
 bool channel_matches_scan_locked(uint32_t ch) {
   if (g_shared->scan_channel_count == 0) return true;
   for (uint32_t i = 0; i < g_shared->scan_channel_count; ++i)
@@ -750,6 +757,7 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
         return Sys::fail(d::EIO_);
       }
       ScanEntry found{};
+      bool wake_scan = false;
       bool use_scan_table = false;
       bool have_entry = false;
       if (g_shared) {
@@ -770,8 +778,18 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
           uint32_t idx = g_shared->scan_index++;
           have_entry = assoc && matches && idx == 0;
         }
+        // The first Android batch may have arrived while the guest was
+        // reading only the associated network. End that fallback with EIO
+        // before offering the real table as a separate enumeration.
+        if (!have_entry && g_shared->scan_enumerating && !use_scan_table &&
+            g_shared->has_latest_scans && !g_shared->guest_off) {
+          snapshot_scans_locked();
+          push_80211_event_locked(kEvtScanDone);
+          wake_scan = true;
+        }
         g_shared->scan_enumerating = have_entry;
       }
+      if (wake_scan) shm::futex_wake_all(&g_shared->event_seq);
       if (!have_entry) return Sys::fail(d::EIO_);
       return use_scan_table ? fill_scan_entry(req, found) : fill_scan_result_from_report(req, r);
     }
@@ -865,12 +883,7 @@ Sys handle_set_a80211(const A80211Req& req) {
           shm::Hold hold(g_shared->lock);
           // Snapshot latest Android scan cache at scan-request boundary and keep it pinned until
           // the guest drains SCAN_RESULT through the terminating EIO.
-          g_shared->has_active_scans = g_shared->has_latest_scans;
-          g_shared->active_scan_count = g_shared->has_latest_scans ? g_shared->latest_scan_count : 0;
-          for (uint32_t i = 0; i < g_shared->active_scan_count; ++i) {
-            g_shared->active_scans[i] = g_shared->latest_scans[i];
-          }
-          g_shared->scan_index = 0;
+          snapshot_scans_locked();
           g_shared->scan_enumerating = true;
           g_shared->scan_channel_count = ch_count;
           if (ch_count) memcpy(g_shared->scan_channels, ch_list, ch_count * sizeof(uint32_t));
@@ -1054,12 +1067,7 @@ void report_scans(uint32_t scan_seq, const ScanEntry* entries, size_t count) {
     // Keep an active SCAN_RESULT enumeration pinned from SCAN_REQ through the terminating EIO;
     // only replace active_scans and announce SCAN_DONE when no enumeration is in progress.
     if (!g_shared->scan_enumerating) {
-      g_shared->has_active_scans = g_shared->has_latest_scans;
-      g_shared->active_scan_count = g_shared->has_latest_scans ? g_shared->latest_scan_count : 0;
-      g_shared->scan_index = 0;
-      for (uint32_t i = 0; i < g_shared->active_scan_count; ++i) {
-        g_shared->active_scans[i] = g_shared->latest_scans[i];
-      }
+      snapshot_scans_locked();
       // The results are kept for when the guest turns Wi-Fi on; while it has it off it asked
       // for no scan, and is told of none.
       if (n > 0 && !g_shared->guest_off) {

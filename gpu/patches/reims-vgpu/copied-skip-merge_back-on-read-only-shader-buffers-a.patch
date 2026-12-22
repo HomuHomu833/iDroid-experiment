@@ -23,64 +23,40 @@ Upstream-Status: Pending
 Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/rt_platform/copied.rs                 | 152 ++++++-
+ .../src/rt_platform/copied.rs                 | 149 ++++++-
  .../src/rt_platform/render.rs                 | 418 ++++++++++++++++--
- 2 files changed, 541 insertions(+), 29 deletions(-)
+ 2 files changed, 536 insertions(+), 31 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 0e35162533c7a22cc9cda9279937c6be361691af..2cf7a96b6b8be4bf00d947e04303ade353afd0eb 100644
+index ff52f27d04c8df3dfd8edb2bdb967804b6a3dad1..c5cea9055e5d3b7d497c888a259171e233519208 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -1797,9 +1797,10 @@ impl Copied {
+@@ -1799,12 +1799,18 @@ impl Copied {
          for chunk in chunks.flatten() {
              scanned += CHUNK.to_u64();
              let at = chunk * CHUNK;
+-            // Snapshot `home` once into our local stack buffer so every comparison and store below
+-            // operates on immutable local bytes with zero concurrent writers. This avoids the
+-            // second 4 KiB stack copy (`agreed`) when a chunk has no base (>96% of live bytes) and
+-            // lets `first_diff_words` run strictly race-free 128-bit NEON on quiescent memory.
 -            // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
 -            unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
--            let given = base.is_given(chunk);
-+            // An unchanged chunk still needs its first writable snapshot. Give it
-+            // exactly the bytes this compare reads, even if the guest writes again.
-+            let give =
-+                !base.is_given(chunk) && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
-             let was: &mut [u64; WORDS] = match base.of(chunk) {
-                 Some(was) => was,
-                 None => {
-@@ -1808,6 +1809,14 @@ impl Copied {
-                     &mut agreed
-                 }
-             };
-+            // SAFETY: the chunk lies in the pages, mapped until the copy goes.
++            // An unchanged chunk with an existing baseline needs no snapshot.
++            // SAFETY: the pages remain mapped for the lifetime of the copy.
 +            let home = unsafe { self.home.as_ptr().add(at) };
-+            // SAFETY: the same CHUNK bytes are readable.
-+            if !give && unsafe { chunk_matches(home, was) } {
-+                continue;
++            if let Some(was) = base.of(chunk) {
++                // SAFETY: home and the locked baseline are readable for CHUNK bytes.
++                if unsafe { chunk_matches(home, was) } {
++                    continue;
++                }
 +            }
-+            // SAFETY: as above. The guest may have written since the fast comparison.
++            // Re-read changed chunks and retain the exact snapshot used for first writes.
++            // SAFETY: the chunk lies in the pages.
 +            unsafe { read_chunk(home, &mut now) };
-             if now != *was {
-                 runs.add(chunk);
-                 for (i, (word, was)) in now.iter().zip(was.iter_mut()).enumerate() {
-@@ -1821,7 +1830,7 @@ impl Copied {
-                     }
-                 }
-             }
--            if !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk)) {
-+            if give {
-                 #[cfg(test)]
-                 BEFORE_GIVE.with_borrow_mut(|hook| {
-                     if let Some(hook) = hook {
-@@ -1916,6 +1925,10 @@ impl Copied {
-             scanned += CHUNK.to_u64();
-             let at = chunk * CHUNK;
-             // SAFETY: the chunk lies in the copy's first bytes, the length of the pages.
-+            if unsafe { chunk_matches(self.copy.as_ptr().add(at), was) } {
-+                continue;
-+            }
-+            // SAFETY: as above.
-             unsafe { read_chunk(self.copy.as_ptr().add(at), &mut gpu) };
-             if gpu == *was {
-                 continue;
-@@ -2028,6 +2041,48 @@ impl Runs {
+             let given = base.is_given(chunk);
+             let before = written;
+             let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
+@@ -2115,6 +2121,48 @@ impl Runs {
      }
  }
  
@@ -129,7 +105,7 @@ index 0e35162533c7a22cc9cda9279937c6be361691af..2cf7a96b6b8be4bf00d947e04303ade3
  /// The chunk at `from` read into `into` with a raw copy, as memory others write at any time is
  /// read.
  ///
-@@ -3389,4 +3444,93 @@ mod tests {
+@@ -3527,4 +3575,93 @@ mod tests {
          runs.add_run(last + 3..last + 5);
          assert_eq!(runs.whole, Some(0..last + 5));
      }
@@ -224,10 +200,10 @@ index 0e35162533c7a22cc9cda9279937c6be361691af..2cf7a96b6b8be4bf00d947e04303ade3
 +    }
  }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f96bab5e6 100644
+index 64dcf55a4da5e658dca71edb8ebb1fc3878fa0a0..60204195ceb9e60ec17ea67e0039bc2e422a5cb2 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -190,6 +190,66 @@ struct Open {
+@@ -191,6 +191,66 @@ struct Open {
      /// What its pass and commands name, for a lost device's lines (`super::fault`'s docs, "The
      /// command buffers in flight"), which join its command buffer's as it ends or goes.
      naming: Naming,
@@ -294,7 +270,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
  }
  
  /// What an encoder set that the boot diagnostics read of a refused draw: the textures bound, the
-@@ -223,6 +283,7 @@ impl RtRenderEncoder {
+@@ -224,6 +284,7 @@ impl RtRenderEncoder {
                  pipeline: None,
                  seen: Seen::default(),
                  naming: Naming::new(kept.encoded(), names),
@@ -302,7 +278,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
              })),
              mark,
              kept,
-@@ -347,6 +408,7 @@ impl RtRenderEncoder {
+@@ -349,6 +410,7 @@ impl RtRenderEncoder {
              rt: encoder,
              pipeline,
              seen,
@@ -310,7 +286,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
              ..
          } = open;
          let Some(e) = encoder.as_mut() else {
-@@ -680,12 +742,15 @@ impl RtRenderEncoder {
+@@ -682,12 +744,15 @@ impl RtRenderEncoder {
              RenderCmd::SetRenderPipelineState { pipeline_state } => {
                  let Some(state) = pipeline_state else {
                      *pipeline = None;
@@ -326,7 +302,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
                      self.kept.keep(id, || Box::new(state.clone_ref()));
                      *pipeline = Some(id);
                      seen.state = Some(state.clone_ref());
-@@ -716,12 +781,30 @@ impl RtRenderEncoder {
+@@ -718,12 +783,30 @@ impl RtRenderEncoder {
                  buffer,
                  offset,
                  index,
@@ -359,7 +335,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
              RenderCmd::SetVertexBufferOffset { offset, index } => {
                  e.set_vertex_buffer_offset(offset, small(index)?)?;
              }
-@@ -741,6 +824,12 @@ impl RtRenderEncoder {
+@@ -743,6 +826,12 @@ impl RtRenderEncoder {
                  let at = slots(range, &[buffers.len(), offsets.len()])?;
                  for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
                      e.set_vertex_buffer(buffer.map(|b| b.rt()), offset, index)?;
@@ -372,7 +348,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
                  }
              }
              RenderCmd::SetVertexBuffersAttributeStrides {
-@@ -752,8 +841,18 @@ impl RtRenderEncoder {
+@@ -754,8 +843,18 @@ impl RtRenderEncoder {
                  let at = slots(range, &[buffers.len(), offsets.len(), strides.len()])?;
                  let binds = buffers.iter().zip(offsets).zip(strides).zip(at);
                  for (((buffer, &offset), &stride), index) in binds {
@@ -393,7 +369,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
                  }
              }
              RenderCmd::SetFragmentBuffers {
-@@ -764,6 +863,12 @@ impl RtRenderEncoder {
+@@ -766,6 +865,12 @@ impl RtRenderEncoder {
                  let at = slots(range, &[buffers.len(), offsets.len()])?;
                  for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
                      e.set_fragment_buffer(buffer.map(|b| b.rt()), offset, index)?;
@@ -406,7 +382,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
                  }
              }
              RenderCmd::SetFragmentTexture { texture, index } => {
-@@ -1108,12 +1213,13 @@ fn scissor(r: MtlScissorRect) -> rt::ScissorRect {
+@@ -1110,12 +1215,13 @@ fn scissor(r: MtlScissorRect) -> rt::ScissorRect {
      }
  }
  
@@ -426,7 +402,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
      if !super::copied::any() {
          return;
      }
-@@ -1127,6 +1233,7 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
+@@ -1129,6 +1235,7 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
              patch_index_buffer.iter().for_each(|b| used.buffer_read(b));
              used.buffer_read(control_point_index_buffer);
              used.buffer_read(indirect_buffer);
@@ -434,7 +410,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
          }
          RenderCmd::DrawIndexedPatches {
              patch_index_buffer,
-@@ -1135,6 +1242,7 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
+@@ -1137,6 +1244,7 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
          } => {
              patch_index_buffer.iter().for_each(|b| used.buffer_read(b));
              used.buffer_read(control_point_index_buffer);
@@ -442,7 +418,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
          }
          RenderCmd::DrawIndexedPrimitivesIndirect {
              index_buffer,
-@@ -1143,6 +1251,7 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
+@@ -1145,6 +1253,7 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
          } => {
              used.buffer_read(index_buffer);
              used.buffer_read(indirect_buffer);
@@ -450,7 +426,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
          }
          RenderCmd::DrawPatchesIndirect {
              patch_index_buffer,
-@@ -1151,16 +1260,17 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
+@@ -1153,16 +1262,17 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
          } => {
              patch_index_buffer.iter().for_each(|b| used.buffer_read(b));
              used.buffer_read(indirect_buffer);
@@ -472,7 +448,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
          }
          RenderCmd::DrawIndexedPrimitives {
              index_buffer: buffer,
-@@ -1177,15 +1287,27 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
+@@ -1179,15 +1289,27 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
          | RenderCmd::DrawPrimitivesIndirect {
              indirect_buffer: buffer,
              ..
@@ -506,7 +482,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
          }
          RenderCmd::UseHeaps { heaps } | RenderCmd::UseHeapsStages { heaps, .. } => {
              heaps.iter().flatten().for_each(|h| used.heap(h));
-@@ -1254,8 +1376,8 @@ impl RtObj<RtRenderEncoder> {
+@@ -1256,8 +1378,8 @@ impl RtObj<RtRenderEncoder> {
      /// `draws` under one hold of the encoder, each draw's bind and draw rt's call in order, as
      /// the commands one at a time would make them ([`RenderEncoder::encode_draws`]): each bound
      /// buffer named for the command buffers in flight (`super::fault`), and the copy each lies
@@ -517,7 +493,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
      /// draws after it go one at a time. Answers recorded where rt recorded every bind and draw,
      /// and refused where it refused any, as the commands one at a time answer. `None`, taking
      /// none of them, where the recorder records (its tool path, off by default, records each call
-@@ -1279,11 +1401,13 @@ impl RtObj<RtRenderEncoder> {
+@@ -1281,11 +1403,13 @@ impl RtObj<RtRenderEncoder> {
              pipeline,
              seen,
              naming,
@@ -531,7 +507,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
          let mut last = None;
          let mut buffer = None;
          for (i, draw) in draws.iter().enumerate() {
-@@ -1294,12 +1418,16 @@ impl RtObj<RtRenderEncoder> {
+@@ -1296,12 +1420,16 @@ impl RtObj<RtRenderEncoder> {
              if key != last {
                  last = key;
                  buffer = draw.buffer.map(|b| b.rt());
@@ -550,7 +526,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
              });
              // A refusal is reported once. After a refused bind, the draw still sees the
              // encoder's existing binding, and only commands that have yet to run go to encode.
-@@ -1342,9 +1470,9 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
+@@ -1344,9 +1472,9 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
          let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
              let _ = on;
              let ending = matches!(cmd, RenderCmd::EndEncoding);
@@ -561,7 +537,7 @@ index 2c89cc6a6599e576888fb0d7eb321fc3da9ae7cf..4a100cdbd4672982c92783370a7ad64f
              if let Some(names) = open.naming.names() {
                  note_names(names, &cmd);
              }
-@@ -2319,6 +2447,246 @@ mod tests {
+@@ -2321,6 +2449,246 @@ mod tests {
          Ok(())
      }
  

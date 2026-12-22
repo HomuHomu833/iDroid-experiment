@@ -168,7 +168,8 @@ PersonaTable* personas() {
     // What a set-up device has before anything asks: the mobile user's personal persona
     // (every process runs in it here) and the system proxy persona launchd looks up.
     shm::Hold h(g_personas->lock);
-    if (g_personas->n == 0) {
+    // tvOS usermanagerd registers all personas itself, including the system one.
+    if (g_personas->n == 0 && !identity::tv()) {
       // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
       // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
       persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
@@ -232,8 +233,8 @@ Sys persona_call(const uint64_t* a) {
   if (!t) return Sys::fail(d::ENOMEM_);
   // The process an operation is about: the caller, a pid (PIDINFO) or an audit token's.
   int32_t about = proc::self_pid();
-  if (op == 6 && a[3]) memcpy(&about, gp<uint8_t>(a[3]), 4);
-  if (op == 10 && a[3]) memcpy(&about, gp<uint8_t>(a[3]) + 20, 4);
+  if (op == 6 && a[3] && !copy_in(&about, a[3], 4)) return Sys::fail(d::EFAULT_);
+  if (op == 10 && a[3] && !copy_in(&about, a[3] + 20, 4)) return Sys::fail(d::EFAULT_);
   uint32_t current = proc::persona_of_pid(about);
   shm::Hold h(t->lock);
   auto id_of = [&](int i) { uint32_t v; memcpy(&v, t->info[i] + 4, 4); return v; };
@@ -337,14 +338,17 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // Said twice: in the file, and in launchd's exit status ('H' or 'R'), which the app
       // reads when the file could not be written whole.
       char marker[path::kMax + 32];
-      snprintf(marker, sizeof marker, "%s/../ikernel.reboot", path::root());
+      int mlen = snprintf(marker, sizeof marker, "%s/../ikernel.reboot", path::root());
       const char* word = halt ? "halt\n" : "restart\n";
-      FILE* f = fopen(marker, "w");
-      bool written = f && fputs(word, f) >= 0;
-      if (f && fclose(f) != 0) written = false;
-      if (!written) {
-        logf("ikernel: %s: %s", marker, strerror(errno));
-        unlink(marker);  // a partial file is no answer; the status still is
+      bool written = false;
+      if (mlen > 0 && static_cast<size_t>(mlen) < sizeof marker) {
+        FILE* f = fopen(marker, "w");
+        written = f && fputs(word, f) >= 0;
+        if (f && fclose(f) != 0) written = false;
+        if (!written) {
+          logf("ikernel: %s: %s", marker, strerror(errno));
+          unlink(marker);  // a partial file is no answer; the status still is
+        }
       }
       const int status = halt ? kRebootHaltStatus : kRebootRestartStatus;
       proc::on_exit(status << 8);
@@ -430,7 +434,10 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
     }
     case B_memorystatus_get_level:
-      if (a[0]) { int32_t lvl = proc::memorystatus_level(); memcpy(gp<uint8_t>(a[0]), &lvl, 4); }
+      if (a[0]) {
+        int32_t lvl = proc::memorystatus_level();
+        if (!copy_out(a[0], &lvl, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      }
       *out = Sys::ok();
       return true;
     case B_memorystatus_available_memory:
@@ -501,7 +508,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (cmd == 32 /*A_GETSINFO_ADDR*/) {
         if (!a[1] || len < 48) { *out = Sys::fail(d::EINVAL_); return true; }
         int32_t req = 0;
-        memcpy(&req, gp<uint8_t>(a[1]) + 36, 4);
+        if (!copy_in(&req, a[1] + 36, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
         auto* t = audit_table();
         shm::Hold h(t->lock);
         auto* s = audit_find_locked(t, req ? req : proc::asid());
@@ -512,18 +519,21 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       if (cmd == 39 /*A_GETSFLAGS*/) {
         if (!a[1] || len < 8) { *out = Sys::fail(d::EINVAL_); return true; }
-        auto* t = audit_table();
-        shm::Hold h(t->lock);
-        auto* s = audit_find_locked(t, proc::asid());
-        uint64_t fl = s ? s->flags : 0;
-        memcpy(gp<uint8_t>(a[1]), &fl, 8);
+        uint64_t fl;
+        {
+          auto* t = audit_table();
+          shm::Hold h(t->lock);
+          auto* s = audit_find_locked(t, proc::asid());
+          fl = s ? s->flags : 0;
+        }
+        if (!copy_out(a[1], &fl, 8)) { *out = Sys::fail(d::EFAULT_); return true; }
         *out = Sys::ok(0);
         return true;
       }
       if (cmd == 40 /*A_SETSFLAGS*/) {
         if (!a[1] || len < 8) { *out = Sys::fail(d::EINVAL_); return true; }
         uint64_t fl = 0;
-        memcpy(&fl, gp<uint8_t>(a[1]), 8);
+        if (!copy_in(&fl, a[1], 8)) { *out = Sys::fail(d::EFAULT_); return true; }
         auto* t = audit_table();
         shm::Hold change(t->changes);
         shm::Hold h(t->lock);
@@ -535,7 +545,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (cmd == 28 /*A_GETPINFO_ADDR*/) {
         if (!a[1] || len < 44) { *out = Sys::fail(d::EINVAL_); return true; }
         int32_t pid = 0;
-        memcpy(&pid, gp<uint8_t>(a[1]), 4);
+        if (!copy_in(&pid, a[1], 4)) { *out = Sys::fail(d::EFAULT_); return true; }
         auto* t = audit_table();
         shm::Hold change(t->changes);
         int32_t id = proc::asid_of_pid(pid);
@@ -618,11 +628,15 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         case 4: {  // CREATE2: struct work_interval_create_params, in/out
           if (!a[2] || a[3] < sizeof(CreateParams)) { *out = Sys::fail(d::EINVAL_); return true; }
           CreateParams p;
-          memcpy(&p, gp<uint8_t>(a[2]), sizeof p);
+          if (!copy_in(&p, a[2], sizeof p)) { *out = Sys::fail(d::EFAULT_); return true; }
           static std::atomic<uint32_t> next{1};
           p.id = static_cast<uint64_t>(getpid()) << 32 | next.fetch_add(1);
           p.port = (p.flags & 0x1 /*JOINABLE*/) ? ipc::kobject_port(mig::Kobj::kWorkInterval, p.flags) : 0;
-          memcpy(gp<uint8_t>(a[2]), &p, sizeof p);
+          if (!copy_out(a[2], &p, sizeof p)) {
+            if (p.port) ipc::port_deallocate(p.port);
+            *out = Sys::fail(d::EFAULT_);
+            return true;
+          }
           *out = Sys::ok(0);
           return true;
         }
@@ -634,7 +648,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
             return true;
           }
           CreateParams p{0, static_cast<uint32_t>(a[1]), static_cast<uint32_t>(flags)};
-          memcpy(gp<uint8_t>(a[2]), &p, sizeof p);
+          if (!copy_out(a[2], &p, sizeof p)) { *out = Sys::fail(d::EFAULT_); return true; }
           *out = Sys::ok(0);
           return true;
         }
@@ -652,7 +666,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       thread_local int32_t t_iopol[32]{};
       if (!a[1]) { *out = Sys::fail(d::EFAULT_); return true; }
       int32_t p[3];
-      memcpy(p, gp<uint8_t>(a[1]), sizeof p);
+      if (!copy_in(p, a[1], sizeof p)) { *out = Sys::fail(d::EFAULT_); return true; }
       int32_t scope = p[0], type = p[1], policy = p[2];
       if (scope < 0 || scope > 2 || type < 0 || type >= 32) { *out = Sys::fail(d::EINVAL_); return true; }
       if (a[0] == 2) {
@@ -660,7 +674,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         else g_iopol[scope][type].store(policy, std::memory_order_relaxed);
       } else if (a[0] == 1) {
         int32_t v = scope == 1 ? t_iopol[type] : g_iopol[scope][type].load(std::memory_order_relaxed);
-        memcpy(gp<uint8_t>(a[1]) + 8, &v, 4);
+        if (!copy_out(a[1] + 8, &v, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
       } else {
         *out = Sys::fail(d::EINVAL_);
         return true;
@@ -672,7 +686,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // (operation, uint64_t* cid, flags): CREATE 1 returns a new id
       if (a[0] == 1 && a[1]) {
         uint64_t id = g_next_coalition.fetch_add(1);
-        memcpy(gp<uint8_t>(a[1]), &id, 8);
+        if (!copy_out(a[1], &id, 8)) { *out = Sys::fail(d::EFAULT_); return true; }
       }
       *out = Sys::ok(0);
       return true;
@@ -785,8 +799,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // active); CHECK (0) and all other ops return EPERM.
       if (a[0] == 1 /*CSR_SYSCALL_GET_ACTIVE_CONFIG*/ && a[1] && a[2] >= 4) {
         uint32_t cfg = 0;
-        memcpy(gp<uint8_t>(a[1]), &cfg, 4);
-        *out = Sys::ok(0);
+        *out = copy_out(a[1], &cfg, 4) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
       } else {
         *out = Sys::fail(d::EPERM_);  // all protections on
       }
@@ -880,7 +893,10 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     case B_gethostuuid: {
       // (uuid_t, timespec*): the platform UUID (IOPlatformUUID), shared with IOKit
-      memcpy(gp<uint8_t>(a[0]), device_id::uuid_bytes(identity::mac()), 16);
+      if (!copy_out(a[0], device_id::uuid_bytes(identity::mac()), 16)) {
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
       *out = Sys::ok();
       return true;
     }
@@ -894,17 +910,23 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       struct rusage ru;
       if (who == RUSAGE_CHILDREN) proc::children_usage(&ru);
       else if (getrusage(who, &ru) != 0) { *out = Sys::fail(d::err(errno)); return true; }
-      if (a[1]) d::rusage_from_linux(ru, gp<uint8_t>(a[1]));
+      if (a[1]) {
+        uint8_t darwin[144];  // struct rusage as Darwin lays it out (rusage_from_linux)
+        d::rusage_from_linux(ru, darwin);
+        if (!copy_out(a[1], darwin, sizeof darwin)) { *out = Sys::fail(d::EFAULT_); return true; }
+      }
       *out = Sys::ok();
       return true;
     }
     case B_setrlimit:
       *out = Sys::ok();
       return true;
-    case B_sigpending:
-      if (a[0]) memset(gp<uint8_t>(a[0]), 0, 4);
+    case B_sigpending: {
+      const uint32_t pending = guest_sigpending(c.th);
+      if (!copy_out(a[0], &pending, sizeof pending)) { *out = Sys::fail(d::EFAULT_); return true; }
       *out = Sys::ok();
       return true;
+    }
     case B_task_read_for_pid: {
       // sysmond needs task_info, not a task control port.
       auto fail = [&](int err) {

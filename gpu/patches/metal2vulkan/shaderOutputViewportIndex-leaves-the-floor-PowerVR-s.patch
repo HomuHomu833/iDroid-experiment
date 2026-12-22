@@ -34,10 +34,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  10 files changed, 151 insertions(+), 39 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index fc822506bdac78da0084d2d9ac2db803d652b5b0..ead57f1b333843797009839833592f1af532e88c 100644
+index 8a247e76aae27a80f97d2172913bc717b12deb36..f7c2ed70b617c453a5702c81c206b929b57686f7 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -6967,12 +6967,13 @@ cache is answered compile-required on both.
+@@ -7282,12 +7282,13 @@ cache is answered compile-required on both.
    `setScissorRects:count:`, 1 to 16 each, recorded with their count (`vkCmdSetViewportWithCount`,
    `vkCmdSetScissorWithCount`, so no pipeline is made for a count). A vertex function's
    `[[viewport_array_index]]` selects a viewport per primitive: the translator stores it to
@@ -57,7 +57,7 @@ index fc822506bdac78da0084d2d9ac2db803d652b5b0..ead57f1b333843797009839833592f1a
  - A draw may read an attachment of its own pass through a texture, as Metal reads a render
    target (Floor, Attachment reads): through the attachment feedback loop where the device has it,
    else through a copy. The texture reaches the
-@@ -8372,7 +8373,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -8756,7 +8757,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `depthClamp` | `VkPhysicalDeviceFeatures` | the depth clip mode `Clamp` (`set_depth_clip_mode`), a pipeline's depth clamp, the device's own; Vulkan 1.4 and Roadmap 2022 require it |
  | `tessellationShader` | `VkPhysicalDeviceFeatures` | a post-tessellation vertex function's patches, drawn through the device's tessellator |
  | `shaderOutputLayer` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[render_target_array_index]]`, stored to `Layer` in every pass; every venue's driver reports it (RADV on the 780M, the RX 550 and the RX 7900 XTX, NVIDIA's on the RTX 3090 and RTX 2080, lavapipe, KosmicKrisp on the M3 Max, and the UHD 630's Windows driver, a Vulkan 1.3 device) |
@@ -65,7 +65,7 @@ index fc822506bdac78da0084d2d9ac2db803d652b5b0..ead57f1b333843797009839833592f1a
  | `largePoints` | `VkPhysicalDeviceFeatures` | a draw of points at the `[[point_size]]` its vertex function writes, up to the device's `pointSizeRange`; without it a device draws only points of size 1.0; Vulkan 1.4 and Roadmap 2022 require it |
  | `dualSrcBlend` | `VkPhysicalDeviceFeatures` | a fragment function's second output for colour attachment 0 (`[[color(0), index(1)]]`) as the blend's second source (`Source1Color`, `Source1Alpha` and their complements) |
  | `sampleRateShading` | `VkPhysicalDeviceFeatures` | a fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, run once per covered sample as Metal runs it; Vulkan 1.4 requires it |
-@@ -8500,6 +8500,19 @@ it and the encoder accepts up to 16 viewports and scissors; elsewhere `set_viewp
+@@ -8884,6 +8884,19 @@ it and the encoder accepts up to 16 viewports and scissors; elsewhere `set_viewp
  |---|---|---|
  | `multiViewport` | `VkPhysicalDeviceFeatures` | several viewports and scissor rectangles (`set_viewports`, `set_scissor_rects`) |
  
@@ -86,10 +86,10 @@ index fc822506bdac78da0084d2d9ac2db803d652b5b0..ead57f1b333843797009839833592f1a
  
  A vertex or post-tessellation vertex function's writes and atomics on device memory have one form,
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 5d8b8c1fc2540cd9cb235bb12cbbf88142168089..d9d1fc59efd55c013120082b336c04ced8403522 100644
+index 3fe0b5065a6595cfca6278cb8f656b15ce853cef..a8ea27f68f063bfe592a73d71755839dd174c443 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -854,10 +854,7 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -858,10 +858,7 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // output (written 0 for an index at or past the pass's length), in every pass. Every venue's
      // driver reports it.
      feature!(vulkan12.shader_output_layer => ShaderOutputLayer),
@@ -101,7 +101,7 @@ index 5d8b8c1fc2540cd9cb235bb12cbbf88142168089..d9d1fc59efd55c013120082b336c04ce
      // A point drawn at the size its vertex function writes, up to the device's `pointSizeRange`:
      // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
      // of every device.
-@@ -1036,6 +1033,15 @@ pub(crate) const TESS_POINT_SIZES: &[Feature] = &[feature!(
+@@ -1040,6 +1037,15 @@ pub(crate) const TESS_POINT_SIZES: &[Feature] = &[feature!(
  /// second form.
  pub(crate) const MULTI_VIEWPORTS: &[Feature] = &[feature!(core.multi_viewport => MultiViewport)];
  
@@ -117,7 +117,7 @@ index 5d8b8c1fc2540cd9cb235bb12cbbf88142168089..d9d1fc59efd55c013120082b336c04ce
  /// The feature device creation enables where the device reports it, for a vertex or
  /// post-tessellation vertex function's writes and atomics on device memory, which the translator
  /// refuses on a device without it (`Feature::StageStoresAndAtomics`). No answer chooses a second
-@@ -1190,6 +1196,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+@@ -1194,6 +1200,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
      CLIP_DISTANCES,
      TESS_POINT_SIZES,
      MULTI_VIEWPORTS,
@@ -125,7 +125,7 @@ index 5d8b8c1fc2540cd9cb235bb12cbbf88142168089..d9d1fc59efd55c013120082b336c04ce
      VERTEX_STORES,
      QUAD_CONTROL,
      PIXEL_INTERLOCK,
-@@ -1990,6 +1997,7 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -2006,6 +2013,7 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
          .chain(CLIP_DISTANCES)
          .chain(TESS_POINT_SIZES)
          .chain(MULTI_VIEWPORTS)
@@ -134,7 +134,7 @@ index 5d8b8c1fc2540cd9cb235bb12cbbf88142168089..d9d1fc59efd55c013120082b336c04ce
          .chain(QUAD_CONTROL)
          .chain(PIXEL_INTERLOCK)
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 05d2a392bbd487bc326501ff5290fd899f8e624a..ad1c47f2d0b79187b0ec4096b0470e23783f128c 100644
+index 9db1b58d2e90ff931a160c44487a2518b27f15c6..b83693008d2448d33ac226a9e2e9d3e58fdf8cf8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -15,6 +15,7 @@ use crate::floor::{
@@ -227,7 +227,7 @@ index 05d2a392bbd487bc326501ff5290fd899f8e624a..ad1c47f2d0b79187b0ec4096b0470e23
          (
              ["Vertex-store feature", "Structure", "Used for"],
              VERTEX_STORES,
-@@ -3095,15 +3115,15 @@ fn unified_layouts_require_the_extension_and_its_feature() {
+@@ -3170,15 +3190,15 @@ fn fetch_elements_follows_available_descriptor_headroom() {
  }
  
  /// Each of the optional stage and viewport features (`CLIP_DISTANCES`, `TESS_POINT_SIZES`,
@@ -246,7 +246,7 @@ index 05d2a392bbd487bc326501ff5290fd899f8e624a..ad1c47f2d0b79187b0ec4096b0470e23
          (
              |f| f.core.shader_clip_distance = vk::TRUE,
              CLIP_DISTANCES,
-@@ -3119,6 +3139,11 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
+@@ -3194,6 +3214,11 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
              MULTI_VIEWPORTS,
              VkFeature::MultiViewport,
          ),
@@ -329,7 +329,7 @@ index df67c586d00f0cfd77d206b91b1bbb74de11c3e2..fe54ac2e946ed0ed145bcb6eea093e4a
          "VkPhysicalDeviceVulkan13Features": {
            "subgroupSizeControl": true,
 diff --git a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
-index 887a891ab4c9ff386a5480cf39b154e70dc41533..8a594e766e82f5289a718900e3a4d7e1cbea5df9 100644
+index cbe8df861194a87bff62dca2566607044f7a812b..412bbdf59b2a8006dffc58c6f3a72847fa028acc 100644
 --- a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
 +++ b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
 @@ -26,5 +26,5 @@ nvidia-rtx50-linux device 3e60daa1ade446f3c04750a0930210e119a4a0985ceb037d97d129
@@ -341,7 +341,7 @@ index 887a891ab4c9ff386a5480cf39b154e70dc41533..8a594e766e82f5289a718900e3a4d7e1
 +runtime-floor device 34840e9aa595abe82de8c056f9d352a55022ac8be7cf583016c38c3c5c5dda3d members=48 extensions=2
 +runtime-floor restricted 047ec43d9a5259a7d5a16d53b571360e51293f427fce4790184d9ca6862239d1 members=56 extensions=2
 diff --git a/crates/metal2vulkan/src/pipeline/testing.rs b/crates/metal2vulkan/src/pipeline/testing.rs
-index 3271fef30a75619c59e5277d0ae2599042fe5602..2bc6c96fa07ac6e0a6c2c89709fed347160c4a26 100644
+index 9980229f335b2baab77fef78ee1d38bf991c8ac1..8ce3795d041d2632f7ba15d982b48bdea078ab92 100644
 --- a/crates/metal2vulkan/src/pipeline/testing.rs
 +++ b/crates/metal2vulkan/src/pipeline/testing.rs
 @@ -129,6 +129,18 @@ pub fn profile_without(

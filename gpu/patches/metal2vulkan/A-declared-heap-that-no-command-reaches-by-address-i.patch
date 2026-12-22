@@ -11,7 +11,7 @@ frame. Bound buffers and textures already name their own ranges.
 At Building::reach, flush each declared heap only when a command may
 read or write through an address outside the bindings. Settle it only
 for possible writes. Keep explicit read blocks and the other blocks
-unchanged. RUNTIME_VERSION 2626 -> 2627 for the changed submission and
+unchanged. RUNTIME_VERSION 2644 -> 2645 for the changed submission and
 completion ranges.
 
 Exercise an unused declaration, fills inside and outside a declared
@@ -24,20 +24,20 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/README.md         |  45 +++---
  crates/metal2vulkan-runtime/src/coherence.rs  |  94 +++++++-----
- crates/metal2vulkan-runtime/src/command.rs    |  26 ++--
+ crates/metal2vulkan-runtime/src/command.rs    |  27 ++--
  crates/metal2vulkan-runtime/src/encoder.rs    |   2 +-
  .../src/render_encoder.rs                     |   2 +-
  .../src/tests/coherence.rs                    | 135 +++++++++++++++++-
  .../metal2vulkan-runtime/src/tests/import.rs  |  30 ++--
  .../metal2vulkan-runtime/src/tests/labels.rs  |   2 +
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- 9 files changed, 245 insertions(+), 93 deletions(-)
+ 9 files changed, 246 insertions(+), 93 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 688d81eb3e617438a4080da554c0a96cc2e1e3fb..15bf362c36957da98c1623388df5dac08a299c6f 100644
+index f012d1be362e397cab793d4a0819d32172e45382..da3990336a15f14aa5b64abdeeeee815e65aafa4 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -782,11 +782,10 @@ at these points:
+@@ -815,11 +815,10 @@ at these points:
  - Before each submission, it flushes the Shared memory the submission's command buffers reach, as
    each commit found it: every buffer the command buffer keeps (bound, declared with
    `use_resource`, a blit's or a pass's), the buffer under every texture over a Shared buffer it
@@ -53,7 +53,7 @@ index 688d81eb3e617438a4080da554c0a96cc2e1e3fb..15bf362c36957da98c1623388df5dac0
  - Before the host can see the GPU's progress, it flushes the Shared memory a command buffer may
    write, then invalidates it. That happens as the command buffer completes, before its status reads
    completed, a wait for it returns or its completed handlers run. It also happens before a shared
-@@ -795,10 +794,10 @@ at these points:
+@@ -828,10 +827,10 @@ at these points:
    not yet completed. A command buffer may write: a blit's destination, a binding its function's
    interface writes, a resource it declares with `use_resource` for writing, a render pass's
    attachments and resolve targets, a visibility result buffer, a synchronize's buffer, and the
@@ -68,7 +68,7 @@ index 688d81eb3e617438a4080da554c0a96cc2e1e3fb..15bf362c36957da98c1623388df5dac0
    as its image's bytes there. A texture over a Shared buffer in an image of its own goes back to
    its buffer by a copy that the command buffer which wrote it records, so that command buffer is
    the one that may write the buffer. A block declared with `CommandBuffer::declare_read_block` is
-@@ -808,18 +807,22 @@ at these points:
+@@ -841,18 +840,22 @@ at these points:
    their copy; the bytes a copy stages for `Texture::get_bytes` are flushed and
    invalidated before it reads them; the zero source of fills is flushed once, when it is made.
  
@@ -255,10 +255,10 @@ index f5e2f878d46a57351402d399c655838cb602f417..cfd1a2abef0cfd558842fade58e7ede1
          })
      }
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index be7682ac38825771df3578abf2d2fb35bc5e2328..cfd58810a61e48c88768afafede1f6b3f0123793 100644
+index 52534bbab9bec610eca746baa04cb3365bc52f93..13f57c7bcfeaaa73bc09abb6f1cda15380b7f582 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -977,12 +977,11 @@ impl CommandBuffer {
+@@ -1144,12 +1144,11 @@ impl CommandBuffer {
      /// through no binding or declaration that names its bytes, and write none of it. The command
      /// buffer keeps the block until it retires, as `use_heap` keeps a heap's. On a device whose
      /// Shared memory is not host-coherent, each submission that carries the command buffer flushes
@@ -276,7 +276,7 @@ index be7682ac38825771df3578abf2d2fb35bc5e2328..cfd58810a61e48c88768afafede1f6b3
      ///
      /// Err: [`Refusal::Committed`]; [`Refusal::EncoderOpen`]; [`Error::NoSuchBlock`].
      pub fn declare_read_block(&self, heap: BlockId) -> Result<(), Error> {
-@@ -1455,16 +1454,16 @@ impl Building {
+@@ -1624,16 +1623,16 @@ impl Building {
      /// is not host-coherent; no command is recorded after it but its end's (`crate::coherence`).
      fn reach(&mut self) {
          let core = self.device.core();
@@ -296,45 +296,46 @@ index be7682ac38825771df3578abf2d2fb35bc5e2328..cfd58810a61e48c88768afafede1f6b3
              );
              held.reach = reach.map(Arc::new);
              if let (Some(reach), Some(coherence)) = (&held.reach, &core.coherence) {
-@@ -1947,6 +1946,15 @@ impl Building {
+@@ -2131,6 +2130,16 @@ impl Building {
          self.gpu.coherence.as_deref_mut()
      }
  
 +    /// `heap` is declared (`useHeap:`): kept as [`keep_block`](Self::keep_block) does, and reached
 +    /// through addresses alone (`crate::coherence`).
-+    pub(crate) fn declare_heap(&mut self, heap: &Arc<Block>) {
-+        self.keep_block(heap);
++    pub(crate) fn declare_heap(&mut self, heap: &Arc<Block>) -> usize {
++        let index = self.keep_block(heap);
 +        if let Some(held) = self.coherence() {
 +            held.heap(heap.memory.id);
 +        }
++        index
 +    }
 +
      /// A dispatch wrote: an indirect dispatch after it needs a barrier that reaches its
      /// argument read.
      pub(crate) fn wrote(&mut self) {
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index 87d8434d43d3cc72d38382f67c5daacec7bee41d..a8891a026a429b675477458ae07b21fd89657498 100644
+index fb3338345a30b8d3091a3a298b91d79dcd34bca9..7caba5b120a1f14c428157ffa25ea1d48fe929d8 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -1121,7 +1121,7 @@ impl ComputeCommandEncoder {
+@@ -1136,7 +1136,7 @@ impl ComputeCommandEncoder {
      pub fn use_heap(&mut self, heap: BlockId) -> Result<(), Error> {
          let building = self.building();
          let block = building.device.block(heap)?;
--        building.keep_block(&block);
-+        building.declare_heap(&block);
+-        let index = building.keep_block(&block);
++        let index = building.declare_heap(&block);
          let unmoved = crate::alias::unmoved(building.device.core(), heap);
          if !unmoved.is_empty() {
              building.places(unmoved.iter().map(|place| (Some(place), Access::Read)))?;
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 9ac89b0c2aba84e462a3900b3a0255009befafcd..efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43 100644
+index fbe5a3d22ccbe27cd9a0ae0524383b871ae08451..6db30833c5c597a7cc82e45d6d9f362551b784d2 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3746,7 +3746,7 @@ impl RenderCommandEncoder {
+@@ -3964,7 +3964,7 @@ impl RenderCommandEncoder {
      pub fn use_heap(&mut self, heap: BlockId) -> Result<(), Error> {
          let building = self.building();
          let block = building.device.block(heap)?;
--        building.keep_block(&block);
-+        building.declare_heap(&block);
+-        let index = building.keep_block(&block);
++        let index = building.declare_heap(&block);
          let unmoved = alias::unmoved(building.device.core(), heap);
          let uses = alias::uses(unmoved.iter().map(|place| (Some(place), Access::Read)));
          if !uses.is_empty() {
@@ -506,7 +507,7 @@ index c3bdd38cfb7f3cc15ea010ef445a6a1c2f4fee9b..3706bcdaedaf87e831ea875c66d50c3c
      /// from it into a Private buffer is flushed over the source's atoms before its submission,
      /// and settles nothing, the command buffer writing no Shared memory; a copy of that Private
 diff --git a/crates/metal2vulkan-runtime/src/tests/import.rs b/crates/metal2vulkan-runtime/src/tests/import.rs
-index e14099524ef1e91e920642be73c20c0adedf29f1..c41822beeeed7f203eb090a9ec8db7e2042def6b 100644
+index 9b9a383d166354983334e6db91909e648f8d55d7..5f65fb6ca58acce11c4b9c9f88c4d379b108f8e6 100644
 --- a/crates/metal2vulkan-runtime/src/tests/import.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/import.rs
 @@ -1857,11 +1857,12 @@ pub(crate) mod on_device {
@@ -555,10 +556,10 @@ index e14099524ef1e91e920642be73c20c0adedf29f1..c41822beeeed7f203eb090a9ec8db7e2
                  "import_use_heap: {name}: type {memory_type} (non_coherent={non_coherent}): \
                   reach_flushed {reach_flushed}, retire_flushed {retire_flushed}, invalidated {invalidated}"
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 008dfc7589b91a6edd3f9987e0ae775aea79128f..2d077571eb70315fd39c8778044042e0a6f4cdee 100644
+index fb70a1eb02f2a66c549d247dc9f7db121b913ac0..d8350444fd337fd969d3b65cffc889de2da5eb80 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -180,6 +180,8 @@ labels! {
+@@ -186,6 +186,8 @@ labels! {
      CoherenceEvent = "coherence_event",
      CoherenceFunctionTable = "coherence_function_table",
      CoherenceHeapTarget = "coherence_heap_target",
@@ -568,15 +569,15 @@ index 008dfc7589b91a6edd3f9987e0ae775aea79128f..2d077571eb70315fd39c8778044042e0
      CoherenceOver = "coherence_over",
      CoherencePoints = "coherence_points",
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 5f937cd0eb897920b4ae82b863afbf702bb25267..68fdad10e3ddd922b8e62fe6010cdb214bedb170 100644
+index 8e45ac85cd83adf9a6853549613fe0677bd5a8ae..879d9d680b172d8e66c54f9fb2b968a32d402bf9 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 638;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2626;
-+pub const RUNTIME_VERSION: u32 = 2627;
+-pub const RUNTIME_VERSION: u32 = 2644;
++pub const RUNTIME_VERSION: u32 = 2645;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

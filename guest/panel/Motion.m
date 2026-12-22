@@ -211,15 +211,17 @@ static BOOL headingAvailable(id m, SEL cmd) {
   return readMotion(&s) && hasSensor(&s, NorthReference);
 }
 
-// Replace only the public entry points used by Compass and Measure. No global
-// motion daemon, background feed or changes to unrelated apps.
+// Replace only the public entry points used by Compass. Measure uses the
+// native HID CoreMotion path directly (100-200 Hz device motion/gyro/accel)
+// for ARKit world tracking and Level. No global motion daemon, background feed
+// or changes to unrelated apps.
 static void replace(Class cls, SEL op, IMP implementation) {
   Method method = class_getInstanceMethod(cls, op);
   if (method) class_replaceMethod(cls, op, implementation, method_getTypeEncoding(method));
 }
 __attribute__((constructor)) static void installMotion(void) {
   const char *name = getprogname();
-  if (!name || (strcmp(name,"Compass") && strcmp(name,"Measure"))) return;
+  if (!name || strcmp(name, "Compass")) return;
   @autoreleasepool {
     sensors = dispatch_queue_create("idroid.motion", DISPATCH_QUEUE_SERIAL);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;

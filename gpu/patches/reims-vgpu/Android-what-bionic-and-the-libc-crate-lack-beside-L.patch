@@ -14,9 +14,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/core/testkit/death/sys/linux.rs       | 29 +++++++++++++++----
  crates/reims-vgpu-vulkan/src/gpu/resource.rs  |  7 ++++-
+ crates/reims-vgpu-vulkan/src/os/files.rs      | 20 ++++++++++---
  .../reims-vgpu-vulkan/src/os/linux/hints.rs   |  7 ++++-
  .../reims-vgpu-vulkan/src/os/linux/threads.rs | 13 +++++++++
- 4 files changed, 49 insertions(+), 7 deletions(-)
+ 5 files changed, 65 insertions(+), 11 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/death/sys/linux.rs b/crates/reims-vgpu-vulkan/src/core/testkit/death/sys/linux.rs
 index 7da4133fb29b0b223c162e7cb9a1de763abc04dc..9240e0fdc583678c7a4ade2d60054997d5865e1d 100644
@@ -103,6 +104,58 @@ index cb17ca30964e2781c20ac87a623bd8112897e9b3..66679b96622972b6860f43695f992c99
                          -1,
                          0,
                      )
+diff --git a/crates/reims-vgpu-vulkan/src/os/files.rs b/crates/reims-vgpu-vulkan/src/os/files.rs
+index f3f802315ac6e25858c9d5d211b670d977271206..e1f7b236e04365d6e49d252c299dda6da491910c 100644
+--- a/crates/reims-vgpu-vulkan/src/os/files.rs
++++ b/crates/reims-vgpu-vulkan/src/os/files.rs
+@@ -89,7 +89,10 @@ impl PartialEq for Through {
+ 
+ impl Through {
+     /// A number for a mapping of a new dma-buf, unique in the process.
+-    #[cfg_attr(not(any(test, any(target_os = "linux", target_os = "android"))), allow(dead_code))]
++    #[cfg_attr(
++        not(any(test, target_os = "linux", target_os = "android")),
++        allow(dead_code)
++    )]
+     pub(crate) fn new_buf() -> u64 {
+         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+@@ -151,7 +154,10 @@ fn joined(a_first: u64, a: &Run, b_first: u64, b: &Run) -> bool {
+ 
+ impl Table {
+     /// The kernel's mappings the runs take (module docs).
+-    #[cfg_attr(not(any(test, any(target_os = "linux", target_os = "android"))), allow(dead_code))]
++    #[cfg_attr(
++        not(any(test, target_os = "linux", target_os = "android")),
++        allow(dead_code)
++    )]
+     fn mappings(&self) -> usize {
+         self.runs.len() - self.joins
+     }
+@@ -516,7 +522,10 @@ pub(crate) fn pieces(first: u64, length: u64) -> Option<Vec<Piece>> {
+ /// made of each: a caller that joins its own (`super::linux`'s `dma_buf`) takes a clone of a file
+ /// only where it starts a run of its own. False where a byte has no file behind it, after the
+ /// stretches before it.
+-#[cfg_attr(not(any(test, any(target_os = "linux", target_os = "android"))), allow(dead_code))]
++#[cfg_attr(
++    not(any(test, target_os = "linux", target_os = "android")),
++    allow(dead_code)
++)]
+ pub(crate) fn each_stretch(
+     first: u64,
+     length: u64,
+@@ -694,7 +703,10 @@ impl Registration {
+     /// Registers `length` bytes from `first` as showing `backing`: counted again where the same
+     /// bytes are registered over the same file and offset. A graphics device's region on Linux
+     /// (`super::linux`'s `RegionMemory`), and the tests'.
+-    #[cfg_attr(not(any(test, any(target_os = "linux", target_os = "android"))), allow(dead_code))]
++    #[cfg_attr(
++        not(any(test, target_os = "linux", target_os = "android")),
++        allow(dead_code)
++    )]
+     pub(crate) fn new(first: u64, length: u64, backing: Backing) -> Registration {
+         Registration::made(first, length, backing, false)
+     }
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/hints.rs b/crates/reims-vgpu-vulkan/src/os/linux/hints.rs
 index 82a32454ac65cc51194c5fbf55c8d0ed0e827680..d53773948788b13ee9a8630c6149315c73070b9b 100644
 --- a/crates/reims-vgpu-vulkan/src/os/linux/hints.rs

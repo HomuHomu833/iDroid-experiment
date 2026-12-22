@@ -46,10 +46,10 @@ Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
  6 files changed, 295 insertions(+), 70 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index 181ceaf29ebbcca6899d758e0b924a54a67a7f59..a449d58713828c4621936e74268aace2a7996a57 100644
+index 30852fc68040bffb58d5164b2f7c70c23780769c..3527ed1fc755f28a440e2b1f1dac00f025c6e9af 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -4930,10 +4930,10 @@ pub struct Metrics {
+@@ -5118,10 +5118,10 @@ pub struct Metrics {
      /// moves of attachments to the feedback layout or of heap textures, and an execution's count
      /// kernel. No Metal counterpart: a Metal render encoder is one pass.
      pub rendering_interrupts: u64,
@@ -65,10 +65,10 @@ index 181ceaf29ebbcca6899d758e0b924a54a67a7f59..a449d58713828c4621936e74268aace2
      /// Mesh draws refused because an object or mesh threadgroup was within Metal's maximum for its
      /// stage and past the state's on this device, which the stage's Vulkan limits hold
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 8b393dda5b01b1c2947543d3e462dc2b33ff300b..757c1c1b3ffdcd6d78f4d8cb31b888f79293d186 100644
+index 7ad533e493e27cf3232db6378f4c387eb689d34f..816c0c599e550d6e1dadb25b365e18c532c1c867 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -462,6 +462,9 @@ pub(crate) struct Draws {
+@@ -465,6 +465,9 @@ pub(crate) struct Draws {
      /// Whether a draw must be at base instance 0: a binding has a divisor other than 1 and the
      /// device does not report `supportsNonZeroFirstInstance` (VUID-vkCmdDraw-pNext-09461).
      pub(crate) first_instance_zero: bool,
@@ -78,7 +78,7 @@ index 8b393dda5b01b1c2947543d3e462dc2b33ff300b..757c1c1b3ffdcd6d78f4d8cb31b888f7
      /// Whether the vertex function is post-tessellation: the content draws patches alone, through
      /// its patch-class `VkPipeline`, and reads the encoder's tessellation factor buffer.
      pub(crate) patches: bool,
-@@ -1988,6 +1991,7 @@ fn draws(
+@@ -2014,6 +2017,7 @@ fn draws(
          offsets,
          blocks,
          first_instance_zero: divided && !nonzero_first_instance,
@@ -87,10 +87,10 @@ index 8b393dda5b01b1c2947543d3e462dc2b33ff300b..757c1c1b3ffdcd6d78f4d8cb31b888f7
          control_point_index_type: (pipeline.graphics.tessellation.as_ref())
              .map_or(TessellationControlPointIndexType::None, |t| {
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 4a1dee5874e79044c4c6bd622d787736da1fe6f7..ba621aeaa30e4a75d922d5a2f658052a58ee0771 100644
+index 501d91ac99f3c9c6f71fc0a89f99bd9ace72752c..fcd31ab42edca49c5da689975ce0e24bbcfb06eb 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1086,10 +1086,10 @@ pub struct RenderCommandEncoder {
+@@ -1202,10 +1202,10 @@ pub struct RenderCommandEncoder {
      /// that it has no rasterization-order flag (`crate::render`): with the feature, it is their
      /// writes alone that a later draw's read in place needs the barrier for.
      in_place_unflagged: bool,
@@ -105,7 +105,7 @@ index 4a1dee5874e79044c4c6bd622d787736da1fe6f7..ba621aeaa30e4a75d922d5a2f658052a
      fetch_split_tail: bool,
      /// A draw was recorded in the current rendering instance: since the pass began, or since the
      /// last interrupt began it again.
-@@ -3313,8 +3313,8 @@ impl RenderCommandEncoder {
+@@ -3474,8 +3474,8 @@ impl RenderCommandEncoder {
      ///
      /// No restart where the draw before this one, in this rendering instance, was itself a
      /// split framebuffer-fetch draw (`tail`): the in-pass barrier, which orders each split
@@ -116,7 +116,7 @@ index 4a1dee5874e79044c4c6bd622d787736da1fe6f7..ba621aeaa30e4a75d922d5a2f658052a
      /// costliest step, and Core Animation's material and blur layers draw one such draw after
      /// another (`Metrics::fetch_restarts_skipped` counts the restarts so left out). The first
      /// split of a rendering instance still orders the load.
-@@ -4295,7 +4295,7 @@ impl RenderCommandEncoder {
+@@ -4512,7 +4512,7 @@ impl RenderCommandEncoder {
          instances: Option<[u32; 2]>,
      ) -> Result<(), Error> {
          // Whether the draw before this one was a split framebuffer-fetch draw; any draw
@@ -125,7 +125,7 @@ index 4a1dee5874e79044c4c6bd622d787736da1fe6f7..ba621aeaa30e4a75d922d5a2f658052a
          let fetch_split_tail = std::mem::take(&mut self.fetch_split_tail);
          let Some(state) = &self.pipeline else {
              return Err(Error::Refused(Refusal::NoPipeline));
-@@ -4407,10 +4407,11 @@ impl RenderCommandEncoder {
+@@ -4624,10 +4624,11 @@ impl RenderCommandEncoder {
                  Some((buffer, reached, place, vk::IndexType::from_raw(ty.as_raw())))
              }
          };
@@ -141,7 +141,7 @@ index 4a1dee5874e79044c4c6bd622d787736da1fe6f7..ba621aeaa30e4a75d922d5a2f658052a
          // Skip draws whose shaders can observe the split or whose results prevent it.
          if self.can_upgrade_own_inputs && !draws.in_place_colors.is_empty() {
              self.ensure_own_inputs(true)?;
-@@ -4420,73 +4421,93 @@ impl RenderCommandEncoder {
+@@ -4637,73 +4638,93 @@ impl RenderCommandEncoder {
          };
          let compiled = &state.inner.compiled;
          let draws = &compiled.draws;
@@ -287,7 +287,7 @@ index 4a1dee5874e79044c4c6bd622d787736da1fe6f7..ba621aeaa30e4a75d922d5a2f658052a
          let index_buffer = index.map(|(buffer, ..)| buffer);
          // A function of the draw's that uses a texture slot holding a texture of `Memoryless`
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 49988aaeba63a5de43fcffe90e05781414f50603..2135f90d70c7a367e993ab4bc38ef680a86993c1 100644
+index 1da67cda3ce45dd06a82ee1cfcf3a8ab53ba45b1..33e344c2d2537ea42af9a6b59126300fdc64ded4 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
 @@ -20,10 +20,11 @@ pub(crate) mod on_device {
@@ -306,7 +306,7 @@ index 49988aaeba63a5de43fcffe90e05781414f50603..2135f90d70c7a367e993ab4bc38ef680
      };
      use metal2vulkan_devtools::{engine_dir, llvm_assemble_text, AssembleError};
  
-@@ -428,6 +429,202 @@ pub(crate) mod on_device {
+@@ -464,6 +465,202 @@ pub(crate) mod on_device {
          });
      }
  
@@ -510,10 +510,10 @@ index 49988aaeba63a5de43fcffe90e05781414f50603..2135f90d70c7a367e993ab4bc38ef680
      /// shadow, then writes over the same pixels before the split draw restarts the render pass.
      #[test]
 diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-index e932be642cf9d29851262a96387953a587eaf1fd..4a3d75d3d7cb4901663e729d8e449ead4d3a5d42 100644
+index 79430ccf61aa3347920fc1bb23230909849ec85c..837a19e25009e731fa2eaa78acc812bdd89ad139 100644
 --- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-@@ -124,6 +124,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
+@@ -125,6 +125,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
          offsets: None,
          blocks: [None; crate::render::TABLES],
          first_instance_zero: false,
@@ -522,12 +522,12 @@ index e932be642cf9d29851262a96387953a587eaf1fd..4a3d75d3d7cb4901663e729d8e449ead
          control_point_index_type: metal2vulkan::metal::TessellationControlPointIndexType::None,
          selects_viewport: false,
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index ba9a6a97a4abbb42e65cb947a0e221740c8f8fed..410eb6612b6fd40e7acdaf5a7d0b8801010d96d7 100644
+index 66eae437a115a09ed3ced10730c56d22fd5fcb97..7da231a004a54ff85698a9d3df92f1a6804ee3dc 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -495,6 +495,8 @@ labels! {
-     FetchModifierPlane = "fetch_modifier_plane",
-     FetchOrdered = "fetch_ordered",
+@@ -509,6 +509,8 @@ labels! {
+     FetchOrderedAdd = "fetch_ordered_add",
+     FetchNativeAdd = "fetch_native_add",
      FetchOverlapping = "overlapping_fetch",
 +    FetchOverlappingInstances = "overlapping_instances_fetch",
 +    FetchInstancedStrip = "instanced_strip_fetch",

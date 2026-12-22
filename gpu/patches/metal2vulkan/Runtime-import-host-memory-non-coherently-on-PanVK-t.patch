@@ -16,10 +16,10 @@ Signed-off-by: Xingjian <xingjian.zhang@qq.com>
  1 file changed, 12 insertions(+), 6 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index fe1bdb08e48398aa8624c9218ad6f972cec69adc..0249c6c56b593d03d8cc0bb2c98219a9d466348a 100644
+index 1f2ee98a8ddd3e10e58f96e7da1af3b6804423c0..14ea882b975eb951a1a86bdf7b0de554ddea5899 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1202,15 +1202,21 @@ impl Device {
+@@ -1244,15 +1244,21 @@ impl Device {
                  adreno_two_subpasses
              );
          }

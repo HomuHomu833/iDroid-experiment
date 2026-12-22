@@ -111,7 +111,13 @@ cached placement state, unpinning previously pinned frame threads if the live P 
 three, and repairing affinity masks whenever the allowed CPU set changes or a thread's affinity
 drifts after a background-to-foreground cpuset reset. Taking the union across `/proc/self/task`
 prevents single-thread affinity pins on the thread-group leader from looking like a 1-CPU process
-cpuset and thrashing frame-thread placement.
+cpuset and thrashing frame-thread placement. When Android excludes an online CPU from the process
+cpuset (such as a `0-6` foreground cpuset on an 8-core SoC), `GpuPerf` caches the online CPU mask
+and a minimal set of unpinned witness threads from the last full scan so `QueueCreate` bursts and
+new client connections inside the 500 ms cooldown verify stability in O(1) instead of repeatedly
+walking `/proc/self/task`, falling back immediately to a full scan whenever `online` or a
+witness's affinity changes or the cooldown expires (widening confined to a non-witness thread is
+picked up on the next eligible full scan once the cooldown expires).
 
 ## What a Snapdragon 8s Gen 4 says
 

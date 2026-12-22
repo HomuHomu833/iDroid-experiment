@@ -15,10 +15,10 @@ Signed-off-by: Catalin Stochita <stochitacatalin@gmail.com>
  1 file changed, 37 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 17851a4df734a3866e54e6142146aa16604941d5..a2d2159ff07abc45392a063a523c18329d4ac700 100644
+index b77be80d0402b766691a795c524d4af7b02a7b2c..6e9485a194d0f83ca8ec3d727c472265fcc06aaa 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -2506,6 +2506,38 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
+@@ -2532,6 +2532,38 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
              ))
  }
  
@@ -57,7 +57,7 @@ index 17851a4df734a3866e54e6142146aa16604941d5..a2d2159ff07abc45392a063a523c1832
  impl RenderCompiled {
      /// The translation of `lowered`, a descriptor whose `Function` stages are lowered
      /// ([`lower_stages`], [`recorded`]) for `content` ([`content`](Self::content)), its fragment
-@@ -2532,7 +2564,11 @@ impl RenderCompiled {
+@@ -2573,7 +2605,11 @@ impl RenderCompiled {
                      let compiled = translating(core, of, || {
                          translator.compile_render_pipeline(&bare, budget)
                      });

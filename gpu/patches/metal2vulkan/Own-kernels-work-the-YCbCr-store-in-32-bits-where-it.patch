@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:06:09 +0800
+Subject: [PATCH] Own kernels: work the YCbCr store in 32 bits where its values
+ fit
+
+The store kernel of a two-plane YCbCr render target worked Metal's
+store rule in 64-bit integers. Qualcomm's compiler for the Adreno 750
+(SM-S9210, driver 0x802fa001, Android 17) gives a 64-bit product with
+a negative factor a wrong high word: -19380 * 2048 comes out with a
+high word of -2049, not -1. The chroma rows' weights are negative, so
+every Cb and Cr but black's was stored as 0. iOS draws its AirPlay
+screen mirroring into such a target over a 420v surface, and the
+receiver showed the picture green.
+
+Every chroma row and every video-range luma row fits in an i32, and
+is now worked in one. A full-range luma row, whose sums reach about
+2^36, stays i64; its weights and offset are not negative. So no 64-bit
+product takes a negative factor, and every device runs the same
+instructions.
+
+On that phone, a Vulkan probe of the same arithmetic was wrong in 4093
+of 4096 groups in i64 and in none in i32, and right for full-range
+luma sums above 2^32. With this change, rendering to 500 and 505
+textures over 420v, 420f, x420 and xf20 surfaces stores every code
+right there, and iDroid's tests/guest/metalrecord passes.
+
+Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
+Upstream-Status: Pending
+---
+ .../src/pipeline/own/converted.rs             | 104 ++++++++++++++----
+ 1 file changed, 85 insertions(+), 19 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/pipeline/own/converted.rs b/crates/metal2vulkan/src/pipeline/own/converted.rs
+index 9e5ec11c24367dfe566e37dcf4a2a8cab98ffed1..ea308b189ad3043ebd676b5593c21758d394c2ae 100644
+--- a/crates/metal2vulkan/src/pipeline/own/converted.rs
++++ b/crates/metal2vulkan/src/pipeline/own/converted.rs
+@@ -9,6 +9,13 @@
+ //! the device converts into the plane's unsigned normalized texel: Vulkan lets it store either
+ //! code nearest the value times the format's largest code, so the code stored is the device's
+ //! rounding (`PrecisionNote::DeviceColorConversion`, which the pass carries).
++//!
++//! Each row is worked in `i32` where every value it takes lies in one ([`narrow`]): every chroma
++//! row and every video-range luma row. A full-range luma row, whose sums reach
++//! `(2^b - 1) 2^26`, is worked in `i64`, and its weights and offset are not negative. So no
++//! 64-bit product takes a negative factor: Qualcomm's compiler for the Adreno 750 (driver
++//! `0x802fa001`) gives such a product a wrong high word (`-19380 * 2048`'s is `-2049`, not
++//! `-1`), with which every chroma code but black's, whose steps are 0, was stored as 0.
+ 
+ use super::samples::{block_address, f32_value, types, word};
+ use crate::bind::ycbcr_store::{mean_bits, store_rows, StoreRow};
+@@ -143,6 +150,21 @@ fn k32s(fb: &mut FunctionBuilder<'_>, i32_: TypeId, v: i32) -> BResult<Value> {
+     fb.module().const_value(c)
+ }
+ 
++/// The largest step of a channel (`bind::ycbcr_store`): `RoundEven(2048 h)` of `h` in `[0, 1]`.
++const LAST_STEP: i64 = 2048;
++
++/// Whether every value row `row` takes lies in an `i32`: its sum before and after its rounding
++/// term, `(offset << shift) + weights . steps + (1 << (shift - 1))` of any steps, and, where its
++/// codes are a 4:2:0 group's mean, its group's total, four sums shifted right by `shift - f` with
++/// `2^(f + 1)` added, which is smaller. Every chroma row and every video-range luma row does; a
++/// full-range luma row, `(2^b - 1) K` over `2^26`, does not, and its weights and offset are not
++/// negative (the module docs).
++fn narrow(row: StoreRow) -> bool {
++    let weights: i64 = row.weights.iter().map(|w| w.abs() * LAST_STEP).sum();
++    let reach = (row.offset << row.shift).abs() + weights + (1 << (row.shift - 1));
++    reach <= i64::from(i32::MAX)
++}
++
+ /// The types and constants the store's arithmetic takes.
+ #[derive(Clone, Copy)]
+ struct Arith {
+@@ -156,12 +178,27 @@ struct Arith {
+ }
+ 
+ impl Arith {
++    /// Whether row `row` is worked in `i64`: where its values do not all lie in an `i32`
++    /// ([`narrow`]), so a 64-bit product never takes a negative weight (the module docs).
++    fn wide(&self, row: usize) -> bool {
++        !narrow(self.rows[row])
++    }
++
++    /// The constant `v` of row `row`'s integer type; a narrow row's constants lie in an `i32`,
++    /// as its values do ([`narrow`]).
++    fn k(&self, fb: &mut FunctionBuilder<'_>, row: usize, v: i64) -> BResult<Value> {
++        match self.wide(row) {
++            true => k64s(fb, self.i64_, v),
++            false => k32s(fb, self.i32_, v as i32),
++        }
++    }
++
+     /// Each channel's step of `texel`: clamped to `[0, 1]` (a NaN 0), `RoundEven(2048 h)`, as an
+-    /// `i64`.
++    /// `i32`.
+     fn steps(&self, fb: &mut FunctionBuilder<'_>, texel: Value) -> BResult<[Value; 3]> {
+         let zero = f32_value(fb, self.f32_, 0.0)?;
+         let one = f32_value(fb, self.f32_, 1.0)?;
+-        let scale = f32_value(fb, self.f32_, 2048.0)?;
++        let scale = f32_value(fb, self.f32_, LAST_STEP as f32)?;
+         let mut steps = [texel; 3];
+         for (c, step) in steps.iter_mut().enumerate() {
+             let v = fb.composite_extract(texel, &[c as u32])?;
+@@ -169,39 +206,46 @@ impl Arith {
+             let v = fb.glsl(GlslOp::NMin, &[v, one])?;
+             let v = fb.binary(BinOp::FMul, v, scale)?;
+             let v = fb.glsl(GlslOp::RoundEven, &[v])?;
+-            let v = fb.convert(ConvOp::ConvertFToS, v, self.i32_)?;
+-            *step = fb.convert(ConvOp::SConvert, v, self.i64_)?;
++            *step = fb.convert(ConvOp::ConvertFToS, v, self.i32_)?;
+         }
+         Ok(steps)
+     }
+ 
+     /// Row `row`'s sum over `steps`, before its rounding term: `(offset << shift) + weights .
+-    /// steps`.
++    /// steps`, of the row's integer type.
+     fn sum(&self, fb: &mut FunctionBuilder<'_>, row: usize, steps: [Value; 3]) -> BResult<Value> {
+         let r = self.rows[row];
+-        let mut sum = k64s(fb, self.i64_, r.offset << r.shift)?;
++        let mut sum = self.k(fb, row, r.offset << r.shift)?;
+         for (weight, step) in r.weights.into_iter().zip(steps) {
+-            let weight = k64s(fb, self.i64_, weight)?;
++            let weight = self.k(fb, row, weight)?;
++            let step = match self.wide(row) {
++                true => fb.convert(ConvOp::SConvert, step, self.i64_)?,
++                false => step,
++            };
+             let term = fb.binary(BinOp::IMul, weight, step)?;
+             sum = fb.binary(BinOp::IAdd, sum, term)?;
+         }
+         Ok(sum)
+     }
+ 
+-    /// `(value + add) >> shift` (arithmetic), clamped to the codes, as the `float` a plane's
+-    /// texel takes: the code over `2^8 - 1`, or its 10-bit word over `2^16 - 1`.
++    /// `(value + add) >> shift` (arithmetic) of row `row`'s integer type, clamped to the codes,
++    /// as the `float` a plane's texel takes: the code over `2^8 - 1`, or its 10-bit word over
++    /// `2^16 - 1`.
+     fn texel_value(
+         &self,
+         fb: &mut FunctionBuilder<'_>,
++        row: usize,
+         value: Value,
+-        add: i64,
+-        shift: u32,
++        (add, shift): (i64, u32),
+     ) -> BResult<Value> {
+-        let add = k64s(fb, self.i64_, add)?;
+-        let shift = k64s(fb, self.i64_, i64::from(shift))?;
++        let add = self.k(fb, row, add)?;
++        let shift = self.k(fb, row, i64::from(shift))?;
+         let v = fb.binary(BinOp::IAdd, value, add)?;
+         let v = fb.binary(BinOp::ShiftRightArithmetic, v, shift)?;
+-        let v = fb.convert(ConvOp::SConvert, v, self.i32_)?;
++        let v = match self.wide(row) {
++            true => fb.convert(ConvOp::SConvert, v, self.i32_)?,
++            false => v,
++        };
+         let low = k32s(fb, self.i32_, 0)?;
+         let high = k32s(fb, self.i32_, (1 << self.bits) - 1)?;
+         let code = fb.glsl(GlslOp::SClamp, &[v, low, high])?;
+@@ -218,7 +262,7 @@ impl Arith {
+     fn code(&self, fb: &mut FunctionBuilder<'_>, row: usize, steps: [Value; 3]) -> BResult<Value> {
+         let shift = self.rows[row].shift;
+         let sum = self.sum(fb, row, steps)?;
+-        self.texel_value(fb, sum, 1 << (shift - 1), shift)
++        self.texel_value(fb, row, sum, (1 << (shift - 1), shift))
+     }
+ 
+     /// Row `row`'s 4:2:0 code of a group's four texels' `steps`, as the plane's `float`: each
+@@ -230,14 +274,14 @@ impl Arith {
+         group: &[[Value; 3]; 4],
+     ) -> BResult<Value> {
+         let f = mean_bits(self.bits);
+-        let down = k64s(fb, self.i64_, i64::from(self.rows[row].shift - f))?;
+-        let mut total = k64s(fb, self.i64_, 0)?;
++        let down = self.k(fb, row, i64::from(self.rows[row].shift - f))?;
++        let mut total = self.k(fb, row, 0)?;
+         for &steps in group {
+             let sum = self.sum(fb, row, steps)?;
+             let floored = fb.binary(BinOp::ShiftRightArithmetic, sum, down)?;
+             total = fb.binary(BinOp::IAdd, total, floored)?;
+         }
+-        self.texel_value(fb, total, 1 << (f + 1), f + 2)
++        self.texel_value(fb, row, total, (1 << (f + 1), f + 2))
+     }
+ 
+     /// `ivec2(x, y)` of unsigned `x` and `y`.
+@@ -441,7 +485,8 @@ pub(super) fn ycbcr_store(planes: ConvertedPlanes) -> BResult<TypedModule> {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{ycbcr_store, ConvertedLayout, ConvertedPlanes};
++    use super::{narrow, ycbcr_store, ConvertedLayout, ConvertedPlanes};
++    use crate::bind::ycbcr_store::store_rows;
+     use crate::metal::format::{YCbCrMatrix, YCbCrRange};
+     use crate::metal::PixelFormat;
+     use crate::pipeline::{own_kernel, OwnKernel};
+@@ -485,6 +530,27 @@ mod tests {
+         }
+     }
+ 
++    /// Every chroma row and every video-range luma row is worked in `i32`; a full-range luma
++    /// row, whose sums do not lie in one, in `i64`, its weights and offset not negative, so no
++    /// 64-bit product takes a negative factor (the module docs).
++    #[test]
++    fn only_full_range_luma_rows_are_worked_in_64_bits() {
++        for bits in [8, 10] {
++            for range in [YCbCrRange::Video, YCbCrRange::Full] {
++                for matrix in [YCbCrMatrix::Bt601, YCbCrMatrix::Bt709, YCbCrMatrix::Bt2020] {
++                    let rows = store_rows(range, matrix, bits);
++                    let what = (bits, range, matrix);
++                    assert!(narrow(rows[1]) && narrow(rows[2]), "{what:?}: chroma");
++                    assert_eq!(narrow(rows[0]), range == YCbCrRange::Video, "{what:?}: luma");
++                    for row in rows.iter().filter(|row| !narrow(**row)) {
++                        assert!(row.offset >= 0, "{what:?}: {row:?}");
++                        assert!(row.weights.iter().all(|w| *w >= 0), "{what:?}: {row:?}");
++                    }
++                }
++            }
++        }
++    }
++
+     /// The store kernel of each layout, range and matrix is valid SPIR-V (the owned verifier and
+     /// `spirv-val`) on every committed profile, and the public function makes it there.
+     #[test]

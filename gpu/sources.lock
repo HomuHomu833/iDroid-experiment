@@ -2,8 +2,8 @@
 # The upstream sources the GPU path is built from, each at the commit this tree was made
 # against (scripts/gpu-sources.sh reads this): a name, where it is fetched from, the commit.
 # A move to a newer commit changes its line here and nothing else (gpu/README.md, "The patches").
-reims-vgpu https://github.com/steelbrain/reims-vgpu 35ae0d81e4ed4563c852cbee201f7913cca32817
-metal2vulkan https://github.com/steelbrain/metal2vulkan 13d88d6e636b3b8052906604d8ec29a11eb212ec
+reims-vgpu https://github.com/steelbrain/reims-vgpu e343e4c18365b9e0fcd17b6f6b4bdc8f9fa9fbf1
+metal2vulkan https://github.com/steelbrain/metal2vulkan e57bd01c3643bb89bf70814d7563ec0b1d899fa2
 libadrenotools https://github.com/bylaws/libadrenotools 8fae8ce254dfc1344527e05301e43f37dea2df80
 mesa https://gitlab.freedesktop.org/mesa/mesa.git fe24cbaefe403aad62f8f4705612a68cbf68cc9a
 radv-xclipse https://github.com/JimVulkan/radv-xclipse 1fb017bd6fd0509b82f08463b89b53d05409b35f

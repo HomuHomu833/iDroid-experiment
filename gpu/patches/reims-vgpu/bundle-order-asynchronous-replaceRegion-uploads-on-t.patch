@@ -61,12 +61,12 @@ index f2f5a1b749e02df042a4cfde128c041b9331d628..515147a77bddcca88cd0e00b7d389900
  /// (RGFX_VIDEO_CODEC_*), holding one decode (RGFX_OP_VIDEO_DECODE_H264 or _H265): the access unit
  /// that is `bitstream`'s first `bytes` bytes, after the `size` bytes of parameter sets at
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f9c509153 100644
+index ea206ff395fbfed25f2d64ed1ca2dbd54ed4c410..c330c05d3219cb86f60d9f05107c74eed3140fbf 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -738,7 +738,9 @@ - (BOOL)rgfxPresents;
- /// is to be committed after (RgfxCommitOrder::name), none where the queue takes no part.
- - (std::vector<RgfxSurfaceOrderWait>)rgfxNameCommitOrder;
+@@ -740,7 +740,9 @@ - (BOOL)rgfxPresents;
+ /// The post failed after naming these waits, before the host could see them.
+ - (void)rgfxCancelCommitOrder:(const std::vector<RgfxSurfaceOrderWait> &)waits;
  /// A buffer of the queue went on its ring at `seqno` (RgfxCommitOrder::posted).
 -- (void)rgfxNotePosted:(uint64_t)seqno;
 +- (void)rgfxNotePosted:(uint64_t)seqno signalsUpload:(BOOL)signals namedUpload:(uint64_t)named;
@@ -75,7 +75,7 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  /// The group finish waits on: a buffer committed with a reader enters it, and leaves it once it
  /// has completed and run its handlers.
  - (dispatch_group_t)rgfxCommittedGroup;
-@@ -832,6 +834,7 @@ @implementation RgfxCommandQueue {
+@@ -834,6 +836,7 @@ @implementation RgfxCommandQueue {
  	std::shared_ptr<RgfxCommitOrder> _commitOrder;
  	size_t _commitSlot;
  	RgfxCommitNamed _commitNamed;
@@ -83,7 +83,7 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  	// What Metal's base queue keeps for its SPI (MTLCommandQueueSPI, below): what its descriptor
  	// named (rgfxTakeDescriptor:), its switches, and the statistics' and counters' settings.
  	NSUInteger _qosLevel;
-@@ -970,6 +973,17 @@ - (void)rgfxJoinCommitOrder:(std::shared_ptr<RgfxCommitOrder>)order
+@@ -972,6 +975,17 @@ - (void)rgfxJoinCommitOrder:(std::shared_ptr<RgfxCommitOrder>)order
  	_commitOrder = std::move(order);
  }
  
@@ -101,8 +101,8 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  - (std::vector<RgfxSurfaceOrderWait>)rgfxNameCommitOrder
  {
  	std::vector<RgfxSurfaceOrderWait> waits;
-@@ -978,10 +992,14 @@ - (void)rgfxJoinCommitOrder:(std::shared_ptr<RgfxCommitOrder>)order
- 	return waits;
+@@ -985,10 +999,14 @@ - (void)rgfxCancelCommitOrder:(const std::vector<RgfxSurfaceOrderWait> &)waits
+ 	_commitNamed.unposted(waits);
  }
  
 -- (void)rgfxNotePosted:(uint64_t)seqno
@@ -119,7 +119,7 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  }
  
  - (NSUInteger)maxCommandBufferCount
-@@ -1899,6 +1917,10 @@ @implementation RgfxCmdBuffer {
+@@ -1906,6 +1924,10 @@ @implementation RgfxCmdBuffer {
  	// post once every buffer before it is.
  	BOOL _enqueued;
  	std::atomic<bool> _readyToPost;
@@ -130,7 +130,7 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  	// The drawables it presents (rgfxPresentWaits), counted before the commit.
  	std::atomic<uint32_t> _presentWaits;
  	uint64_t _seqno;
-@@ -2558,8 +2580,9 @@ - (void)rgfxPost
+@@ -2565,8 +2587,9 @@ - (void)rgfxPost
  	// accesses at its submission, which waits for the buffers enqueued before it on its queue to
  	// be committed (rgfxIOSurfaceNameOrder).
  	std::vector<RgfxSurfaceOrderWait> order;
@@ -142,7 +142,7 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  	_surfaceUses.clear();
  	// The copies it writes, named among their writers once it is posted: its completion may
  	// clear _surfaceWrites by then.
-@@ -2690,8 +2713,11 @@ - (void)rgfxPost
+@@ -2697,8 +2720,11 @@ - (void)rgfxPost
  	}
  	// On its ring: the posts of other queues from here name it (RgfxCommitOrder::posted).
  	if (posted) {
@@ -152,10 +152,10 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  		_onRing.store(true, std::memory_order_release);
 +		if (publish)
 +			_uploadPosted.store(true, std::memory_order_release);
+ 	} else if (!commitOrder.empty()) {
+ 		[queue rgfxCancelCommitOrder:commitOrder];
  	}
- 	if (posted) {
- 		{
-@@ -3637,6 +3663,13 @@ - (void)rgfxSetErrorOptions:(MTLCommandBufferErrorOption)options
+@@ -3646,6 +3672,13 @@ - (void)rgfxSetErrorOptions:(MTLCommandBufferErrorOption)options
  {
  	_errorOptions = options;
  }
@@ -170,7 +170,7 @@ index cc774bfb1986d63e456c9734d925e42cdf875aa9..36980e9ad506a09b0cb7f2da92f61b3f
  - (id<MTLLogContainer>)logs
  {
 diff --git a/guest/bundle/src/RgfxCommitOrder.hpp b/guest/bundle/src/RgfxCommitOrder.hpp
-index 90b67078bcb0d17ceddcc98fb9c94f09a51f8fb7..73749f556ceac13bc4194d4198d185324d20b969 100644
+index 33d0199b5593ffa41db59746a3b73e7c3a3bfb34..046321e19fe7f932c204491bd955394c1376668d 100644
 --- a/guest/bundle/src/RgfxCommitOrder.hpp
 +++ b/guest/bundle/src/RgfxCommitOrder.hpp
 @@ -21,8 +21,8 @@
@@ -184,7 +184,7 @@ index 90b67078bcb0d17ceddcc98fb9c94f09a51f8fb7..73749f556ceac13bc4194d4198d18532
  //
  // Header-only and free of Metal, so the shell tests drive it as the queues do.
  //
-@@ -91,8 +91,6 @@ public:
+@@ -107,8 +107,6 @@ public:
  	// to `waits`, and noted in `named`.
  	void name(size_t slot, RgfxCommitNamed &named, std::vector<RgfxSurfaceOrderWait> &waits) const
  	{
@@ -193,7 +193,7 @@ index 90b67078bcb0d17ceddcc98fb9c94f09a51f8fb7..73749f556ceac13bc4194d4198d18532
  		const size_t high = m_high.load(std::memory_order_seq_cst);
  		if (named.bySlot.size() < high)
  			named.bySlot.resize(high);
-@@ -123,7 +121,31 @@ public:
+@@ -139,7 +137,31 @@ public:
  		m_slots[slot].posted.store(seqno, std::memory_order_seq_cst);
  	}
  
@@ -226,10 +226,10 @@ index 90b67078bcb0d17ceddcc98fb9c94f09a51f8fb7..73749f556ceac13bc4194d4198d18532
  	// RGFX_CONTEXT_OBJ_ID_SHIFT's bits).
  	static constexpr uint64_t kClaiming = ~uint64_t(0);
 diff --git a/guest/bundle/src/RgfxIOSurface.h b/guest/bundle/src/RgfxIOSurface.h
-index 293acde53c4db189e1d1ba1ef725c98e426b21a2..9527ccf002fdeab74a6bf995f00a782d1a4ecfaa 100644
+index 516ab9dbc10b5d58c547b9d4de754f09e9184d79..52aabfdb16fd26511e503f88bc45ce37bcd92937 100644
 --- a/guest/bundle/src/RgfxIOSurface.h
 +++ b/guest/bundle/src/RgfxIOSurface.h
-@@ -293,10 +293,16 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
+@@ -322,10 +322,16 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
  /// only reads, whose readers it raises once posted (rgfxIOSurfaceNoteRead); empty without the
  /// order. `named` is set to the buffers the op names, which its naming of its accesses takes
  /// (rgfxIOSurfaceNoteCommitted, rgfxIOSurfaceNoteRead); empty without the order.
@@ -248,10 +248,10 @@ index 293acde53c4db189e1d1ba1ef725c98e426b21a2..9527ccf002fdeab74a6bf995f00a782d
  /// Whether the process names its command buffers' order over IOSurfaces: where the device's
  /// feature word holds RGFX_FEATURE_SURFACE_ORDER, as the device is made.
 diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.mm
-index b860b8137f8995e64bd8dd60c0d067e9a5cc4fa3..4478f7225e4e68940446b7736ea271594c7fca6a 100644
+index fb162d7591a39b76b25d22dff094b4a72fd514cb..c5838fdb2061c2163f77889f86e6eda0d9b637a1 100644
 --- a/guest/bundle/src/RgfxIOSurface.mm
 +++ b/guest/bundle/src/RgfxIOSurface.mm
-@@ -2178,20 +2178,28 @@ static void nameSlots(const RgfxSurfaceWriters *rec, uint64_t own,
+@@ -2219,20 +2219,28 @@ static void nameSlots(const RgfxSurfaceWriters *rec, uint64_t own,
  	return uses;
  }
  
@@ -283,7 +283,7 @@ index b860b8137f8995e64bd8dd60c0d067e9a5cc4fa3..4478f7225e4e68940446b7736ea27159
  		auto *s = static_cast<RgfxSurfaceShadow *>(w.get());
  		if (std::find(seen.begin(), seen.end(), s) != seen.end())
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 76ea2eee29368d18221d7de297b2ea3814ff658d..6c8a932dc36e61b2f03763d0e30f1f1061ba5d43 100644
+index 247c61512878f8aa2bd240cce9d9becbd97f9c45..0f007930804cdfae48b32c08c5b07b595475a31c 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
 @@ -8,6 +8,7 @@
@@ -294,7 +294,7 @@ index 76ea2eee29368d18221d7de297b2ea3814ff658d..6c8a932dc36e61b2f03763d0e30f1f10
  #import "RgfxHeap.h"
  #import "RgfxMetalError.h"
  #import "RgfxMetalPrivate.h"
-@@ -2946,38 +2947,61 @@ - (BOOL)rgfxCopyRegionByBlit:(MTLRegion)region
+@@ -2962,38 +2963,61 @@ - (BOOL)rgfxCopyRegionByBlit:(MTLRegion)region
  		                             device:(id<RgfxCopyReserving>)device
  		                              queue:queue];
  	}
@@ -383,10 +383,10 @@ index 76ea2eee29368d18221d7de297b2ea3814ff658d..6c8a932dc36e61b2f03763d0e30f1f10
  	if (cb.status != MTLCommandBufferStatusCompleted) {
  		static std::atomic<bool> logged{false};
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index d1ec95fef0f23c85a7a43b29cfaf70ea29c498cc..4ad4d711f47d71ff9ebc2a6cfbc07a5bfa06760b 100644
+index f460bd834ac21940b135c91d48959a2df1dbcacb..b78c09d8b14d64f51e999b76800e0f914fcd20ea 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -21637,14 +21637,20 @@ void test_commit_order()
+@@ -22077,14 +22077,20 @@ void test_commit_order()
  		uint64_t seqno = 0;
  		bool order = false;
  		Named named;
@@ -410,7 +410,7 @@ index d1ec95fef0f23c85a7a43b29cfaf70ea29c498cc..4ad4d711f47d71ff9ebc2a6cfbc07a5b
  		out.seqno = h.seqno;
  		size_t at = RGFX_COMMAND_BUFFER_OPS_OFFSET;
  		bool first = true;
-@@ -21665,6 +21671,17 @@ void test_commit_order()
+@@ -22105,6 +22111,17 @@ void test_commit_order()
  				std::sort(out.named.begin(), out.named.end());
  				CHECK(!out.named.empty());
  			}
@@ -428,10 +428,10 @@ index d1ec95fef0f23c85a7a43b29cfaf70ea29c498cc..4ad4d711f47d71ff9ebc2a6cfbc07a5b
  			first = false;
  			at += op.len;
  		}
-@@ -21701,6 +21718,30 @@ void test_commit_order()
- 		CHECK(b3.order &&
- 		      b3.named == sorted({{a.rgfxObjId, a2.seqno}, {c.rgfxObjId, c1.seqno}}));
- 		CHECK(!commit(apart).order);
+@@ -22156,6 +22173,30 @@ void test_commit_order()
+ 		CHECK(!submit.next(&h, &bytes));
+ 		CHECK(commit(c).named == Named({{b.rgfxObjId, b3.seqno}}));
+ 		CHECK(!commit(c).order);
 +
 +		// Without a timeline or a producer slot, the upload must wait on the CPU.
 +		const bool previous = rgfxIOSurfaceOrderEnabled();

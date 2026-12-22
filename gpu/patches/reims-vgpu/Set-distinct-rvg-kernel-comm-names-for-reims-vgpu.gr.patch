@@ -57,10 +57,10 @@ index 8886e0c817516ce438843766e98f3595641787fd..732ef61ddc0a91e007aba30c9a491e04
      }
      let mut end = name.len().min(NAME_BYTES);
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 666977b6c7ab964042011fdad981e1a93255c218..9b849975334f3bf7476a7bf2a8ecd76fbae19981 100644
+index 7eae9f12470040ac0d440cfcb9391b3697529fa0..5f8f5790381f2990adb93c622c3ab4ba42b2f18b 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -2192,6 +2192,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2198,6 +2198,7 @@ impl<P: Platform> GraphicsDecoder<P> {
              std::thread::Builder::new()
                  .name(VIEWS_AGE_THREAD.into())
                  .spawn(move || {

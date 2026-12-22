@@ -23,20 +23,22 @@ after submitting each drained chunk while timing `vkQueueSubmit2` separately.
 
 Upstream-Status: Pending
 Signed-off-by: tqmane <nomu78@iwink.jp>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/command.rs    |  23 +++
  crates/metal2vulkan-runtime/src/device.rs     |   5 +
- crates/metal2vulkan-runtime/src/encoder.rs    |  30 +++-
+ crates/metal2vulkan-runtime/src/encoder.rs    |  16 ++
  .../src/render_encoder.rs                     |   1 +
- crates/metal2vulkan-runtime/src/submit.rs     | 170 +++++++++++++-----
- .../src/tests/submit_infos.rs                 |  71 +++++++-
- 6 files changed, 250 insertions(+), 50 deletions(-)
+ crates/metal2vulkan-runtime/src/submit.rs     | 162 ++++++++++++++----
+ .../metal2vulkan-runtime/src/tests/present.rs |   2 +-
+ .../src/tests/submit_infos.rs                 |  63 ++++++-
+ 7 files changed, 232 insertions(+), 40 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 7ddd2461b433da79454684d06f5b65bc66ec081c..0adc5fe45b6efebca741185a345a80e90f3188c8 100644
+index ff5698ecf86fb1ebd01c884615f01dd59d0f304f..445e94df0bed2c4c4feb32955c0e000b2e590f45 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -577,6 +577,9 @@ pub(crate) struct Segment {
+@@ -600,6 +600,9 @@ pub(crate) struct Segment {
      /// What its commands did to textures over a buffer in an image of their own; once it ends,
      /// what the submit thread needs of that (`crate::over`).
      pub(crate) overs: Overs,
@@ -46,7 +48,7 @@ index 7ddd2461b433da79454684d06f5b65bc66ec081c..0adc5fe45b6efebca741185a345a80e9
      /// The Managed buffers with textures over their device copies that its commands wrote: each
      /// such texture owes its copy in from the next submission (`crate::over::ManagedOvers`).
      pub(crate) managed_written: Vec<Arc<BufferInner>>,
-@@ -2037,6 +2040,26 @@ impl Building {
+@@ -2221,6 +2224,26 @@ impl Building {
          self.args_unordered = true;
      }
  
@@ -74,10 +76,10 @@ index 7ddd2461b433da79454684d06f5b65bc66ec081c..0adc5fe45b6efebca741185a345a80e9
      pub(crate) fn args_unordered(&self) -> bool {
          self.args_unordered
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 5bf1cf7286b3b551cc3f3fcaa951b8eed3485a30..421339854d6e4fb663dd18d62929596f43d666db 100644
+index 2a597ea9306e5293534a6792d0defd612ff3d52f..c25ea54b428061f3488c40f0e38a36dc24e61556 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -290,6 +290,9 @@ pub(crate) struct Core {
+@@ -294,6 +294,9 @@ pub(crate) struct Core {
      /// bind, the image of a texture since released; bound again before the draw, it sampled its
      /// texture.
      pub(crate) rebinds_arrays: bool,
@@ -87,7 +89,7 @@ index 5bf1cf7286b3b551cc3f3fcaa951b8eed3485a30..421339854d6e4fb663dd18d62929596f
      pub(crate) counters: Counters,
      /// What the device's timestamps count.
      pub(crate) ticks: Ticks,
-@@ -1196,6 +1199,7 @@ impl Device {
+@@ -1238,6 +1241,7 @@ impl Device {
          let qualcomm = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
          let adreno_two_subpasses = qualcomm;
          let rebinds_arrays = qualcomm;
@@ -95,7 +97,7 @@ index 5bf1cf7286b3b551cc3f3fcaa951b8eed3485a30..421339854d6e4fb663dd18d62929596f
          let driver_id = vulkan12.driver_id.as_raw();
          if std::env::var_os("M2V_DUMP_SPIRV").is_some() {
              eprintln!(
-@@ -1264,6 +1268,7 @@ impl Device {
+@@ -1313,6 +1317,7 @@ impl Device {
              unified_memory,
              adreno_two_subpasses,
              rebinds_arrays,
@@ -104,48 +106,10 @@ index 5bf1cf7286b3b551cc3f3fcaa951b8eed3485a30..421339854d6e4fb663dd18d62929596f
              ticks,
              calibrated,
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index 9758b4f9402af9e72035019035c1a4826e455a70..85c981d54738c94cda8c5fdca8e24913b28e238c 100644
+index 724f85879a6cdb75737c82bbdf9a78ae94ea3303..f5f2fbe3ebd303eb30ca1e2e4bf1e412e59f5ee3 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -2,7 +2,7 @@
- 
- use crate::alias::Placement;
- use crate::arena;
--use crate::bound::{null, Descriptor};
-+use crate::bound::{Descriptor, null};
- use crate::buffer::{Buffer, BufferInner, BufferObject};
- use crate::command::{Building, CommandBuffer, Owed, Unbound};
- use crate::counters::{Gauge, Metric};
-@@ -20,22 +20,22 @@ use crate::kernel_map::{Aliases, Chroma};
- use crate::memory::BlockId;
- use crate::over::{self, Reached, Span};
- use crate::pipeline::{
--    address_word, Compiled, ComputePipelineState, FieldValue, Form, Interface, Kernel, Need, Place,
--    VariantRefusal, Which, PUSH_STAGES, SQUARE,
-+    Compiled, ComputePipelineState, FieldValue, Form, Interface, Kernel, Need, PUSH_STAGES, Place,
-+    SQUARE, VariantRefusal, Which, address_word,
- };
- use crate::record::Reach;
--use crate::ring::{Placed, CHUNK};
-+use crate::ring::{CHUNK, Placed};
- use crate::sampler::SamplerState;
- use crate::texture::{Region, StorageGap, Texture, TextureObject};
- use ash::vk;
--use metal2vulkan::metal::format::{integer_channels_word, BICUBIC_TEXELS_UNBOUND};
- use metal2vulkan::metal::TextureUsage;
-+use metal2vulkan::metal::format::{BICUBIC_TEXELS_UNBOUND, integer_channels_word};
- use metal2vulkan::pipeline::{
--    grid_tile, nonuniform_region_bytes, region_bytes, Stage, DEEP_THREADGROUP, GRID_TILE_THREADS,
-+    DEEP_THREADGROUP, GRID_TILE_THREADS, Stage, grid_tile, nonuniform_region_bytes, region_bytes,
- };
- use std::ops::BitOr;
--use std::sync::atomic::Ordering::Relaxed;
- use std::sync::Arc;
-+use std::sync::atomic::Ordering::Relaxed;
- 
- /// Metal's count of buffer argument table entries per stage.
- pub(crate) const BUFFER_SLOTS: u32 = 31;
-@@ -2739,6 +2739,22 @@ impl Building {
+@@ -2893,6 +2893,22 @@ impl Building {
          if wrote {
              self.wrote();
              self.unseen_dispatch(interface, accesses);
@@ -169,45 +133,22 @@ index 9758b4f9402af9e72035019035c1a4826e455a70..85c981d54738c94cda8c5fdca8e24913
          wrote
      }
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 00b66cbcef23840daaef6d675feb76259c1314b2..168980426aa0ace139cb6c563494b92b9d55b7b4 100644
+index a313335b010b199dc1f23f35ba5f79d9a11799ea..99ee0f82757054109920c191b699a5d7faeee066 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1432,6 +1432,7 @@ fn begin(
+@@ -1607,6 +1607,7 @@ fn begin(
                  && (t.attachment.image == image || planes.iter().any(|p| p.image == image))
          })
      };
 +    building.split_after_compute_write()?;
      building.overs_before_pass(overs_before(), whole)?;
      let opens = building.opens_command_buffer();
-     let full_area = pass.render_area.offset == vk::Offset2D { x: 0, y: 0 }
+     let mut away = InlineBarriers::new();
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c0cee3c9f 100644
+index e62eda3532c5229bedc2be26bb827e912e97033d..c020f8368a731d024fdca326c2b93154f526590c 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -76,18 +76,18 @@ use crate::capture::{self, Changes, CopyIn, Modified};
- use crate::coherence::{self, Point, Range, Ranges};
- use crate::command::{self, CbInner, CommandBufferError, DeviceLoss, Handler, Pending, Segment};
- use crate::complete;
--use crate::counters::{home_moves, Counters, Gauge, Metric, Part, Site};
--use crate::device::{lock, Core};
-+use crate::counters::{Counters, Gauge, Metric, Part, Site, home_moves};
-+use crate::device::{Core, lock};
- use crate::error::Error;
- use crate::event::EventInner;
- use crate::fault::{self, Timed};
- use crate::fill;
- use crate::handed::{self, Hand, Handed, HandedList, Owed};
--use crate::memory::{Block, BlockId, Due, Pass, Wake, QUIET_NANOS};
-+use crate::memory::{Block, BlockId, Due, Pass, QUIET_NANOS, Wake};
- use crate::over::{self, Leans, PrivateOvers};
- use crate::queue::QueueInner;
- use crate::record::{self, Reach, Recorder};
--use crate::staging::{At, Oldest, Region, Stage, BAND_LEN, REGIONS, REGION_LEN};
-+use crate::staging::{At, BAND_LEN, Oldest, REGION_LEN, REGIONS, Region, Stage};
- use crate::texture::{Homing, Image, OverCopy, Restoring, TextureInner, TextureObject, Zeroing};
- use crate::times;
- use ash::vk;
-@@ -909,13 +909,13 @@ struct Batch {
+@@ -913,13 +913,13 @@ struct Batch {
      /// meet those, for writes already submitted, with their images, which the upload keeps.
      backs: Vec<over::Back>,
      /// The Managed buffers its segments wrote whose textures over their device copies owe their
@@ -226,7 +167,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
      /// The Managed buffers with textures over their device copies its segments reach, to which
      /// its upload takes the copies back owed by writes submitted before (`crate::over`).
      reached: Vec<Arc<BufferInner>>,
-@@ -958,8 +958,27 @@ pub(crate) struct Staged {
+@@ -963,12 +963,31 @@ pub(crate) struct Staged {
      pub(crate) command: Option<vk::CommandBufferSubmitInfo<'static>>,
      pub(crate) signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
      pub(crate) seq: Option<u64>,
@@ -235,6 +176,10 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
 +    pub(crate) segment: Option<(u64, usize)>,
      pub(crate) counted: Vec<(Arc<EventInner>, u64)>,
      pub(crate) moves: Vec<vk::ImageMemoryBarrier2<'static>>,
+     /// Command buffer and its
+     /// [`CommandBuffer::acquire_drawable`](crate::CommandBuffer::acquire_drawable) binary
+     /// semaphore waits carried in `waits`.
+     pub(crate) binary_waits: Option<(Arc<CbInner>, Vec<vk::Semaphore>)>,
 +    /// Drain the queue after submitting this segment (Qualcomm Adreno compute->vertex BDA sync).
 +    pub(crate) drain_after: bool,
 +}
@@ -254,7 +199,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
  }
  
  /// One `VkSubmitInfo2` of a submission: the waits of its first segment, the commands of each of
-@@ -968,6 +987,7 @@ pub(crate) struct Info<'a> {
+@@ -977,6 +996,7 @@ pub(crate) struct Info<'a> {
      pub(crate) waits: &'a [vk::SemaphoreSubmitInfo<'static>],
      pub(crate) commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
      pub(crate) signals: &'a [vk::SemaphoreSubmitInfo<'static>],
@@ -262,7 +207,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
  }
  
  /// The submit infos of a submission's segments, in order: a segment that waits on nothing joins
-@@ -979,20 +999,58 @@ pub(crate) fn infos(segments: &[Staged]) -> Vec<Info<'_>> {
+@@ -989,20 +1009,58 @@ pub(crate) fn infos(segments: &[Staged]) -> Vec<Info<'_>> {
      let mut infos: Vec<Info<'_>> = Vec::with_capacity(1);
      for staged in segments {
          match infos.last_mut() {
@@ -322,7 +267,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
  /// A command buffer of a submission: with an error where it ended before it was submitted.
  pub(crate) type Finished = (Arc<CbInner>, Pending, Option<CommandBufferError>);
  
-@@ -2709,14 +2767,14 @@ impl WorkState {
+@@ -2736,14 +2794,14 @@ impl WorkState {
                  flushes.reached.push(Arc::clone(reach));
              }
          }
@@ -341,22 +286,26 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
          for buffer in &segment.managed_reached {
              if !group.reached.iter().any(|kept| kept.id() == buffer.id()) {
                  group.reached.push(buffer.clone());
-@@ -2749,8 +2807,7 @@ impl WorkState {
+@@ -2794,12 +2852,11 @@ impl WorkState {
                  }
              }
          }
--        let staged = stage(segment, seq, &mut group.watch);
+-        let mut staged = stage(segment, seq, &mut group.watch);
++        let mut staged = stage(segment, at, &mut group.watch);
+         if !segment.binary_waits.is_empty() {
+             let waits = segment.binary_waits.iter().map(|&(wait, _)| wait).collect();
+             staged.binary_waits = Some((Arc::clone(&entry.cb), waits));
+         }
 -        let at = (pending.seq, pending.next);
-+        let staged = stage(segment, at, &mut group.watch);
          if let Some((.., since)) =
              (fifo.held_since).take_if(|&mut (seq, next, _)| (seq, next) == at)
          {
-@@ -3138,12 +3195,18 @@ fn ready(segment: &Segment) -> bool {
+@@ -3189,12 +3246,18 @@ fn ready(segment: &Segment) -> bool {
  /// with it. It names its command buffer, numbered `seq`, each event whose signal it counted with
  /// the value that event had submitted before, and its moves in place (`crate::alias`), for a
  /// withdrawal ([`withdraw`]).
--fn stage(segment: &Segment, seq: u64, watch: &mut Vec<Arc<EventInner>>) -> Staged {
-+fn stage(
+-pub(crate) fn stage(segment: &Segment, seq: u64, watch: &mut Vec<Arc<EventInner>>) -> Staged {
++pub(crate) fn stage(
 +    segment: &Segment,
 +    (seq, index): (u64, usize),
 +    watch: &mut Vec<Arc<EventInner>>,
@@ -370,8 +319,8 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
 +        drain_after: segment.compute_wrote,
          ..Staged::default()
      };
-     if let Some(part) = &segment.aliased {
-@@ -3660,6 +3723,7 @@ fn submit(
+     staged
+@@ -3725,6 +3788,7 @@ fn submit(
      order_fills(core, &uploads);
      // The command buffers withdrawn from the submission ([`withdraw`]).
      let mut withdrawn: Vec<u64> = Vec::new();
@@ -379,7 +328,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
      // For the device tests: the group's first segment waits for the test's semaphore
      // (`Work::hold_next`).
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -4007,15 +4071,19 @@ fn submit(
+@@ -4072,15 +4136,19 @@ fn submit(
          // buffers and each copy-in ahead of the one that takes it: counted before the calls, as
          // each call is.
          (core.counters).runtime_command_buffers((uploads.len() + copy_ins.len()) as u64);
@@ -404,7 +353,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
                  core.counters.count(Metric::SubmitRetries);
                  drop(queue);
                  // The work before the part: the highest progress value the parts before it
-@@ -4034,11 +4102,10 @@ fn submit(
+@@ -4099,11 +4167,10 @@ fn submit(
                  queue = lock(&core.queue);
                  match calls(core, &queue, &parts, from) {
                      Ok(used) => sync_used = used,
@@ -419,7 +368,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
                          let mut settles = Vec::new();
                          match withdraw(core, &mut parts[from..], &mut settles) {
                              Ok(seqs) => withdrawn = seqs,
-@@ -4050,7 +4117,7 @@ fn submit(
+@@ -4115,7 +4182,7 @@ fn submit(
                          if ok.is_ok() {
                              match calls(core, &queue, &parts, from) {
                                  Ok(used) => sync_used = used,
@@ -428,7 +377,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
                              }
                          }
                      }
-@@ -4113,39 +4180,59 @@ fn submit(
+@@ -4186,39 +4253,59 @@ fn submit(
          watch,
      );
      // Device work of the submission wrote these Managed buffers: their textures over their device
@@ -501,7 +450,7 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
      }
      Ok(sync_used)
  }
-@@ -4273,14 +4360,13 @@ fn withdraw(
+@@ -4356,14 +4443,13 @@ fn withdraw(
          staged
              .signals
              .retain(|signal| signal.semaphore == core.done.progress);
@@ -517,8 +466,21 @@ index 0ee4476029cf84d2f81edbbf66ae7063955a3149..e09e760d2e2a9a63eb9ae58b4034f40c
          if staged.moves.is_empty() || ok.is_err() {
              continue;
          }
+diff --git a/crates/metal2vulkan-runtime/src/tests/present.rs b/crates/metal2vulkan-runtime/src/tests/present.rs
+index 04b46e5041b8c2cd42907f623ed110cdd7a3010d..82a187db4c4428b9b7201315094c2258cf13daeb 100644
+--- a/crates/metal2vulkan-runtime/src/tests/present.rs
++++ b/crates/metal2vulkan-runtime/src/tests/present.rs
+@@ -1946,7 +1946,7 @@ fn segment_binary_waits_lower_into_staged_waits_and_split_submit_infos() {
+     let mk = |raw: Option<u64>, waits, seq| {
+         let mut seg = crate::command::Segment::default();
+         (seg.command, seg.binary_waits) = (raw.map(vk::CommandBuffer::from_raw), waits);
+-        crate::submit::stage(&seg, seq, &mut Vec::new())
++        crate::submit::stage(&seg, (seq, 0), &mut Vec::new())
+     };
+     let parts = [
+         mk(Some(0x1111), Vec::new(), 0),
 diff --git a/crates/metal2vulkan-runtime/src/tests/submit_infos.rs b/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
-index ae72d03e7038a64bac6b936a15c9fb6a33635dfd..17086865d35fd5855c939c147e3217af662d330e 100644
+index ae72d03e7038a64bac6b936a15c9fb6a33635dfd..e59ee87c22c38fa6830fe958bb94b5df119a616d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
 @@ -1,7 +1,7 @@
@@ -530,7 +492,7 @@ index ae72d03e7038a64bac6b936a15c9fb6a33635dfd..17086865d35fd5855c939c147e3217af
  use ash::vk::{self, Handle};
  
  fn command(raw: u64) -> Option<vk::CommandBufferSubmitInfo<'static>> {
-@@ -79,3 +79,72 @@ fn segments_share_a_submit_info_until_an_event_wait_or_signal() {
+@@ -79,3 +79,64 @@ fn segments_share_a_submit_info_until_an_event_wait_or_signal() {
      );
      assert!(shape(&[]).is_empty());
  }
@@ -543,11 +505,7 @@ index ae72d03e7038a64bac6b936a15c9fb6a33635dfd..17086865d35fd5855c939c147e3217af
 +        drain_after,
 +        ..Staged::default()
 +    };
-+    let segments = [
-+        seg(1, false, &[]),
-+        seg(2, true, &[]),
-+        seg(3, false, &[9]),
-+    ];
++    let segments = [seg(1, false, &[]), seg(2, true, &[]), seg(3, false, &[9])];
 +    assert_eq!(
 +        shape(&segments),
 +        vec![(vec![], vec![1, 2], vec![]), (vec![], vec![3], vec![9])]
@@ -555,11 +513,7 @@ index ae72d03e7038a64bac6b936a15c9fb6a33635dfd..17086865d35fd5855c939c147e3217af
 +
 +    let mut parts = vec![(
 +        9,
-+        vec![
-+            seg(1, false, &[]),
-+            seg(2, true, &[]),
-+            seg(3, false, &[9]),
-+        ],
++        vec![seg(1, false, &[]), seg(2, true, &[]), seg(3, false, &[9])],
 +    )];
 +    split_parts_at_drains(&mut parts);
 +    assert_eq!(parts.len(), 2);
