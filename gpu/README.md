@@ -315,6 +315,7 @@ while the host's ordinary lines remain.
 scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur, metalfetch
 scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
 scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from the record
+scripts/test-gpu.sh /usr/local/bin/metalsurf --publish # publish twice under one write lock (surfaces in place, cached)
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
 scripts/test-gpu.sh --script gpu/tests/stress.sh       # several at once, one killed in flight
 scripts/test-gpu.sh --script gpu/tests/kill.sh         # killed at points of its run

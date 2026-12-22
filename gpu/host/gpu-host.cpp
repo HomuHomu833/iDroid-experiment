@@ -353,7 +353,7 @@ struct SurfaceBlock {
                                         // or `releasing`: the device refused its release
   bool making = true;                   // its SURFACE_PAGES is not answered yet
   bool releasing = false;               // its BLOCK_RELEASE is not answered yet
-  uint64_t cpu_gen = 0;                 // its count of read-write CPU locks
+  uint64_t cpu_gen = 0;                 // advances on CPU write locks and publications
   bool syncing = false;                 // a CPU lock of it is making its pages current
   bool written = false;                 // a command buffer wrote it since the pages were last made current
   SurfaceWrites::List writes;  // (queue, seqno) of the buffers that write it, not retired
@@ -776,6 +776,23 @@ class Host {
           rp.out[1] = gpulink::kSurfacePolling;
           pass_fd = ram_fd_;
           break;
+        case gpulink::kSurfacePublish: {
+          if (rq.scalars_in != 1 || !rq.in[0] || rq.in[0] > UINT32_MAX) {
+            rp.result = kIOReturnBadArgument;
+            break;
+          }
+          // Export is not another CPU lock. Never wait for a writer or
+          // replace a dirty device image with the contents of the pages.
+          std::lock_guard<std::mutex> hold(surface_lock_);
+          auto it = surfaces_.find(static_cast<uint32_t>(rq.in[0]));
+          if (it != surfaces_.end()) {
+            SurfaceBlock& b = it->second;
+            if (!b.making && !b.releasing && !b.syncing && !b.written && b.writes.empty())
+              store64(region_ + b.offset + kSurfaceGenAt, ++b.cpu_gen);
+          }
+          rp.result = kIOReturnSuccess;
+          break;
+        }
         case gpulink::kSurfaceLock:
           rp.result = surface_lock(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1] != 0);
           break;

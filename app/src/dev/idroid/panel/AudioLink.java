@@ -421,6 +421,7 @@ final class AudioLink {
                 byte[] cushion = new byte[target * frame];
                 // AudioTrack's byte[] overload rejects PCM_FLOAT. Reuse one native buffer for both formats.
                 ByteBuffer pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                AudioCatchUp catchUp = new AudioCatchUp(rate, channels, bits, buf);
                 int carry = 0;
                 float level = 0;
                 long written = 0;
@@ -448,6 +449,7 @@ final class AudioLink {
                             return;  // track released under us
                         }
                     }
+                    int joined = 0;
                     if (trackActive && carry == 0) {
                         int avail = in.available();
                         int head = track.getPlaybackHeadPosition();
@@ -459,20 +461,16 @@ final class AudioLink {
                         long aheadFrames = written - played;
                         long totalLagBytes = Math.max(0L, aheadFrames) * frame + avail;
                         if (totalLagBytes > maxLagBytes && avail >= frame) {
-                            long skip = Math.min(avail, totalLagBytes - keepBytes);
-                            skip -= skip % frame;
-                            while (skip > 0) {
-                                int drop = (int) Math.min(skip, buf.length);
-                                in.readFully(buf, 0, drop);
-                                skip -= drop;
-                            }
+                            joined = catchUp.readJoin(in, avail, totalLagBytes - keepBytes);
                         }
                     }
-                    int n;
-                    try {
-                        n = in.read(buf, carry, buf.length - carry);
-                    } catch (SocketTimeoutException e) {
-                        n = 0;
+                    int n = joined;
+                    if (n == 0) {
+                        try {
+                            n = in.read(buf, carry, buf.length - carry);
+                        } catch (SocketTimeoutException e) {
+                            n = 0;
+                        }
                     }
                     // A clean speaker close can follow the final PCM write immediately.
                     // Drain on EOF too, before release discards the queued frames.
@@ -603,6 +601,7 @@ final class AudioLink {
                             lastHead = head;
                         }
                         long ahead = written - played;
+                        if (joined != 0) catchUp.blend(joined, ahead <= 0);
                         if (ahead <= 0) {
                             // Underrun after a host stall: re-prime a short jitter cushion.
                             int cw = writeFully(track, pcm, cushion, cushion.length);
