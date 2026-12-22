@@ -202,7 +202,7 @@ public final class DownloadService extends Service {
             text = SetupActivity.installStep(this) + " · " + permille / 10 + " % · " + FirmwareInstall.progressDetail(this);
         } else if (localRun) {
             permille = 0;
-            text = getString(R.string.local_install);
+            text = Device.current(this).words(getString(R.string.local_install)).toString();
         } else {
             permille = (int) (s.done * 1000 / FirmwareDownload.total(this));
             text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.total(this)));

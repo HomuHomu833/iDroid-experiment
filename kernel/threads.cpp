@@ -26,6 +26,7 @@
 #include "ipc.h"
 #include "lock.h"
 #include "kevent.h"
+#include "shm.h"
 
 
 #ifdef __BIONIC__
@@ -87,9 +88,12 @@ void update_thread_nice(ThreadHost* th, int32_t tid, Fn&& mutate) {
   __atomic_store_n(&th->nice_lock, 0, __ATOMIC_RELEASE);
 }
 
+void qos_nice_reset_state(uint32_t state) {
+  update_thread_nice(self_thread(), self_tid(), [state](uint32_t) { return state; });
+}
+
 void qos_nice_reset_worker(uint32_t qos) {
-  update_thread_nice(self_thread(), self_tid(),
-                     [qos](uint32_t) { return qos_nice::pack_state(qos, false, false); });
+  qos_nice_reset_state(qos_nice::pack_state(qos, false, false));
 }
 }  // namespace
 
@@ -154,8 +158,8 @@ struct Start {
   uint64_t port_key = 0;
   uint32_t kevent_flags = 0;  // workqueue start: registers are built on the new thread
   Worker* worker = nullptr;
-  uint32_t sigmask = 0;       // creator's Darwin signal mask (0 for workqueue threads)
-  uint32_t initial_qos = 0;   // PTHREAD_START_QOSCLASS (0: reset to process base nice)
+  uint32_t sigmask = 0;               // creator's Darwin signal mask (0 for workqueue threads)
+  uint32_t initial_policy_state = 0;  // packed qos_nice state (PTHREAD_START_{SETSCHED,QOSCLASS})
   sem_t* ready = nullptr;     // only bsdthread_create waits for a live thread port
   bool suspended = false;     // PTHREAD_START_SUSPENDED: held until thread_resume
   bool whole_state = false;   // thread_create_running: starts at state, not regs
@@ -175,10 +179,10 @@ void* host_thread_main(void* arg) {
   if (s.worker) --g_starting_workers;
   guest_signals_set_mask(th, s.sigmask);
   th->pthread_made = !s.whole_state;
-  // Reset any creator-inherited niceness (-4/-6/+6) before publishing the thread port so a
+  // Reset any creator-inherited niceness (-4/-5/-6/+6) before publishing the thread port so a
   // concurrent task_threads + thread_policy_set cannot be overwritten by startup init; a
   // workqueue worker sets niceness as it takes its work.
-  if (!s.worker) qos_nice_apply(s.initial_qos);
+  if (!s.worker) qos_nice_reset_state(s.initial_policy_state);
   __atomic_store_n(&th->thread_port_key, s.port_key, __ATOMIC_RELEASE);
   __atomic_store_n(&th->thread_port, s.port, __ATOMIC_RELEASE);
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
@@ -250,7 +254,7 @@ struct Worker {
   uint64_t map_size = 0;
   uint32_t port;
   uint64_t port_key = 0;
-  std::atomic<int> wake{0};
+  std::atomic<uint32_t> wake{0};
   Request req{};
   Worker* next_idle = nullptr;
   uint64_t serving_wl = 0;
@@ -572,9 +576,12 @@ void park_until_request(Worker* w) {
     w->next_idle = g_idle;
     g_idle = w;
   }
+  // A request often follows soon after the last (a workloop's next message): watched for, it
+  // costs start_worker no wake of this thread on another CPU.
   while (!w->wake.load(std::memory_order_acquire)) {
     end_if_terminating();
-    futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
+    if (!shm::spin_for_change(shm::SpinSite::kWorker, 0, &w->wake, 0, nullptr))
+      futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
   }
   t_constrained_worker = w->constrained;
 }
@@ -820,9 +827,9 @@ int start(Start* s) {
 }
 }  // namespace
 
-int spawn(const GuestRegs& r, uint32_t port, bool suspended, uint32_t initial_qos) {
+int spawn(const GuestRegs& r, uint32_t port, bool suspended, uint32_t initial_policy_state) {
   auto* s = new Start{r, port, ipc::kobject_key(port, mig::Kobj::kThread)};
-  s->initial_qos = initial_qos;
+  s->initial_policy_state = initial_policy_state;
   s->suspended = suspended;
   return start(s);
 }
@@ -840,10 +847,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   uint32_t flags = static_cast<uint32_t>(a[4]);
   if (!(flags & 0x01000000)) return trap::Sys::fail(darwin::EINVAL_);  // PTHREAD_START_CUSTOM
   const bool suspended = flags & 0x20000000u;                          // PTHREAD_START_SUSPENDED
-  const uint32_t init_qos = (!(flags & qos_nice::kPthreadStartSetSched) &&
-                             (flags & qos_nice::kPthreadStartQosClass))
-                                ? qos_nice::decode_pthread_priority(flags & qos_nice::kPthreadStartQosMask).qos
-                                : 0u;
+  const uint32_t init_state = qos_nice::decode_bsdthread_create_state(flags);
   flags &= ~0x20000000u;
   flags |= 0x10000000;                                                 // TSD_BASE_SET
   uint32_t port = ipc::kobject_port(mig::Kobj::kThread, 0);
@@ -859,7 +863,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   r.x18 = a[3] + g_reg.tsd_offset;
   ILOG(kTrap, "  bsdthread_create: port %#x pthread %#llx sig %#llx flags %#x", port,
        (unsigned long long)a[3], (unsigned long long)*reinterpret_cast<uint64_t*>(a[3]), flags);
-  if (int err = spawn(r, port, suspended, init_qos)) {
+  if (int err = spawn(r, port, suspended, init_state)) {
     ipc::kobject_destroy(port);
     ipc::port_deallocate(port);
     return trap::Sys::fail(darwin::err(err));

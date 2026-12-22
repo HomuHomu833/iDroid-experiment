@@ -30,7 +30,8 @@ const Identity& get();
 // Whether the root is a phone's (the firmware iDroid was made for), a watch's, an Apple TV's, or a Mac's.
 bool phone();
 bool watch();
-bool tv();
+bool homeview();
+bool tv();  // tvOS family, including HomeView
 bool mac();
 // Whether the root's system is iOS, a phone's or an iPad's (iPadOS): what the two have in
 // common and a watch's has not (launchd's personas).

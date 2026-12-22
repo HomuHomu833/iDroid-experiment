@@ -208,6 +208,7 @@ final class BluetoothCarPlay extends BroadcastReceiver {
         private final long openBy = SystemClock.elapsedRealtime() + 30_000;
         private volatile boolean closed;
         private BluetoothRfcomm.Reader reader;
+        private final BluetoothHandoff.Target target = CarPlay.handoffTarget();
         private OutputStream output;
 
         Session(BluetoothSocket socket, int observedSize) {
@@ -236,7 +237,15 @@ final class BluetoothCarPlay extends BroadcastReceiver {
         @Override public BluetoothRfcomm.Accessory open(BluetoothRfcomm.GuestPort toGuest) throws IOException {
             if (reader != null || keySize() < 0) throw new IOException("Accessory unavailable");
             output = socket.getOutputStream();
-            reader = new BluetoothRfcomm.Reader(socket.getInputStream(), toGuest);
+            BluetoothHandoff handoff = target == null ? null : new BluetoothHandoff(target);
+            reader = new BluetoothRfcomm.Reader(socket.getInputStream(),
+                    handoff == null ? toGuest : new BluetoothRfcomm.GuestPort() {
+                @Override public void send(byte[] data) throws IOException {
+                    toGuest.send(data);
+                    if (!closed) handoff.accept(data);
+                }
+                @Override public void disconnected() throws IOException { toGuest.disconnected(); }
+            });
             new Thread(reader, "bt-carplay-read").start();
             return this;
         }

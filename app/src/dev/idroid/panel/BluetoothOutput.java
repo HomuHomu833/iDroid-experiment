@@ -99,6 +99,8 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
             StructPollfd[] fds = {p};
             byte[] data = new byte[BluetoothSink.MTU + 5];
             long checkAt = 0;
+            long discoverAt = car == null || !CarPlay.enabled(context) ? Long.MAX_VALUE
+                    : SystemClock.elapsedRealtime() + 1500;
             while (!stopped && generation == Kernel.generation()) {
                 long now = SystemClock.elapsedRealtime();
                 if (now >= checkAt) {
@@ -106,6 +108,10 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
                         if (!Kernel.carPlayBluetooth() || !BluetoothLink.permitted(context) || car.keySize() < 0) break;
                     } else if (keySize(context, device) == 0) break;
                     checkAt = now + 250;
+                }
+                if (now >= discoverAt) {
+                    discoverAt = Long.MAX_VALUE;
+                    sink.startCarPlayClient();
                 }
                 if (car != null) car.pump();
                 if (Os.poll(fds, car != null ? 10 : 250) == 0) continue;

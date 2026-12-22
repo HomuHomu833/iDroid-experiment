@@ -53,6 +53,8 @@ final class WifiLink {
     private static final int CMD_MAGIC = 0x43574449;   // 'IDWC'
 
     private static final int CMD_SCAN = 1;
+    private static final int CMD_LEAVE_CARPLAY = 2;
+    private static final int CMD_APPROVE_CARPLAY = 3;
 
     private static final int MAX_SCAN_RESULTS = 64;
     private static final int MAX_SCAN_IE_BYTES = 512;
@@ -129,6 +131,7 @@ final class WifiLink {
     }
 
     static void stop() {
+        CarPlay.stop();
         WifiLink link;
         synchronized (WifiLink.class) {
             // Unregistering cannot recall callbacks already in flight. Their
@@ -521,6 +524,11 @@ final class WifiLink {
                 props = chosen.props;
             }
         }
+        CarPlay.Link display = CarPlay.route();
+        if (display != null) {
+            caps = display.caps;
+            props = display.props;
+        }
         boolean associated = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
         if (associated) powered = true;
 
@@ -531,7 +539,9 @@ final class WifiLink {
         byte[] ssidBytes = FALLBACK_SSID;
         byte[] bssidBytes = FALLBACK_BSSID;
 
-        WifiInfo info = currentWifiInfo(caps);
+        // A system-wide query could return an unrelated default network.
+        WifiInfo info = display == null ? currentWifiInfo(caps)
+                : caps.getTransportInfo() instanceof WifiInfo ? (WifiInfo) caps.getTransportInfo() : null;
         if (info != null) {
             int r = info.getRssi();
             if (r > -120 && r < 0) rssi = r;
@@ -555,6 +565,11 @@ final class WifiLink {
             if (parsedBssid != null) bssidBytes = parsedBssid;
         }
 
+        // Only the specific Wi-Fi network Android granted for this request
+        // can use the identifier supplied by the selected accessory. Never
+        // substitute the default STA or retain it after the permission ends.
+        if (display != null && ssidBytes == FALLBACK_SSID && allowDisplayIdentity())
+            ssidBytes = display.ssid.getBytes(StandardCharsets.UTF_8);
         byte[] ip4 = new byte[4];
         byte[] mask4 = new byte[4];
         byte[] gw4 = new byte[4];
@@ -600,8 +615,15 @@ final class WifiLink {
         b.put(bssidBytes, 0, 6);
         b.put(associated ? security : SEC_UNKNOWN);
         b.put((byte) 0);  // reserved0
-        b.putInt(0);      // reserved[0]
-        b.putInt(0);      // reserved[1]
+        if (display != null) {
+            b.put(display.peer);
+            b.putInt(display.session);
+        } else {
+            // Announce a pending request without exposing a peer or
+            // changing the current Android association.
+            b.putInt(0);
+            b.putInt(CarPlay.requestSession());
+        }
 
         synchronized (lock) {
             if (!started || reportSeq != seq) return;
@@ -734,8 +756,10 @@ final class WifiLink {
         if (magic != CMD_MAGIC) return;
         b.getInt(); // seq
         int op = b.getInt();
-        b.getInt(); // arg
+        int arg = b.getInt();
 
+        if (op == CMD_LEAVE_CARPLAY) CarPlay.leave(arg);
+        if (op == CMD_APPROVE_CARPLAY) CarPlay.approve(arg);
         if (op == CMD_SCAN) {
             boolean startedScan = useHostPrivilege() && HostPrivilege.startWifiScan();
             if (!startedScan) {
@@ -777,6 +801,31 @@ final class WifiLink {
         return out;
     }
 
+    private boolean allowDisplayIdentity() {
+        try {
+            android.location.LocationManager manager = app.getSystemService(android.location.LocationManager.class);
+            return manager != null && manager.isLocationEnabled()
+                    && app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    // Permission may have changed since a capabilities callback or between
+    // caching a report and reattaching the socket. Check on every delivery.
+    private byte[] forDelivery(byte[] packet) {
+        if (packet.length != 88) return packet;
+        ByteBuffer b = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
+        if (b.getInt(0) != MAGIC || b.getInt(80) == 0 || b.getInt(84) == 0 || allowDisplayIdentity()) return packet;
+        byte[] copy = packet.clone();
+        java.util.Arrays.fill(copy, 40, 72, (byte) 0);
+        ByteBuffer.wrap(copy).order(ByteOrder.LITTLE_ENDIAN).putInt(36, FALLBACK_SSID.length);
+        System.arraycopy(FALLBACK_SSID, 0, copy, 40, FALLBACK_SSID.length);
+        System.arraycopy(FALLBACK_BSSID, 0, copy, 72, FALLBACK_BSSID.length);
+        return copy;
+    }
+
     private void run() {
         int attempt = 0;
         while (true) {
@@ -807,7 +856,7 @@ final class WifiLink {
                 if (s == null) s = connect();
                 if (s == null) return;
                 OutputStream out = s.getOutputStream();
-                out.write(packet);
+                out.write(forDelivery(packet));
                 out.flush();
                 attempt = 0;
             } catch (IOException e) {

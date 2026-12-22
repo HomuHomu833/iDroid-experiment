@@ -418,6 +418,16 @@ class Host {
 
   bool start(DisplayOut* display, uint64_t surface_ram_bytes) {
     display_out_ = display;
+    if (display_out_) {
+      display_out_->set_release_callback(
+          [](void* ctx, uint64_t name, uint64_t value) {
+            static_cast<Host*>(ctx)->display_signal(name, value);
+          },
+          this,
+          [](void* ctx, uint64_t name) {
+            return static_cast<Host*>(ctx)->display_event_admit(name);
+          });
+    }
     RvgMemoryRange ram_range = {};
     RvgMemoryMap ram_map = {&ram_range, 1};
     if (surface_ram_bytes) {
@@ -700,6 +710,9 @@ class Host {
               },
               [&] {
                 if (g_verbose) copied_at = trace_now_ms();
+                if (display_out_ && display_event_ready(rq.in[6]) &&
+                    display_out_->defer_release(rq.in[2], rq.in[6], rq.in[7]))
+                  return true;
                 return display_signal(rq.in[6], rq.in[7]) == kIOReturnSuccess;
               });
           // A declined picture whose render's wait failed is the failed wait it was before the
@@ -2699,16 +2712,22 @@ class Host {
 
   // No process holds the port: its name goes, and the display's event of it.
   void event_unname(uint64_t name) {
+    if (display_out_) display_out_->begin_unname(name);
     EventPort e;
+    bool found = false;
     {
       std::lock_guard<std::mutex> hold(lock_);
       auto it = events_.find(name);
-      if (it == events_.end()) return;
-      e = it->second;
-      display_events_.unlink(it->second);
-      events_.erase(it);
-      events_changed_.notify_all();
+      if (it != events_.end()) {
+        found = true;
+        e = it->second;
+        display_events_.unlink(it->second);
+        events_.erase(it);
+        events_changed_.notify_all();
+      }
     }
+    if (display_out_) display_out_->end_unname(name);
+    if (!found) return;
     if (!e.display_obj && !e.exported && !e.exporting) return;
     // Invalidate the host port and wake its waiters before waiting for an
     // unrelated display operation. Its device object still lives until this
@@ -3799,6 +3818,17 @@ class Host {
         }
       }
     }
+  }
+
+  bool display_event_admit(uint64_t name) {
+    std::lock_guard<std::mutex> hold(lock_);
+    auto it = events_.find(name);
+    return it != events_.end() && it->second.exported && it->second.display_ready;
+  }
+
+  bool display_event_ready(uint64_t name) {
+    if (display_event_admit(name)) return true;
+    return display_event(name) != 0;
   }
 
   int32_t display_signal(uint64_t name, uint64_t value) {

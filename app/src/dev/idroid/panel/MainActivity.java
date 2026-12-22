@@ -148,8 +148,8 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private android.view.Display currentDisplay() {
-        if (macExternal != null) {
-            android.view.Display ext = macExternal.activeDisplay();
+        if (external != null) {
+            android.view.Display ext = external.activeDisplay();
             if (ext != null) return ext;
         }
         android.view.Display d = panel != null ? panel.getDisplay() : null;
@@ -198,7 +198,8 @@ public final class MainActivity extends Activity {
     private android.widget.FrameLayout macRoot;
     private int lastDensityDpi;
     private MacControls macControls;
-    private MacExternalDisplay macExternal;
+    private TvControls tvControls;
+    private ExternalDisplay external;
     private final ReturnKey returnKey = new ReturnKey();
     private Thread bootWatch;  // the boot's end, if this app process started it (watchBoot)
     private int bootWatched = -1;  // the boot that watcher belongs to: a new boot gets its own
@@ -229,33 +230,98 @@ public final class MainActivity extends Activity {
         android.widget.FrameLayout all = new android.widget.FrameLayout(this);
         macRoot = all;
         all.addView(panel);
-        macExternal = new MacExternalDisplay(this, panel,
-                (available, active, label) -> {
-                    if (macControls != null) macControls.setExternalDisplay(available, active, label);
-                    syncDisplayRefreshRate();
-                },
-                event -> macControls != null && macControls.handleKeyEvent(event),
-                this::scheduleKeyRelease);
+        external = new ExternalDisplay(this, panel, new ExternalDisplay.Host() {
+            @Override
+            public void onExternalDisplayChanged(boolean available, boolean active, String label) {
+                if (macControls != null) macControls.setExternalDisplay(available, active, label);
+                syncDisplayRefreshRate();
+            }
+
+            @Override
+            public boolean onKey(KeyEvent event) {
+                return macControls != null && macControls.handleKeyEvent(event);
+            }
+
+            @Override
+            public boolean onPointer(android.view.MotionEvent event, int width, int height, boolean touch) {
+                return (!touch || PanelView.isMouseEvent(event)) && panel.handleMouseEvent(event, width, height, true);
+            }
+
+            @Override public void onBack() { }
+
+            @Override
+            public void onFocus(boolean focused) {
+                if (!focused) scheduleKeyRelease();
+            }
+        });
         macControls = newMacControls();
         all.addView(macControls);
         return all;
     }
 
+    /** The TV's panel, which can go to an external display and leave its remote here. */
+    private android.view.View withTvControls(PanelView panel, android.view.View content) {
+        external = new ExternalDisplay(this, panel, new ExternalDisplay.Host() {
+            @Override
+            public void onExternalDisplayChanged(boolean available, boolean active, String label) {
+                tvControls.setExternalDisplay(available, active, label);
+                // The remote is held as a remote is, upright: with the window kept landscape, a back
+                // swipe from the hand's side is then Android's Home gesture, along the window's bottom.
+                int orientation = active ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+                        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+                if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
+                syncDisplayRefreshRate();
+            }
+
+            // Keys, controllers and touches mean on that screen what they mean on this one.
+            @Override
+            public boolean onKey(KeyEvent event) {
+                return MainActivity.this.dispatchKeyEvent(event);
+            }
+
+            @Override
+            public boolean onPointer(android.view.MotionEvent event, int width, int height, boolean touch) {
+                if (event.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) && gamepad.touch(event)) return true;
+                return touch ? panel.onTouchEvent(event) : gamepad.motion(event);
+            }
+
+            @Override
+            public void onBack() {
+                backUnseen();
+            }
+
+            @Override
+            public void onFocus(boolean focused) {
+                inputFocus(resumed && panelHasFocus());
+            }
+        });
+        tvControls = new TvControls(this, content, external::toggle, key -> {
+            if (panel.showsIos()) panel.tvPress(key);
+        });
+        return tvControls;
+    }
+
+    /** Whether the window that has the panel's input, here or on the external display, is focused. */
+    private boolean panelHasFocus() {
+        return hasWindowFocus() || (external != null && external.hasWindowFocus());
+    }
+
     private MacControls newMacControls() {
         MacControls controls = new MacControls(this, () -> link, () -> GuestClipboard.macMenu(this));
-        if (macExternal != null) controls.setOnExternalToggle(macExternal::toggle);
+        if (external != null) controls.setOnExternalToggle(external::toggle);
         controls.setOnBarChange(() -> syncPerformanceOverlay(isInPictureInPictureMode()));
         return controls;
     }
 
-    private void syncMacDisplay() {
+    private void syncGuestDisplay() {
+        if (tv && external != null) external.onActivityDisplayChanged();
         if (!mac) return;
-        int displayId = MacExternalDisplay.activityDisplayId(this);
-        MacExternalDisplay.setLaunchDisplayId(displayId);
+        int displayId = ExternalDisplay.activityDisplayId(this);
+        ExternalDisplay.setLaunchDisplayId(displayId);
         setRequestedOrientation(displayId == android.view.Display.DEFAULT_DISPLAY
                 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        if (macExternal != null) macExternal.onActivityDisplayChanged();
+        if (external != null) external.onActivityDisplayChanged();
     }
 
     private void rebuildMacControls() {
@@ -269,12 +335,12 @@ public final class MainActivity extends Activity {
         macRoot.addView(macControls);
         if (wasKeyboard) macControls.setKeyboardOpen(true);
         else if (wasBar) macControls.setBarOpen(true);
-        if (macExternal != null) macExternal.refreshState();
+        if (external != null) external.refreshState();
     }
 
     private final Runnable releaseKeysIfUnfocused = () -> {
         if (macControls == null) return;
-        if (!hasWindowFocus() && (macExternal == null || !macExternal.hasWindowFocus())) {
+        if (!hasWindowFocus() && (external == null || !external.hasWindowFocus())) {
             macControls.releaseAllKeys();
         }
     };
@@ -325,7 +391,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(this::finishAndRemoveTask);
                 return;
             }
-            if (mac) MacExternalDisplay.setLaunchDisplayId(MacExternalDisplay.activityDisplayId(this));
+            if (mac) ExternalDisplay.setLaunchDisplayId(ExternalDisplay.activityDisplayId(this));
             android.content.Context app = getApplicationContext();
             Kernel.boot(app);
             runOnUiThread(() -> {
@@ -348,7 +414,10 @@ public final class MainActivity extends Activity {
         mac = device == Device.MAC;
         lastDensityDpi = getResources().getConfiguration().densityDpi;
         if (mac) {
-            syncMacDisplay();
+            syncGuestDisplay();
+        } else if (device == Device.HOMEVIEW) {
+            // Rotate the host window with Android, respecting the user's rotation lock.
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
         } else if (tv) {
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         } else if (watch) {
@@ -383,8 +452,9 @@ public final class MainActivity extends Activity {
         } else {
             // Physical keys must reach dispatchKeyEvent before an Android IME.
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
-            if (device == Device.PAD) content = panel.withZoomButton();
+            if (device == Device.PAD || device == Device.HOMEVIEW) content = panel.withZoomButton();
             else content = Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel;
+            if (tv) content = withTvControls(panel, content);
         }
         root.addView(content, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
@@ -502,10 +572,10 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Android's back gesture from the left edge — and from the right edge unless right-edge-to-Home
-     * is enabled — is forwarded directly to iOS as an edge swipe as it happens (PanelView.backStart),
+     * Android's back gesture from the left edge — and from the right edge where right-edge-to-Home
+     * is turned off — is forwarded directly to iOS as an edge swipe as it happens (PanelView.backStart),
      * so pages and horizontal gestures follow the finger without Android kicking iOS to Home.
-     * Right-edge swipes when right-edge-to-Home is enabled, or a hardware/3-button back with no
+     * Right-edge swipes with right-edge-to-Home on (the default), or a hardware/3-button back with no
      * edge, go through backWithoutGesture: Home, or with no iOS on the panel, out of the app.
      */
     @android.annotation.TargetApi(34)
@@ -706,13 +776,15 @@ public final class MainActivity extends Activity {
     private boolean pinAttemptedThisResume;
 
     /**
-     * Single shared policy for right-edge gesture handling and exclusion: only iPhone guests
-     * forward right-edge swipes to iOS (unless the user opted into RIGHT_EDGE_HOME). iPad, Watch,
-     * and Mac guests preserve their existing right-edge Back behavior.
+     * Single shared policy for right-edge gesture handling and exclusion: a right-edge swipe is
+     * Home unless the user turned RIGHT_EDGE_HOME off, and then only iPhone guests get it as
+     * iOS's own. Home is the default because Android can take the swipe up from the bottom, and
+     * with gesture navigation there is no back button: this may be the only way Home left.
+     * iPad, Watch, and Mac guests preserve their existing right-edge Back behavior.
      */
     static boolean rightEdgeForwardsToIos(android.content.Context c) {
         return Device.current(c) == Device.PHONE
-                && !c.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(RIGHT_EDGE_HOME, false);
+                && !c.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(RIGHT_EDGE_HOME, true);
     }
 
     private boolean wantsScreenPin() {
@@ -1007,7 +1079,7 @@ public final class MainActivity extends Activity {
             if (panel.isPanelOn()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             if (orientationLock != null) applyRequestedOrientation(orientationLock.currentRequestedOrientation());
             if (resumed) {
-                inputFocus(hasWindowFocus());
+                inputFocus(panelHasFocus());
                 openCameraLink();
                 applyImmersiveMode();
                 updatePip();
@@ -1021,7 +1093,7 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if (link != null) link.refreshDisplayRotation();
         if (motionLink != null) motionLink.refreshDisplay(this);
-        syncMacDisplay();
+        syncGuestDisplay();
         if (newConfig.densityDpi != lastDensityDpi) {
             lastDensityDpi = newConfig.densityDpi;
             if (panel != null) panel.onDensityChanged();
@@ -1034,6 +1106,10 @@ public final class MainActivity extends Activity {
 
     private void applyPanelBrightness() {
         if (macControls != null && macControls.isBlackedOut()) {
+            WindowBrightness.setBlackout(this, true);
+            return;
+        }
+        if (tvControls != null && tvControls.isDark()) {
             WindowBrightness.setBlackout(this, true);
             return;
         }
@@ -1073,7 +1149,7 @@ public final class MainActivity extends Activity {
         resumed = true;
         refreshPowerState();
         bluetooth.focus(hasWindowFocus() && !isInPictureInPictureMode());
-        syncMacDisplay();
+        syncGuestDisplay();
         syncDisplayRefreshRate();
         if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
         if (mic != null) mic.focus(hasWindowFocus() && !isInPictureInPictureMode());
@@ -1083,7 +1159,7 @@ public final class MainActivity extends Activity {
             macControls.updateHardwareKeyboard(getResources().getConfiguration());
         }
         if (panel != null && !isInPictureInPictureMode()) {
-            inputFocus(hasWindowFocus());
+            inputFocus(panelHasFocus());
             openCameraLink();
         }
         updatePip();
@@ -1135,7 +1211,7 @@ public final class MainActivity extends Activity {
         if (mic != null) mic.focus(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) GuestClipboard.onPanelFocus(this);
-        inputFocus(hasFocus && resumed && !isInPictureInPictureMode());
+        inputFocus(panelHasFocus() && resumed && !isInPictureInPictureMode());
         if (hasFocus) {
             if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
             applyPanelBrightness();
@@ -1185,7 +1261,7 @@ public final class MainActivity extends Activity {
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
         final AudioLink startSound = new AudioLink();
         sound = startSound;
-        syncMacDisplay();
+        syncGuestDisplay();
         if (!watch && !mac) {
             getSystemService(android.hardware.input.InputManager.class).registerInputDeviceListener(inputDevices, volumeHandler);
             inputDevicesChanged();
@@ -1250,7 +1326,7 @@ public final class MainActivity extends Activity {
         android.content.IntentFilter ringer = new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(ringerMode, ringer);
-        if (macExternal != null) macExternal.start();
+        if (external != null) external.start();
         if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
@@ -1519,7 +1595,7 @@ public final class MainActivity extends Activity {
         if (sound != null) sound.stop();
         link.stop();
         if (homeReady != null) homeReady.stop();
-        if (macExternal != null) macExternal.stop();
+        if (external != null) external.stop();
         hasSyncedRefresh = false;
         powerSave = false;
         thermalStatus = 0;
@@ -1534,7 +1610,7 @@ public final class MainActivity extends Activity {
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;
         if (camera != null) { camera.close(); camera = null; }
-        if (mac && isFinishing()) MacExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);
+        if (mac && isFinishing()) ExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);
         super.onDestroy();
     }
 }

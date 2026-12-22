@@ -58,6 +58,17 @@ public class BootStatsTest {
 
     public static void main(String[] args) {
         slowBoot();
+        String display = "--carplay";
+        java.util.List<String> withDisplay = new java.util.ArrayList<>(java.util.Arrays.asList(
+                "--serial", display, "--carplay-bluetooth", display, display));
+        if (!BootStats.takeCarPlay(withDisplay) || !BootStats.takeCarPlayBluetooth(withDisplay)
+                || !withDisplay.equals(java.util.Arrays.asList("--serial", display))
+                || BootStats.takeCarPlay(withDisplay))
+            throw new AssertionError("only a standalone display option should enable CarPlay");
+        withDisplay.add(0, display);
+        withDisplay.add("/bin/test");
+        if (BootStats.takeCarPlay(withDisplay))
+            throw new AssertionError("a custom guest command may not enable CarPlay");
         String iap = "--carplay-bluetooth";
         java.util.List<String> opts = new java.util.ArrayList<>(java.util.Arrays.asList(
                 "--serial", iap, "--keyboard", "0", "1", "2", "3", "4", iap, "/bin/test", iap));

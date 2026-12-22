@@ -36,6 +36,7 @@ emulation:
   - `GPL-3.0-or-later` everywhere by default.
   - `GPL-2.0-or-later OR LGPL-3.0-or-later` under `gpu/patches/` and `gpu/bundle/compat/`.
   - `MIT` under `tools/fwprep/aea/`.
+  - `GPL-2.0-or-later` under `tools/fwprep/lzraven/`.
   - Code from another project (under a GPL-3.0-compatible license) keeps its copyright and
     license notice, and the commit states where it came from.
 - **DCO sign-off.** Every commit must include a `Signed-off-by:` trailer (`git commit -s`).

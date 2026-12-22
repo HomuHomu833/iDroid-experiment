@@ -1644,6 +1644,7 @@ bool serve_wifi(const char* path) {
     unlink(path);
     return false;
   }
+  wifi::set_bind_socket_path(path);
   g_wifi_stop.store(false, std::memory_order_release);
   uint32_t start_seq = wifi::cmd_generation()
                            ? wifi::cmd_generation()->load(std::memory_order_acquire)

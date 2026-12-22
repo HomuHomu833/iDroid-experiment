@@ -236,6 +236,10 @@ int main() {
   shm::init();  // the calendar lives in the shared arena, as under main()
   commpage::install();
   check(g_fast_time_mode == 1, "fast_time is active on this host counter rate");
+  // kern.boottime: a boot moments after the last one is not dated before it.
+  const int64_t up_us = static_cast<int64_t>(commpage::ticks_to_ns_saturating(commpage::absolute_time()) / 1000);
+  const int64_t off_us = commpage::calendar_us() - commpage::boot_us() - up_us;
+  check(off_us > -50000 && off_us < 50000, "boot time plus guest uptime is the wall time");
   check(!memcmp(reinterpret_cast<void*>(vm::kCommpage), "commpage 64-bit", 16) &&
             !memcmp(reinterpret_cast<void*>(vm::kCommpageRo), "commpage 64-bit", 16),
         "both pages are there");

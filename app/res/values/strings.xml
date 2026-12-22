@@ -183,6 +183,8 @@
     <string name="ipa_phone_only">Apps are installed on the iPhone or the iPad: switch to one in Settings first.</string>
     <string name="ipa_read_failed">Could not read %1$s.</string>
 
+    <string name="homeview_zoom_guest">Send two-finger gestures to HomeView</string>
+    <string name="homeview_zoom_panel">Use two fingers to zoom the HomeView screen</string>
     <string name="pad_zoom_guest">Use two fingers in iPadOS</string>
     <string name="pad_zoom_panel">Use two fingers to zoom the iPad screen</string>
     <string name="settings_pad_zoom">Panel zoom</string>
@@ -284,7 +286,6 @@
     <string name="settings_delete_system_choose">Delete which system?</string>
     <string name="settings_delete_system_confirm">Delete %2$s\'s %1$s?</string>
     <string name="settings_delete_system_confirm_detail">Its apps and data are deleted with it. To use %1$s again, its firmware is downloaded and prepared again.</string>
-    <string name="settings_delete_tv_confirm_detail">Its apps and data are deleted with it. To use Apple TV again, import tvOS from your computer.</string>
     <string name="settings_delete_system_running">%1$s is powered off first.</string>
     <string name="settings_delete_system_delete">Delete</string>
     <string name="settings_delete_system_done">System deleted: %1$s freed</string>

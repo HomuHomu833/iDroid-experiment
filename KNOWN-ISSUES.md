@@ -79,7 +79,8 @@ Still open in v0.5 and on `main`:
 - **Android's navigation gestures get in the way of iOS's** swipe up from the bottom and its
   swipes down from the top: #87. For the Home Screen, v0.5 takes a Back gesture from the right
   edge of the screen, or the Back button. A swipe an iOS app takes from the right edge itself
-  (Safari's forward) does not reach it for that.
+  (Safari's forward) does not reach it for that; since v0.12, turning off **Settings → Navigation
+  and input → Right-edge back gesture goes Home** gives those swipes to the iPhone.
 
 ## How long it takes
 

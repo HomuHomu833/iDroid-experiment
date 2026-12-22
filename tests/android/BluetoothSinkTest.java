@@ -173,6 +173,106 @@ public final class BluetoothSinkTest implements BluetoothSink.Output {
         check(replies.isEmpty());
     }
 
+    private void accept(int id, int local, int remote) throws IOException {
+        send(1, 3,id,8,0, 0,0,local,0,1,0,0,0); // Pending, not ready to configure
+        check(replies.isEmpty());
+        send(1, 3,id,8,0, remote,1,local,0,0,0,0,0);
+        byte[] cfg = reply(1);
+        check(Arrays.equals(cfg, bytes(4,cfg[1],8,0, remote,1,0,0,1,2,0xe8,3)));
+        send(1, 5,cfg[1],6,0, local,0,0,0,0,0);
+        check(replies.isEmpty());
+        send(1, 4,21,8,0, local,0,0,0,1,2,0,3);
+        expect(1, 5,21,6,0, remote,1,0,0,0,0);
+    }
+
+    private static byte[] fragment(int id, byte[] data, int more) {
+        int extra = more == 0 ? 0 : 1;
+        int len = data.length;
+        byte[] p = Arrays.copyOf(bytes(7,0,id,0,len+3+extra,0,len), len+8+extra);
+        System.arraycopy(data, 0, p, 7, len);
+        p[7 + len] = (byte) extra;
+        if (extra != 0) p[8 + len] = (byte) more;
+        return p;
+    }
+
+    private static void refusesSdp(BluetoothRfcommClient client, byte[] response) {
+        try {
+            client.response(response);
+            throw new AssertionError("invalid SDP response accepted");
+        } catch (IOException expected) { }
+    }
+
+    private void initiate() throws IOException {
+        sink.startCarPlayClient();
+        expect(1, 2,1,4,0, 1,0,68,0);
+        sink.startCarPlayClient();
+        rejects(packet(1, bytes(3,2,8,0, 128,1,68,0,0,0,0,0))); // wrong signal ID
+        accept(1, 68, 128);
+        byte[] query = reply(384);
+        check(query.length == 35 && query[0] == 6 && query[2] == 1 && query[23] == (byte) 0xfe);
+        byte[] record = bytes(0x36,0,41, 0x35,39,
+                9,0,1,0x35,17,0x1c, 0,0,0,0,0xde,0xca,0xfa,0xde,0xde,0xca,0xde,0xaf,0xde,0xca,0xca,0xfe,
+                9,0,4,0x35,12, 0x35,3,0x19,1,0, 0x35,5,0x19,0,3,8,14);
+        for (int i : new int[]{2, 26, 29, 33, 41, 43}) {
+            byte[] bad = record.clone();
+            bad[i] = 0;
+            BluetoothRfcommClient invalid = new BluetoothRfcommClient();
+            invalid.query();
+            refusesSdp(invalid, fragment(1, bad, 0));
+        }
+        rejects(packet(68, fragment(9, record, 0)));
+        rejects(packet(68, fragment(1, bytes(), 1)));
+        sink.receive(packet(68, fragment(1, Arrays.copyOf(record, 20), 1)));
+        query = reply(384);
+        check(query.length == 36 && query[2] == 2 && query[34] == 1 && query[35] == 1);
+        sink.receive(packet(68, fragment(2, Arrays.copyOfRange(record, 20, record.length), 0)));
+        expect(1, 6,3,4,0, 128,1,68,0);
+        expect(1, 2,4,4,0, 3,0,67,0);
+        send(1, 7,3,4,0, 128,1,68,0);
+        accept(4, 67, 129);
+        expect(385, 3,0x3f,1,0x1c);
+        rejects(packet(67, bytes(1,0x73,1,0xb6))); // wrong direction
+        send(67, 3,0x73,1,0xd7);
+        expect(385, 3,0xef,21, 0x83,17,28,0xf0,7,0,200,0,0,7, 0x70);
+        rejects(packet(67, bytes(1,0xef,21, 0x81,17,30,0xe0,7,0,200,0,0,7, 0xaa)));
+        rejects(packet(67, bytes(1,0xef,21, 0x81,17,28,0xe0,7,0,201,0,0,7, 0xaa)));
+        rejects(packet(67, bytes(1,0xef,21, 0x81,17,28,0xe0,7,0,200,0,0,8, 0xaa)));
+        send(67, 1,0xef,21, 0x81,17,28,0xe0,7,0,200,0,0,0, 0xaa);
+        expect(385, 0x73,0x3f,1,0x28);
+        check(opens == 0);
+        send(67, 0x73,0x73,1,0xe3);
+        expect(385, 3,0xef,9, 0xe3,5,0x73,0x8d, 0x70);
+        check(opens == 1);
+        toGuest.send(bytes(11));
+        send(67, 1,0xef,9, 0xe3,5,0x73,0x8d, 0xaa);
+        expect(385, 3,0xef,9, 0xe1,5,0x73,0x8d, 0x70);
+        send(67, 1,0xef,9, 0xe1,5,0x73,0x8d, 0xaa);
+        check(replies.isEmpty()); // no credits yet
+        send(67, 0x71,0xff,1,1,0xdd);
+        expect(385, 0x73,0xef,3,11,0x1b);
+        send(67, 0x71,0xef,3,42,0xc1);
+        expect(385, 0x73,0xff,1,1,0x07);
+        check(Arrays.equals(received, bytes(42)));
+        send(67, 0x71,0x53,1,0xa8);
+        expect(385, 0x71,0x73,1,0x82);
+        send(67, 1,0x53,1,0x9c);
+        expect(385, 1,0x73,1,0xb6);
+        check(closes == 1 && replies.isEmpty());
+
+        BluetoothRfcommClient client = new BluetoothRfcommClient();
+        client.query();
+        check(client.response(fragment(1, bytes(1), 1)) == 0);
+        client.query();
+        refusesSdp(client, fragment(2, bytes(1), 1)); // repeated continuation
+        client = new BluetoothRfcommClient();
+        for (int i = 1; i <= 21; ++i) {
+            client.query();
+            check(client.response(fragment(i, new byte[192], i)) == 0);
+        }
+        client.query();
+        refusesSdp(client, fragment(22, new byte[65], 0)); // over 4096 bytes
+    }
+
     private void accessoryDiscovery() throws IOException {
         open(64, 1);
         // The public browse group contains both services. Respect MaxServiceRecordCount.
@@ -393,6 +493,7 @@ public final class BluetoothSinkTest implements BluetoothSink.Output {
         decode(true, -517,871,-272,1055,-86,1209,-1,1315,34,1373);
         decode(false, 120,-476,356,-368,532,-303,606,-279,631,-292);
         BluetoothSinkTest test = new BluetoothSinkTest(false);
+        test.sink.startCarPlayClient();
         test.discovery();
         test.stream();
         BluetoothSinkTest accessory = new BluetoothSinkTest(true);
@@ -402,6 +503,7 @@ public final class BluetoothSinkTest implements BluetoothSink.Output {
         BluetoothSinkTest serial = new BluetoothSinkTest(true, false);
         serial.serialOnly();
         serial.accessoryStream();
+        new BluetoothSinkTest(true, false).initiate();
         System.out.println("BluetoothSinkTest: ok");
     }
 }

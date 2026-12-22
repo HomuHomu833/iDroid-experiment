@@ -115,7 +115,7 @@ public final class SettingsActivity extends Activity {
             return;
         }
         if (page == Page.MAC_DESKTOP) {
-            String desc = describeDisplay(MacExternalDisplay.pickDisplay(this));
+            String desc = describeDisplay(ExternalDisplay.pickDisplay(this));
             if (!desc.equals(lastMacDisplayDesc)) render();
         }
     }
@@ -742,7 +742,7 @@ public final class SettingsActivity extends Activity {
     private java.util.List<android.content.res.Resources> searchLocaleResources() {
         if (searchLocaleResources == null) {
             searchLocaleResources = new java.util.ArrayList<>();
-            String[] tags = {"en", "tr", "ja", "zh", "zh-Hant", "in", "ko", "ru"};
+            String[] tags = {"en", "tr", "ja", "zh", "zh-Hant", "in", "ms", "ko", "ru", "th", "hi", "pl", "uk", "fil", "nl", "ro", "cs", "bn"};
             android.content.res.Configuration base =
                     new android.content.res.Configuration(getResources().getConfiguration());
             for (String tag : tags) {
@@ -895,12 +895,12 @@ public final class SettingsActivity extends Activity {
 
         // DEVICE
         indexSetting(R.string.settings_device,
-                "system device switch ios ipados macos watchos 系统 设备 切换", Page.DEVICE,
+                "system device switch ios ipados macos watchos tvos homeview 系统 设备 切换", Page.DEVICE,
                 R.drawable.ic_ui_home_device, grey);
         indexSetting(R.string.settings_advanced,
                 "advanced serial download connection 高级 序列号 下载 连接", Page.DEVICE,
                 R.drawable.ic_ui_home_device, grey);
-        for (Device d : Device.available(this)) {
+        for (Device d : Device.listed()) {
             searchIndex.add(new SearchEntry(d.name, pageCategory(Page.DEVICE),
                     d.system + " " + d.version, "device system 系统 设备 切换 " + d.name + " " + d.system,
                     Page.DEVICE, R.drawable.ic_ui_home_device, grey));
@@ -934,7 +934,7 @@ public final class SettingsActivity extends Activity {
             }
         }
         boolean anyInstalled = false;
-        for (Device d : Device.available(this)) anyInstalled |= d.installed(this);
+        for (Device d : Device.listed()) anyInstalled |= d.installed(this);
         if (anyInstalled) {
             indexSetting(R.string.settings_delete_system,
                     "delete remove storage data 删系统 删除 存储 数据", Page.DEVICE,
@@ -1342,7 +1342,7 @@ public final class SettingsActivity extends Activity {
                 "third party components libraries 第三方 组件 库 开源", Page.LICENSES,
                 R.drawable.ic_ui_info, grey);
         String[] components = {"reims-vgpu", "metal2vulkan", "go-apfs", "lzfse-cgo (LZFSE)",
-                "go-plist", "golang-lru", "Go"};
+                "liblzraven-rs (LZRaven)", "go-plist", "golang-lru", "Go"};
         for (String component : components) {
             indexRaw(component,
                     "license component open source apache mit bsd gpl 许可证 开源 组件 协议 " + component,
@@ -1389,7 +1389,7 @@ public final class SettingsActivity extends Activity {
         title.setText(R.string.settings_device);
         Device current = Device.current(this);
         LinearLayout g = group(null);
-        for (Device d : Device.available(this)) {
+        for (Device d : Device.listed()) {
             boolean now = d == current;
             String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "");
             row(g, d.name, detail, v -> { if (!now) switchTo(d); });
@@ -1472,7 +1472,7 @@ public final class SettingsActivity extends Activity {
             ui.footer(jbGroup, Device.current(this).words(getString(R.string.display_next_boot)));
         }
         boolean installed = false;
-        for (Device d : Device.available(this)) installed |= d.installed(this);
+        for (Device d : Device.listed()) installed |= d.installed(this);
         if (installed)
             row(group(null), getString(R.string.settings_delete_system), getString(R.string.settings_delete_system_detail),
                     v -> deleteSystem());
@@ -1716,7 +1716,7 @@ public final class SettingsActivity extends Activity {
         }
         if (current == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            boolean rightHome = prefs.getBoolean(MainActivity.RIGHT_EDGE_HOME, false);
+            boolean rightHome = prefs.getBoolean(MainActivity.RIGHT_EDGE_HOME, true);
             ui.switchRow(g, getString(R.string.settings_right_edge_home),
                     getString(rightHome ? R.string.settings_right_edge_home_on : R.string.settings_right_edge_home_off),
                     rightHome, (button, checked) -> {
@@ -2324,7 +2324,7 @@ public final class SettingsActivity extends Activity {
             return;
         }
         java.util.List<Device> installed = new java.util.ArrayList<>();
-        for (Device d : Device.available(this)) if (d.installed(this)) installed.add(d);
+        for (Device d : Device.listed()) if (d.installed(this)) installed.add(d);
         String[] names = new String[installed.size()];
         for (int i = 0; i < names.length; i++) {
             Device d = installed.get(i);
@@ -2341,8 +2341,7 @@ public final class SettingsActivity extends Activity {
         boolean now = d == Device.current(this);
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
-                .setMessage((d == Device.TV ? getString(R.string.settings_delete_tv_confirm_detail)
-                        : getString(R.string.settings_delete_system_confirm_detail, d.name))
+                .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name)
                         + (now ? "\n\n" + getString(R.string.settings_delete_system_running, d.name) : ""))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.settings_delete_system_delete, (dialog, which) -> {
@@ -2369,7 +2368,7 @@ public final class SettingsActivity extends Activity {
                                 // The app opens again at the guide's firmware step: this device went
                                 // through the steps before it already. A root that could not be moved
                                 // is still there to boot, as after a switch.
-                                android.content.Intent open = d == Device.TV || d.installed(app)
+                                android.content.Intent open = d.installed(app)
                                         ? new android.content.Intent(app, MainActivity.class)
                                         : new android.content.Intent(app, SetupActivity.class).putExtra(SetupActivity.FIRMWARE_STEP, true);
                                 startActivity(open.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
@@ -2482,7 +2481,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private String desktopSummary() {
-        Display ext = MacExternalDisplay.pickDisplay(this);
+        Display ext = ExternalDisplay.pickDisplay(this);
         if (ext != null) return getString(R.string.mac_desktop_summary_connected, describeDisplay(ext));
         MacDesktop.Config cfg = MacDesktopPrefs.load(this);
         if (!cfg.enabled) return getString(R.string.mac_desktop_summary_off);
@@ -2496,7 +2495,7 @@ public final class SettingsActivity extends Activity {
         java.util.Set<MacDesktop.VideoCodec> availableCodecs = cfg.mode.usesScrcpy()
                 ? MacDesktopPrefs.availableVideoCodecs() : java.util.Collections.emptySet();
         int[] dm = currentTargetDisplayMetrics();
-        Display ext = MacExternalDisplay.pickDisplay(this);
+        Display ext = ExternalDisplay.pickDisplay(this);
         lastMacDisplayDesc = describeDisplay(ext);
         boolean devOn = Setup.developerOptions(this);
         boolean adbOn = MacDesktopPrefs.isUsbDebuggingEnabled(this);
@@ -3205,6 +3204,8 @@ public final class SettingsActivity extends Activity {
                 v -> UpdateCheck.open(this, "https://github.com/steelbrain/metal2vulkan"));
         row(g, "go-apfs", "Apache-2.0", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-apfs"));
         row(g, "lzfse-cgo (LZFSE)", "MIT, BSD-3-Clause", v -> UpdateCheck.open(this, "https://github.com/blacktop/lzfse-cgo"));
+        row(g, "liblzraven-rs (LZRaven)", "GPL-2.0-or-later",
+                v -> UpdateCheck.open(this, "https://github.com/GravityLinux/liblzraven-rs"));
         row(g, "go-plist", "BSD", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-plist"));
         row(g, "golang-lru", "MPL-2.0", v -> UpdateCheck.open(this, "https://github.com/hashicorp/golang-lru"));
         row(g, "Go", "BSD-3-Clause", v -> UpdateCheck.open(this, "https://go.dev/LICENSE"));

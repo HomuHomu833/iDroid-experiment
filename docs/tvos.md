@@ -2,68 +2,42 @@
 # Apple TV 4K on Android (experimental)
 
 iDroid can run **AppleTV14,1 (J255AP), tvOS 27.3 build 24K312**.
-After a one-time import, select Apple TV 4K like any installed device and use
-the Android screen as a remote. The APK runs the guest and displays it locally.
-You can disconnect the computer after import. The separate `files/tv/` home
-keeps the phone, tablet, Mac and watch guests intact.
-
-Apple distributes this build as an OTA instead of an IPSW. It needs a Mac for
-LZRaven decompression. The Android firmware downloader cannot handle it.
-The Apple TV entry appears only when a prepared root is present.
+The app downloads and prepares it like the other systems, no computer needed: choose
+**tvOS** on the welcome screen or **Settings → Device → Apple TV 4K**. The Android screen
+becomes the remote. The separate `files/tv/` home keeps the phone, tablet, Mac and watch
+guests intact.
 
 ## Requirements
 
-- Use a debuggable APK from this revision with fwprep, gpu-host and the Watch
-  Metal bundle. The standard APK build supplies these. You can also follow
-  [Building](building.md) to build your own APK with the same signing key.
-- On macOS 27 install Xcode command line tools, Go, Python 3 and adb.
-  Use a device that can run the [GPU host](../gpu/README.md) with its stock
-  Vulkan driver. This path requires the GPU and the usual Android child process
-  limit adjustment. Keep the device awake and USB debugging connected.
-- Allow 22 GiB free on Android during installation and about 32 GiB on the Mac
-  for the OTA, extracted files and temporary archive, in addition to the build.
-- Start with a fresh, trusted System volume and matching device tree. Keep both
-  outside version control. A prepared shared cache cannot be prepared twice.
+- Use a device that can run the [GPU host](../gpu/README.md) with its stock Vulkan driver
+  and an APK that carries the Watch Metal bundle, as the standard build does. The usual
+  Android child process limit adjustment applies.
+- Allow 26 GB free. The download is 5.0 GB and the installed system 13.6 GB. The download
+  is deleted after the installation. An OTA file already on the phone needs 21 GB.
 
-### Preparing the inputs
+## The firmware
 
-One way to extract a full OTA is [CarrySeed's host fwprep](https://github.com/everettjf/carryseed/tree/4ad341dae89db57b74d53ae87a2e8c8661dbc287/tools/fwprep).
-Its OTA reader uses LZRaven from macOS 27. Use the AppleTV14,1 full OTA listed in
-[its device table](https://github.com/everettjf/carryseed/blob/4ad341dae89db57b74d53ae87a2e8c8661dbc287/tools/fwprep/devices.json)
-and the matching CarrySeed checkout. Run these commands from the iDroid checkout
-with `CARRYSEED` set to that checkout's absolute path and `OTA` to your local OTA.
+Apple publishes no IPSW of this build, only the full OTA update: an encrypted Apple Archive
+whose blocks are compressed with LZRaven. `fwprep install -device AppleTV14,1` reads it in
+place, as it does an IPSW's images:
 
-```sh
-mkdir -p work/tvos
-"$CARRYSEED/tools/fwprep/with-apfs.sh" build -o "$PWD/work/tvos/extract" .
-work/tvos/extract ota "$OTA" work/tvos/system DeviceTree.j255ap.im4p
-```
+- `tools/fwprep/ota.go` takes the System volume's files (`AssetData/payloadv2`) and the
+  device tree out of the update, and rebases the shared cache as its files are written.
+- `tools/fwprep/lzraven/` decodes LZRaven. A stream has no checksum of its own. The AEA
+  archive's HMACs authenticate every block before it is decoded.
+- `fwprep tv-graphics` makes the guest's Metal client of the Watch one the APK carries:
+  it changes the platform in the binary and `Info.plist` and renews the ad hoc signature.
+  The app runs it at every boot, so the client always matches its GPU host.
+  [HomeView](homeview.md) uses the same client.
 
-### Importing
+To look into an update on a computer:
 
 ```sh
-adb devices
-export ANDROID_SERIAL=...  # select the target phone
-scripts/tvos.sh work/tvos/system work/tvos/DeviceTree.j255ap.im4p
+scripts/build-fwprep.sh host
+build/host/fwprep ota OTA.aea DEST DeviceTree.j255ap.im4p
 ```
 
-Uninstalling iDroid deletes all guests. To update an existing installation,
-use the same signing key. The importer checks the device tree with the APK’s
-fwprep and uses Xcode’s vtool to retarget iDroid’s own Watch graphics client
-for tvOS. Only the imported guest stores that copy. If a future APK changes
-the GPU protocol, this experimental guest may need a fresh import.
-The script expands hard links into separate files, stages a compressed archive on
-the device, then runs the APK's own fwprep in its private directory. Allow several
-minutes. It refuses to overwrite an installed TV. If an interrupted import leaves
-a staging tree, clear just that tree with
-`adb shell run-as dev.idroid.panel rm -rf files/tv/import` once the import has stopped.
-
-### Using the remote
-
-If the welcome screen was open during import, fully close iDroid first.
-Open iDroid and choose **Apple TV 4K** on the welcome screen. With another
-guest already active, long-press iDroid's launcher icon and choose
-**Settings → Device → Apple TV 4K**.
+## Using the remote
 
 The first boot can take a minute. The TV is landscape.
 The whole screen acts as a clickpad, including the area beside the picture.
@@ -82,10 +56,25 @@ recenter it. The picture moves only along edges that extend beyond the phone.
 Lift both fingers before using the one-finger remote again. Zooming changes
 only the view on Android, so the guest keeps its resolution and focus.
 
+## On an external display
+
+Connect a display over USB-C (the Android device must support video output) or cast to a
+wireless one that Android offers as a second screen. The TV moves to it by itself and this
+device stays the remote, with the same gestures except the two-finger zoom. It turns
+upright when held so, and has buttons for Back and Home. A physical
+keyboard, D-pad or controller works too. After 15 seconds without a touch this device's
+screen goes dark. The remote keeps working in the dark, and any touch lights it again.
+
+The button in the corner brings the picture back, or sends it out again. Unplugging the
+display brings it back too. Keep iDroid in front: leaving the app or locking the device
+ends the output. Android chooses the display's mode and scales the TV's picture to it. The
+guest takes its refresh rate at boot, so connect the display before starting the TV to
+use the display's rate. There is no sound, here as on the device itself.
+
 Use the normal device switcher to return to another guest. Delete the TV from
 Settings like any installed system.
 
-### Limits
+## Limits
 
 Use hardware rendering. Apple Account services, app installation, protected video,
 Siri, HDMI mode switching and guest audio are outside this experiment.

@@ -297,7 +297,41 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     }
     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
     struct stat st;
-    if (lstat(tmp, &st) != 0) continue;
+    if (lstat(tmp, &st) != 0) {
+      // Once an intermediate component does not exist (ENOENT), none of its
+      // descendants can be symlinks. Append the remaining normalized components
+      // without issuing redundant lstat() calls unless "." or ".." appears,
+      // which keeps existing traversal semantics intact.
+      if (!last && errno == ENOENT) {
+        size_t rp = pos;
+        bool has_dot = false;
+        while (pending[rp]) {
+          while (pending[rp] == '/') ++rp;
+          if (!pending[rp]) break;
+          size_t re = rp;
+          while (pending[re] && pending[re] != '/') ++re;
+          size_t rn = re - rp;
+          if ((rn == 1 && pending[rp] == '.') ||
+              (rn == 2 && pending[rp] == '.' && pending[rp + 1] == '.')) {
+            has_dot = true;
+            break;
+          }
+          rp = re;
+        }
+        if (!has_dot) {
+          while (pending[pos]) {
+            while (pending[pos] == '/') ++pos;
+            if (!pending[pos]) break;
+            size_t re = pos;
+            while (pending[re] && pending[re] != '/') ++re;
+            if (!append(out, &olen, pending + pos, re - pos)) return darwin::ENAMETOOLONG_;
+            pos = re;
+          }
+          break;
+        }
+      }
+      continue;
+    }
     if (!S_ISLNK(st.st_mode)) {
       if (cacheable && S_ISDIR(st.st_mode)) sys_cache_insert(out, olen, ch, 1, nullptr, 0);
       if (last && follow_last && st_out && have_st) {

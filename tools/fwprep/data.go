@@ -92,10 +92,12 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 		}
 	}
 	if isTV(root) {
-		// A new TV button goes Home. Preserve any subsequent choice in Settings.
-		if err := writePlistIfMissing(filepath.Join(v, "mobile/Library/Preferences/com.apple.PineBoardServices.plist"),
-			map[string]any{"WatchListButtonEnabled": false}); err != nil {
-			return err
+		if _, err := os.Stat(filepath.Join(root, "System/Library/CoreServices/BreadBoard.app")); os.IsNotExist(err) {
+			// A new TV button goes Home. Preserve any subsequent choice in Settings.
+			if err := writePlistIfMissing(filepath.Join(v, "mobile/Library/Preferences/com.apple.PineBoardServices.plist"),
+				map[string]any{"WatchListButtonEnabled": false}); err != nil {
+				return err
+			}
 		}
 	} else if !isWatch(root) {
 		seedScreenRecording(root)

@@ -150,6 +150,7 @@ final class Kernel {
         File home = home(c);
         Device device = Device.current(c);
         java.util.List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
+        boolean carPlay = BootStats.takeCarPlay(extra);
         boolean wirelessIap = BootStats.takeCarPlayBluetooth(extra);
         if (device != Device.PHONE) extra = BootStats.withoutPhonePackageFlags(extra);
         java.util.List<String> decoders = takeDecoderOptions(extra, device == Device.MAC);
@@ -183,11 +184,11 @@ final class Kernel {
         cmd.add(TorchLink.socketPath(c).getPath());
         // Let iOS own its Bluetooth switch even before Android grants radio access.
         boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
-        boolean enableIap = bluetooth && wirelessIap && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
+        boolean regularPhone = bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
+        CarPlay.configure(c, regularPhone && carPlay);
         if (bluetooth) {
             cmd.add("--bluetooth-socket");
             cmd.add(BluetoothLink.path(c).getPath());
-            if (enableIap) cmd.add("--carplay-bluetooth");
         }
         if (device.wifiBridge()) {
             cmd.add("--wifi-socket");
@@ -250,6 +251,10 @@ final class Kernel {
                 awaitPrep.run();
             }
         }
+        // The worker can disable the display if the APK lacks the encoder.
+        boolean displayReady = CarPlay.enabled(c);
+        boolean enableIap = regularPhone && (wirelessIap || displayReady);
+        if (enableIap) cmd.add(displayReady ? "--carplay" : "--carplay-bluetooth");
         boolean sileo = sileoSetting && SileoBootstrap.isInstalled(root);
         boolean tweaks = sileo && panelPrefs.getBoolean(SileoBootstrap.TWEAKS_ENABLED + device.model, false);
         if (sileo && !extra.contains("--sileo")) cmd.add("--sileo");
@@ -588,8 +593,6 @@ final class Kernel {
                 IosFiles.rootsChanged(c);
             }
         }
-        if (d == Device.TV && d == Device.current(c) && !d.installed(c))
-            Device.select(c, Device.PHONE);
         return moved;
     }
 
@@ -996,6 +999,7 @@ final class Kernel {
         String persisted = readDeviceIdentitySerial(new File(home(c), "root"));
         if (persisted != null) return persisted;
         Device d = Device.current(c);
+        if (d == Device.HOMEVIEW) return "H0MEV1EWJ490";
         if (d == Device.TV) return "F2LXJ0NNJ255";
         if (d == Device.PAD) return DEFAULT_PAD_SERIAL;
         if (d == Device.MAC) return DEFAULT_MAC_SERIAL;

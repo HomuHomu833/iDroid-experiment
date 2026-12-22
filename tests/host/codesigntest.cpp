@@ -594,6 +594,156 @@ int main() {
           "no entitlements, no DER form");
   }
 
+  // 10. read_superblob_code_limit(): the end of the range F_ADDFILESIGS_FOR_DYLD_SIM answers with.
+  {
+    // A CodeDirectory laid out the way the guest's own signer lays one out: the 88-byte version
+    // 0x20400 header, the identifier string after it, then the hash slots, one per signing page.
+    auto codedir = [](uint32_t limit, uint8_t page_shift = 12, uint8_t hash_type = 2,
+                      uint32_t slots_override = 0xffffffffu) {
+      const uint8_t hash_size = hash_type == 1 || hash_type == 3 ? 20
+                               : hash_type == 4                  ? 48
+                                                                 : 32;
+      const uint32_t page = 1u << page_shift;
+      const uint32_t slots = (limit + page - 1) / page;
+      const char* ident = "com.apple.dyld_sim";
+      const uint32_t hdr = 88, ident_len = static_cast<uint32_t>(strlen(ident)) + 1;
+      const uint32_t hash_off = hdr + ident_len;
+      std::vector<uint8_t> cd(hash_off + slots * hash_size, 0);
+      put_be32(cd, 0, 0xfade0c02);
+      put_be32(cd, 4, static_cast<uint32_t>(cd.size()));
+      put_be32(cd, 8, 0x20400);
+      put_be32(cd, 16, hash_off);
+      put_be32(cd, 20, hdr);
+      put_be32(cd, 24, 0);
+      put_be32(cd, 28, slots_override == 0xffffffffu ? slots : slots_override);
+      put_be32(cd, 32, limit);
+      cd[36] = hash_size;
+      cd[37] = hash_type;
+      cd[39] = page_shift;
+      memcpy(cd.data() + hdr, ident, ident_len);
+      return cd;
+    };
+
+    // dyld_sim's own shape: a 702368-byte file whose signature sits at 682736.
+    auto sb = build_superblob({{0, codedir(682736)}});
+    std::vector<uint8_t> img(682736 + sb.size(), 0);
+    memcpy(img.data() + 682736, sb.data(), sb.size());
+    int fd = make_memfd(img);
+    uint32_t end = 0;
+    check(fd >= 0 &&
+              cp::read_superblob_code_limit(fd, 682736, static_cast<uint32_t>(sb.size()), &end),
+          "read_superblob_code_limit reads the blob dyld_sim passes");
+    check(end == 684032, "read_superblob_code_limit rounds the end up to the signing page");
+    check(!cp::read_superblob_code_limit(fd, 682736, 12, &end),
+          "read_superblob_code_limit rejects a size short of the blob");
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb.size()), &end),
+          "read_superblob_code_limit rejects an offset that holds no signature");
+    if (fd >= 0) close(fd);
+
+    auto sb_unaligned = build_superblob({{0, codedir(5000)}});
+    fd = make_memfd(sb_unaligned);
+    end = 0;
+    check(cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_unaligned.size()), &end) &&
+              end == 8192,
+          "read_superblob_code_limit rounds an unaligned code limit");
+    if (fd >= 0) close(fd);
+
+    auto sb_16k = build_superblob({{0, codedir(70000, 14)}});
+    fd = make_memfd(sb_16k);
+    end = 0;
+    check(cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_16k.size()), &end) &&
+              end == 81920,
+          "read_superblob_code_limit rounds to a 16 KiB signing page");
+    if (fd >= 0) close(fd);
+
+    auto ents_only = build_superblob({{5, build_blob(0xfade7171, "<plist/>", 8)}});
+    fd = make_memfd(ents_only);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(ents_only.size()), &end),
+          "read_superblob_code_limit rejects a superblob with no CodeDirectory");
+    if (fd >= 0) close(fd);
+
+    auto sb_zero = build_superblob({{0, codedir(0)}});
+    fd = make_memfd(sb_zero);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_zero.size()), &end),
+          "read_superblob_code_limit rejects a code limit of zero");
+    if (fd >= 0) close(fd);
+
+    auto sb_bad_page = build_superblob({{0, codedir(4096, 9)}});
+    fd = make_memfd(sb_bad_page);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_bad_page.size()), &end),
+          "read_superblob_code_limit rejects an unsupported signing page shift");
+    if (fd >= 0) close(fd);
+
+    auto bad_hash = codedir(4096);
+    bad_hash[36] = 20;  // SHA-256 named with a SHA-1 digest size
+    auto sb_bad_hash = build_superblob({{0, bad_hash}});
+    fd = make_memfd(sb_bad_hash);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_bad_hash.size()), &end),
+          "read_superblob_code_limit rejects a hash size that is not the type's");
+    if (fd >= 0) close(fd);
+
+    auto sb_bad_slots = build_superblob({{0, codedir(4096, 12, 2, 100)}});
+    fd = make_memfd(sb_bad_slots);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_bad_slots.size()), &end),
+          "read_superblob_code_limit rejects code slots that do not fit the directory");
+    if (fd >= 0) close(fd);
+
+    auto sb_no_slots = build_superblob({{0, codedir(4096, 12, 2, 0)}});
+    fd = make_memfd(sb_no_slots);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_no_slots.size()), &end),
+          "read_superblob_code_limit rejects a range the hash slots do not cover");
+    if (fd >= 0) close(fd);
+
+    std::vector<uint8_t> short_cd(44, 0);
+    put_be32(short_cd, 0, 0xfade0c02);
+    put_be32(short_cd, 4, 44);
+    put_be32(short_cd, 32, 4096);
+    auto sb_short = build_superblob({{0, short_cd}});
+    fd = make_memfd(sb_short);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_short.size()), &end),
+          "read_superblob_code_limit rejects a CodeDirectory shorter than its header");
+    if (fd >= 0) close(fd);
+
+    auto sb_count = build_superblob({{0, codedir(4096)}}, 1000);
+    fd = make_memfd(sb_count);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_count.size()), &end),
+          "read_superblob_code_limit rejects an index count that does not fit the blob");
+    if (fd >= 0) close(fd);
+
+    // A readable primary next to an alternate that is damaged: the alternate is a CodeDirectory
+    // slot by its index type, so a damaged one fails the whole signature.
+    auto sb_two = build_superblob({{0, codedir(4096, 12, 1)}, {0x1000, codedir(4096)}});
+    fd = make_memfd(sb_two);
+    end = 0;
+    check(cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_two.size()), &end) &&
+              end == 4096,
+          "read_superblob_code_limit accepts SHA-1 and SHA-256 CodeDirectories that agree");
+    if (fd >= 0) close(fd);
+
+    auto bad_magic = codedir(4096);
+    put_be32(bad_magic, 0, 0xfade0c01);  // a CodeDirectory slot holding another blob
+    auto sb_bad_magic = build_superblob({{0, codedir(4096)}, {0x1000, bad_magic}});
+    fd = make_memfd(sb_bad_magic);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_bad_magic.size()), &end),
+          "read_superblob_code_limit rejects a damaged alternate CodeDirectory");
+    if (fd >= 0) close(fd);
+
+    auto sb_split = build_superblob({{0, codedir(4096)}, {0x1000, codedir(8192)}});
+    fd = make_memfd(sb_split);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_split.size()), &end),
+          "read_superblob_code_limit rejects CodeDirectories that disagree on the range");
+    if (fd >= 0) close(fd);
+
+    auto sb_out_of_bounds = build_superblob({{0, codedir(4096)}, {0x1000, codedir(4096)}});
+    // Index entry 1 names a CodeDirectory whose offset points past the end of the blob.
+    put_be32(sb_out_of_bounds, 24, static_cast<uint32_t>(sb_out_of_bounds.size()));
+    fd = make_memfd(sb_out_of_bounds);
+    check(!cp::read_superblob_code_limit(fd, 0, static_cast<uint32_t>(sb_out_of_bounds.size()), &end),
+          "read_superblob_code_limit rejects a CodeDirectory slot past the end of the blob");
+    if (fd >= 0) close(fd);
+  }
+
+
   printf("codesigntest: %s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
 }

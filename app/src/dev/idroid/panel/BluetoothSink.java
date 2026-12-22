@@ -18,12 +18,14 @@ final class BluetoothSink {
     }
 
     static final int MTU = 1000;
-    private static final int SDP = 0x40, SIGNAL = 0x41, MEDIA = 0x42, RFCOMM = 0x43;
+    private static final int SDP = 0x40, SIGNAL = 0x41, MEDIA = 0x42, RFCOMM = 0x43, SDP_CLIENT = 0x44;
     private static final int SEID = 1 << 2;
     private final Output output;
     private final Channel[] channels;
     private final BluetoothRfcomm rfcomm;
     private final boolean audio;
+    private BluetoothRfcommClient client;
+    private int serverChannel;
     private int identifier;
     private byte[] configuration;
     private boolean opened, streaming;
@@ -38,9 +40,9 @@ final class BluetoothSink {
     }
 
     BluetoothSink(Output output, BluetoothRfcomm.Factory accessory, boolean audio) {
-        this.audio = audio;
         this.output = output;
-        channels = new Channel[accessory == null ? 3 : 4];
+        this.audio = audio;
+        channels = new Channel[accessory == null ? 3 : audio ? 4 : 5];
         for (int i = 0; i < channels.length; ++i) channels[i] = new Channel(SDP + i);
         rfcomm = accessory == null ? null : new BluetoothRfcomm(accessory,
                 frame -> send(channel(RFCOMM).remote, frame));
@@ -50,14 +52,71 @@ final class BluetoothSink {
         if (rfcomm != null) rfcomm.close();
     }
 
+    // Called once on the selected head unit's serial-only ACL. Give iOS
+    // first choice of role. Never run two multiplexers on the same link.
+    void startCarPlayClient() throws IOException {
+        if (rfcomm == null || audio || client != null || channel(RFCOMM).remote != 0) return;
+        client = new BluetoothRfcommClient();
+        connectToGuest(channel(SDP_CLIENT), 1);
+    }
+
+    private int nextId() {
+        if (++identifier > 255) identifier = 1;
+        return identifier;
+    }
+
+    private void connectToGuest(Channel ch, int psm) throws IOException {
+        ch.pending = nextId();
+        signal(2, ch.pending, bytes(psm,0,ch.local,0));
+    }
+
+    private void configuration(Channel ch, int remote) throws IOException {
+        ch.remote = remote;
+        ch.mtu = 672; // L2CAP default
+        ch.pending = nextId();
+        signal(4, ch.pending, bytes(remote, remote >> 8, 0,0,1,2,MTU,MTU >> 8));
+    }
+
+    private void responseFromGuest(int id, byte[] p) throws IOException {
+        require(p.length == 8);
+        Channel ch = channel(le(p, 2));
+        require((ch.local == SDP_CLIENT || ch.local == RFCOMM) && ch.pending == id && ch.remote == 0);
+        int result = le(p, 4);
+        if (result == 1) return; // pending
+        if (result != 0) {
+            ch.pending = 0;
+            if (ch.local == RFCOMM) serverChannel = 0;
+            return;
+        }
+        int remote = le(p, 0);
+        require(remote >= 0x40 && le(p, 6) == 0);
+        for (Channel other : channels) require(remote != other.remote);
+        configuration(ch, remote);
+    }
+
+    private void discoveryResponse(Channel ch, byte[] data) throws IOException {
+        int found = client.response(data);
+        if (found == 0) {
+            send(ch.remote, client.query());
+            return;
+        }
+        ch.closing = nextId();
+        signal(6, ch.closing, bytes(ch.remote, ch.remote >> 8, ch.local, 0));
+        Channel serial = channel(RFCOMM);
+        if (found > 0 && serial.remote == 0 && serial.pending == 0) {
+            serverChannel = found;
+            connectToGuest(serial, 3);
+        }
+    }
+
     private static final class Channel {
         final int local;
-        int remote, pending, mtu;
+        int remote, pending, mtu, closing;
         boolean configured;
 
         Channel(int local) { this.local = local; }
 
-        boolean ready() { return remote != 0 && configured && pending == 0; }
+        boolean ready() { return remote != 0 && configured && pending == 0 && closing == 0; }
     }
 
     private static byte[] bytes(int... values) {
@@ -113,6 +172,7 @@ final class BluetoothSink {
         else {
             byte[] data = Arrays.copyOfRange(pdu, 4, pdu.length);
             if (cid == RFCOMM) rfcomm.receive(data, ch.mtu);
+            else if (cid == SDP_CLIENT) discoveryResponse(ch, data);
             else send(ch.remote, cid == SDP ? service(data, ch.mtu) : avdtp(data));
         }
     }
@@ -124,16 +184,12 @@ final class BluetoothSink {
         if (psm != 1 && !(audio && psm == 0x19) && !serial) result = 2; // PSM not supported
         else if (remote < 0x40) result = 6;
         else {
-            if (ch.remote != 0) result = 4;
+            if (ch.remote != 0 || ch.pending != 0) result = 4;
             for (Channel other : channels) if (other.remote == remote) result = 7;
         }
         signal(3, id, bytes(result == 0 ? ch.local : 0, 0, remote, remote >> 8, result, 0, 0, 0));
         if (result != 0) return;
-        ch.remote = remote;
-        ch.mtu = 672; // L2CAP default
-        if (++identifier > 255) identifier = 1;
-        ch.pending = identifier;
-        signal(4, identifier, bytes(remote, remote >> 8, 0, 0, 1, 2, MTU, MTU >> 8));
+        configuration(ch, remote);
     }
 
     private void command(int code, int id, byte[] p) throws IOException {
@@ -144,10 +200,18 @@ final class BluetoothSink {
         } else if (code == 2) {
             require(p.length == 4);
             connect(id, le(p, 0), le(p, 2));
+        } else if (client != null && code == 3) {
+            responseFromGuest(id, p);
+        } else if (client != null && code == 7) {
+            Channel ch = channel(SDP_CLIENT);
+            require(ch.closing == id && p.length == 4 && le(p, 0) == ch.remote && le(p, 2) == ch.local);
+            ch.remote = ch.closing = 0;
+            ch.configured = false;
         } else if (code == 4 || code == 5 || code == 6) {
             require(p.length >= 4);
             Channel ch = channel(le(p, 0));
             require(ch.remote != 0);
+            boolean ready = ch.ready();
             if (code == 4) { // Configure Request
                 require(le(p, 2) == 0);
                 int mtu = ch.mtu;
@@ -176,10 +240,16 @@ final class BluetoothSink {
             } else {
                 require(p.length == 4 && le(p, 2) == ch.remote);
                 signal(7, id, p);
-                if (ch.local == RFCOMM) rfcomm.close();
-                else if (ch.local != SDP) reset();
-                ch.remote = ch.pending = 0;
+                if (ch.local == RFCOMM) {
+                    rfcomm.close();
+                    serverChannel = 0;
+                } else if (ch.local != SDP && ch.local != SDP_CLIENT) reset();
+                ch.remote = ch.pending = ch.closing = 0;
                 ch.configured = false;
+            }
+            if (!ready && ch.ready()) {
+                if (ch.local == SDP_CLIENT) send(ch.remote, client.query());
+                if (ch.local == RFCOMM && serverChannel != 0) rfcomm.initiate(serverChannel, ch.mtu);
             }
         } else if (code == 8 && p.length <= 44) signal(9, id, p);
         else if (code != 1) signal(1, id, bytes(0, 0));

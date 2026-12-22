@@ -55,7 +55,8 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
    downloads the IPSW members it needs (the device tree, the System volume, the OS cryptex
    and the small App cryptex — ~11 GB) from Apple's CDN via HTTP byte ranges, resumable and verified against
    the ZIP's CRCs, into `files/firmware/` (or reads them directly from a local IPSW on the
-   phone).
+   phone). For the Apple TV, which has no IPSW, it downloads the whole OTA update
+   ([tvOS](tvos.md)).
 2. **Unpacking (`fwprep install`).** Reads the APFS images directly out of the AEA archives
    (using the key from the URL Apple embeds in them) and unpacks the System volume and OS
    cryptex into the root directory, and the App cryptex (Safari's settings pane and its
@@ -214,7 +215,8 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   every phone, which it does not do with a swipe up from the bottom. Before Android 14 the
   edge is the one the panel saw the touch come down at before Android took it. The whole
   right edge is Android's for this, so an iOS app's own swipe from that edge (Safari's
-  forward) does not reach it.
+  forward) does not reach it, unless **Right-edge back gesture goes Home** is turned off
+  (iPhone only).
   macOS uses native touchscreen input by default, including app-supported multi-finger
   gestures. Choose a mode under **Settings → Navigation and input → macOS touch input**
   or hold the pointer button on the key bar. **Touch as mouse** positions the cursor
@@ -263,8 +265,8 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   the receiver's `displayUUID` and keeps its contacts apart from the built-in panel.
   The supported layout is the two-contact, 12-byte report in
   [carplay_touch.h](../kernel/carplay_touch.h). Reconnecting invalidates the old
-  producer. A late report or close cannot affect the new session. This input path
-  does not start CarPlay services or set up a receiver connection.
+  producer. A late report or close cannot affect the new session. The
+  [wireless display](#wireless-carplay-display) has a separate boot option.
 - **External keyboards.** Only connected keyboards publish HID services. The panel sends
   all eight slots on connection, including empty slots for devices unplugged during boot.
   On removal, held keys are released on the old queue before the service terminates.
@@ -558,6 +560,35 @@ reader hands data and EOF to the sink thread. Closing the channel,
 losing focus or ending the boot retires the stream. `BluetoothSinkTest`
 exercises the protocol and reader with in-memory packets.
 
+#### Wireless CarPlay display
+
+The [optional display](../guest/carplay/README.md#wireless-setup) adds a Wi-Fi
+handoff to the same Bluetooth transport. When the guest has not opened RFCOMM,
+the serial-only sink can also query the guest's advertised iAP service and
+initiate the channel. The original packets reach the guest unchanged.
+`BluetoothHandoff` reads the selected stream's Wi-Fi parameters. Only a
+complete start-session message with a usable IPv4 peer and port can trigger
+`WifiNetworkSpecifier`. Android retains control of network consent.
+
+`WifiLink` announces a request with a zero peer and a nonzero request
+identifier in the last eight bytes of its status record. Android starts
+association only after the guest approves that identifier. Turning off
+guest Wi-Fi cancels a pending or active request. A usable network adds
+the peer IPv4 address. Both fields are zero for an ordinary connection.
+The kernel checks the link and restricts CarPlay to
+the negotiated peer. The sender passes a single TCP or UDP socket over
+`wifi.sock.bind` with a B byte and the little-endian session identifier.
+The app verifies the UID and session before binding the descriptor to the
+selected Android network. The sender checks the reply before using it.
+The normal default network remains under Android's control. The mDNS
+responder chooses its source per datagram.
+
+The option also restores the phone's CarPlay launch jobs through
+`fwprep job -carplay` and exposes `/dev/idroid-carplay-encoder` to
+`airplayd` so the `H264H7.videoencoder` plug-in registers `ftvc` on
+this boot. The phone's separate HEVC mirroring and camera paths
+continue to use their existing devices.
+
 #### Low energy discovery
 
 To test, use an iOS app with `NSBluetoothAlwaysUsageDescription`, allow
@@ -739,11 +770,12 @@ and malformed names. A standalone guest does not run the system daemons.
 | `fw/` | `isa_census.py` (which instructions the firmware's cache uses) |
 | `tools/fwprep/` | firmware preparation (Go), on device and host alike: AEA/APFS extraction, shared cache (`cache.go`), IOKit registry (`registry.go`), Data volume (`data.go`), launchd job cache (`launchd.go`); built by `scripts/build-fwprep.sh` |
 | `tools/` | `panel.py` (panel and audio link client), `display-relay.c`, `gen_logo.py`, `gen_mig_names.py`, `gen_trap_names.py` |
-| `guest/airplay/` | hardware HEVC encoder for screen mirroring to an AirPlay receiver ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
+| `guest/airplay/` | VideoToolbox encoder plug-in (`H264H7.videoencoder`) for AirPlay HEVC mirroring and opt-in CarPlay `ftvc` ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
+| `guest/carplay/` | [Wireless CarPlay](../guest/carplay/README.md) `ftvc` display encoder helpers (built into `H264H7.videoencoder` by `scripts/build-airplay.sh`) |
 | `guest/camera/` | Camera2 capture provider for the D27 guest (`scripts/build-camera.sh`) |
 | `guest/clipboard/` | on-demand plain-text clipboard helper between Android and iOS |
 | `guest/location/` | location daemon: the host's fixes to `locationd` as a simulated location (`scripts/build-location.sh`) |

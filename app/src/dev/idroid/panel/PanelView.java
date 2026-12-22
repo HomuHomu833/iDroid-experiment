@@ -90,6 +90,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * every watch is about as large as the largest is in the hand, and sharp.
      */
     private final TvRemote remote;
+    private final boolean homeView;
     private final boolean watch;
     private final boolean mac;
     private static final float WATCH_FILL = 0.70f;
@@ -103,16 +104,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (key == null || PhoneDisplay.PIXEL_PERFECT.equals(key)) refreshPixelPerfect(prefs);
     };
     /**
-     * An iPad's panel is larger than a phone's screen shows well: two fingers make it larger
-     * and move it (the view, not iPadOS: its panel keeps its size, and a touch still lands
-     * where the finger is on the picture). A button in the corner gives the two fingers back
-     * to iPadOS, for its own pinches, and takes them again. On TV the remote uses one
+     * On iPad and HomeView, two fingers magnify and pan the Android view.
+     * The guest keeps its resolution. The corner button passes two-finger gestures
+     * through to the guest at the current magnification. The TV remote uses one
      * finger, so two fingers always control the view without a toggle.
      */
-    private final ZoomButton zoomButton;  // iPad only
+    private final ZoomButton zoomButton;  // iPad and HomeView
     private static final float ZOOM_MOST = 4f, ZOOM_BUTTON_DP = 44f, ZOOM_BUTTON_MARGIN_DP = 14f;
     static final String PAD_ZOOM = "pad_zoom_panel";  // panel prefs: two fingers zoom the view, not iPadOS
-    private boolean zoomTakes = true;  // main thread: two fingers are the view's, not iPadOS's
+    private boolean zoomTakes = true;  // main thread: two fingers are the view's, not the guest's
     private float zoom = 1f;           // guarded by lock
     private float zoomX = 0.5f, zoomY = 0.5f;  // guarded by lock: the point of the panel (0..1) at the view's middle
     private boolean zooming;          // main thread: the gesture under way is the view's
@@ -155,7 +155,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean portraitLocked;   // UI thread
     private int quarterTurns;          // guarded by lock: 0=portrait, 1=90deg CCW, 2=180deg, 3=90deg CW
     private boolean surfaceReady;      // guarded by lock
-    private SurfaceHolder externalHolder;  // guarded by lock; macOS external display when connected
+    private SurfaceHolder externalHolder;  // guarded by lock; the external display macOS or tvOS is on
     private int externalWidth, externalHeight;  // guarded by lock
     private int surfaceWidth, surfaceHeight;  // guarded by lock
     private int layoutWidth, layoutHeight;  // guarded by lock
@@ -338,6 +338,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         super(context);
         Device device = Device.current(context);
         watch = device == Device.WATCH;
+        homeView = device == Device.HOMEVIEW;
         mac = device == Device.MAC;
         int slop = ViewConfiguration.get(context).getScaledTouchSlop();
         remote = device == Device.TV ? new TvRemote(slop) : null;
@@ -357,7 +358,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         readyAtLatest = watch ? WATCH_READY_MS : mac ? MAC_READY_MS : READY_AT_LATEST_MS;
         saverOn = saverOnNow();
-        zoomButton = device == Device.PAD ? new ZoomButton(context) : null;
+        zoomButton = device == Device.PAD || homeView ? new ZoomButton(context) : null;
         if (device.ios()) setPointerIcon(android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_NULL));
         if (padZoomPrefs != null)
             zoomTakes = padZoomPrefs.getBoolean(PAD_ZOOM, true);
@@ -494,7 +495,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private int displayQuarterTurns(int width, int height) {
         int q = 0;
-        if (!watch && !mac && remote == null && !portraitLocked) {
+        if (!watch && !mac && !homeView && remote == null && !portraitLocked) {
             Display d = getDisplay();
             int rot = d != null ? d.getRotation() : Surface.ROTATION_0;
             q = rot & 3;
@@ -560,7 +561,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private void updateControls() {
-        if (zoomButton != null) zoomButton.setVisibility(!failed && showsIos() ? VISIBLE : INVISIBLE);
+        if (zoomButton != null) {
+            int visibility = !failed && showsIos() ? VISIBLE : INVISIBLE;
+            if (zoomButton.getVisibility() != visibility) {
+                zoomButton.setVisibility(visibility);
+                // The SurfaceView left a hole across the whole window at startup.
+                // Include the newly visible control without waiting for a rotation.
+                if (getParent() != null) getParent().requestTransparentRegion(this);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(getWidth(), getHeight());
     }
 
@@ -576,7 +585,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /**
      * Excludes 200 dp (Android's per-edge cap) along the left edge — and along the right edge
-     * unless the user enabled right-edge-to-Home — from Android system Back gestures while iOS is
+     * where the user turned right-edge-to-Home off — from Android system Back gestures while iOS is
      * showing, and clears exclusions while iOS is unavailable so Android Back still exits the task
      * during boot, sleep, or disconnect. Width scales up to Android's active system-gesture inset
      * so high Back-sensitivity settings stay covered, and the strip sits in the lower-middle thumb
@@ -714,7 +723,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 externalHolder = holder;
                 externalWidth = width;
                 externalHeight = height;
-                if (targetChanged) surfaceCleared = false;
+                surfaceCleared = false;
+                if (routingChanged && remote != null) {  // the remote magnifies only this screen's picture
+                    zoom = 1f;
+                    zoomX = zoomY = 0.5f;
+                }
                 if (holder != null) {
                     trackpadDrawn = false;
                     activeView = view;
@@ -730,6 +743,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             if (routingChanged) {
                 cancelTouches();
+                zooming = false;
                 touchMode = currentTouchMode();
             }
             if (targetChanged) {
@@ -973,7 +987,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             // can have opposite aspect ratios. Keep screen in view pixels for
             // touches and zoom, and map both edges into the layer's parent.
             float sx = 1, sy = 1;
-            if (!watch && !mac) {
+            if (!watch && !mac && externalHolder == null) {
                 sx = PhoneDisplay.surfaceScale(layoutWidth, surfaceWidth);
                 sy = PhoneDisplay.surfaceScale(layoutHeight, surfaceHeight);
             }
@@ -1102,7 +1116,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                             cleared = false;
                         }
                         synchronized (lock) {
-                            surfaceCleared = cleared && (watch || mac
+                            surfaceCleared = cleared && (watch || mac || externalHolder != null
                                     || (width == surfaceWidth && height == surfaceHeight));
                         }
                     }
@@ -1150,10 +1164,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             p.setTextAlign(Paint.Align.CENTER);
             p.setColor(0xFFAEAEB2);
             p.setTextSize(16f * d);
-            c.drawText("Trackpad", w / 2f, h * 0.48f, p);
+            c.drawText(remote != null ? getContext().getString(R.string.tv_remote) : "Trackpad", w / 2f, h * 0.48f, p);
             p.setColor(0xFF6E6E73);
             p.setTextSize(12f * d);
-            c.drawText("1 finger move \u00b7 Tap click \u00b7 2 fingers right-click & scroll",
+            c.drawText(remote != null ? getContext().getString(R.string.tv_remote_hint)
+                            : "1 finger move \u00b7 Tap click \u00b7 2 fingers right-click & scroll",
                     w / 2f, h * 0.48f + 24f * d, p);
             return true;
         } finally {
@@ -1181,7 +1196,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         ZoomButton(Context context) {
             super(context);
             setVisibility(INVISIBLE);
-            setContentDescription(context.getString(R.string.pad_zoom_guest));
+            setContentDescription(context.getString(zoomAction(true)));
             setOnClickListener(v -> setZoomTakes(!zoomTakes));
         }
 
@@ -1211,7 +1226,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
-    /** Whether two fingers zoom the view (true) or reach iPadOS as a pinch (false). Persisted. */
+    private int zoomAction(boolean takes) {
+        if (homeView) return takes ? R.string.homeview_zoom_guest : R.string.homeview_zoom_panel;
+        return takes ? R.string.pad_zoom_guest : R.string.pad_zoom_panel;
+    }
+
+    /** Only the iPad persists the choice. HomeView starts with panel zoom each time. */
     private void setZoomTakes(boolean takes) {
         if (padZoomPrefs != null) padZoomPrefs.edit().putBoolean(PAD_ZOOM, takes).apply();
         // The preference listener applies the change (and keeps a second live view in step);
@@ -1223,9 +1243,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void applyZoomTakes(boolean takes) {
         if (zoomTakes == takes) return;
         zoomTakes = takes;
-        if (!takes) zooming = false;  // a gesture the view held ends: the next is iPadOS's
+        if (!takes) zooming = false;  // a gesture the view held ends: the next is the guest's
         if (zoomButton != null) {
-            zoomButton.setContentDescription(getContext().getString(takes ? R.string.pad_zoom_guest : R.string.pad_zoom_panel));
+            zoomButton.setContentDescription(getContext().getString(zoomAction(takes)));
             zoomButton.invalidate();
         }
     }
@@ -1344,6 +1364,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             frame = null;
         }
         if (hadFrame) draw();
+        // A Mac's or a TV's first frame says that its system is up (up()), and may come once
+        // the animation is still: fade it now, not at readyAtLatest.
+        keepMoving();
     }
 
     /** Keeps the picture moving while the animation tells its story or fades, or may soon start. */
@@ -1400,8 +1423,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** iOS is there with its Home Screen (or should be by now). Holds lock. */
     private boolean up(long now) {
-        // Neither WindowServer nor PineBoard writes the iOS home-ready marker.
-        if (mac || remote != null) return connected && (DisplayLink.frames() + linkFrames > 0 || now - connectedAt >= readyAtLatest);
+        // None of WindowServer, PineBoard or BreadBoard writes the iOS home-ready marker.
+        if (mac || remote != null || homeView) return connected && (DisplayLink.frames() + linkFrames > 0 || now - connectedAt >= readyAtLatest);
         return BootWait.panelReady(connected, ready, bootShown, now - connectedAt, readyAtLatest);
     }
 
@@ -2335,7 +2358,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     e.getEventTime() - e.getDownTime(), ViewConfiguration.getLongPressTimeout());
             // Let the remote see POINTER_DOWN first so it cancels the pending click.
             // Keep the entire pinch, including the last finger up, in the view.
-            if (zoomTouch(e)) return true;
+            boolean elsewhere;
+            synchronized (lock) { elsewhere = externalHolder != null; }
+            if (!elsewhere && zoomTouch(e)) return true;
             if (key != 0 && showsIos()) tvPress(key);
             return true;
         }

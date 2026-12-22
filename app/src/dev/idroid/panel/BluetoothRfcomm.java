@@ -9,7 +9,8 @@ import java.util.Arrays;
 import java.util.concurrent.ArrayBlockingQueue;
 
 /**
- * Guest-initiated iAP2 on RFCOMM server channel 1. Frame layout, FCS and
+ * Guest-initiated iAP2 on channel 1 or an accessory-initiated connection
+ * to the guest's advertised server channel. Frame layout, FCS and
  * control messages follow Bluetooth RFCOMM 1.2 sections 5 and 6. Only the
  * credit-based session used by 24B156 is supported. The owner calls
  * BluetoothSink.receive/close and all accessory callbacks on one thread.
@@ -74,7 +75,9 @@ final class BluetoothRfcomm {
         }
     }
 
-    private static final int DLCI = 2;  // channel 1, opened by the initiator
+    private enum Client { CONTROL, PARAMETERS, DATA, OPEN, CLOSED }
+    private Client client;
+    private int channel = 2;  // DLCI of server channel 1, direction bit zero
     private static final int SABM = 0x3f, UA = 0x73, DM = 0x1f, DISC = 0x53, UIH = 0xef;
     private static final int MAX_PENDING = 65536;
     private final Factory factory;
@@ -86,6 +89,37 @@ final class BluetoothRfcomm {
     BluetoothRfcomm(Factory factory, Sender output) {
         this.factory = factory;
         this.output = output;
+    }
+
+    void initiate(int server, int mtu) throws IOException {
+        require(client == null && !control && port == null && server >= 1 && server <= 30 && mtu >= 96);
+        channel = server << 1;
+        frameSize = Math.min(200, mtu - 5);
+        client = Client.CONTROL;
+        send(0, SABM);
+    }
+
+    private void acknowledged(int dlci) throws IOException {
+        if (client == Client.CONTROL && dlci == 0) {
+            control = true;
+            client = Client.PARAMETERS;
+            send(0, UIH, (byte) 0x83, (byte) 17, (byte) channel, (byte) 0xf0, (byte) 7,
+                    (byte) 0, (byte) frameSize, (byte) 0, (byte) 0, (byte) 7);
+        } else if (client == Client.DATA && dlci == channel) {
+            client = Client.OPEN;
+            if (!openPort()) {
+                send(channel, DISC);
+                return;
+            }
+            sendStatus();
+        } else {
+            require(dlci == channel && port == null); // response to our DISC
+        }
+    }
+
+    private void sendStatus() throws IOException {
+        send(0, UIH, (byte) 0xe3, (byte) 5, (byte) (channel << 2 | 3), (byte) 0x8d);
+        sentStatus = true;
     }
 
     private static void require(boolean valid) throws IOException {
@@ -102,14 +136,16 @@ final class BluetoothRfcomm {
         return 255 - crc;
     }
 
-    // The responder sets C/R on replies (UA, DM), clears it on commands.
+    // RFCOMM 1.2 section 5.2.1.2. The initiator sets C/R on commands
+    // and clears it on replies. The responder does the opposite.
     private void send(int dlci, int type, byte... data) throws IOException {
         boolean uih = (type & ~16) == UIH;
         boolean grant = type == (UIH | 16);
         int length = data.length - (grant ? 1 : 0);
         int header = length < 128 ? 3 : 4;
         byte[] frame = new byte[header + data.length + 1];
-        frame[0] = (byte) (dlci << 2 | (type == UA || type == DM ? 3 : 1));
+        boolean response = type == UA || type == DM;
+        frame[0] = (byte) (dlci << 2 | (response != (client != null) ? 3 : 1));
         frame[1] = (byte) type;
         frame[2] = (byte) (length << 1 | (header == 3 ? 1 : 0));
         if (header == 4) frame[3] = (byte) (length >> 7);
@@ -135,7 +171,7 @@ final class BluetoothRfcomm {
             if (port != this) return; // duplicate EOF or a previous connection
             if (accessory == null) throw new IOException("RFCOMM port still opening");
             closePort();
-            BluetoothRfcomm.this.send(DLCI, DISC);
+            BluetoothRfcomm.this.send(channel, DISC);
         }
 
         @Override public void send(byte[] data) throws IOException {
@@ -153,7 +189,7 @@ final class BluetoothRfcomm {
                 byte[] chunk = pending.remove();
                 queued -= chunk.length;
                 --credits;
-                BluetoothRfcomm.this.send(DLCI, UIH, chunk);
+                BluetoothRfcomm.this.send(channel, UIH, chunk);
             }
         }
     }
@@ -174,6 +210,7 @@ final class BluetoothRfcomm {
     private void closePort() {
         Port old = port;
         port = null;
+        if (client != null) client = Client.CLOSED;
         sentStatus = ready = false;
         frameSize = credits = 0;
         if (old != null) {
@@ -185,26 +222,35 @@ final class BluetoothRfcomm {
     void close() {
         control = false;
         closePort();
+        client = null;
+        channel = 2;
     }
 
     private void command(byte[] data, int mtu) throws IOException {
         require(data.length >= 2 && (data[1] & 255) == ((data.length - 2) << 1 | 1));
         int type = data[0] & 255;
-        if (type == 0x83) { // PN: negotiate credits and the maximum information field.
-            require(port == null && data.length == 10 && data[2] == DLCI && (data[3] & 255) == 0xf0);
+        if (type == 0x83 || type == 0x81) { // PN: negotiate credits and maximum information size.
+            boolean reply = type == 0x81;
+            require(reply ? client == Client.PARAMETERS : client == null);
+            require(port == null && data.length == 10 && data[2] == channel
+                    && (data[3] & 255) == (reply ? 0xe0 : 0xf0) && (data[9] & 0xf8) == 0);
             int size = (data[6] & 255) | ((data[7] & 255) << 8);
-            require(size >= 23);
+            require(size >= 23 && (!reply || size <= frameSize));
             frameSize = Math.min(size, Math.min(200, mtu - 5));
             credits = data[9] & 7;
-            send(0, UIH, (byte) 0x81, (byte) 17, (byte) DLCI, (byte) 0xe0, data[4],
-                    (byte) 0, (byte) frameSize, (byte) 0, (byte) 0, (byte) 7);
+            if (reply) {
+                client = Client.DATA;
+                send(channel, SABM);
+            } else {
+                send(0, UIH, (byte) 0x81, (byte) 17, (byte) channel, (byte) 0xe0, data[4],
+                        (byte) 0, (byte) frameSize, (byte) 0, (byte) 0, (byte) 7);
+            }
         } else if (type == 0xe3 || type == 0xe1) { // MSC and its response
-            require(port != null && data.length == 4 && data[2] == (DLCI << 2 | 3));
+            require(port != null && data.length == 4 && (data[2] & 255) == (channel << 2 | 3));
             if (type == 0xe3) {
                 data[0] = (byte) 0xe1;
                 send(0, UIH, data);
-                send(0, UIH, (byte) 0xe3, (byte) 5, data[2], (byte) 0x8d);
-                sentStatus = true;
+                if (!sentStatus) sendStatus();
             } else {
                 require(sentStatus);
                 ready = true;
@@ -222,20 +268,32 @@ final class BluetoothRfcomm {
         int header = (frame[2] & 1) != 0 ? 3 : 4;
         int size = (frame[2] & 255) >>> 1;
         if (header == 4) size |= (frame[3] & 255) << 7;
-        boolean grant = type == (UIH | 16) && dlci == DLCI;
+        boolean grant = type == (UIH | 16) && dlci == channel;
         int start = header + (grant ? 1 : 0);
         require(start + size + 1 == frame.length);
         require(fcs(frame, (type & ~16) == UIH ? 2 : header) == (frame[frame.length - 1] & 255));
-        if ((frame[0] & 2) == 0) {
-            require(dlci == DLCI && size == 0 && (type == UA || type == DM));
-            return; // response to our DISC
+        boolean reply = type == UA || type == DM;
+        require(((frame[0] & 2) != 0) == (reply == (client != null)));
+        if (reply) {
+            require(size == 0 && (dlci == 0 || dlci == channel));
+            if (type == UA) acknowledged(dlci);
+            else closePort();
+            return;
         }
         if (type == SABM || type == DISC) {
             require(size == 0);
+            if (client != null && type == SABM) {
+                send(dlci, DM);
+                return;
+            }
             if (dlci == 0) {
-                if (type == DISC) close();
-                else control = true;
-            } else if (dlci != DLCI || !control || frameSize == 0) {
+                if (type == DISC) {
+                    send(0, UA); // reply before clearing our role
+                    close();
+                    return;
+                }
+                control = true;
+            } else if (dlci != channel || !control || frameSize == 0) {
                 send(dlci, DM);
                 return;
             } else if (type == DISC) {
@@ -247,7 +305,7 @@ final class BluetoothRfcomm {
             send(dlci, UA);
         } else if (type == UIH && dlci == 0 && control) {
             command(Arrays.copyOfRange(frame, start, start + size), mtu);
-        } else if ((type == UIH || grant) && dlci == DLCI && port != null) {
+        } else if ((type == UIH || grant) && dlci == channel && port != null) {
             // Credits can arrive before MSC completes. Do not deliver bytes
             // in either direction until the peer has acknowledged our status.
             require(size <= frameSize && (size == 0 || ready));

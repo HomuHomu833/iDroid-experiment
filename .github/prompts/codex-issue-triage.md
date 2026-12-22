@@ -39,7 +39,8 @@ gh release view "$(jq -r '.releases[0].tag' "$TRIAGE_CONTEXT_PATH")" -R "$repo"
 
 Use the snapshot's text for the report itself; do not replace it with a live read.
 
-The workflow accepts an upload link, a gist or a pasted excerpt from **Logs as text**.
+The workflow accepts an upload link, a gist, a pasted excerpt from **Logs as text**,
+or a block of raw ikernel.log lines.
 Read pasted logs in the report or the reporter's comments even when `attachments` is empty.
 Judge whether the logs cover the reported problem.
 
@@ -99,7 +100,9 @@ Fixed in a release:
 
 ## Read the logs
 
-Logs are what decide most reports. When `attachments` lists ZIP files, read them:
+Logs are what decide most reports. For individually uploaded .log or .txt files, read
+the downloaded text directly with the same size and time limits. When `attachments`
+lists ZIP files, read them:
 
 ```bash
 dir="$RUNNER_TEMP/issue-logs"; mkdir -p "$dir"; i=0

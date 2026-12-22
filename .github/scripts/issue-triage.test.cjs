@@ -227,6 +227,21 @@ test('reads the issue form, with "_No response_" as no answer', () => {
     assert.deepEqual(parseFields('just text'), { version: null, device: null, stage: null, what: null, logs: null });
 });
 
+test('split uploads keep kernel and Android logs within the five attachment limit', () => {
+    const upload = name => 'https://github.com/user-attachments/files/123/' + name;
+    const files = ['device.txt', 'fwprep-job.log', 'fwprep-registry.log', 'fwprep.log', 'gpu-host.log',
+        'gpu-probe.log', 'ikernel.log', 'ikernel.previous.log', 'logcat.txt'].map(upload);
+    const report = issue(1700, { body: FORM(files.join('\n')) });
+    assert.deepEqual(attachments(report, []), [
+        upload('ikernel.log'), upload('logcat.txt'), upload('device.txt'), upload('gpu-host.log'), upload('gpu-probe.log'),
+    ]);
+    const comments = [comment('reporter', LOG_URL), comment('reporter', LOG_URL)];
+    assert.deepEqual(attachments(report, comments), [
+        LOG_URL, upload('ikernel.log'), upload('logcat.txt'), upload('device.txt'), upload('gpu-host.log'),
+    ]);
+    assert.deepEqual(attachments(issue(1700, { body: FORM(files.slice(-3).join('\n')) }), []), files.slice(-3));
+});
+
 test('takes attachments from the reporter only', () => {
     const reported = issue(1700, { body: 'no form' });
     const comments = [
@@ -929,7 +944,24 @@ test('Logs as text counts in the report and in reporter replies without an attac
     assert.deepEqual((await other.discover()).noLogs, [1700]);
 });
 
-test('a pasted log needs a matching section and more than a single quoted line', async t => {
+test('a raw kernel log can start the Logs field or a reporter reply', async t => {
+    const raw = 'ikernel: cpu_topo: 8 CPUs\r\nikernel: torch: flash present\r\nikernel: battery: 15%';
+    const event = { action: 'opened' };
+    const report = harness(t, { issueOverrides: { body: FORM(raw) }, event });
+    assert.deepEqual((await report.discover()).issues, [1700]);
+    assert.equal((await report.prepare()).fields.logs, raw);
+    for (const [user, body, accepted] of [
+        ['reporter', raw, true], ['someone', raw, false],
+        ['reporter', 'The message was:\n' + raw, false],
+        ['reporter', raw.replace('ikernel: torch', 'torch'), false],
+    ]) {
+        const h = harness(t, { issueOverrides: { body: NO_LOGS_BODY }, comments: [comment(user, body)], event });
+        const result = await h.discover();
+        assert.deepEqual(accepted ? result.issues : result.noLogs, [1700]);
+    }
+});
+
+test('short excerpts need a matching section and more than a single quoted line', async t => {
     for (const text of ['--- ikernel.log ---', '--- ikernel.log ---\nikernel: one',
         'ikernel: one\nikernel: two', '--- gpu-probe.log ---\nikernel: one\nikernel: two']) {
         const h = harness(t, { issueOverrides: { body: FORM(text) }, event: { action: 'opened' } });

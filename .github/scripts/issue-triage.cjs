@@ -170,14 +170,34 @@ function containsLogs(body) {
     return false;
 }
 
+// A reporter may paste ikernel.log directly, without the app's section heading.
+// Require a block at the start of the Logs field or reply, not lines quoted in prose.
+function rawKernelLog(text) {
+    const lines = (text ?? '').trimStart().split(/\r?\n/, 3);
+    return lines.length === 3 && lines.every(line => /^ikernel:\s+\S/.test(line));
+}
+
 function hasLogs(issue, comments) {
-    return containsLogs(issue.body) || authorComments(issue, comments).some(comment => containsLogs(comment.body));
+    return containsLogs(issue.body) || rawKernelLog(parseFields(issue.body).logs)
+        || authorComments(issue, comments).some(comment => containsLogs(comment.body) || rawKernelLog(comment.body));
+}
+
+// Separate uploads often arrive alphabetically, putting ikernel.log and
+// logcat.txt after several setup logs. Prefer a full archive, then the
+// runtime diagnostics, when the snapshot cannot fit every file.
+function attachmentPriority(url) {
+    if (/\.zip$/i.test(url)) return 0;
+    if (/\/(ikernel\.log|logcat\.txt)$/.test(url)) return 1;
+    if (/\/(device\.txt|gpu-host\.log|gpu-probe\.log)$/.test(url)) return 2;
+    return 3;
 }
 
 function attachments(issue, comments) {
     const texts = [issue.body || '', ...authorComments(issue, comments).map(comment => comment.body || '')];
     const urls = texts.flatMap(text => text.match(ATTACHMENT) || []);
-    return [...new Set(urls)].slice(0, MAX_ATTACHMENTS);
+    const unique = [...new Set(urls)];
+    if (unique.length <= MAX_ATTACHMENTS) return unique;
+    return unique.sort((a, b) => attachmentPriority(a) - attachmentPriority(b)).slice(0, MAX_ATTACHMENTS);
 }
 
 function parseFields(body) {
