@@ -381,7 +381,7 @@ int translate_signal(int s) { return s; }
 bool deliver_signal(int, const siginfo_t*, ucontext_t*) { return false; }
 AuditIdentity audit_identity_of_pid(int32_t pid) { return {proc::asid_of_pid(pid), -1}; }
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
-uint32_t security_config_of(int32_t) { return 0; }
+uint32_t security_config_of(int32_t, bool*) { return 0; }
 bool platform_binary_of(int32_t) { return false; }
 int bank_recipe(uint8_t*, uint32_t*) { return 4; }
 const char* kernel_version() { return ""; }
@@ -488,8 +488,8 @@ struct PeerState {
 
 static void* peer_main(void* arg) {
   auto* p = static_cast<PeerState*>(arg);
-  prctl(PR_SET_NAME, "peer ) worker", 0, 0, 0);
   ThreadHost* th = thread_prepare();
+  set_thread_name("peer ) worker");
   th->tsd = PeerState::kTsd;
   __atomic_store_n(&th->thread_port, PeerState::kPort, __ATOMIC_RELEASE);
   p->tid.store(th->host_tid, std::memory_order_release);
@@ -638,8 +638,9 @@ int main() {
   check_host_vm_info();
   constexpr uint32_t kSelfPort = 0x5003;
   constexpr uint64_t kSelfTsd = 0x16f012340ull;
-  prctl(PR_SET_NAME, "twoyi-test", 0, 0, 0);
+  prctl(PR_SET_NAME, "host-only", 0, 0, 0);  // never the guest's name for it
   ThreadHost* self = thread_prepare();
+  set_thread_name("twoyi-test");
   self->tsd = kSelfTsd;
   __atomic_store_n(&self->thread_port, kSelfPort, __ATOMIC_RELEASE);
 

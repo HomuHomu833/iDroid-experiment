@@ -214,8 +214,8 @@ bool thread_port_is_current(uint32_t port);
 // THREAD_BASIC_INFO (3, 10 words), THREAD_IDENTIFIER_INFO (4, 6 words; leaves *count
 // unchanged when >= 6, matching XNU), THREAD_EXTENDED_INFO (5, 28 words), or
 // THREAD_SCHED_TIMESHARE_INFO (10, 5 words). `*count` is in/out in 32-bit words.
-// User/system CPU times, run_state, suspend_count, thread_id/handle, and pth_name are
-// sampled from the host thread; cpu_usage and sleep_time are currently zero placeholders
+// User/system CPU times, run_state, suspend_count and thread_id/handle are sampled from the
+// host thread, and pth_name is what set_thread_name was given; cpu_usage and sleep_time are currently zero placeholders
 // and THREAD_EXTENDED_INFO priorities are fixed timeshare defaults (31/31/63).
 int thread_info_port(uint32_t port, int32_t flavor, uint32_t* out, uint32_t* count);
 // THREAD_EXTENDED_INFO's 112 bytes for a thread of another process, by its host ids.

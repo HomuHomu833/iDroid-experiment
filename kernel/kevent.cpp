@@ -128,7 +128,7 @@ struct Kq {
   uint32_t owner;    // NOTE_WL_DISCOVER_OWNER: the thread holding the queue (no servicer
                      // is started for the thread request while another thread owns it)
   bool held;         // made by kqueue_workloop_ctl and not destroyed yet
-  uint32_t kev_state;  // KQ_KEV32, KQ_KEV64 or KQ_KEV_QOS: the form its first kevent call used
+  uint8_t kev_state;  // KQ_KEV32, KQ_KEV64 or KQ_KEV_QOS: the form its first kevent call used
 };
 
 constexpr int kMaxKnotes = 16384;
