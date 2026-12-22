@@ -123,5 +123,6 @@ int main(int argc, char** argv) {
   check("setexceptionports_np sets the child's exception port", run_mode("exc", &eattr, none) == 0);
 
   printf("spawncred: %s\n", bad ? "FAILED" : "all ok");
+  if (!bad) puts("done");  // scripts/test-guest.sh looks for it
   return bad != 0;
 }

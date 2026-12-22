@@ -34,6 +34,11 @@ int workloop_ids(uint64_t* out, int cap);   // every workloop
 int post_aio(int kqfd, uint64_t aiocb, uint64_t udata, const int64_t* result, void (*taken)(uint64_t aiocb));
 int user_pointers(uint64_t* out, int cap);  // every knote's udata, then every workloop's id
 bool is_internal_fd(int fd);
+// A file call that inotify does not tell of: posts `hint` (NOTE_*) to this process's notes on the
+// file (XNU post_event_if_success).
+// shortcut: other processes watching it hear nothing; share the event if one needs to.
+inline constexpr uint32_t kNoteNone = 0x80, kNoteFunlock = 0x100;  // bsd/sys/event.h
+void file_event(int fd, uint32_t hint);
 // Register the process's NECP notification source on the existing epoll thread.
 bool watch_network(int fd);
 // After publishing a child or registering an EVFILT_PROC, enable the local

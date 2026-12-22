@@ -211,5 +211,6 @@ int main(int argc, char** argv) {
   check("pcontrol kept after refusals", (bsd_flags(getpid()) & PC_MASK) == 0x400);
 
   puts(bad ? "spawnpolicy: FAIL" : "spawnpolicy: all ok");
+  if (!bad) puts("done");  // scripts/test-guest.sh looks for it
   return bad != 0;
 }

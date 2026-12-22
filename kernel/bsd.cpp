@@ -3995,7 +3995,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           return Sys::ok(static_cast<uint64_t>(result));
         }
       }
-      return host(lseek(fd, off, whence));
+      const Sys moved = host(lseek(fd, off, whence));
+      if (!moved.err) kevent::file_event(fd, kevent::kNoteNone);  // a read filter looks again
+      return moved;
     }
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
     // misuse of the fd fatal, so they are plain descriptors here.

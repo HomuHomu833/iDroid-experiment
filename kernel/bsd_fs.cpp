@@ -33,6 +33,7 @@
 #include "darwin.h"
 #include "diskimage.h"
 #include "download.h"
+#include "kevent.h"
 #include "loader.h"
 #include "log.h"
 #include "memobj.h"
@@ -58,6 +59,21 @@ template <typename T>
 T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
 const char* gstr(uint64_t addr) { return reinterpret_cast<const char*>(addr); }
 Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
+
+// rmdir. inotify tells nobody who has the directory open that it is gone, as it does of a file:
+// its mode set again does (kernel/kevent.cpp's EVFILT_VNODE).
+Sys remove_dir(const char* name) {
+  const int fd = open(name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  const Sys r = host(rmdir(name));
+  struct stat st;
+  if (!r.err && fd >= 0 && !fstat(fd, &st)) {
+    char self[32];
+    snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
+    chmod(self, st.st_mode & 07777);
+  }
+  if (fd >= 0) close(fd);
+  return r;
+}
 
 // ---- mounts ---------------------------------------------------------------------------
 
@@ -3057,7 +3073,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       if ((e = d::app_bundle_denies(hp, proc::cred().euid, proc::cred().egid, true))) { *out = Sys::fail(e); return true; }
       ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
-      *out = holds_fold_mount(hp) ? Sys::fail(d::EBUSY_) : host(rmdir(hp));
+      *out = holds_fold_mount(hp) ? Sys::fail(d::EBUSY_) : remove_dir(hp);
       return true;
     // delete: XNU's unlink with VNODE_REMOVE_NODELETEBUSY (Carbon semantics).
     // shortcut: a file open elsewhere is removed, where XNU's EBUSY keeps it; refuse it when
@@ -3075,7 +3091,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       bool rmd = isat && (a[2] & (d::AT_REMOVEDIR_ | d::AT_REMOVEDIR_DATALESS_));
       if (rmd) ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       if (holds_fold_mount(hp)) { *out = Sys::fail(d::EBUSY_); return true; }
-      *out = rmd ? host(rmdir(hp)) : unlink_file(hp);
+      *out = rmd ? remove_dir(hp) : unlink_file(hp);
       // A directory is not unlinked: XNU says EPERM of it, where Linux says EISDIR.
       if (!rmd && out->err == d::EISDIR_) *out = Sys::fail(d::EPERM_);
       return true;
@@ -3717,6 +3733,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (!lock) { *out = Sys::fail(d::EBADF_); return true; }
       threads::BlockingGuard bg(lock != LOCK_UN && !(op & LOCK_NB));
       *out = host(flock(fd, lock | (op & LOCK_NB)));
+      if (lock == LOCK_UN && !out->err) kevent::file_event(fd, kevent::kNoteFunlock);
       return true;
     }
     case B_getdtablesize: *out = Sys::ok(1000); return true;

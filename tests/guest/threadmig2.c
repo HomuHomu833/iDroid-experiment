@@ -221,5 +221,6 @@ int main(void) {
   check("task_map_kcdata_object_64: no such object", map_kcdata(mach_task_self(), MACH_PORT_NULL, &addr, &size) == KERN_INVALID_ARGUMENT);
   check("thread_terminate ends it", thread_terminate(th) == KERN_SUCCESS && !ticking());
   printf(bad ? "threadmig2: %d FAILED\n" : "threadmig2: all ok\n", bad);
+  if (!bad) puts("done");  // scripts/test-guest.sh looks for it
   return bad != 0;
 }

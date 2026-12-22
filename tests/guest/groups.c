@@ -65,5 +65,6 @@ int main(void) {
   check("setgroups by a non-root process is EPERM", WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
   printf("groups: %s\n", bad ? "FAILED" : "all ok");
+  if (!bad) puts("done");  // scripts/test-guest.sh looks for it
   return bad != 0;
 }

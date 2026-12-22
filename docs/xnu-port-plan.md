@@ -693,10 +693,18 @@ Shortcuts in it: another process's kqueues and workqueue read as empty, exit pay
 reason strings are not kept, `DIRTYCONTROL` state is not kept, kill counts and expired-task
 statistics are zero.
 
-Found on the way, next: `EVFILT_VNODE`, `EVFILT_FS`, `EVFILT_EXCEPT` and `EVFILT_NW_CHANNEL`
-register and never fire (`kernel/kevent.cpp` logs it). `EVFILT_VNODE` matters most: it is what
-`DISPATCH_SOURCE_TYPE_VNODE` watches files with. The coverage report counts these as handled. `kill(2)` does not
-ask `cansignal`, so any process can signal any other (`proc::kill`).
+`EVFILT_VNODE` (what `DISPATCH_SOURCE_TYPE_VNODE` watches files with) reports writes, growth,
+attributes, links, renames and deletions of files and directories, from every process, with the
+notes `kpi_vfs.c` posts; `EVFILT_READ` and `EVFILT_WRITE` work on regular files, and refuse a
+directory (`tests/guest/vnwatch.c`). The changes come from one host inotify instance a process.
+Shortcuts in it: a file renamed over also reports `NOTE_LINK`, a truncation also `NOTE_WRITE`,
+a write through `mmap` nothing, `NOTE_FUNLOCK` reaches only the unlocking process, and
+`NOTE_REVOKE` is never posted. Android allows a user 128 inotify instances: a process past
+that has its notes registered and quiet (`kernel/kevent.cpp` logs it).
+
+Found on the way, next: `EVFILT_FS`, `EVFILT_EXCEPT` and `EVFILT_NW_CHANNEL` register and never
+fire. The coverage report counts these as handled. `kill(2)` does not ask `cansignal`, so any
+process can signal any other (`proc::kill`).
 
 ## Android compatibility
 
