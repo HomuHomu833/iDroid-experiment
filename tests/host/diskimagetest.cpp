@@ -462,10 +462,14 @@ static void test_pending_slot(const std::string& top) {
   check(!trap::is_volume("/Volumes/Pending") && !trap::volume_of_image(7, 77, on, sizeof on) && !listed,
         "a reserved slot is seen by no query");
   check(darwin::is_read_only_host_path((place + "/new").c_str()), "a reserved slot's place is read-only");
+  uint32_t mounts, unmounts, mounts2, unmounts2;
+  proc::fs_changes(&mounts, &unmounts);
   check(!trap::publish_volume(fsid + 1) && trap::publish_volume(fsid) && trap::is_volume("/Volumes/Pending") &&
             trap::volume_of_image(7, 77, on, sizeof on),
         "once published, it is mounted");
   trap::remove_volume("/Volumes/Pending");
+  proc::fs_changes(&mounts2, &unmounts2);
+  check(mounts2 == mounts + 1 && unmounts2 == unmounts + 1, "EVFILT_FS is told of the mount and the unmount, once each");
   check(!darwin::is_read_only_host_path((place + "/new").c_str()), "a cancelled slot's place is writable again");
 }
 

@@ -51,6 +51,8 @@ void wake_timers();
 // validation failures before connect leave it waiting. A child starts with none.
 void socket_waiting(int fd);
 void socket_ready(int fd);
+// SIOCATMARK: whether the next byte read from the socket is the one after its out-of-band mark.
+bool at_oob_mark(int fd);
 // Track kqueue aliases and socket state across dup, replacement and spawn actions.
 void fd_duplicated(int from, int to);
 void fd_gone(int fd);

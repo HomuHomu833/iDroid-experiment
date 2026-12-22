@@ -270,6 +270,7 @@ struct Table {
   std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
   std::atomic<bool> jetsam_lenient;    // memorystatus_control's lenient mode for aggressive jetsam
   std::atomic<uint32_t> mem_pressure;  // that level as XNU's pressure level (memorystatus_pressure)
+  std::atomic<uint32_t> mounts, unmounts;  // file systems that came and went (fs_changed)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
@@ -1802,6 +1803,29 @@ MemoryPressure memory_pressure() {
   return g ? g->pressure.load() : MemoryPressure{80, false};
 }
 
+// Makes a change every process's watcher is to look at (under g->lock), and wakes them.
+template <typename Change>
+static void wake_all_watchers(Change change) {
+  Wakes w;
+  {
+    shm::Hold h(g->lock);
+    change();
+    for (const auto& p : g->procs)
+      if (p.used && !p.exited && p.pid != 1) w.add(p);
+    w.bump();
+  }
+  w.send();
+}
+
+void fs_changed(bool mounted) {
+  if (g) wake_all_watchers([&] { ++(mounted ? g->mounts : g->unmounts); });
+}
+
+void fs_changes(uint32_t* mounts, uint32_t* unmounts) {
+  *mounts = g ? g->mounts.load() : 0;
+  *unmounts = g ? g->unmounts.load() : 0;
+}
+
 uint32_t memorystatus_pressure() { return g ? g->mem_pressure.load() : 0x1; }
 
 namespace {
@@ -2208,17 +2232,7 @@ void shed_under_pressure() {
   const uint32_t note_was = g->mem_pressure.load();
   const uint32_t note = pressure_of(g->pressure.load().level, note_was);
   // Every process's watcher delivers the new level to its EVFILT_MEMORYSTATUS notes.
-  if (note != note_was) {
-    Wakes w;
-    {
-      shm::Hold h(g->lock);
-      g->mem_pressure = note;
-      for (const auto& p : g->procs)
-        if (p.used && !p.exited && p.pid != 1) w.add(p);
-      w.bump();
-    }
-    w.send();
-  }
+  if (note != note_was) wake_all_watchers([&] { g->mem_pressure = note; });
   if (!budget) return;
 
   struct Victim {

@@ -230,6 +230,10 @@ inline int32_t memorystatus_level() { return memory_pressure().level; }
 // That level as XNU's pressure level, an EVFILT_MEMORYSTATUS note (sys/event.h):
 // NOTE_MEMORYSTATUS_PRESSURE_NORMAL 0x1, _WARN 0x2, _CRITICAL 0x4.
 uint32_t memorystatus_pressure();
+// EVFILT_FS (XNU's vfs_event_signal): tells every process that a file system was mounted or
+// unmounted, and how many have been so far.
+void fs_changed(bool mounted);
+void fs_changes(uint32_t* mounts, uint32_t* unmounts);
 bool host_mem_available_bytes(uint64_t* out);
 // memorystatus_control(SET_PRIORITY_PROPERTIES): the jetsam priority runningboardd gives `pid`
 // (0, or below 0, for the caller) and its user data. ESRCH where there is no such process,

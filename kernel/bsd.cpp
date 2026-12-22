@@ -4430,6 +4430,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         case 0x4004667fu:  // FIONREAD
           return host(ioctl(static_cast<int>(a[0]), 0x541B, gp<void>(a[2])));
+        case 0x40047307u: {  // SIOCATMARK (soo_ioctl)
+          const int fd = static_cast<int>(a[0]);
+          int type;
+          socklen_t len = sizeof type;
+          if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != 0) break;
+          const int at = kevent::at_oob_mark(fd);
+          return copy_out(a[2], &at, sizeof at) ? Sys::ok() : Sys::fail(d::EFAULT_);
+        }
         case 0x20006601u:  // FIOCLEX
           return host(set_fd_flags(static_cast<int>(a[0]), FD_CLOEXEC));
         case 0x20006602u:  // FIONCLEX

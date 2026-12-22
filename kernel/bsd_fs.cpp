@@ -1831,13 +1831,18 @@ int add_volume(const char* on, const char* from, const char* name, uint32_t flag
 
 bool publish_volume(int32_t fsid) {
   if (!g_volumes) return false;
-  shm::Hold h(g_volumes->lock);
-  for (Volume& v : g_volumes->v) {
-    if (!v.used || !v.pending || v.fsid != fsid || v.owner_pid != getpid()) continue;
-    unpend(v);
-    return true;
+  bool mounted = false;
+  {
+    shm::Hold h(g_volumes->lock);
+    for (Volume& v : g_volumes->v) {
+      if (!v.used || !v.pending || v.fsid != fsid || v.owner_pid != getpid()) continue;
+      unpend(v);
+      mounted = true;
+      break;
+    }
   }
-  return false;
+  if (mounted) proc::fs_changed(true);  // vfs_notify_mount
+  return mounted;
 }
 
 bool cancel_volume(int32_t fsid) {
@@ -1853,13 +1858,19 @@ bool cancel_volume(int32_t fsid) {
 
 bool remove_volume(const char* on) {
   if (!g_volumes) return false;
-  shm::Hold h(g_volumes->lock);
-  for (Volume& v : g_volumes->v) {
-    if (!v.used || strcmp(v.on, on) != 0) continue;
-    free_slot(v);
-    return true;
+  bool found = false, mounted = false;
+  {
+    shm::Hold h(g_volumes->lock);
+    for (Volume& v : g_volumes->v) {
+      if (!v.used || strcmp(v.on, on) != 0) continue;
+      found = true;
+      mounted = !v.pending;
+      free_slot(v);
+      break;
+    }
   }
-  return false;
+  if (mounted) proc::fs_changed(false);  // dounmount
+  return found;
 }
 
 bool under_volumes(const char* host_path) {

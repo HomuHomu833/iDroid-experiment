@@ -50,6 +50,11 @@ static std::atomic<uint32_t> g_proc_events{0};
 static std::atomic<uint32_t> g_event_lookups{0}, g_execs{0};
 int32_t self_pid() { return 100; }
 uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL
+static std::atomic<uint32_t> g_mounts{3}, g_unmounts{2};
+void fs_changes(uint32_t* mounts, uint32_t* unmounts) {
+  *mounts = g_mounts.load();
+  *unmounts = g_unmounts.load();
+}
 std::atomic<uint32_t>* events_word() {
   ++g_event_lookups;
   return &g_proc_events;
@@ -297,6 +302,33 @@ int main() {
             !(event.flags & 0x4000),
         "first EVFILT_PROC delivers NOTE_EXEC");
   check(proc::g_event_lookups.load() > 0, "active process watcher uses the shared event word");
+
+  // EVFILT_FS: what is mounted or unmounted from its registration on, of the kinds asked for.
+  watch.ident = 0;
+  watch.filter = -9;
+  watch.fflags = 0x10;  // VQ_UNMOUNT
+  proc_args[1] = reinterpret_cast<uint64_t>(&watch);
+  proc_args[2] = 1;
+  auto fs = kevent::kevent(ctx, 369, proc_args);
+  check(!fs.err && fs.v0 == 1 && (event.flags & 0x4000) && !event.data, "EVFILT_FS registered");
+  struct { int64_t sec, nsec; } briefly{0, 100000000};
+  uint64_t fs_args[8] = {kq, 0, 0, reinterpret_cast<uint64_t>(&event), 1, 0, reinterpret_cast<uint64_t>(&briefly), 0};
+  auto fs_event = [&](std::atomic<uint32_t>& count) {
+    ++count;
+    ++proc::g_proc_events;
+    shm::wake_all(&proc::g_proc_events);
+    return kevent::kevent(ctx, 369, fs_args).v0;
+  };
+  check(kevent::kevent(ctx, 369, fs_args).v0 == 0, "EVFILT_FS: nothing for what was mounted before");
+  check(fs_event(proc::g_mounts) == 0, "EVFILT_FS: a mount not asked for");
+  check(fs_event(proc::g_unmounts) == 1 && event.filter == -9 && event.fflags == 0x10 && (event.flags & 0x20),
+        "EVFILT_FS: an unmount, and EV_CLEAR of itself");
+  check(kevent::kevent(ctx, 369, fs_args).v0 == 0, "EVFILT_FS: told once");
+  watch.fflags = 0;
+  check(!kevent::kevent(ctx, 369, proc_args).err && fs_event(proc::g_mounts) == 1 && event.fflags == 0x8,
+        "EVFILT_FS: without fflags, everything");
+  watch.flags = 0x2;  // EV_DELETE
+  check(!kevent::kevent(ctx, 369, proc_args).err, "EVFILT_FS deleted");
 
   // 6. One-shot epoll registration shared by two filters. Delivering WRITE
   // must rearm the other watch without another kevent change from the guest.

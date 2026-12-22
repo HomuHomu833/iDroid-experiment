@@ -702,8 +702,13 @@ a write through `mmap` nothing, `NOTE_FUNLOCK` reaches only the unlocking proces
 `NOTE_REVOKE` is never posted. Android allows a user 128 inotify instances: a process past
 that has its notes registered and quiet (`kernel/kevent.cpp` logs it).
 
-Found on the way, next: `EVFILT_FS`, `EVFILT_EXCEPT` and `EVFILT_NW_CHANNEL` register and never
-fire. The coverage report counts these as handled.
+Every filter now answers as XNU's (`tests/guest/kqexcept.c`, `keventidletest`). `EVFILT_EXCEPT`
+is `EVFILT_READ` for sockets alone, and `NOTE_OOB` has either fire for out-of-band data;
+`EVFILT_NW_CHANNEL` refuses every descriptor, as none here is a Skywalk channel. `EVFILT_FS`
+tells every process of a disk image's volume mounted or unmounted (`proc::fs_changed`). Gaps:
+the free space notes (`VQ_LOWDISK` and the like) are APFS's own, which has no source, and are
+not posted; a `mount` that is only pretended posts nothing; the count of bytes past the
+out-of-band mark is 0 until the reader is at it; `NOTE_LOWAT` is not looked at.
 
 `kill(2)` asks `cansignal` (`proc::may_signal` answers it for the other calls that signal): init
 is refused even to root, others need a matching user, and `SIGCONT` passes within a session. A

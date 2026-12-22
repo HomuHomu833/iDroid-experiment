@@ -48,7 +48,7 @@ namespace d = idroid::darwin;
 enum : int16_t {
   EVFILT_READ = -1, EVFILT_WRITE = -2, EVFILT_AIO = -3, EVFILT_VNODE = -4, EVFILT_PROC = -5, EVFILT_SIGNAL = -6,
   EVFILT_TIMER = -7, EVFILT_MACHPORT = -8, EVFILT_FS = -9, EVFILT_USER = -10, EVFILT_VM = -12,
-  EVFILT_SOCK = -13, EVFILT_MEMORYSTATUS = -14, EVFILT_EXCEPT = -15, EVFILT_WORKLOOP = -17,
+  EVFILT_SOCK = -13, EVFILT_MEMORYSTATUS = -14, EVFILT_EXCEPT = -15, EVFILT_NW_CHANNEL = -16, EVFILT_WORKLOOP = -17,
 };
 enum : uint16_t {
   EV_ADD = 0x1, EV_DELETE = 0x2, EV_ENABLE = 0x4, EV_DISABLE = 0x8, EV_ONESHOT = 0x10,
@@ -60,6 +60,15 @@ enum : uint32_t {
   KEVENT_FLAG_WORKQ = 0x20, KEVENT_FLAG_WORKQ_MANAGER = 0x200, KEVENT_FLAG_WORKLOOP = 0x400,
 };
 constexpr uint32_t NOTE_TRIGGER = 0x01000000;
+// EVFILT_READ, _EXCEPT: out-of-band data counts too (XNU bsd/sys/event.h)
+constexpr uint32_t NOTE_OOB = 0x2;
+// EVFILT_FS (XNU bsd/sys/mount.h)
+constexpr uint32_t VQ_MOUNT = 0x8, VQ_UNMOUNT = 0x10;
+
+// XNU's soexcept_filtops are EVFILT_READ's own functions, for sockets alone.
+constexpr bool is_read(int16_t filter) { return filter == EVFILT_READ || filter == EVFILT_EXCEPT; }
+constexpr bool is_io(int16_t filter) { return is_read(filter) || filter == EVFILT_WRITE; }
+
 // EVFILT_VNODE (XNU bsd/sys/event.h)
 constexpr uint32_t NOTE_DELETE = 0x1, NOTE_WRITE = 0x2, NOTE_EXTEND = 0x4, NOTE_ATTRIB = 0x8, NOTE_LINK = 0x10,
                    NOTE_RENAME = 0x20;
@@ -100,8 +109,8 @@ struct Knote {
   uint32_t sock_state;  // EVFILT_SOCK: last observed connection and half-close flags
   bool wl_woken;     // workloop sync waiter: SYNC_WAKE arrived
   proc::ExitWatch* exit_watch;
-  uint32_t p_execs, p_forks;  // EVFILT_PROC: the target's counters when last seen
-  uint32_t p_pending;         // EVFILT_PROC, _VNODE, _MEMORYSTATUS: NOTE_* bits not yet delivered
+  uint32_t p_execs, p_forks;  // EVFILT_PROC: the target's counters when last seen; _FS: mounts, unmounts
+  uint32_t p_pending;         // EVFILT_PROC, _VNODE, _FS, _MEMORYSTATUS: NOTE_* bits not yet delivered
   int32_t p_status;           // its exit status
   uint32_t sig_total;           // EVFILT_SIGNAL: its last delivered count of posted signals
   bool busy;                  // being produced (g_lock may be dropped meanwhile)
@@ -582,7 +591,7 @@ bool sock_can_arm(const Knote& k) {
 
 uint32_t epoll_events(const Knote& k) {
   if (k.vnode) return 0;  // epoll takes no files
-  if (k.kev.filter == EVFILT_READ) return EPOLLIN | EPOLLRDHUP;
+  if (is_read(k.kev.filter)) return EPOLLIN | EPOLLRDHUP | ((k.kev.fflags & NOTE_OOB) ? EPOLLPRI : 0);
   if (k.kev.filter == EVFILT_WRITE) return EPOLLOUT;
   if (k.kev.filter == EVFILT_SOCK) {
     if (k.sock_state & kDisconnected) return 0;
@@ -861,7 +870,7 @@ void* epoll_main(void*) {
             remaining |= next;
             continue;
           }
-        } else if (k.kev.filter == EVFILT_READ ? (events & (EPOLLHUP | EPOLLRDHUP)) : (events & EPOLLHUP)) {
+        } else if (is_read(k.kev.filter) ? (events & (EPOLLHUP | EPOLLRDHUP)) : (events & EPOLLHUP)) {
           k.kev.flags |= EV_EOF;
         }
         activate(j);
@@ -899,7 +908,7 @@ void attach_knote(int i, int kq) {
   g_kqs[kq].knote_head = static_cast<uint16_t>(i + 1);
 }
 
-// Lists a process, signal or memory pressure knote for proc_scan.
+// Lists a process, signal, file system or memory pressure knote for proc_scan.
 void pw_add(int i) {
   Knote& k = g_knotes[i];
   if (k.pw_listed) return;
@@ -1151,7 +1160,19 @@ void mem_check(int i) {
   activate(i);
 }
 
-// Brings this process's process, signal and memory pressure knotes up to date after an
+// XNU filt_fsevent, for each kind of change since the note last looked. g_lock held.
+void fs_check(int i) {
+  Knote& k = g_knotes[i];
+  uint32_t mounts, unmounts;
+  proc::fs_changes(&mounts, &unmounts);
+  for (uint32_t hint : {mounts != k.p_execs ? VQ_MOUNT : 0, unmounts != k.p_forks ? VQ_UNMOUNT : 0})
+    if (!k.kev.fflags || (k.kev.fflags & hint)) k.p_pending |= hint;
+  k.p_execs = mounts;
+  k.p_forks = unmounts;
+  if (k.p_pending) activate(i);
+}
+
+// Brings this process's process, signal, file system and memory pressure knotes up to date after an
 // event. It walks only those knotes (g_pw_head), not the whole knote table, and reads the
 // shared process table in one lock hold per batch of them (none without them), not one a
 // knote. Called with g_lock held; activate() does not drop it, so the indices stay valid.
@@ -1187,6 +1208,8 @@ void proc_scan() {
       sig_apply(i, posts);
     } else if (k.kev.filter == EVFILT_MEMORYSTATUS) {
       mem_check(i);
+    } else if (k.kev.filter == EVFILT_FS) {
+      fs_check(i);
     }
   }
   if (n) flush();
@@ -1243,7 +1266,7 @@ void epoll_arm(int i) {
   // filt_sowrite_common): Network.framework adds its filters before it connects, and an EV_EOF
   // then fails the connection at once (ENETDOWN, "The Internet connection appears to be
   // offline"). Armed once the socket connects or listens (socket_ready).
-  if ((k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE) && waiting_socket(static_cast<int>(k.kev.ident)))
+  if (is_io(k.kev.filter) && waiting_socket(static_cast<int>(k.kev.ident)))
     return;
   k.in_epoll = true;
   update_epoll(static_cast<int>(k.kev.ident));
@@ -1363,7 +1386,7 @@ int apply(int kq, const Kev& c) {
   // The old host fd is still open between fd_closed and dup2. A private
   // edge duplicate taken there would keep watching the old file indefinitely.
   if ((c.flags & EV_ADD) &&
-      (c.filter == EVFILT_READ || c.filter == EVFILT_WRITE || c.filter == EVFILT_SOCK)) {
+      (is_io(c.filter) || c.filter == EVFILT_SOCK)) {
     for (int fd : g_replacing)
       if (c.ident == static_cast<uint64_t>(fd)) return d::EBADF_;
   }
@@ -1496,12 +1519,17 @@ int apply(int kq, const Kev& c) {
         break;
       case EVFILT_READ:
       case EVFILT_WRITE:
+      case EVFILT_EXCEPT:
       case EVFILT_VNODE: {
         mark_tracked_fd(static_cast<int>(c.ident));
         struct stat st;
         if (fstat(static_cast<int>(c.ident), &st)) { detach_knote(i); return d::EBADF_; }
         // XNU vn_kqfilter: a file or a directory; only a file can be read or written.
         if (c.filter == EVFILT_VNODE ? !is_vnode(static_cast<int>(c.ident)) : S_ISDIR(st.st_mode)) {
+          detach_knote(i);
+          return d::EINVAL_;
+        }
+        if (c.filter == EVFILT_EXCEPT && !S_ISSOCK(st.st_mode)) {  // only soo_kqfilter knows it
           detach_knote(i);
           return d::EINVAL_;
         }
@@ -1566,6 +1594,15 @@ int apply(int kq, const Kev& c) {
         pw_add(i);
         watch_processes();
         break;
+      case EVFILT_FS:  // filt_fsattach: only what happens from now on
+        k.kev.flags |= EV_CLEAR;
+        proc::fs_changes(&k.p_execs, &k.p_forks);
+        pw_add(i);
+        watch_processes();
+        break;
+      case EVFILT_NW_CHANNEL:  // a Skywalk channel's, and no descriptor here is one
+        detach_knote(i);
+        return fcntl(static_cast<int>(c.ident), F_GETFD) < 0 ? d::EBADF_ : d::EINVAL_;
       default:
         ILOG(kMissing, "kevent filter %d ident %llu: registered, never fires", c.filter,
              (unsigned long long)c.ident);
@@ -1575,6 +1612,12 @@ int apply(int kq, const Kev& c) {
   }
   // Modify an existing knote.
   Knote& k = g_knotes[i];
+  // f_touch: what is asked for is the change's, whatever it is for; what already happened stays.
+  if (is_io(c.filter) || c.filter == EVFILT_VNODE || c.filter == EVFILT_FS) {
+    const bool moved = k.in_epoll && k.kev.fflags != c.fflags;
+    k.kev.fflags = c.fflags;
+    if (moved) update_epoll(static_cast<int>(c.ident));
+  }
   // XNU samples readiness again on an explicit enable or re-add, even
   // after EV_CLEAR consumed the last edge. Re-poll only this filter's
   // duplicate and retire any event already in flight under the old token.
@@ -1587,7 +1630,7 @@ int apply(int kq, const Kev& c) {
     // XNU keeps the original delivery mode on a descriptor re-add (kqrearm).
     // Keep its epoll registration too, including an EV_CLEAR private duplicate.
     uint16_t keep = c.filter == EVFILT_USER ? EV_CLEAR : 0;
-    if (c.filter == EVFILT_READ || c.filter == EVFILT_WRITE || c.filter == EVFILT_VNODE)
+    if (is_io(c.filter) || c.filter == EVFILT_VNODE || c.filter == EVFILT_FS)
       keep = EV_CLEAR | EV_ONESHOT | EV_DISPATCH;
     k.kev.flags = static_cast<uint16_t>((k.kev.flags & (EV_EOF | keep)) | (c.flags & ~keep));
     if (c.filter == EVFILT_SOCK && k.kev.fflags != c.fflags) {
@@ -1603,7 +1646,6 @@ int apply(int kq, const Kev& c) {
         update_epoll(static_cast<int>(c.ident));
       }
     }
-    if (c.filter == EVFILT_VNODE) k.kev.fflags = c.fflags;  // what already happened stays (filt_vntouch)
     if (c.filter == EVFILT_MACHPORT) {
       k.kev.fflags = c.fflags;
       k.kev.ext[0] = c.ext[0];
@@ -1617,7 +1659,7 @@ int apply(int kq, const Kev& c) {
     // A descriptor knote re-added with EV_ADD is watched again if it is still enabled
     // and inactive (epoll_arm is a no-op if already armed or edge-watched).
     if (k.enabled && !k.active && !(c.flags & EV_DISABLE) &&
-        (c.filter == EVFILT_READ || c.filter == EVFILT_WRITE))
+        is_io(c.filter))
       epoll_arm(i);
   }
   if (c.filter == EVFILT_USER) {
@@ -1642,8 +1684,7 @@ int apply(int kq, const Kev& c) {
     }
     k.enabled = true;
     sync_active(i);
-    if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
-        (k.kev.filter == EVFILT_SOCK && !k.active && sock_can_arm(k)))
+    if (is_io(k.kev.filter) || (k.kev.filter == EVFILT_SOCK && !k.active && sock_can_arm(k)))
       epoll_arm(i);
     if (k.kev.filter == EVFILT_MACHPORT) {
       uint32_t sz;
@@ -1692,6 +1733,13 @@ int send_space(int fd) {
   return room > 0 ? room : 1;
 }
 
+// The bytes a read of the socket gives where FIONREAD says 0: Linux's ends at the out-of-band mark
+// even when the reader is there, and stays so after a recv(MSG_OOB).
+int peek_size(int fd) {
+  const ssize_t n = recv(fd, nullptr, INT_MAX, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
+  return n > 0 ? static_cast<int>(n) : 0;
+}
+
 // Called with g_lock held; may drop it to receive a message.
 void (*g_aio_taken)(uint64_t aiocb);  // post_aio's `taken`
 
@@ -1720,6 +1768,7 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       out->data = k.kev.data;
       if (k.kev.flags & EV_CLEAR) k.active = false;
       break;
+    case EVFILT_FS:
     case EVFILT_VNODE:  // XNU's note keeps what happened unless EV_CLEAR has it start again
       out->fflags = k.p_pending;
       if (k.kev.flags & EV_CLEAR) {
@@ -1728,8 +1777,10 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       }
       break;
     case EVFILT_READ:
+    case EVFILT_EXCEPT:
     case EVFILT_WRITE: {
       int fd = static_cast<int>(k.kev.ident);
+      out->fflags = 0;  // kn_fflags: what happened, not what was asked for
       if (k.vnode) {
         out->data = k.kev.filter == EVFILT_WRITE ? 1 : file_left(fd);
         k.active = out->data && !(k.kev.flags & EV_CLEAR);
@@ -1743,7 +1794,8 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       // activation is from an epoll wakeup that another thread may have consumed since
       // (libinfo's shared mDNSResponder connection read by a sibling search thread, then
       // DNSServiceProcessResult blocked in read until the daemon's 30 s timeout).
-      struct pollfd pf{fd, static_cast<short>(k.kev.filter == EVFILT_READ ? (POLLIN | POLLRDHUP) : POLLOUT), 0};
+      const bool reading = is_read(k.kev.filter), oob = reading && (k.kev.fflags & NOTE_OOB);
+      struct pollfd pf{fd, static_cast<short>(reading ? (POLLIN | POLLRDHUP | (oob ? POLLPRI : 0)) : POLLOUT), 0};
       int polled;
       do polled = poll(&pf, 1, 0);
       while (polled < 0 && errno == EINTR);
@@ -1756,7 +1808,16 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         return false;
       }
       int avail = 0;
-      if (k.kev.filter == EVFILT_READ) {
+      if (oob && polled > 0 && (pf.revents & POLLPRI)) {
+        out->fflags = NOTE_OOB;
+        // filt_soread_common: the bytes past the mark.
+        // shortcut: 0 until the reader is at the mark, as Linux counts only what is before it;
+        // and Linux forgets the mark with a recv(MSG_OOB), XNU once it is read past.
+        out->data = at_oob_mark(fd) ? peek_size(fd) : 0;
+        k.active = false;
+        break;
+      }
+      if (reading) {
         if (ioctl(fd, FIONREAD, &avail) != 0) {
           // A listening socket: the data is its queue's length in XNU, which Linux does not
           // tell. One at least, or it would not be readable.
@@ -1765,6 +1826,8 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
           avail = !getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &len) && listening ? 1 : 0;
         } else if (avail == 0 && trap::icmp_poll_err_is_readable(fd)) {
           avail = 56;
+        } else if (avail == 0) {
+          avail = peek_size(fd);
         }
       }
       if (k.kev.filter == EVFILT_WRITE) avail = send_space(fd);
@@ -1927,8 +1990,7 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
     } else {
       active_list_remove(i);
     }
-    if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
-        (k.kev.filter == EVFILT_SOCK && sock_can_arm(k))) {
+    if (is_io(k.kev.filter) || (k.kev.filter == EVFILT_SOCK && sock_can_arm(k))) {
       epoll_arm(i);
     }
   }
@@ -2471,13 +2533,22 @@ static bool arm_waiting(int fd, bool connecting) {
       if (k.edge_fd >= 0) {
         if (int err = register_edge(i, k.edge_fd))
           ILOG(kMissing, "kevent: arming edge fd %d failed: errno %d", k.edge_fd, err);
-      } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
-                 (connecting && k.kev.filter == EVFILT_SOCK)) {
+      } else if (is_io(k.kev.filter) || (connecting && k.kev.filter == EVFILT_SOCK)) {
         epoll_arm(i);
       }
     }
   }
   return true;
+}
+
+// Android refuses SIOCATMARK to an app (EACCES); FIONREAD counts up to the mark, but for
+// SO_OOBINLINE, whose mark is then not known.
+bool at_oob_mark(int fd) {
+  struct pollfd pf{fd, POLLPRI, 0};
+  int n = 0;
+  if (poll(&pf, 1, 0) <= 0 || !(pf.revents & POLLPRI)) return false;
+  if (ioctl(fd, SIOCATMARK, &n) == 0) return n;
+  return ioctl(fd, FIONREAD, &n) == 0 && n == 0;
 }
 
 void socket_ready(int fd) {
@@ -2563,7 +2634,7 @@ int fd_closed(int fd) {
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
     if (!k.used || k.dying || k.kev.ident != uint64_t(fd)) continue;
-    if (k.kev.filter != EVFILT_READ && k.kev.filter != EVFILT_WRITE && k.kev.filter != EVFILT_SOCK && !k.vnode) continue;
+    if (!is_io(k.kev.filter) && k.kev.filter != EVFILT_SOCK && !k.vnode) continue;
     if (k.busy) {
       k.enabled = false;
       k.active = false;
