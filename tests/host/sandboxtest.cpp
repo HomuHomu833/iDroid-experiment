@@ -490,6 +490,9 @@ static void test_seatbelt_rules() {
     auto deny = Profile::parse("(version 1) (allow default) (deny system-set-time)");
     check("Seatbelt decides system-set-time, which settimeofday asks",
           allow && deny && allow->permits({"system-set-time"}) && !deny->permits({"system-set-time"}));
+    auto quiet = Profile::parse("(version 1) (allow default) (deny signal)");
+    check("Seatbelt decides signal, which kill asks",
+          allow && quiet && allow->permits({"signal"}) && !quiet->permits({"signal"}));
   }
   check("Seatbelt rejects path traversal in rules and requests",
         !profile->permits({"file-write-create", Subject::Path, "/scratch/../brew"}) &&

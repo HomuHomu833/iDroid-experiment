@@ -4356,7 +4356,6 @@ int terminate_process(int32_t gpid) {
   return 0;
 }
 
-// kill(pid, signum, posix)
 void set_exit_reason(int32_t pid, const ExitReason& reason) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
@@ -4377,88 +4376,128 @@ bool exit_record(int32_t pid, ExitRecord* out) {
   return true;
 }
 
-trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
-  int32_t gpid = static_cast<int32_t>(a[0]);
-  int dsig = static_cast<int>(a[1]);
+// XNU's cansignal_nomac() (bsd/kern/kern_sig.c), for a sender with the credentials `cc`.
+// g->lock held.
+static bool cred_may_signal(const Cred& cc, const Proc& target, int dsig) {
+  const auto session = [](const Proc& p) { return p.sid ? p.sid : kProcessGroup; };
+  if (&target == &self()) return true;
+  if (target.pid == 1) return false;  // not even root
+  if (cc.euid == 0) return true;
+  if (dsig == 19 /*SIGCONT*/ && session(self()) == session(target)) return true;
+  const Cred& tc = target.cred;
+  return cc.ruid == tc.ruid || cc.ruid == tc.svuid || cc.euid == tc.ruid || cc.euid == tc.svuid;
+}
+
+// mac_proc_check_signal(): the caller's Seatbelt profile, asked about any process but itself.
+// shortcut: a (target ...) filter is not understood, parse it when a profile that uses one runs
+static bool sandbox_denies_signal() {
+  bool denied = false;
+  return sandbox::check_profile(0, "signal", "", &denied) != 0 || denied;
+}
+
+bool may_signal(int32_t pid, int dsig) {
+  const bool denied = pid != self().pid && sandbox_denies_signal();
+  shm::Hold h(g->lock);
+  const Proc* p = by_pid(pid);
+  return p && !denied && cred_may_signal(cred(), *p, dsig);
+}
+
+// Resumes a process held before its first instruction (POSIX_SPAWN_START_SUSPENDED).
+// g->lock held.
+static void release_suspended(Proc& p) {
+  if (p.suspend_count <= 0) return;
+  __atomic_store_n(&p.suspend_count, 0, __ATOMIC_RELEASE);
+  shm::wake_all(&p.suspend_seq);
+}
+
+// XNU's killpg1(): every process of a group (0: the caller's), or with `all` every process.
+static trap::Sys kill_many(int32_t pgid, bool all, int dsig, bool posix) {
+  const int sig = darwin_signal_to_linux(dsig);
+  const auto group = [](const Proc& p) { return p.pgid ? p.pgid : kProcessGroup; };
+  const bool denied = sandbox_denies_signal();
+  // Deliver individually to live guest host_pids so host processes are never hit.
+  pid_t targets[kMaxProcs];
+  int32_t gpids[kMaxProcs], target_gpids[kMaxProcs];
+  int ntargets = 0, nfound = 0, nposts = 0;
+  bool exists = all, to_self = false;
+  {
+    shm::Hold h(g->lock);
+    if (pgid == 0) pgid = group(self());
+    for (auto& p : g->procs) {
+      if (!p.used || (!all && group(p) != pgid)) continue;
+      exists = true;
+      const bool me = &p == &self();
+      if (p.pid == 1 || (all && me && !posix)) continue;
+      // A broadcast counts the zombies it may signal, without asking the MAC policy.
+      if (p.exited && !all) continue;
+      if ((!p.exited && p.host_pid <= 0) || (denied && !me && !p.exited) ||
+          !cred_may_signal(self().cred, p, dsig))
+        continue;
+      ++nfound;
+      if (p.exited || sig == 0) continue;
+      if (sig == SIGCONT) release_suspended(p);
+      gpids[nposts++] = p.pid;
+      if (me) {
+        to_self = sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT || guest_signal_is_caught(dsig);
+        continue;
+      }
+      targets[ntargets] = p.host_pid;
+      target_gpids[ntargets++] = p.pid;
+    }
+    // The caller last: a SIGKILL that ends it must not spare the others.
+    if (to_self) {
+      targets[ntargets] = self().host_pid;
+      target_gpids[ntargets++] = self().pid;
+    }
+  }
+  if (!exists) return trap::Sys::fail(d::ESRCH_);
+  if (nfound == 0) return trap::Sys::fail(posix ? d::EPERM_ : d::ESRCH_);
+  // Post first, to every process found: XNU posts the note of a signal its target ignores.
+  for (int i = 0; i < nposts; ++i) post_signal(gpids[i], dsig);
+  for (int i = 0; i < ntargets; ++i) {
+    if (sig != SIGKILL) {
+      ::kill(targets[i], sig);
+    } else if (sigkill_from(target_gpids[i], targets[i], self().pid) == 0) {
+      // As wake_after_kill, without waiting for each one: the observer looks again soon.
+      mark_killed(target_gpids[i], targets[i], true);
+    }
+  }
+  return trap::Sys::ok();
+}
+
+// kill(pid, signum, posix)
+trap::Sys kill(trap::Ctx&, const uint64_t* a) {
+  const int32_t gpid = static_cast<int32_t>(a[0]);
+  const int dsig = static_cast<int>(a[1]);
   // Signal numbers are 0..31. Anything else is refused before the target is looked at, so a
   // missing process with a bad number is EINVAL, and no number outside the guest's range
   // (a real-time signal, or the kernel's own suspend signal) reaches the host.
   if (static_cast<uint32_t>(dsig) >= 32) return trap::Sys::fail(d::EINVAL_);
-  int sig = darwin_signal_to_linux(dsig);
-  if (gpid == -1) {
-    ILOG(kMissing, "kill to all processes (-1)");
-    return trap::Sys::ok();
-  }
-  if (gpid <= 0) {
-    // Signal a guest process group: gpid == 0 targets self's group; gpid < -1 targets -gpid.
-    // Deliver individually to live guest host_pids in the group so host processes are never hit.
-    int32_t target_gpgid = (gpid == 0) ? self().pgid : -gpid;
-    pid_t targets[kMaxProcs];
-    int32_t gpids[kMaxProcs], target_gpids[kMaxProcs];
-    int ntargets = 0, nposts = 0;
-    {
-      shm::Hold h(g->lock);
-      for (auto& p : g->procs) {
-        if (!p.used || p.exited || p.pgid != target_gpgid || p.host_pid <= 0) continue;
-        if (sig == SIGCONT && p.suspend_count > 0) {
-          __atomic_store_n(&p.suspend_count, 0, __ATOMIC_RELEASE);
-          shm::wake_all(&p.suspend_seq);
-        }
-        // Posted to every live target of the group, as XNU does (a signal a process ignores
-        // still posts its note), whether or not it is delivered below.
-        gpids[nposts++] = p.pid;
-        if (p.pid == self().pid && sig != 0 && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT &&
-            !guest_signal_is_caught(dsig))
-          continue;
-        targets[ntargets] = p.host_pid;
-        target_gpids[ntargets] = p.pid;
-        ++ntargets;
-      }
-    }
-    // Post first, so a group that holds only this process still fires its note even when the
-    // signal is not delivered to it below (XNU posts an ignored signal's note). A zero signal
-    // only probes, so it posts nothing and still answers ESRCH for a group that holds nobody.
-    if (sig != 0) for (int i = 0; i < nposts; ++i) post_signal(gpids[i], dsig);
-    if (ntargets == 0) return trap::Sys::fail(d::ESRCH_);
-    if (sig == 0) return trap::Sys::ok();
-    int sent = 0;
-    int last_err = 0;
-    for (int i = 0; i < ntargets; ++i) {
-      const int r = sig == SIGKILL ? sigkill_from(target_gpids[i], targets[i], self().pid)
-                                   : ::kill(targets[i], sig);
-      if (r == 0) {
-        ++sent;
-        // As wake_after_kill, without waiting for each one: the observer looks again soon.
-        if (sig == SIGKILL) mark_killed(target_gpids[i], targets[i], true);
-      } else {
-        last_err = errno;
-      }
-    }
-    if (sent == 0 && last_err) return trap::Sys::fail(d::err(last_err));
-    return trap::Sys::ok();
-  }
+  if (gpid <= 0)
+    return kill_many(static_cast<int32_t>(0u - static_cast<uint32_t>(gpid)), gpid == -1, dsig,
+                     static_cast<int32_t>(a[2]) != 0);
+  const int sig = darwin_signal_to_linux(dsig);
+  const bool denied = gpid != self().pid && sandbox_denies_signal();
   pid_t hpid;
   {
     shm::Hold h(g->lock);
     Proc* p = by_pid(gpid);
     if (!p) return trap::Sys::fail(d::ESRCH_);
+    if (p->exited) return trap::Sys::ok();  // a zombie: success, before any check, as XNU
+    if (denied || !cred_may_signal(cred(), *p, dsig)) return trap::Sys::fail(d::EPERM_);
     if (sig == 0) return trap::Sys::ok();
     // A fork/spawn reservation has a guest PID before it has a host PID.
     // Passing zero to Linux kill would signal the caller's entire process group.
     hpid = p->host_pid;
     if (hpid <= 0) return trap::Sys::fail(d::ESRCH_);
-    if (sig == SIGCONT && p->suspend_count > 0) {
-      // Also releases a child held by POSIX_SPAWN_START_SUSPENDED.
-      __atomic_store_n(&p->suspend_count, 0, __ATOMIC_RELEASE);
-      shm::wake_all(&p->suspend_seq);
-    }
+    if (sig == SIGCONT) release_suspended(*p);
   }
   // Posted whether or not it reaches a handler: a masked or ignored signal still fires the
   // EVFILT_SIGNAL watch (XNU posts the note from psignal_internal).
   post_signal(gpid, dsig);
   if (gpid == self().pid && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT &&
-      !guest_signal_is_caught(static_cast<int>(a[1]))) {
-    ILOG(kMissing, "kill(self, %d): guest signal has no handler", static_cast<int>(a[1]));
+      !guest_signal_is_caught(dsig)) {
+    ILOG(kMissing, "kill(self, %d): guest signal has no handler", dsig);
     return trap::Sys::ok();
   }
   if ((sig == SIGKILL ? sigkill_from(gpid, hpid, self().pid) : ::kill(hpid, sig)) != 0)

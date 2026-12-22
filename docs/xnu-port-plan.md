@@ -703,8 +703,14 @@ a write through `mmap` nothing, `NOTE_FUNLOCK` reaches only the unlocking proces
 that has its notes registered and quiet (`kernel/kevent.cpp` logs it).
 
 Found on the way, next: `EVFILT_FS`, `EVFILT_EXCEPT` and `EVFILT_NW_CHANNEL` register and never
-fire. The coverage report counts these as handled. `kill(2)` does not ask `cansignal`, so any
-process can signal any other (`proc::kill`).
+fire. The coverage report counts these as handled.
+
+`kill(2)` asks `cansignal` (`proc::may_signal` answers it for the other calls that signal): init
+is refused even to root, others need a matching user, and `SIGCONT` passes within a session. A
+group or a broadcast (-1, once a stub) reaches the processes the caller may signal, with
+`killpg1`'s `EPERM` or `ESRCH` when there are none, and a zombie is a success
+(`tests/guest/killperm.c`). A Seatbelt profile's `signal` rule is asked for any process but the
+caller; a rule with a `(target ...)` filter is not understood, so its profile is refused.
 
 ## Android compatibility
 

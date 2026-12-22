@@ -111,7 +111,6 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 Sys csops(Ctx& c, const uint64_t* a, bool with_audit_token);
-bool may_signal(int32_t pid);  // bsd_proc.cpp: XNU's cansignal, for the caller
 
 namespace {
 
@@ -5270,7 +5269,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
              static_cast<int32_t>(a[0]), (unsigned long long)a[1], (unsigned long long)a[2],
              str ? gstr(str) : "");
         if (proc::host_pid_of(static_cast<int32_t>(a[0])) <= 0) return Sys::fail(d::ESRCH_);
-        if (!may_signal(static_cast<int32_t>(a[0]))) return Sys::fail(d::EPERM_);
+        if (!proc::may_signal(static_cast<int32_t>(a[0]), 9 /*SIGKILL*/)) return Sys::fail(d::EPERM_);
         proc::set_exit_reason(static_cast<int32_t>(a[0]), reason);
         const uint64_t k[3] = {a[0], 9, 0};
         return proc::kill(c, k);

@@ -12,6 +12,9 @@
 
 namespace idroid {
 bool guest_signal_is_caught(int) { return false; }
+namespace sandbox {
+int check_profile(int32_t, const char*, const char*, bool* denied) { return *denied = false; }
+}
 }
 
 namespace p = idroid::proc;
@@ -85,6 +88,20 @@ int main() {
       fprintf(stderr, "signal %d to a group: not EINVAL\n", bad);
       return 1;
     }
+  }
+  // init is not to be signalled, even by root.
+  table.procs[0].used = true;
+  p::g_self = 1;
+  uint64_t init[] = {1, 15, 1}, init_probe[] = {1, 0, 1}, init_group[] = {static_cast<uint64_t>(-1), 0, 0};
+  idroid::trap::Ctx init_ctx{};
+  const int to_init = p::kill(init_ctx, init).err, probe_init = p::kill(init_ctx, init_probe).err,
+            all_but_init = p::kill(init_ctx, init_group).err;
+  p::g_self = 0;
+  table.procs[0].used = false;
+  if (to_init != idroid::darwin::EPERM_ || probe_init != idroid::darwin::EPERM_ ||
+      all_but_init != idroid::darwin::ESRCH_) {
+    fprintf(stderr, "init signalled: %d %d %d\n", to_init, probe_init, all_but_init);
+    return 1;
   }
   if (calls) {
     fprintf(stderr, "a refused signal reached the host (%d calls)\n", calls);

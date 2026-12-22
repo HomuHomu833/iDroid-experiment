@@ -165,20 +165,6 @@ bool can_inspect(int32_t target, int32_t caller) {
   return proc::cred_of_pid(target, &tc) && tc.euid == proc::cred().euid;
 }
 
-// XNU's cansignal(): init may not be signalled even by root; root may signal anything
-// else; a non-root sender's real or effective UID must match the target's real or saved
-// UID. (SIGCONT's same-session exception does not apply to proc_terminate.)
-bool can_signal(int32_t target, int32_t caller) {
-  if (target == caller) return true;
-  if (target == 1) return false;
-  const proc::Cred cc = proc::cred();
-  if (cc.euid == 0) return true;
-  proc::Cred tc{};
-  return proc::cred_of_pid(target, &tc) &&
-         (cc.ruid == tc.ruid || cc.ruid == tc.svuid ||
-          cc.euid == tc.ruid || cc.euid == tc.svuid);
-}
-
 // host_path, where given, is the file's: one of the sealed System volume reports whole-second
 // times, as stat does (darwin.h sealed_volume_times).
 void fill_vinfo_stat(uint8_t* dst, struct stat st, const char* host_path = nullptr) {
@@ -1123,7 +1109,7 @@ Sys signal_token(const int32_t* instigator, const int32_t (&target)[8], int sig,
   auto live = [](const int32_t* t) { return t[5] > 0 && t[7] == 1 && proc::host_pid_of(t[5]) > 0; };
   if ((instigator && !live(instigator)) || !live(target)) return Sys::fail(d::ESRCH_);
   const int32_t pid = target[5], caller = proc::self_pid();
-  if (!can_signal(pid, caller)) return Sys::fail(d::EPERM_);
+  if (!proc::may_signal(pid, sig)) return Sys::fail(d::EPERM_);
   if (!end) {
     const uint64_t k[3] = {static_cast<uint64_t>(pid), static_cast<uint64_t>(sig), 0};
     return proc::kill(c, k);
@@ -1698,7 +1684,7 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
       if (pid == caller) return Sys::fail(d::EPERM_);
       // XNU finds the process before checking whether the caller may signal it.
       if (proc::host_pid_of(pid) <= 0) return Sys::fail(d::ESRCH_);
-      if (!can_signal(pid, caller)) return Sys::fail(d::EPERM_);
+      if (!proc::may_signal(pid, 9 /*SIGKILL*/)) return Sys::fail(d::EPERM_);
       int error = proc::terminate_process(pid);
       if (error) return Sys::fail(error);
       return Sys::ok(SIGKILL);
@@ -1776,8 +1762,6 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
       return Sys::fail(d::EINVAL_);
   }
 }
-
-bool may_signal(int32_t pid) { return can_signal(pid, proc::self_pid()); }
 
 }  // namespace idroid::trap
 

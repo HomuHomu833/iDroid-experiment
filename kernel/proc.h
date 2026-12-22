@@ -151,6 +151,9 @@ trap::Sys wait_id(trap::Ctx& c, const uint64_t* a);
 trap::Sys wait4(trap::Ctx& c, const uint64_t* a);
 trap::Sys wait_id(trap::Ctx& c, const uint64_t* a);
 trap::Sys kill(trap::Ctx& c, const uint64_t* a);
+// XNU's cansignal(): whether the caller may send the process the Darwin signal (false too
+// where there is no such process).
+bool may_signal(int32_t pid, int dsig);
 // proc_info(PROC_INFO_CALL_TERMINATE)'s action: send SIGKILL to a guest process (the
 // memorystatus clean-process path) and wake its parent's child-event waiters.
 // Returns 0 or a Darwin errno.

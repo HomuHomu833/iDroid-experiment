@@ -183,7 +183,7 @@ _DKIOCCSSETLVNAME _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESI
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-255 of 2603 handled, 2348 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+257 of 2603 handled, 2346 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -429,41 +429,40 @@ machdep.cpu.address.bits.virtual machdep.cpu.address_bits machdep.cpu.arch.perf.
 machdep.cpu.arch.perf.events_number machdep.cpu.arch.perf.fixed_number
 machdep.cpu.arch.perf.fixed_width machdep.cpu.arch.perf.number machdep.cpu.arch.perf.width
 machdep.cpu.arch_perf machdep.cpu.brand machdep.cpu.cache machdep.cpu.cache.L2_associativity
-machdep.cpu.cache.linesize machdep.cpu.cache.size machdep.cpu.core_count
-machdep.cpu.cores_per_package machdep.cpu.extfamily machdep.cpu.extfeature_bits
-machdep.cpu.extfeatures machdep.cpu.extmodel machdep.cpu.family machdep.cpu.feature_bits
-machdep.cpu.features machdep.cpu.flex.ratio.desired machdep.cpu.flex.ratio.max
-machdep.cpu.flex.ratio.min machdep.cpu.flex_ratio machdep.cpu.leaf7_feature_bits
-machdep.cpu.leaf7_feature_bits_edx machdep.cpu.leaf7_features machdep.cpu.logical_per_package
-machdep.cpu.max_basic machdep.cpu.max_ext machdep.cpu.microcode_version machdep.cpu.mwait
-machdep.cpu.mwait.extensions machdep.cpu.mwait.linesize_max machdep.cpu.mwait.linesize_min
-machdep.cpu.mwait.sub_Cstates machdep.cpu.processor_flag machdep.cpu.stepping machdep.cpu.thermal
-machdep.cpu.thermal.ACNT_MCNT machdep.cpu.thermal.core_power_limits
-machdep.cpu.thermal.dynamic_acceleration machdep.cpu.thermal.energy_policy
-machdep.cpu.thermal.fine_grain_clock_mod machdep.cpu.thermal.hardware_feedback
-machdep.cpu.thermal.invariant_APIC_timer machdep.cpu.thermal.package_thermal_intr
-machdep.cpu.thermal.sensor machdep.cpu.thermal.thresholds machdep.cpu.thread_count machdep.cpu.tlb
-machdep.cpu.tlb.data.large machdep.cpu.tlb.data.large_level1 machdep.cpu.tlb.data.small
-machdep.cpu.tlb.data.small_level1 machdep.cpu.tlb.inst machdep.cpu.tlb.inst.large
-machdep.cpu.tlb.inst.small machdep.cpu.tlb.shared machdep.cpu.tsc.ccc.denominator
-machdep.cpu.tsc.ccc.numerator machdep.cpu.tsc_ccc machdep.cpu.ucupdate machdep.cpu.vendor
-machdep.cpu.xsave machdep.cpu.xsave.extended_state machdep.cpu.xsave.extended_state1
-machdep.ctrr_type machdep.deferred_ipi_timeout machdep.eager_timer_evaluation_max
-machdep.eager_timer_evaluations machdep.fpsimd_fault_popc machdep.idle_io_wfe_masked
-machdep.idle_io_wfe_unmasked machdep.idle_timer_wfe machdep.insn_copy_optout_task
-machdep.max_port_table_size machdep.memmap machdep.memmap.ACPINVS machdep.memmap.ACPIReclaim
-machdep.memmap.Conventional machdep.memmap.Other machdep.memmap.PalCode machdep.memmap.Reserved
-machdep.memmap.RuntimeServices machdep.memmap.Unusable machdep.misc machdep.misc.fake_pte_corruption
-machdep.misc.insnstream_force_clmismatch machdep.misc.interrupt_latency_max
-machdep.misc.interrupt_watchdog_events machdep.misc.kernel_timeout_spin
-machdep.misc.machine_check_panic machdep.misc.misc_svisor_read machdep.misc.nmis
-machdep.misc.panic_restart_timeout machdep.misc.spin_forever machdep.misc.timer_queue_trace
-machdep.misc.traptrace_enabled machdep.phy_read_delay_panic machdep.phy_write_delay_panic
-machdep.phyreaddelaypanic machdep.phywritedelaypanic machdep.pltrace machdep.pmap
-machdep.pmap.hashcnts machdep.pmap.hashmax machdep.pmap.hashwalks machdep.pmap.kern_pv_reserve
-machdep.pmap.kernel_text_ps machdep.pmap_asserts machdep.pmap_asserts_traced
-machdep.pmap_pagezero_mitigation machdep.ptrauth_enabled machdep.remotetime
-machdep.remotetime.bridge_timer_enable machdep.remotetime.bridge_timer_init_flag
+machdep.cpu.cache.linesize machdep.cpu.core_count machdep.cpu.cores_per_package
+machdep.cpu.extfamily machdep.cpu.extfeature_bits machdep.cpu.extfeatures machdep.cpu.extmodel
+machdep.cpu.family machdep.cpu.feature_bits machdep.cpu.features machdep.cpu.flex.ratio.desired
+machdep.cpu.flex.ratio.max machdep.cpu.flex.ratio.min machdep.cpu.flex_ratio
+machdep.cpu.leaf7_feature_bits machdep.cpu.leaf7_feature_bits_edx machdep.cpu.leaf7_features
+machdep.cpu.logical_per_package machdep.cpu.max_basic machdep.cpu.max_ext
+machdep.cpu.microcode_version machdep.cpu.mwait machdep.cpu.mwait.extensions
+machdep.cpu.mwait.linesize_max machdep.cpu.mwait.linesize_min machdep.cpu.mwait.sub_Cstates
+machdep.cpu.processor_flag machdep.cpu.stepping machdep.cpu.thermal machdep.cpu.thermal.ACNT_MCNT
+machdep.cpu.thermal.core_power_limits machdep.cpu.thermal.dynamic_acceleration
+machdep.cpu.thermal.energy_policy machdep.cpu.thermal.fine_grain_clock_mod
+machdep.cpu.thermal.hardware_feedback machdep.cpu.thermal.invariant_APIC_timer
+machdep.cpu.thermal.package_thermal_intr machdep.cpu.thermal.sensor machdep.cpu.thermal.thresholds
+machdep.cpu.thread_count machdep.cpu.tlb machdep.cpu.tlb.data.large
+machdep.cpu.tlb.data.large_level1 machdep.cpu.tlb.data.small machdep.cpu.tlb.data.small_level1
+machdep.cpu.tlb.inst machdep.cpu.tlb.inst.large machdep.cpu.tlb.inst.small machdep.cpu.tlb.shared
+machdep.cpu.tsc.ccc.denominator machdep.cpu.tsc.ccc.numerator machdep.cpu.tsc_ccc
+machdep.cpu.ucupdate machdep.cpu.vendor machdep.cpu.xsave machdep.cpu.xsave.extended_state
+machdep.cpu.xsave.extended_state1 machdep.ctrr_type machdep.deferred_ipi_timeout
+machdep.eager_timer_evaluation_max machdep.eager_timer_evaluations machdep.fpsimd_fault_popc
+machdep.idle_io_wfe_masked machdep.idle_io_wfe_unmasked machdep.idle_timer_wfe
+machdep.insn_copy_optout_task machdep.max_port_table_size machdep.memmap machdep.memmap.ACPINVS
+machdep.memmap.ACPIReclaim machdep.memmap.Conventional machdep.memmap.Other machdep.memmap.PalCode
+machdep.memmap.Reserved machdep.memmap.RuntimeServices machdep.memmap.Unusable machdep.misc
+machdep.misc.fake_pte_corruption machdep.misc.insnstream_force_clmismatch
+machdep.misc.interrupt_latency_max machdep.misc.interrupt_watchdog_events
+machdep.misc.kernel_timeout_spin machdep.misc.machine_check_panic machdep.misc.misc_svisor_read
+machdep.misc.nmis machdep.misc.panic_restart_timeout machdep.misc.spin_forever
+machdep.misc.timer_queue_trace machdep.misc.traptrace_enabled machdep.phy_read_delay_panic
+machdep.phy_write_delay_panic machdep.phyreaddelaypanic machdep.phywritedelaypanic machdep.pltrace
+machdep.pmap machdep.pmap.hashcnts machdep.pmap.hashmax machdep.pmap.hashwalks
+machdep.pmap.kern_pv_reserve machdep.pmap.kernel_text_ps machdep.pmap_asserts
+machdep.pmap_asserts_traced machdep.pmap_pagezero_mitigation machdep.ptrauth_enabled
+machdep.remotetime machdep.remotetime.bridge_timer_enable machdep.remotetime.bridge_timer_init_flag
 machdep.remotetime.conversion_params machdep.remotetime.mach_bridge_remote_time
 machdep.report_phy_read_delay machdep.report_phy_write_delay machdep.reportphyreadabs
 machdep.reportphywriteabs machdep.sim_stretched_io_ns machdep.simulate_wkdm2p_error
@@ -859,7 +858,7 @@ vm.map_set_data_limit_count vm.map_set_size_limit_count vm.memorystatus_freeze_c
 vm.memorystatus_freeze_top_process vm.mte vm.mte.cell vm.mte.cell.activating vm.mte.cell.active
 vm.mte.cell.active_0 vm.mte.cell.claimed vm.mte.cell.deactivating vm.mte.cell.disabled
 vm.mte.cell.disabled_recursive vm.mte.cell.disabled_unmanaged vm.mte.cell.inactive
-vm.mte.cell.pinned vm.mte.cell.reclaiming vm.mte.cell.retired vm.mte.free vm.mte.free.claimable
+vm.mte.cell.pinned vm.mte.cell.reclaiming vm.mte.cell.retired vm.mte.free.claimable
 vm.mte.free.tag_storage_active_0 vm.mte.free.tag_storage_active_1 vm.mte.free.tag_storage_active_2
 vm.mte.free.tag_storage_active_3 vm.mte.free.tag_storage_untaggable_0
 vm.mte.free.tag_storage_untaggable_1 vm.mte.free.tag_storage_untaggable_2

@@ -48,6 +48,9 @@ bool test_signal_pending;
 bool guest_sigchld_autoreap() { return test_autoreap; }
 bool guest_signal_has_pending(ThreadHost*) { return test_signal_pending; }
 bool guest_signal_is_caught(int) { return false; }
+namespace sandbox {
+int check_profile(int32_t, const char*, const char*, bool* denied) { return *denied = false; }
+}
 namespace iokit {
 std::atomic<int32_t> last_released;
 void release_process(int32_t pid) { last_released = pid; }
