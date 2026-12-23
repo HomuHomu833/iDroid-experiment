@@ -717,6 +717,33 @@ int main() {
       printf("shed_tier(idle daemon): FAILED\n");
       failures++;
     }
+    // On a Mac whose host is tight daemons go from 17% on, unless they are busy, core ones or apps;
+    // extensions in use and WebKit's helpers keep their level.
+    proc::ShedLevels mac = small;
+    mac.interactive_pct = small.severe_pct;
+    mac.daemon_pct = small.ondemand_pct;
+    if (small.daemon_pct != small.severe_pct || proc::shed_tier(daemon, 16, mac) != 1 ||
+        proc::shed_tier(daemon, 17, mac) != -1 || proc::shed_tier(daemon, 12, mac, true) != -1 ||
+        proc::shed_tier("/usr/libexec/lsd", 12, mac) != -1 || proc::shed_tier(app, 12, mac) != -1 ||
+        proc::shed_tier(webkit, 12, mac) != -1 || proc::shed_tier(aerial, 12, mac) != -1 ||
+        proc::shed_tier("/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer", 12, mac) != -1) {
+      printf("shed_tier(tight Mac): FAILED\n");
+      failures++;
+    }
+    // Starts 200 apart, none held longer than 500, and an idle spell is not made up for.
+    {
+      std::atomic<int64_t> next{0};
+      const int64_t want[] = {1000, 1200, 1400, 1500, 1500};
+      for (int64_t w : want)
+        if (int64_t got = proc::start_slot(&next, 1000, 200, 500); got != w) {
+          printf("start_slot: FAILED (got %lld, expected %lld)\n", static_cast<long long>(got), static_cast<long long>(w));
+          failures++;
+        }
+      if (proc::start_slot(&next, 9000, 200, 500) != 9000 || proc::start_slot(&next, 9000, 200, 500) != 9200) {
+        printf("start_slot(after a pause): FAILED\n");
+        failures++;
+      }
+    }
     // A 16 GB host still keeps WebKit until 6%.
     if (proc::shed_tier(webkit, 8, big) != -1 || proc::shed_tier(webkit, 5, big) != 1) {
       printf("shed_tier(16 GB, WebKit at 8%% and 5%%): FAILED\n");

@@ -271,6 +271,8 @@ struct Table {
   void* slots[8];                // shared kernel objects other modules keep (by name below)
   int32_t next_pid;
   std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
+  std::atomic<bool> mac_tight;         // a Mac's host is about to kill for memory (host_tight)
+  std::atomic<int64_t> next_start_ns;  // start_slot's, while it is
   std::atomic<bool> jetsam_lenient;    // memorystatus_control's lenient mode for aggressive jetsam
   std::atomic<uint32_t> mem_pressure;  // that level as XNU's pressure level (memorystatus_pressure)
   std::atomic<uint32_t> mounts, unmounts;  // file systems that came and went (fs_changed)
@@ -1680,6 +1682,13 @@ static void prepare_exec_replace();
     }
   }
 
+  // A login starts a hundred programs at once, faster than a tight host can swap others out.
+  if (self().pid != 1 && g->mac_tight) {
+    const int64_t now = std::chrono::steady_clock::now().time_since_epoch() / std::chrono::nanoseconds(1);
+    const int64_t wait = start_slot(&g->next_start_ns, now, 200'000'000, 2'000'000'000) - now;
+    if (wait > 0) usleep(static_cast<useconds_t>(wait / 1000));
+  }
+
   // posix_spawn with START_SUSPENDED: hold until task_resume/pid_resume.
   while (true) {
     uint32_t seq = self().suspend_seq.load();
@@ -2202,7 +2211,7 @@ bool is_early_shed_appex(const char* path) {
 }
 
 ShedLevels shed_levels(long total_kb) {
-  ShedLevels l{12, 12, 6, 3};
+  ShedLevels l{12, 12, 6, 3, 6};
   if (total_kb <= 0) return l;
   // Floors in bytes: with a MemTotal of 10 GB or more, 12% and 6% are already above them.
   constexpr long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
@@ -2211,7 +2220,15 @@ ShedLevels shed_levels(long total_kb) {
   l.severe_pct = std::min(l.interactive_pct - 1,
                           std::max(l.severe_pct, (kSevereFloorKb * 100 + total_kb - 1) / total_kb));
   l.critical_pct = l.severe_pct / 2;
+  l.daemon_pct = l.severe_pct;
   return l;
+}
+
+int64_t start_slot(std::atomic<int64_t>* next, int64_t now_ns, int64_t step_ns, int64_t max_ns) {
+  int64_t was = next->load(), slot;
+  do slot = std::clamp(was, now_ns, now_ns + max_ns);
+  while (!next->compare_exchange_weak(was, slot + step_ns));
+  return slot;
 }
 
 int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy, bool idle_daemon) {
@@ -2222,7 +2239,7 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy, b
     if (is_early_shed_appex(path)) return 0;  // on-demand: restarted when asked again
     return pct < levels.interactive_pct ? 0 : -1;
   }
-  if ((pct < levels.severe_pct || idle_daemon) && !is_protected_daemon(path) && gp.find(".app/") == std::string_view::npos &&
+  if ((pct < levels.daemon_pct || idle_daemon) && !is_protected_daemon(path) && gp.find(".app/") == std::string_view::npos &&
       (gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/"))) {
     // a non-core system daemon binary, never an app or protected daemon
     if (!busy) return 1;
@@ -2356,6 +2373,12 @@ void shed_under_pressure() {
   // loss reads "Extension process exited") and the desktop's wallpaper providers. macOS has no
   // jetsam for them, so they go only with WebKit's helpers, at the severe level.
   if (identity::mac()) levels.interactive_pct = levels.severe_pct;
+  // It runs over 150 processes, and on an 8 GB phone lmkd killed the whole app at 10 to 13%
+  // available, before any daemon had to go.
+  const bool tight = host_tight(total_kb, avail_kb, free_kb, swap_total_kb, swap_free_kb);
+  const bool mac_tight = tight && identity::mac();
+  if (mac_tight) levels.daemon_pct = std::max(levels.daemon_pct, levels.ondemand_pct);
+  g->mac_tight = mac_tight;
   int early_appex = 0;
   if (pct >= levels.ondemand_pct && pct < 35) {
     shm::Hold h(g->lock);
@@ -2364,7 +2387,6 @@ void shed_under_pressure() {
       if (is_early_shed_appex(p.path)) ++early_appex;
     }
   }
-  const bool tight = host_tight(total_kb, avail_kb, free_kb, swap_total_kb, swap_free_kb);
   const int budget = tight ? 16 : shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
   g->pressure.store({static_cast<int16_t>(budget && pct >= 20 ? 20 : pct), false});
   const uint32_t note_was = g->mem_pressure.load();
@@ -2416,7 +2438,8 @@ void shed_under_pressure() {
       ++killed;
       // launchd starts most daemons again within the minute: ended every 20 s, they cost more in
       // launches than they give back. Once in the longest wait is enough.
-      history.shed(victims[i].path, now, victims[i].idle ? ShedHistory::kMaxDoublings : 0);
+      const bool early = victims[i].idle || (mac_tight && !severe && tier == 1);
+      history.shed(victims[i].path, now, early ? ShedHistory::kMaxDoublings : 0);
       logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB, free %ld)%s",
            victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb, free_kb,
            tier == 2 ? ", at work" : "");

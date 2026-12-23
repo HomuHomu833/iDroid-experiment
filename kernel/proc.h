@@ -325,7 +325,12 @@ struct ShedLevels {
   long severe_pct;       // below it, WebKit helpers and non-core daemons (6%, 600 MB at least,
                          // but always under interactive_pct: 11% at most)
   long critical_pct;     // below it, busy daemons too (DirtyState::busy): half of severe_pct
+  long daemon_pct;       // below it, non-core daemons that are not busy: severe_pct, but ondemand_pct
+                         // on a Mac whose host is tight
 };
+// When a process that starts at now_ns may go on, for starts `step_ns` apart: *next is when the next
+// one may. None waits longer than max_ns, however many there are.
+int64_t start_slot(std::atomic<int64_t>* next, int64_t now_ns, int64_t step_ns, int64_t max_ns);
 ShedLevels shed_levels(long total_kb);
 // The tier a guest process at path is shed in with pct% of host memory available (0 first,
 // then 1, then 2), or -1 when it is not shed at that level. busy: a daemon in the middle of

@@ -737,6 +737,9 @@ exit when idle, launching, dirty (`proc::dirty_control`, `tests/guest/procinfo.c
 clean ones after XNU's 10 s when Android is about to kill for memory (`proc::host_tight`), and one at
 work goes last, once memory is critical (upstream's `DirtyState`, `tests/guest/dirtytrack.c`). Gaps: the
 state moves no jetsam band, `proc_terminate` does not ask it, and `SHUTDOWN_ON_CLEAN` ends nothing.
+On a Mac whose host is about to kill for memory (`host_tight`), daemons that are not busy go from
+17% available on an 8 GB phone, not 9%, and programs start 200 ms apart (`start_slot`); XNU has
+neither, macOS being built without jetsam.
 `SIGEV_KEVENT` tells a kqueue of a finished aio request,
 and filters XNU refuses are refused (`tests/guest/kqaio.c`). `csops` has
 `CS_OPS_CDHASH_WITH_INFO`. `host_statistics` had been answering with `host_info`'s flavors, so
