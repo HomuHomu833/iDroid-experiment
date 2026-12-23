@@ -58,6 +58,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * still stands, still, for a second or so. Then iOS takes it away, moving: the frames that
  * come after the word are that, and when they stop (or after a while, if the Home Screen
  * keeps moving) the Home Screen is there.
+ *
+ * Where Settings asks for the guest's Lock Screen (LockScreen, off by default), leaving
+ * locks iOS and coming back wakes it to its Cover Sheet: the side button is pressed and
+ * the press reconciled against the panel's power reports (lockGuest/wakeGuest).
  */
 final class PanelView extends SurfaceView implements SurfaceHolder.Callback, PanelLink.Listener, MouseState.Output {
     /**
@@ -292,6 +296,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      */
     private static volatile long layerFramesAtBoot;
     private boolean waking;            // main thread: the touch under way is the side button
+    private boolean wakingPressed;     // main thread: that touch pressed it (not an automatic wake)
     private volatile String status = "", statusDetail = "";  // none for an ordinary boot
     private volatile boolean failed;  // the boot ended: the word and its reason are the screen, and the layer is hidden
     private final Object drawLock = new Object();  // one drawing at a time: the link's thread, the main one, a boot's
@@ -443,6 +448,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     void setLink(PanelLink link) {
+        if (this.link != link) panelKnown = false;  // until the new link reports power
         if (mac && this.link != link) cancelContacts(SystemClock.uptimeMillis() * 1000000L);
         int q;
         synchronized (lock) {
@@ -1007,6 +1013,116 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         onLayout = r;
     }
 
+    // Main thread: the Lock Screen setting's wanted state, and whether the panel's
+    // power state has been reported at all (a recreated panel's initial lit is a
+    // guess, not knowledge, and pressing on it could wake a locked guest).
+    private final LockScreen.LockGate lockGate = new LockScreen.LockGate();
+    private boolean panelKnown;
+    private final Handler sideButtonHandler = new Handler(Looper.getMainLooper());
+
+    /**
+     * The user is leaving: iOS should lock, where Settings asks for its Lock Screen.
+     * The press happens now if the panel is known lit, or when its state lands if it
+     * is not known yet; a dark panel is never pressed, since the button toggles and
+     * pressing it would wake iOS behind the user's back. Main thread.
+     */
+    void lockGuest() {
+        wantGuestLocked(true);
+    }
+
+    /**
+     * The user is back: iOS should wake to its Lock Screen, where Settings asks for
+     * it. As lockGuest, in the other direction. Main thread.
+     */
+    void wakeGuest() {
+        wantGuestLocked(false);
+    }
+
+    /** A lock/wake want is still settling; its link must stay up to hear the report. */
+    boolean guestLockPending() {
+        return lockGate.pending();
+    }
+
+    /** The Lock Screen setting went off: no wanted state, no press on the next report. */
+    void cancelGuestLock() {
+        lockGate.cancel();
+    }
+
+    private void wantGuestLocked(boolean locking) {
+        long now = SystemClock.uptimeMillis();
+        boolean known, on;
+        synchronized (lock) {
+            if (watch || mac || zoomButton != null || failed || externalHolder != null) {
+                lockGate.cancel();  // a failed guest is not pressed
+                return;
+            }
+            // A guest still reconnecting (or under the boot splash, which a slow
+            // reattachment to a running guest also shows) is not a reason to drop the
+            // want: record it against an unknown panel and let the first power report
+            // or the splash ending decide, or a quick return finds iOS still locked
+            // behind a dark panel. But a guest already confirmed running (ready)
+            // under the splash has a known power state: leaving again before the
+            // splash fades must press from it, since no further report may come and
+            // the destroyed surface cannot finish the splash to reconcile later. A
+            // disconnected panel's retained state does not count: its press would be
+            // dropped silently, so the want stays pending for the reconnect report.
+            known = panelKnown && link != null
+                    && (splashStart == 0 ? up(now) : connected && ready);
+            on = panelOn;
+        }
+        if (lockGate.want(locking, known, on, now)) pressSideButton();
+    }
+
+    /** A panel power report landed: press if the guest is on the wrong side. Main thread. */
+    private void reconcileGuestLock() {
+        reconcileGuestLock(true);
+    }
+
+    /**
+     * As reconcileGuestLock; freshReport is false for the press retry timer, whose
+     * look at the last report must not settle a want a still-landing press the other
+     * way is about to undo. Under the boot splash the want is kept, not cancelled --
+     * a slow reattachment to a running, dark guest shows the splash too, and its
+     * wake must survive it -- except that a dark report with a wake wanted presses
+     * at once: that guest is running and locked, not booting. Main thread.
+     */
+    private void reconcileGuestLock(boolean freshReport) {
+        synchronized (lock) {
+            if (failed || externalHolder != null) {
+                lockGate.cancel();
+                return;
+            }
+            // A fresh report from a running guest decides even under the splash, in
+            // either direction: dark with a wake wanted, or lit (Home Screen up, so
+            // not a fresh boot) with a lock wanted after leaving again mid-splash.
+            // The surface may be destroyed before the splash can fade, so waiting
+            // for it would strand the want.
+            boolean runningReport = freshReport && panelKnown
+                    && (ready || (!panelOn && lockGate.wantsAwake()));
+            if (splashStart != 0 && !runningReport)
+                return;  // kept: the splash ending reconciles again
+        }
+        if (lockGate.reconcile(panelKnown, panelOn, SystemClock.uptimeMillis(), freshReport))
+            pressSideButton();
+    }
+
+    private void pressSideButton() {
+        PanelLink l;
+        synchronized (lock) {
+            l = link;
+        }
+        if (l == null) return;
+        l.key(PanelLink.USAGE_POWER, true);
+        // Released on the main looper, not the view: a view detached inside the press
+        // (task swiped away) must not leave the guest holding its side button.
+        sideButtonHandler.postDelayed(() -> l.key(PanelLink.USAGE_POWER, false),
+                LockScreen.SIDE_BUTTON_MS);
+        // A press iOS did not take brings no power report to reconcile on; look again
+        // once it should have landed. A confirmed press has cleared the want by then.
+        sideButtonHandler.postDelayed(() -> reconcileGuestLock(false),
+                LockScreen.SIDE_BUTTON_RETRY_MS + 100);
+    }
+
     /** Where the GPU's own pictures go, when the host sends those (DisplayLink), and how much they show. */
     private void placeLayer() {
         int l, t, w, h, q;
@@ -1124,9 +1240,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                                             screen.top + cursorY * sy,
                                             screen.left + (cursorX + cursorW) * sx,
                                             screen.top + (cursorY + cursorH) * sy);
-                                    if (shown < 1f) {
+                                    float cursorAlpha = shown;
+                                    if (cursorAlpha < 1f) {
                                         Paint cp = new Paint(bitmapPaint);
-                                        cp.setAlpha((int) (255 * shown));
+                                        cp.setAlpha((int) (255 * cursorAlpha));
                                         c.drawBitmap(cursorBitmap, null, dst, cp);
                                     } else {
                                         c.drawBitmap(cursorBitmap, null, dst, bitmapPaint);
@@ -1400,7 +1517,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         keepMoving();
     }
 
-    /** Keeps the picture moving while the animation tells its story or fades, or may soon start. */
+    /** Keeps the picture moving while an animation tells its story or fades, or may soon start. */
     private void keepMoving() {
         boolean moving;
         synchronized (lock) {
@@ -1431,7 +1548,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         } else if (splashStart != 0) {
             if (splashFade == 0 && homeShown(now) && now - splashStart >= (long) (BootAnimation.INTRO * 1000))
                 splashFade = now;
-            if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) splashStart = splashFade = 0;
+            if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) {
+                splashStart = splashFade = 0;
+                // A lock/wake want recorded under the splash decides now.
+                sideButtonHandler.post(() -> reconcileGuestLock(false));
+            }
         }
         // The panel disappears several seconds before launchd finishes Power Off.
         // Replaying the intro here makes the shutdown look like another boot.
@@ -1636,7 +1757,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         draw();
         refreshControls();
         post(() -> {
-            if (source == link) keepScreenOn(panelOn);
+            if (source != link) return;
+            panelKnown = true;
+            keepScreenOn(panelOn);
+            reconcileGuestLock();
         });
     }
 
@@ -2518,13 +2642,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (action == MotionEvent.ACTION_DOWN && !panelOn) {
             waking = true;
             refreshControls();
-            link.key(PanelLink.USAGE_POWER, true);
+            // An automatic wake is already pressing (returning with the Lock Screen
+            // on): a tap's press on top of it would toggle iOS back to sleep.
+            wakingPressed = !lockGate.wantsAwake();
+            if (wakingPressed) link.key(PanelLink.USAGE_POWER, true);
         }
         if (waking) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 waking = false;
                 refreshControls();
-                link.key(PanelLink.USAGE_POWER, false);
+                if (wakingPressed) link.key(PanelLink.USAGE_POWER, false);
+                wakingPressed = false;
             }
             return true;
         }

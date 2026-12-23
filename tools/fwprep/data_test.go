@@ -841,6 +841,30 @@ func TestJobCmdIslandFill(t *testing.T) {
 	if doc["SBDontLockEver"] != true || doc[islandFillKey] != true {
 		t.Fatalf("jobCmd yes mismatch: %#v", doc)
 	}
+
+	// -lockscreen yes clears SBDontLockEver and keeps the island key; no restores it.
+	if err := jobCmd([]string{"-root", root, "-island-fill", "yes", "-lockscreen", "yes"}); err != nil {
+		t.Fatalf("jobCmd lockscreen yes: %v", err)
+	}
+	doc, _ = readSpringBoardPlist(t, path)
+	if _, ok := doc["SBDontLockEver"]; ok || doc[islandFillKey] != true {
+		t.Fatalf("jobCmd lockscreen yes mismatch: %#v", doc)
+	}
+	if err := jobCmd([]string{"-root", root, "-island-fill", "yes", "-lockscreen", "no"}); err != nil {
+		t.Fatalf("jobCmd lockscreen no: %v", err)
+	}
+	doc, _ = readSpringBoardPlist(t, path)
+	if doc["SBDontLockEver"] != true || doc[islandFillKey] != true {
+		t.Fatalf("jobCmd lockscreen no mismatch: %#v", doc)
+	}
+	// -lockscreen alone leaves the island key as it is.
+	if err := jobCmd([]string{"-root", root, "-lockscreen", "yes"}); err != nil {
+		t.Fatalf("jobCmd lockscreen only: %v", err)
+	}
+	doc, _ = readSpringBoardPlist(t, path)
+	if _, ok := doc["SBDontLockEver"]; ok || doc[islandFillKey] != true {
+		t.Fatalf("jobCmd lockscreen only mismatch: %#v", doc)
+	}
 }
 
 func TestSyncSpringBoardIslandFillPreservesGuestXattrs(t *testing.T) {

@@ -850,6 +850,7 @@ public final class SettingsActivity extends Activity {
         if (titleRes == R.string.phone_immersive) summaryRes = R.string.phone_immersive_detail;
         else if (titleRes == R.string.phone_pixel_perfect) summaryRes = R.string.phone_pixel_perfect_detail;
         else if (titleRes == R.string.settings_dynamic_island) summaryRes = R.string.settings_dynamic_island_detail;
+        else if (titleRes == R.string.settings_lock_screen) summaryRes = R.string.settings_lock_screen_detail;
         else if (titleRes == R.string.safe_start) summaryRes = R.string.safe_detail;
         else if (titleRes == R.string.settings_delete_system) summaryRes = R.string.settings_delete_system_detail;
         else if (titleRes == R.string.settings_serial) summaryRes = R.string.settings_serial_detail;
@@ -1074,6 +1075,10 @@ public final class SettingsActivity extends Activity {
                         "dynamic island notch " + searchTranslations(islandRes),
                         R.drawable.ic_ui_home_display, indigo);
             }
+            indexSetting(R.string.settings_lock_screen,
+                    "lock screen cover sheet passcode wake sleep side button return entry "
+                            + "锁屏 锁定 密码 唤醒 返回 进入 鎖定畫面 密碼",
+                    Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
             indexSetting(R.string.panel_guest,
                     "guest brightness dim 客户 访客 调光", Page.DISPLAY,
                     R.drawable.ic_ui_home_display, indigo);
@@ -1595,6 +1600,11 @@ public final class SettingsActivity extends Activity {
                 });
             });
             ui.footer(islandGroup, getString(R.string.settings_dynamic_island_detail));
+            ui.switchRow(group(null), getString(R.string.settings_lock_screen),
+                    getString(R.string.settings_lock_screen_detail),
+                    panelPrefs.getBoolean(LockScreen.LOCK_PREF, false),
+                    (button, checked) -> panelPrefs.edit()
+                            .putBoolean(LockScreen.LOCK_PREF, checked).apply());
         }
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);

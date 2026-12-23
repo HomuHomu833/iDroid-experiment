@@ -24,4 +24,6 @@
     <string name="settings_dynamic_island_activities">With Live Activities</string>
     <string name="settings_dynamic_island_always">Always</string>
     <string name="settings_dynamic_island_detail">iOS shows its own Dynamic Island where the iPhone 14 has its notch, sized to the interface. With Live Activities, the island appears only while one runs; Always also shows its pill when idle, as on an iPhone. Applies at the next iPhone boot.</string>
+    <string name="settings_lock_screen">Lock Screen</string>
+    <string name="settings_lock_screen_detail">Locks iOS when you leave iDroid or Android\'s screen turns off, and wakes it to its own Lock Screen when you return. Swipe up to unlock. There is no guest passcode, so this is not protection; Android\'s lock is. Restart iOS after turning this on or off.</string>
 </resources>

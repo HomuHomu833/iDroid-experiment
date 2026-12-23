@@ -991,11 +991,15 @@ func jobCmd(args []string) (result error) {
 	carPlay := fl.Bool("carplay", false, "restore the iPhone's CarPlay services on demand")
 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
+	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
 	if *islandFill != "" && *islandFill != "yes" && *islandFill != "no" {
+		usage()
+	}
+	if *lockscreen != "" && *lockscreen != "yes" && *lockscreen != "no" {
 		usage()
 	}
 	// The TV has no phone helpers, IPA migration or phone-specific cache updates.
@@ -1073,9 +1077,23 @@ func jobCmd(args []string) (result error) {
 	if err := syncTweakDaemons(*root, *packages && !isWatch(*root)); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot list the daemons tweaks ask for: %v\n", err)
 	}
-	if !isWatch(*root) && *islandFill != "" {
-		if err := syncSpringBoardIslandFill(*root, *islandFill == "yes"); err != nil {
-			fmt.Fprintf(os.Stderr, "fwprep: cannot set Dynamic Island fill: %v\n", err)
+	if !isWatch(*root) && (*islandFill != "" || *lockscreen != "") {
+		// One write for both keys, so neither sync undoes the other. An empty
+		// -lockscreen keeps the recovery behaviour (SBDontLockEver restored where an
+		// earlier build left the plist without it); an empty -island-fill leaves the
+		// Dynamic Island key as it is.
+		var err error
+		if *lockscreen != "" {
+			var fill *bool
+			if *islandFill != "" {
+				fill = boolPtr(*islandFill == "yes")
+			}
+			err = syncSpringBoardManagedPrefs(*root, true, *lockscreen == "yes", fill)
+		} else {
+			err = syncSpringBoardIslandFill(*root, *islandFill == "yes")
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot set SpringBoard preferences: %v\n", err)
 		}
 	}
 	// The packages' IOKit services too, before what may fail: a boot without packages has

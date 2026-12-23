@@ -138,7 +138,7 @@ The in-app setup guide checks your device automatically. See
    - **Prepare:** unpacks and prepares the firmware on the phone (about two minutes).
 3. **Boot.** The first boot of iOS takes a few minutes at the Apple logo, like setting up a
    newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
-   (there is no lock screen, and the side button does not lock). macOS starts at its login
+   (by default there is no lock screen, and the side button does not lock; Settings → Display and graphics → Lock Screen turns the guest's own Lock Screen on, locking iOS when you leave iDroid and waking it to the Cover Sheet when you return — swipe up to unlock, with no guest passcode, so Android's lock remains the protection). macOS starts at its login
    window instead: sign in as `darwin` with the password `darwin`.
 4. **Add another system** (optional) in **Settings → Device**, and switch between the
    installed ones there. Switching shuts down the one that is running.

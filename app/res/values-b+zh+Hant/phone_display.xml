@@ -21,4 +21,6 @@
     <string name="phone_points_auto_min">自動 · %1$d 點（%3$d× 下 %2$s，最小寬度）</string>
     <string name="phone_points_auto_fallback">自動 · %1$d 點（%3$d× 下 %2$s）</string>
     <string name="phone_points_auto_cpu">自動 · %1$d 點（CPU 2× 下 %2$s）</string>
+    <string name="settings_lock_screen">鎖定畫面</string>
+    <string name="settings_lock_screen_detail">離開 iDroid 或安卓螢幕熄滅時鎖定 iOS，返回時喚醒到 iOS 自己的鎖定畫面。上滑解鎖。訪客沒有密碼，這不提供保護；請依靠安卓的鎖定畫面。開關後請重新啟動 iOS。</string>
 </resources>
