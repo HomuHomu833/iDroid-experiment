@@ -641,13 +641,21 @@ int main() {
     printf("host_tight(no swap, no reading): FAILED\n");
     failures++;
   }
-  // Tracked, idle exit allowed, clean for 10 s; not launching (8), dirty (0x100, 0x200) or ending.
-  constexpr int64_t kTen = 10'000'000'000LL;
-  if (!proc::clean_idle(3, 5, 5 + kTen) || proc::clean_idle(3, 5, 4 + kTen) || proc::clean_idle(0, 0, kTen) ||
-      proc::clean_idle(1, 0, kTen) || proc::clean_idle(3 | 8, 0, kTen) || proc::clean_idle(3 | 0x100, 0, kTen) ||
-      proc::clean_idle(3 | 0x200, 0, kTen) || proc::clean_idle(3 | 0x400, 0, kTen)) {
-    printf("clean_idle: FAILED\n");
-    failures++;
+  // Tracked, idle exit allowed, clean for 10 s; not launching, nor dirty for itself or another.
+  {
+    using S = proc::DirtyState;
+    constexpr int64_t kTen = S::kIdleAfterNs;
+    constexpr uint32_t kBoth = S::kTracked | S::kIdleExit;
+    auto idle = [](uint32_t flags, bool self, bool other, int64_t at, int64_t now) {
+      return S{flags, self, other, at}.idle(now);
+    };
+    if (!idle(kBoth, false, false, 5, 5 + kTen) || idle(kBoth, false, false, 5, 4 + kTen) ||
+        idle(0, false, false, 0, kTen) || idle(S::kTracked, false, false, 0, kTen) ||
+        idle(kBoth | S::kLaunching, false, false, 0, kTen) || idle(kBoth, true, false, 0, kTen) ||
+        idle(kBoth, false, true, 0, kTen)) {
+      printf("DirtyState::idle: FAILED\n");
+      failures++;
+    }
   }
   // Levels by host memory: unchanged where it is ample, floored in bytes on an 8 GB phone.
   {
@@ -703,9 +711,9 @@ int main() {
       }
     }
     // An idle clean daemon goes at any level; a core one, an app or an extension does not for that.
-    if (proc::shed_tier(daemon, 15, small, true) != 1 || proc::shed_tier("/usr/libexec/lsd", 15, small, true) != -1 ||
-        proc::shed_tier(app, 15, small, true) != -1 || proc::shed_tier(share, 15, small, true) != -1 ||
-        proc::shed_tier(webkit, 15, small, true) != -1) {
+    if (proc::shed_tier(daemon, 15, small, false, true) != 1 || proc::shed_tier("/usr/libexec/lsd", 15, small, false, true) != -1 ||
+        proc::shed_tier(app, 15, small, false, true) != -1 || proc::shed_tier(share, 15, small, false, true) != -1 ||
+        proc::shed_tier(webkit, 15, small, false, true) != -1) {
       printf("shed_tier(idle daemon): FAILED\n");
       failures++;
     }
@@ -714,6 +722,80 @@ int main() {
       printf("shed_tier(16 GB, WebKit at 8%% and 5%%): FAILED\n");
       failures++;
     }
+    // A daemon at work stays below the severe level, and goes last once memory is critical;
+    // nothing else is spared for being busy.
+    const char* akd = "/System/Library/PrivateFrameworks/AuthKit.framework/akd";
+    struct {
+      const char* path;
+      long pct;
+      const proc::ShedLevels& levels;
+      int want;
+    } busy_cases[] = {
+        {akd, 8, small, -1}, {akd, 4, small, -1}, {akd, 3, small, 2},
+        {akd, 5, big, -1},   {akd, 3, big, -1},   {akd, 2, big, 2},
+        {akd, 5, tiny, -1},  {akd, 4, tiny, 2},   {daemon, 4, small, -1},
+        {webkit, 8, small, 1}, {widget, 8, small, 0}, {share, 11, small, 0}, {app, 1, small, -1},
+        {"/usr/libexec/securityd", 1, small, -1},
+    };
+    for (const auto& c : busy_cases) {
+      int got = proc::shed_tier(c.path, c.pct, c.levels, true);
+      if (got != c.want) {
+        printf("shed_tier(busy, %ld%%, %s): FAILED (got %d, expected %d)\n", c.pct, c.path, got, c.want);
+        failures++;
+      }
+    }
+  }
+
+  // DirtyState: what libxpc says of a daemon's transactions, with XNU's answers.
+  {
+    using S = proc::DirtyState;
+    constexpr int64_t kSec = 1000000000LL;
+    constexpr int kInval = darwin::EINVAL_, kAlready = darwin::EALREADY_;
+    auto check = [&](const char* what, int64_t got, int64_t want) {
+      if (got == want) return;
+      printf("DirtyState(%s): FAILED (got %lld, expected %lld)\n", what, static_cast<long long>(got),
+             static_cast<long long>(want));
+      failures++;
+    };
+    S s{};
+    check("untracked is never busy", s.busy(0), 0);
+    check("untracked set", s.set(true, true, 0), kInval);
+    check("untracked clear", s.clear(S::kDefer), kInval);
+    check("untracked get", s.get(), 0);
+    check("idle exit without track", s.track(S::kIdleExit, 0), kInval);
+    check("launching without track", s.track(S::kLaunching, 0), kInval);
+    check("defer without idle exit", s.track(S::kTracked | S::kDefer, 0), kInval);
+    check("both defers", s.track(S::kTracked | S::kIdleExit | S::kDefer | S::kDeferAlways, 0), kInval);
+    check("a refused track keeps nothing", s.flags, 0);
+    // What libxpc asks for in a daemon (EnablePressuredExit), then a request.
+    check("track", s.track(S::kTracked | S::kIdleExit | S::kDefer, 100 * kSec), 0);
+    check("get, tracked", s.get(), S::kTracked | S::kIdleExit);
+    check("just launched", s.busy(109 * kSec), 1);
+    check("idle since its launch", s.busy(110 * kSec), 0);
+    check("clean already", s.set(true, false, 110 * kSec), kAlready);
+    check("dirty", s.set(true, true, 200 * kSec), 0);
+    check("dirty already", s.set(true, true, 201 * kSec), kAlready);
+    check("get, dirty", s.get(), S::kTracked | S::kIdleExit | S::kIsDirty);
+    check("busy however long", s.busy(100000 * kSec), 1);
+    check("clean", s.set(true, false, 300 * kSec), 0);
+    check("busy between requests", s.busy(309 * kSec), 1);
+    check("idle", s.busy(310 * kSec), 0);
+    // A later track adds to the first and does not start the wait again.
+    check("track again", s.track(S::kTracked | S::kIdleExit | S::kLaunching, 400 * kSec), 0);
+    check("still idle", s.busy(400 * kSec), 0);
+    check("get, launching", s.get(), S::kTracked | S::kIdleExit | S::kIsLaunching);
+    check("clear nothing", s.clear(0), kInval);
+    check("clear track", s.clear(S::kTracked), kInval);
+    check("clear launching", s.clear(S::kLaunching), 0);
+    check("get, launched", s.get(), S::kTracked | S::kIdleExit);
+    // Another process's mark is apart from its own: busy with either, told of only its own.
+    check("dirty for another", s.set(false, true, 500 * kSec), 0);
+    check("get, dirty for another", s.get(), S::kTracked | S::kIdleExit);
+    check("own mark too", s.set(true, true, 501 * kSec), 0);
+    check("own mark gone", s.set(true, false, 502 * kSec), 0);
+    check("busy for another", s.busy(600 * kSec), 1);
+    check("clean for another", s.set(false, false, 600 * kSec), 0);
+    check("idle again", s.busy(610 * kSec), 0);
   }
 
   // ShedHistory: per-path exponential backoff (20 s -> 640 s), reset after another full

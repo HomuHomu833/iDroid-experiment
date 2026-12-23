@@ -979,7 +979,12 @@ void dyld_record() {
   next.all_image_info_addr = 0x104002000;
   next.all_image_info_size = 192;
   uint32_t execs = self.execs;
+  using Dirty = p::DirtyState;
+  check(p::dirty_control(1, Dirty::kTrack, Dirty::kTracked).err == 0 &&
+        p::dirty_control(1, Dirty::kSet, 1).err == 0 &&
+        p::dirty_control(1, Dirty::kGet, 0).v0 == (Dirty::kTracked | Dirty::kIsDirty), "dirty before exec");
   p::publish_dyld(next, true);
+  check(p::dirty_control(1, Dirty::kGet, 0).v0 == 0 && !self.dirty.busy(0), "exec forgets dirty tracking");
   check(self.execs == execs + 1 && p::dyld_info_of_pid(1, &addr, &size) &&
         addr == next.all_image_info_addr && size == next.all_image_info_size, "exec replaces prior record");
   check(p::update_dyld_info(0x180003000, 256) && !p::update_dyld_info(0x180004000, 256),

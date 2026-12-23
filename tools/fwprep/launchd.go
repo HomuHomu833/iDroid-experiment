@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v38\n"
+const launchdPruneVersion = "p1-2-v39\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -179,7 +179,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.voicemail.vmd",
 	"com.apple.safetyalertsd",
 	"com.apple.sosd",
-	"com.apple.imagent",
 	"com.apple.communicationtrustd",
 	"com.apple.transparencyd",
 	"com.apple.StatusKitAgent",
@@ -267,6 +266,7 @@ var accountServiceLabels = []string{
 	"com.apple.adid",
 	"com.apple.ctkd",
 	"com.apple.identityservicesd",
+	"com.apple.imagent",
 	"com.apple.syncdefaultsd",
 	"com.apple.findmy.findmylocated",
 	"com.apple.icloud.findmydeviced",
@@ -375,6 +375,10 @@ var accountServiceLabels = []string{
 //	com.apple.passd: Wallet's library of passes. Safari asks it before it opens a .pkpass and
 //	refuses the download without it. Tickets and other passes without payment need none of
 //	the Secure Element's services, which stay disabled.
+//	com.apple.imagent: it serves com.apple.hsa-authentication-server, which Settings looks up
+//	as it signs in to an Apple Account, for the two-factor step. With imagent disabled the
+//	lookup fails (#1627). iOS itself asks for one of its services soon after a boot, so it
+//	runs from then on (about 30 MB of its own).
 var launchdReenabledLabels = append([]string{
 	"com.apple.passd",
 	// GPUserExperienceProxy needs GamePolicy to complete gamecontrollerd's Home action.

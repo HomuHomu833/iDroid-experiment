@@ -67,7 +67,7 @@ done; wait
 
 ## Done in the planning session
 
-- Upstream `tiann/iDroid` main (`ba0340b2`) is already merged. Re-check with
+- Upstream `tiann/iDroid` main (`4ea48d7c`) is already merged. Re-check with
   `git fetch https://github.com/tiann/iDroid main && git log HEAD..FETCH_HEAD`.
 - `455e437`: `Knote` back to 200 bytes (`mem_seen` from `ee9b5ac` grew it and broke
   `keventactivetest`'s layout assert).

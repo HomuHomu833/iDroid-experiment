@@ -118,6 +118,96 @@ int main() {
   }
   puts("ok reserved and published child signals");
 
+  // proc_info(PROC_INFO_CALL_DIRTYCONTROL): who may say what of whom. The state itself is
+  // locktest's.
+  {
+    using D = p::DirtyState;
+    namespace d = idroid::darwin;
+    const uint32_t kDaemon = D::kTracked | D::kIdleExit | D::kDefer;
+    bool ok = true;
+    auto expect = [&](const char* what, idroid::trap::Sys got, int err, uint64_t value = 0) {
+      if (got.err == err && got.v0 == value) return;
+      fprintf(stderr, "dirty_control %s: error %d value %llu, expected %d and %llu\n", what, got.err,
+              static_cast<unsigned long long>(got.v0), err, static_cast<unsigned long long>(value));
+      ok = false;
+    };
+    const auto cred_before = p::self().cred;
+    const auto child_before = child.cred;
+    p::self().cred = {};
+    p::self().cred.euid = p::self().cred.ruid = p::self().cred.svuid = 501;
+    child.cred = {};  // root's: this process may not signal it
+    child.ppid = 1;
+    auto& other = table.procs[3];
+    other.used = true;
+    other.pid = 3;
+    other.ppid = 2;
+    other.cred = p::self().cred;
+    expect("no such process", p::dirty_control(99999, D::kGet, 0), d::ESRCH_);
+    expect("track a child", p::dirty_control(2, D::kTrack, kDaemon), 0);
+    expect("track another's child", p::dirty_control(3, D::kTrack, kDaemon), d::EPERM_);
+    expect("set root's", p::dirty_control(2, D::kSet, 1), d::EPERM_);
+    expect("clear root's", p::dirty_control(2, D::kClear, D::kDefer), d::EPERM_);
+    expect("get root's", p::dirty_control(2, D::kGet, 0), 0, D::kTracked | D::kIdleExit);
+    expect("set an untracked one", p::dirty_control(3, D::kSet, 1), d::EINVAL_);
+    expect("track itself", p::dirty_control(1, D::kTrack, D::kTracked), 0);
+    expect("set itself", p::dirty_control(1, D::kSet, 1), 0);
+    expect("get itself", p::dirty_control(1, D::kGet, 0), 0, D::kTracked | D::kIsDirty);
+    child.cred = p::self().cred;
+    expect("set its own user's", p::dirty_control(2, D::kSet, 1), 0);
+    expect("get, set by another", p::dirty_control(2, D::kGet, 0), 0, D::kTracked | D::kIdleExit);
+    expect("unknown flavor", p::dirty_control(2, 9, 0), 0);
+    ok &= child.dirty.by_other && !child.dirty.by_self && p::self().dirty.by_self;
+    child.exited = true;
+    expect("get after its exit", p::dirty_control(2, D::kGet, 0), 0, D::kTracked | D::kIdleExit);
+    expect("set after its exit", p::dirty_control(2, D::kSet, 0), d::ESRCH_);
+    child.exited = false;
+    p::self().cred.euid = 0;
+    expect("root tracks any", p::dirty_control(3, D::kTrack, kDaemon), 0);
+    child.cred = child_before;
+    p::self().cred = cred_before;
+    other.used = false;
+    if (!ok || table.lock.s_.load()) {
+      fprintf(stderr, "dirty_control wrong or lock held\n");
+      return 1;
+    }
+    puts("ok dirty tracking permissions and errors");
+  }
+
+  // Jetsam picks its victims in one look at the table and kills them after it. A daemon that
+  // takes a request in between is left alone.
+  {
+    using D = p::DirtyState;
+    constexpr int64_t kNow = 100000000000LL;  // long after the daemon below went clean
+    const p::ShedLevels levels = p::shed_levels(7594836);  // 8 GB: severe 9%, critical 4%
+    const auto dirty_before = child.dirty;
+    const pid_t host = child.host_pid;
+    snprintf(child.path, sizeof child.path, "/usr/libexec/adid");
+    child.dirty = {};
+    child.dirty.track(D::kTracked | D::kIdleExit, 0);
+    calls = 0;
+    bool ok = p::shed_tier(child.path, 5, levels, child.dirty.busy(kNow)) == 1;  // picked as idle
+    child.dirty.set(true, true, kNow);
+    ok &= !p::shed_picked(2, host, 1, 5, levels, kNow) && !p::shed_picked(2, host, 1, 3, levels, kNow);
+    ok &= calls == 0 && child.killed_by == 0;
+    ok &= p::shed_picked(2, host, 2, 3, levels, kNow) && calls == 1 && target == host && signo == SIGKILL;
+    child.dirty.set(true, false, 0);
+    child.killed_by = 0;
+    ok &= !p::shed_picked(2, host + 1, 1, 5, levels, kNow) && !p::shed_picked(99999, host, 1, 5, levels, kNow);
+    child.exited = true;
+    ok &= !p::shed_picked(2, host, 1, 5, levels, kNow) && calls == 1;
+    child.exited = false;
+    ok &= p::shed_picked(2, host, 1, 5, levels, kNow) && calls == 2 && child.killed_by == p::kKilledByJetsam;
+    child.dirty = dirty_before;
+    child.killed_by = 0;
+    child.path[0] = 0;
+    calls = 0;
+    if (!ok || table.lock.s_.load()) {
+      fprintf(stderr, "jetsam killed a daemon at work, missed an idle one or left the lock held\n");
+      return 1;
+    }
+    puts("ok jetsam leaves a daemon that went to work after it was picked");
+  }
+
   // A kevent watcher reads its EVFILT_PROC targets in one batch (one lock hold per process
   // event, not one a knote): the batch must agree with event_state for each pid, including
   // an exited child and a pid that is gone (its status then from the knote's exit watch),
