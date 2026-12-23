@@ -214,6 +214,8 @@ struct Proc {
   int32_t memlimit[2];            // active and inactive memory limit in MB, from spawn (0: default)
   bool footprint_limit_set;       // task_set_phys_footprint_limit gave footprint_limit (MB, -1: none)
   int32_t footprint_limit;
+  uint32_t dirty;                 // p_memstat_dirty: PROC_DIRTY_* it gave, kDirty* (dirty_control)
+  int64_t clean_since;            // when it was last tracked or became clean (steady clock, ns)
   uint32_t memstat_flags;         // kMemlimit*Fatal, kMemstat*, and the kMemorystatusRelaunch* bits
   uint32_t pcaction;              // p_pcaction: process control state (from spawn or PCONTROL)
   bool sigchld_posted;            // SIGCHLD for this child has been posted (once per child)
@@ -1797,7 +1799,8 @@ void on_exit(int status) {
 // (LMK-killed, every guest process in it). So pid 1, from poll_children, watches the host's
 // MemAvailable and under pressure kills restartable guest processes: on-demand extensions
 // (widget and poster .appex processes, which launchd starts again when asked) below 12%,
-// and non-core system daemons below 6%. Core daemons (including iDroid's own installer and
+// and non-core system daemons below 6%. When Android itself is about to kill (host_tight), idle
+// daemons that are clean go too, as XNU ends them first. Core daemons (including iDroid's own installer and
 // DNS daemons), active camera capture, and foreground apps are never shed.
 MemoryPressure memory_pressure() {
   return g ? g->pressure.load() : MemoryPressure{80, false};
@@ -1917,6 +1920,82 @@ int memstat_entries(int32_t pid, MemstatEntry* out, int cap) {
     ++n;
   }
   return pid && !n ? -1 : n;
+}
+
+// Proc::dirty: the PROC_DIRTY_* of bsd/sys/proc_info.h as TRACK takes them, and our own bits for
+// who made it dirty and for one that is being ended (XNU's P_DIRTY, _SHUTDOWN and _TERMINATED).
+constexpr uint32_t kTrack = 0x1, kAllowIdleExit = 0x2, kDefer = 0x4, kLaunching = 0x8, kDeferAlways = 0x10,
+                   kShutdownOnClean = 0x20;
+constexpr uint32_t kDirtySelf = 0x100, kDirtyOther = 0x200, kEnding = 0x400;
+
+static int64_t steady_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+bool clean_idle(uint32_t dirty, int64_t since_ns, int64_t now_ns) {
+  constexpr uint32_t kWants = kTrack | kAllowIdleExit;
+  return (dirty & kWants) == kWants && !(dirty & (kLaunching | kDirtySelf | kDirtyOther | kEnding)) &&
+         now_ns - since_ns >= 10'000'000'000LL;  // memorystatus_sysprocs_idle_delay_time
+}
+
+// kern_memorystatus.c memorystatus_dirty_track, _set, _get and _clear.
+// shortcut: the state moves no jetsam band, a dirty process turned clean is never killed for
+// SHUTDOWN_ON_CLEAN, and terminate_process does not ask it; do these when launchd's shutdown needs them.
+int dirty_control(int32_t pid, uint32_t flavor, uint32_t flags, int32_t* state) {
+  *state = 0;
+  const bool may_kill = (flavor != 2 && flavor != 4) || may_signal(pid, 9 /*SIGKILL*/);
+  const uint32_t euid = cred().euid;
+  const int64_t now = steady_ns();
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p || (p->exited && flavor != 3)) return d::ESRCH_;
+  const bool own = p == &self();
+  if (!may_kill) return d::EPERM_;
+  switch (flavor) {
+    case 1:  // PROC_DIRTYCONTROL_TRACK: the flags add up
+      if (!own && p->ppid != self().pid && euid != 0) return d::EPERM_;
+      if (p->dirty & kEnding) return d::EBUSY_;
+      if ((flags & (kAllowIdleExit | kLaunching)) && !(flags & kTrack)) return d::EINVAL_;
+      if ((flags & kDefer) && (flags & kDeferAlways)) return d::EINVAL_;
+      if ((flags & (kDefer | kDeferAlways)) && !(flags & kAllowIdleExit)) return d::EINVAL_;
+      if (!(p->dirty & kTrack)) p->clean_since = now;
+      p->dirty |= flags & (kTrack | kAllowIdleExit | kDefer | kLaunching | kDeferAlways | kShutdownOnClean);
+      return 0;
+    case 2: {  // PROC_DIRTYCONTROL_SET: flags is whether it is dirty
+      const uint32_t bit = own ? kDirtySelf : kDirtyOther;
+      if (!(p->dirty & kTrack)) return d::EINVAL_;
+      if (flags && (p->dirty & kEnding)) return d::EBUSY_;
+      if (!flags == !(p->dirty & bit)) return d::EALREADY_;
+      p->dirty ^= bit;
+      if (!(p->dirty & (kDirtySelf | kDirtyOther))) p->clean_since = now;
+      return 0;
+    }
+    case 3:  // PROC_DIRTYCONTROL_GET
+      if (p->dirty & kTrack)
+        *state = static_cast<int32_t>((p->dirty & (kTrack | kAllowIdleExit | kLaunching)) |
+                                      (p->dirty & kDirtySelf ? 0x4 /*PROC_DIRTY_IS_DIRTY*/ : 0));
+      return 0;
+    case 4:  // PROC_DIRTYCONTROL_CLEAR
+      if (!(p->dirty & kTrack) || !(flags & (kLaunching | kDefer | kDeferAlways))) return d::EINVAL_;
+      if (flags & kLaunching) p->dirty &= ~kLaunching;
+      if (flags & (kDefer | kDeferAlways)) p->dirty &= ~(kDefer | kDeferAlways);
+      return 0;
+  }
+  return 0;
+}
+
+// Marks a clean idle process as ending, so that it can no longer turn dirty (SET is EBUSY); false
+// when it is not clean any more. release undoes it.
+static bool claim_idle(int32_t pid, int32_t host, int64_t now, bool release = false) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p || p->exited || p->host_pid != host) return false;
+  if (release) p->dirty &= ~kEnding;
+  else if (!clean_idle(p->dirty, p->clean_since, now)) return false;
+  else p->dirty |= kEnding;
+  return true;
 }
 
 bool memstat_state(int32_t pid, uint32_t clear, uint32_t set, uint32_t* was, int32_t* priority) {
@@ -2109,7 +2188,7 @@ ShedLevels shed_levels(long total_kb) {
   return l;
 }
 
-int shed_tier(const char* path, long pct, const ShedLevels& levels) {
+int shed_tier(const char* path, long pct, const ShedLevels& levels, bool idle_daemon) {
   if (!path) return -1;
   const std::string_view gp(path);
   if (gp.find(".appex/") != std::string_view::npos) {
@@ -2117,10 +2196,19 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels) {
     if (is_early_shed_appex(path)) return 0;  // on-demand: restarted when asked again
     return pct < levels.interactive_pct ? 0 : -1;
   }
-  if (pct < levels.severe_pct && !is_protected_daemon(path) && gp.find(".app/") == std::string_view::npos &&
+  if ((pct < levels.severe_pct || idle_daemon) && !is_protected_daemon(path) && gp.find(".app/") == std::string_view::npos &&
       (gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/")))
     return 1;  // a non-core system daemon binary, never an app or protected daemon
   return -1;
+}
+
+// Set from an 8 GB phone's lmkd log: at each of its 264 kills around three runs of iOS it had 27 to
+// 197 MB free and at least 40% of its memory's size swapped out; healthy it had 140 MB free too, but
+// 12% swapped out. Android's watermarks hardly grow with memory, so the free part is capped.
+bool host_tight(long total_kb, long avail_kb, long free_kb, long swap_total_kb, long swap_free_kb) {
+  if (total_kb <= 0 || free_kb < 0 || swap_free_kb < 0) return false;
+  return avail_kb < total_kb / 4 && free_kb < std::min(total_kb / 100 * 3, 256L * 1024) &&
+         swap_total_kb - swap_free_kb >= total_kb / 3;
 }
 
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
@@ -2187,12 +2275,13 @@ void shed_under_pressure() {
   if (now - last < 1000000000LL) return;
   if (!last_ns.compare_exchange_strong(last, now)) return;
 
-  long total_kb = 0, avail_kb = -1, swap_total_kb = 0, swap_free_kb = 0;
+  long total_kb = 0, avail_kb = -1, free_kb = -1, swap_total_kb = 0, swap_free_kb = 0;
   int seen = 0;
   if (FILE* f = fopen("/proc/meminfo", "re")) {
     char line[128];
-    while (seen < 4 && fgets(line, sizeof line, f)) {
+    while (seen < 5 && fgets(line, sizeof line, f)) {
       if (sscanf(line, "MemTotal: %ld", &total_kb) == 1) { ++seen; continue; }
+      if (sscanf(line, "MemFree: %ld", &free_kb) == 1) { ++seen; continue; }
       if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) { ++seen; continue; }
       if (sscanf(line, "SwapTotal: %ld", &swap_total_kb) == 1) { ++seen; continue; }
       if (sscanf(line, "SwapFree: %ld", &swap_free_kb) == 1) { ++seen; continue; }
@@ -2227,7 +2316,8 @@ void shed_under_pressure() {
       if (is_early_shed_appex(p.path)) ++early_appex;
     }
   }
-  const int budget = shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
+  const bool tight = host_tight(total_kb, avail_kb, free_kb, swap_total_kb, swap_free_kb);
+  const int budget = tight ? 16 : shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
   g->pressure.store({static_cast<int16_t>(budget && pct >= 20 ? 20 : pct), false});
   const uint32_t note_was = g->mem_pressure.load();
   const uint32_t note = pressure_of(g->pressure.load().level, note_was);
@@ -2239,6 +2329,7 @@ void shed_under_pressure() {
     int32_t pid;
     int32_t host;
     int tier;
+    bool idle;  // only as a clean idle daemon: claim_idle first
     char path[256];
   };
   static thread_local Victim victims[kMaxProcs];
@@ -2251,8 +2342,11 @@ void shed_under_pressure() {
       // (JETSAM_PRIORITY_FOREGROUND_SUPPORT, 90, and above) last: a Settings pane in use, a share
       // sheet, the app's own keyboard. Shedding here never goes that far.
       if (p.jetsam_priority >= kJetsamForegroundSupport) continue;
-      const int tier = shed_tier(p.path, pct, levels);
+      int tier = shed_tier(p.path, pct, levels);
+      const bool idle = tier < 0 && tight && clean_idle(p.dirty, p.clean_since, now);
+      if (idle) tier = shed_tier(p.path, pct, levels, true);
       if (tier < 0) continue;
+      victims[n].idle = idle;
       victims[n].pid = p.pid;
       victims[n].host = p.host_pid;
       victims[n].tier = tier;
@@ -2270,11 +2364,15 @@ void shed_under_pressure() {
     for (int i = 0; i < n && killed < budget; ++i) {
       if (victims[i].tier != tier) continue;
       if (!history.may_shed(victims[i].path, now, severe)) continue;
-      if (sigkill_from(victims[i].pid, victims[i].host, kKilledByJetsam) != 0) continue;
+      if (victims[i].idle && !claim_idle(victims[i].pid, victims[i].host, now)) continue;
+      if (sigkill_from(victims[i].pid, victims[i].host, kKilledByJetsam) != 0) {
+        if (victims[i].idle) claim_idle(victims[i].pid, victims[i].host, now, true);
+        continue;
+      }
       ++killed;
       history.shed(victims[i].path, now);
-      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)",
-           victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb);
+      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB, free %ld)",
+           victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb, free_kb);
     }
   }
 }
@@ -4355,7 +4453,7 @@ static void wake_after_kill(int32_t gpid, pid_t hpid) {
 
 // The action of XNU's proc_terminate(pid, &sig): it sends the chosen signal and its caller
 // (launchd) then waits for the process to exit; libproc takes the signal from proc_info's
-// return value. iDroid has no memorystatus dirty state, so use the clean-process SIGKILL
+// return value. The dirty state is not asked (see dirty_control): use the clean-process SIGKILL
 // path that launchd takes for the loginwindow prelogin jobs.
 int terminate_process(int32_t gpid) {
   pid_t hpid;

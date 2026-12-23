@@ -589,6 +589,34 @@ int main() {
   check_budget(16000000, 3520000, 0, 0, 33, 1);
   check_budget(16000000, 3520000, 0, 0, 48, 8);
   check_budget(16000000, 5600000, 16000000, 8000000, 48, 0);  // 35% available
+  // About to be killed: numbers of an 8 GB phone at Android's kills, then healthy ones.
+  struct {
+    long avail, free, swap_free;
+    bool want;
+  } hosts[] = {
+      {1245716, 95160, 9075460, true},   {1205060, 155284, 9287568, true}, {1100000, 49136, 9340904, true},
+      {2047756, 140640, 11689124, false},  // iOS closed: as little free, little swapped out
+      {2047756, 140640, 9075460, false},   // plenty available
+      {1245716, 600000, 9075460, false},   // plenty free
+      {1245716, -1, 9075460, false},       // no reading
+  };
+  for (const auto& c : hosts)
+    if (proc::host_tight(7377328, c.avail, c.free, 12582908, c.swap_free) != c.want) {
+      printf("host_tight(%ld, %ld, %ld): FAILED (expected %d)\n", c.avail, c.free, c.swap_free, c.want);
+      failures++;
+    }
+  if (proc::host_tight(7377328, 1245716, 95160, 0, 0) || proc::host_tight(0, 0, 0, 0, 0)) {
+    printf("host_tight(no swap, no reading): FAILED\n");
+    failures++;
+  }
+  // Tracked, idle exit allowed, clean for 10 s; not launching (8), dirty (0x100, 0x200) or ending.
+  constexpr int64_t kTen = 10'000'000'000LL;
+  if (!proc::clean_idle(3, 5, 5 + kTen) || proc::clean_idle(3, 5, 4 + kTen) || proc::clean_idle(0, 0, kTen) ||
+      proc::clean_idle(1, 0, kTen) || proc::clean_idle(3 | 8, 0, kTen) || proc::clean_idle(3 | 0x100, 0, kTen) ||
+      proc::clean_idle(3 | 0x200, 0, kTen) || proc::clean_idle(3 | 0x400, 0, kTen)) {
+    printf("clean_idle: FAILED\n");
+    failures++;
+  }
   // Levels by host memory: unchanged where it is ample, floored in bytes on an 8 GB phone.
   {
     const proc::ShedLevels big = proc::shed_levels(15447572);  // a 16 GB phone
@@ -641,6 +669,13 @@ int main() {
         printf("shed_tier(8 GB, %ld%%, %s): FAILED (got %d, expected %d)\n", c.pct, c.path, got, c.want);
         failures++;
       }
+    }
+    // An idle clean daemon goes at any level; a core one, an app or an extension does not for that.
+    if (proc::shed_tier(daemon, 15, small, true) != 1 || proc::shed_tier("/usr/libexec/lsd", 15, small, true) != -1 ||
+        proc::shed_tier(app, 15, small, true) != -1 || proc::shed_tier(share, 15, small, true) != -1 ||
+        proc::shed_tier(webkit, 15, small, true) != -1) {
+      printf("shed_tier(idle daemon): FAILED\n");
+      failures++;
     }
     // A 16 GB host still keeps WebKit until 6%.
     if (proc::shed_tier(webkit, 8, big) != -1 || proc::shed_tier(webkit, 5, big) != 1) {

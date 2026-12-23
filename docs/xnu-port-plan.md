@@ -495,8 +495,8 @@ dyld does on failure before deciding).
   `memorystatus_control` moves it; a port action naming a valid port the caller holds no send
   right for (a receive right alone, a name not in its space) is `EINVAL`, as
   `ipc_typed_port_copyin_send` refuses it. Test: `spawnpolicy`.
-- **`posix_spawn`**, still open: QoS clamp and thread limit (not kept), dirty tracking
-  and RunningBoard assertions for the active state, `POSIX_CRED_LOGIN` (no login name is kept). `SETSCHEDPARAM`/`SETSCHEDULER` are
+- **`posix_spawn`**, still open: QoS clamp and thread limit (not kept), RunningBoard
+  assertions for the active state, `POSIX_CRED_LOGIN` (no login name is kept). `SETSCHEDPARAM`/`SETSCHEDULER` are
   ignored as XNU ignores them; `DISABLE_ASLR`/`RESLIDE`/`HIGH_BITS_ASLR` cannot be honored on
   the host's mappings.
 - Done: **`hw.optional.*`** checked by hand against `kern_mib.c` and `arm_features.inc`: every
@@ -683,7 +683,11 @@ ports, how a child ended (`terminate_with_payload` and `abort_with_payload` leav
 reason), kqueue contents and signals by audit token (`tests/guest/procinfo.c`).
 `memorystatus_control` asks for root or the entitlement, keeps limits, managed and freezable
 states and lenient mode, and refuses what a release kernel does; before, unknown commands
-succeeded (`tests/guest/memstat.c`). `SIGEV_KEVENT` tells a kqueue of a finished aio request,
+succeeded (`tests/guest/memstat.c`). `DIRTYCONTROL` keeps what a daemon says of itself: tracked, may
+exit when idle, launching, dirty (`proc::dirty_control`, `tests/guest/procinfo.c`). Pid 1 ends the
+clean ones after XNU's 10 s when Android is about to kill for memory (`proc::host_tight`). Gaps: the
+state moves no jetsam band, `proc_terminate` does not ask it, and `SHUTDOWN_ON_CLEAN` ends nothing.
+`SIGEV_KEVENT` tells a kqueue of a finished aio request,
 and filters XNU refuses are refused (`tests/guest/kqaio.c`). `csops` has
 `CS_OPS_CDHASH_WITH_INFO`. `host_statistics` had been answering with `host_info`'s flavors, so
 `HOST_LOAD_INFO` and `HOST_CPU_LOAD_INFO` were wrong; both now follow `host.c`, with

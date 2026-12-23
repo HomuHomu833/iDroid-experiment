@@ -290,7 +290,18 @@ struct ShedLevels {
 ShedLevels shed_levels(long total_kb);
 // The tier a guest process at path is shed in with pct% of host memory available (0 first,
 // then 1), or -1 when it is not shed at that level.
-int shed_tier(const char* path, long pct, const ShedLevels& levels);
+// A clean idle daemon (clean_idle) that is not a core one goes in tier 1 whatever the level.
+int shed_tier(const char* path, long pct, const ShedLevels& levels, bool idle_daemon = false);
+// Whether Android is about to kill for memory although MemAvailable still looks fine: free
+// memory is nearly gone and most of what can be swapped out already is, so what is left cannot
+// be freed fast enough. Free memory alone says nothing: a healthy host keeps it as low.
+bool host_tight(long total_kb, long avail_kb, long free_kb, long swap_total_kb, long swap_free_kb);
+// PROC_INFO_CALL_DIRTYCONTROL (XNU proc_dirtycontrol): flavor TRACK 1, SET 2, GET 3, CLEAR 4 on
+// pid, with flags its argument. A Darwin error, or 0 with *state what GET answers.
+int dirty_control(int32_t pid, uint32_t flavor, uint32_t flags, int32_t* state);
+// Whether a process with these dirty flags, clean since since_ns, may be ended without a word:
+// it asked to be tracked and allows it, holds nothing unsaved and has been so for XNU's 10 s.
+bool clean_idle(uint32_t dirty, int64_t since_ns, int64_t now_ns);
 // Maximum processes to shed this tick given host memory and the live count of
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,

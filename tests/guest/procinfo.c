@@ -295,6 +295,26 @@ static void rest(void) {
   check("KERNMSGBUF", geteuid() ? fails(n, EPERM) : n > 2 && !b[n - 1] && b[n - 2] == '\n');
   errno = 0;
   check("DIRTYCONTROL of no process is ESRCH", fails(__proc_info(8, 99999, 3, 0, NULL, 0), ESRCH));
+  // TRACK 1, SET 2, GET 3, CLEAR 4; PROC_DIRTY_TRACK 1, _ALLOW_IDLE_EXIT 2, _IS_DIRTY 4 (GET),
+  // _DEFER 4 (TRACK), _LAUNCH_IN_PROGRESS 8, _DEFER_ALWAYS 0x10.
+  const int me = getpid();
+#define DIRTY(flavor, arg) (errno = 0, __proc_info(8, me, flavor, arg, NULL, 0))
+  check("not tracked: GET is 0", DIRTY(3, 0) == 0);
+  check("not tracked: SET is EINVAL", fails(DIRTY(2, 1), EINVAL));
+  check("not tracked: CLEAR is EINVAL", fails(DIRTY(4, 8), EINVAL));
+  check("TRACK: idle exit needs tracking", fails(DIRTY(1, 2), EINVAL));
+  check("TRACK: launching needs tracking", fails(DIRTY(1, 8), EINVAL));
+  check("TRACK: one way to defer", fails(DIRTY(1, 0x17), EINVAL));
+  check("TRACK: deferring needs idle exit", fails(DIRTY(1, 5), EINVAL));
+  check("TRACK, launching", DIRTY(1, 1 | 8) == 0 && DIRTY(3, 0) == (1 | 8));
+  check("TRACK adds up", DIRTY(1, 1 | 2) == 0 && DIRTY(3, 0) == (1 | 2 | 8));
+  check("CLEAR ends launching", DIRTY(4, 8) == 0 && DIRTY(3, 0) == (1 | 2));
+  check("CLEAR of nothing is EINVAL", fails(DIRTY(4, 0), EINVAL));
+  check("SET clean when clean is EALREADY", fails(DIRTY(2, 0), EALREADY));
+  check("SET dirty", DIRTY(2, 1) == 0 && DIRTY(3, 0) == (1 | 2 | 4));
+  check("SET dirty again is EALREADY", fails(DIRTY(2, 1), EALREADY));
+  check("SET clean", DIRTY(2, 0) == 0 && DIRTY(3, 0) == (1 | 2));
+#undef DIRTY
 }
 
 int main(void) {

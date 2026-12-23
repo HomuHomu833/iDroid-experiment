@@ -1678,8 +1678,8 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
     }
     case 7: {  // PROC_INFO_CALL_TERMINATE: libproc's proc_terminate
       // XNU chooses SIGKILL for a tracked, clean process and SIGTERM otherwise, sends the
-      // signal, and returns it as proc_info's result. iDroid does not track memorystatus
-      // dirty state, so take the clean-process path launchd expects for the prelogin jobs.
+      // signal, and returns it as proc_info's result. The dirty state is not asked here
+      // (proc::dirty_control): take the clean-process path launchd expects for the prelogin jobs.
       if (pid <= 0) return Sys::fail(d::EINVAL_);
       if (pid == caller) return Sys::fail(d::EPERM_);
       // XNU finds the process before checking whether the caller may signal it.
@@ -1691,10 +1691,11 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
     }
     case 5:  // SETCONTROL: only for the caller itself
       return pid == caller ? set_control(flavor, a[3], buf, cap) : Sys::fail(d::EINVAL_);
-    case 8:  // DIRTYCONTROL
-      // shortcut: a dirty state is neither kept nor told; keep it when proc_terminate has to choose
-      // SIGTERM for a dirty process.
-      return proc::exit_record(pid, &record) ? Sys::ok() : Sys::fail(d::ESRCH_);
+    case 8: {  // DIRTYCONTROL
+      int32_t state;
+      const int e = proc::dirty_control(pid, static_cast<uint32_t>(flavor), static_cast<uint32_t>(a[3]), &state);
+      return e ? Sys::fail(e) : Sys::ok(static_cast<uint32_t>(state));
+    }
     case 4: return kernel_messages(buf, cap);
     case 6: {  // PIDFILEPORTINFO: proc_pidfdinfo's flavors 2, 3, 5 and 6 of a file port's file
       if (flavor != 2 && flavor != 3 && flavor != 5 && flavor != 6) return Sys::fail(d::EINVAL_);
