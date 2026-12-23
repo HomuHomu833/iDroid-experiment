@@ -1485,7 +1485,14 @@ enum class Sender { kTask, kKernel };
 
 struct WireDesc { uint8_t bytes[16]; };
 
-uint64_t scan_msg_descriptors(const uint8_t* buf, uint32_t size, uint32_t bits,
+// Part of a message being sent: a task's is in its own memory, which may not be there.
+bool take(Sender sender, void* dst, const uint8_t* src, size_t n) {
+  if (sender == Sender::kTask) return trap::copy_in(dst, reinterpret_cast<uint64_t>(src), n);
+  memcpy(dst, src, n);
+  return true;
+}
+
+uint64_t scan_msg_descriptors(Sender sender, const uint8_t* buf, uint32_t size, uint32_t bits,
                               uint32_t* count_out, WireDesc* small, std::vector<WireDesc>* extra,
                               const uint8_t** after_out) {
   if (size < 24) return MACH_SEND_MSG_TOO_SMALL;
@@ -1498,7 +1505,7 @@ uint64_t scan_msg_descriptors(const uint8_t* buf, uint32_t size, uint32_t bits,
   const uint8_t* p = buf + 24;
   const uint8_t* end = buf + size;
   uint32_t count = 0;
-  memcpy(&count, p, 4);
+  if (!take(sender, &count, p, 4)) return MACH_SEND_INVALID_DATA;
   p += 4;
   if (count > (size - 28) / 12) return MACH_SEND_MSG_TOO_SMALL;
   uint64_t ports = 0;
@@ -1506,11 +1513,11 @@ uint64_t scan_msg_descriptors(const uint8_t* buf, uint32_t size, uint32_t bits,
     if (end - p < 12) return MACH_SEND_MSG_TOO_SMALL;
     uint8_t local_q[16];
     uint8_t* q = (small && extra) ? (i < 4 ? small[i].bytes : extra->emplace_back().bytes) : local_q;
-    memcpy(q, p, 12);
+    if (!take(sender, q, p, 12)) return MACH_SEND_INVALID_DATA;
     const uint8_t type = q[11];
     if (type > 4) return MACH_SEND_INVALID_TYPE;
     if (end - p < static_cast<ptrdiff_t>(desc_size(type))) return MACH_SEND_MSG_TOO_SMALL;
-    if (type != 0) memcpy(q + 12, p + 12, 4);
+    if (type != 0 && !take(sender, q + 12, p + 12, 4)) return MACH_SEND_INVALID_DATA;
     if (type >= 1 && type <= 3 && q[9] > 1) return MACH_SEND_INVALID_TYPE;  // physical (0) or virtual (1)
     if (type == 0 || type == 4) {
       ++ports;
@@ -1553,19 +1560,33 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
   if (local && m->reply_right == R_NONE) m->reply_right = result_type(local_disp);
   const uint8_t* p = buf + 24;
   const uint8_t* end = buf + size;
+  uint32_t count = 0;
+  WireDesc small[4];
+  std::vector<WireDesc> extra;
   if (bits & 0x80000000u) {
     // The descriptor count and every descriptor are checked against the bytes actually sent
     // before any of them is read for its contents or any right is taken.
     // The IPC lock does not protect the sender's bytes. Use the same snapshot
     // for both passes, without copying a potentially large inline body.
     // Grow only as far as validation reaches, even for a huge declared count.
-    uint32_t count = 0;
-    WireDesc small[4];
-    std::vector<WireDesc> extra;
-    if (uint64_t err = scan_msg_descriptors(buf, size, bits, &count, small, &extra, &p)) {
+    if (uint64_t err = scan_msg_descriptors(sender, buf, size, bits, &count, small, &extra, &p)) {
       destroy_msg(m);
       return err;
     }
+  }
+  if (p > end) {
+    destroy_msg(m);
+    return MACH_SEND_INVALID_DATA;
+  }
+  // The rest of the bytes before any right is taken: a send that cannot be read takes none.
+  if (p != end) {
+    m->init_body(static_cast<uint32_t>(end - p));
+    if (!take(sender, m->body, p, m->body_len)) {
+      destroy_msg(m);
+      return MACH_SEND_INVALID_DATA;
+    }
+  }
+  if (bits & 0x80000000u) {
     m->descs = shm::make<Desc>(count ? count : 1);
     for (uint32_t i = 0; i < count; ++i) {
       Desc& d = m->descs[i];
@@ -1670,14 +1691,6 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
       }
       m->ndesc = i + 1;
     }
-  }
-  if (p > end) {
-    destroy_msg(m);
-    return MACH_SEND_INVALID_DATA;
-  }
-  if (p != end) {
-    m->init_body(static_cast<uint32_t>(end - p));
-    memcpy(m->body, p, m->body_len);
   }
   *out = m;
   return MACH_MSG_SUCCESS;
@@ -4642,8 +4655,18 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
 
 static __attribute__((noinline)) uint64_t serve_kobject_message(trap::Ctx& c, const MsgArgs& a,
                                                                 mig::Kobj kind, uint64_t kdata,
-                                                                int32_t kpid, uint8_t* buf) {
-  mig::Request rq{a.bits, a.send_size, a.remote, a.local, a.voucher, a.id, buf + 24};
+                                                                int32_t kpid) {
+  // The request is read from a copy: its memory may not be there, or change as it is read.
+  uint8_t small[1024];
+  std::vector<uint8_t> large;
+  const uint32_t size = a.send_size - 24;
+  uint8_t* body = small;
+  if (size > sizeof small) {
+    large.resize(size);
+    body = large.data();
+  }
+  if (size && !trap::copy_in(body, a.buf + 24, size)) return MACH_SEND_INVALID_DATA;
+  mig::Request rq{a.bits, a.send_size, a.remote, a.local, a.voucher, a.id, body};
   rq.kobj_data = kdata;
   rq.kobj_pid = kpid;
   if (!mig::parse(rq)) return MACH_SEND_INVALID_DATA;
@@ -4748,7 +4771,7 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
               port_alive(re->port, re->port_gen);
           if (send_right_disp && caller_has_right && g->ports[re->port].kind == Kind::kNormal &&
               g->ports[re->port].count >= g->ports[re->port].qlimit) {
-            if (uint64_t err = scan_msg_descriptors(buf, a.send_size, a.bits, nullptr, nullptr, nullptr, nullptr)) {
+            if (uint64_t err = scan_msg_descriptors(Sender::kTask, buf, a.send_size, a.bits, nullptr, nullptr, nullptr, nullptr)) {
               return err;
             }
             if (send_nonblock || (has_send_timeout && a.timeout_ms > 0 && remaining_ns(send_deadline) <= 0)) {
@@ -4836,7 +4859,7 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
       break;
     }
     if (kind != mig::Kobj::kNone) {
-      uint64_t reply_err = serve_kobject_message(c, a, kind, kdata, kpid, buf);
+      uint64_t reply_err = serve_kobject_message(c, a, kind, kdata, kpid);
       if (reply_err) return reply_err;
     }
   }

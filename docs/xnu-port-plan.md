@@ -244,6 +244,12 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
   - The same for every call that takes a path or a name (`tests/guest/pathfault.c`): it is copied
     in once, as XNU's `copyinstr` does, so 1024 bytes without an end are `ENAMETOOLONG`. So are an
     attribute's name over 127 bytes, a shared memory object's over 31 and a semaphore's over 30.
+  - The same for what was still read or answered in place (`tests/guest/iofault.c`): writes to a
+    control socket, vectors, `getattrlist`'s answer, `sigaction`, `sigprocmask`, `sigaltstack`,
+    `sigreturn`, and Mach messages: `MACH_SEND_INVALID_DATA`, before any right in a descriptor is
+    taken. A request to the kernel is read from a copy, so another thread cannot change it
+    half way. A signal whose frame does not fit the stack ends the process with `SIGILL`, as
+    XNU's `sendsig` does. `sigaction` of `SIGKILL` or `SIGSTOP` is `EINVAL` even to ask.
   - Still open: `SIOCGCONNINFO`'s TCP data (`CIAUX_TCP`) and its answer for a socket not
     connected (`tests/guest/network.c` wants the error); `TIOCSTAT` (control-T's status line),
     `TIOCUCNTL`; `DKIOCGETPROVISIONSTATUS`, `DKIOCGETPHYSICALEXTENT`, `DKIOCGETFIRMWAREPATH`,

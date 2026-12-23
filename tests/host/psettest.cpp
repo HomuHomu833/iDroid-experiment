@@ -129,6 +129,31 @@ static void check(bool ok, const char* what) {
   }
 }
 
+// A page in the guest's range, one for each thread: ikernel reads a task's memory only there.
+static uint8_t* guest_page() {
+  static thread_local uint8_t* arena = nullptr;
+  if (!arena) {
+    constexpr size_t kCap = 4096;
+    const uint64_t hints[] = {vm::kGuestLo, 0x200000000ull, 0x300000000ull, 0x400000000ull};
+    for (uint64_t hint : hints) {
+      void* p = mmap(reinterpret_cast<void*>(hint), kCap, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (p == MAP_FAILED) continue;
+      if (vm::range_in_guest(reinterpret_cast<uint64_t>(p), kCap)) {
+        arena = static_cast<uint8_t*>(p);
+        break;
+      }
+      munmap(p, kCap);
+    }
+  }
+  return arena;
+}
+
+static uint64_t guest_copy(const void* data, size_t n) {
+  uint8_t* page = guest_page();
+  return page ? reinterpret_cast<uint64_t>(memcpy(page + 2048, data, n)) : 0;
+}
+
 static uint64_t send_msg(uint32_t dest, uint32_t remote_disp, uint32_t msgid, uint32_t local = 0,
                          uint32_t local_disp = 0, uint32_t body_bytes = 0) {
   uint8_t buf[256] = {};
@@ -147,7 +172,7 @@ static uint64_t send_msg(uint32_t dest, uint32_t remote_disp, uint32_t msgid, ui
   a.remote = dest;
   a.local = local;
   a.id = msgid;
-  a.buf = reinterpret_cast<uint64_t>(buf);
+  a.buf = guest_copy(buf, sizeof buf);
   return ipc::mach_msg(ctx, a);
 }
 
@@ -167,21 +192,7 @@ static uint64_t recv_one(uint32_t name, uint32_t* out_id = nullptr, uint32_t* ou
 }
 
 static bool port_in_any_set(uint32_t name) {
-  static uint8_t* arena = nullptr;
-  if (!arena) {
-    constexpr size_t kCap = 4096;
-    const uint64_t hints[] = {vm::kGuestLo, 0x200000000ull, 0x300000000ull, 0x400000000ull};
-    for (uint64_t hint : hints) {
-      void* p = mmap(reinterpret_cast<void*>(hint), kCap, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (p == MAP_FAILED) continue;
-      if (vm::range_in_guest(reinterpret_cast<uint64_t>(p), kCap)) {
-        arena = static_cast<uint8_t*>(p);
-        break;
-      }
-      munmap(p, kCap);
-    }
-  }
+  uint8_t* arena = guest_page();
   if (!arena) return false;
   auto* st = reinterpret_cast<int32_t*>(arena + 16);
   auto* cnt = reinterpret_cast<uint32_t*>(arena);

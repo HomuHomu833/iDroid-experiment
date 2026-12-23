@@ -2797,8 +2797,8 @@ Sys ulock_result(uint32_t op, int err, uint64_t value = 0) {
 // for the value it saw, so a signal that came first is never lost, and returns EINTR:
 // libpthread treats that as a wakeup and settles S itself (one waiter fewer).
 uint32_t* cv_useq(uint64_t cv) {
-  uint32_t bits;
-  memcpy(&bits, reinterpret_cast<void*>(cv + 12), 4);
+  uint32_t bits = 0;
+  copy_in(&bits, cv + 12, 4);
   bool misalign = (bits >> 29) & 1;
   return reinterpret_cast<uint32_t*>(cv + (misalign ? 24 : 32));
 }
@@ -3674,8 +3674,8 @@ static bool is_loopback_addr(const sockaddr_storage& ss) {
 }
 
 static bool is_loopback_darwin_addr(uint64_t addr, uint64_t len) {
-  if (!addr || len < 8 || !vm::range_in_guest(addr, len < 28 ? len : 28)) return false;
-  const auto* p = gp<uint8_t>(addr);
+  uint8_t p[28];
+  if (!addr || len < 8 || !copy_in(p, addr, std::min<uint64_t>(len, sizeof p))) return false;
   uint8_t af = p[1];
   if (af == 2 /*AF_INET*/ && len >= 8) return p[4] == 127;
   if (af == 30 /*Darwin AF_INET6*/ && len >= 24) {
@@ -4126,13 +4126,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (dgram && net_route_fd(fd)) return net_route_write(fd, args[0], len);
       if (dgram && net_ctl_fd(fd)) {
         if (len > 65536) return Sys::fail(d::EINVAL_);
-        if (len && !vm::range_in_guest(args[0], len)) return Sys::fail(d::EFAULT_);
-        return net_ctl_write(fd, buf, len);
+        std::vector<uint8_t> message(len);
+        if (len && !copy_in(message.data(), args[0], len)) return Sys::fail(d::EFAULT_);
+        return net_ctl_write(fd, message.data(), len);
       }
-      if (!guarded && log_on(Log::kTrap) && len < 1024 && vm::range_in_guest(args[0], len)) {
-        char t[200];
-        size_t m = len < sizeof t - 1 ? len : sizeof t - 1;
-        memcpy(t, buf, m);
+      char t[200];
+      if (const size_t m = std::min(len, sizeof t - 1);
+          !guarded && log_on(Log::kTrap) && len < 1024 && copy_in(t, args[0], m)) {
         for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
         t[m] = 0;
         logf("  write fd %d: %s", fd, t);
@@ -4144,11 +4144,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const bool quiet = socket_nosigpipe(fd);
       long r = pipe_write(fd, [&] { return quiet ? send(fd, buf, len, MSG_NOSIGNAL) : write(fd, buf, len); },
                           [len](size_t written) { return written < len; });
-      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) &&
-          vm::range_in_guest(args[0], len > 900 ? 900 : len)) {
+      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
-        logf("[pid %d fd %d] %.*s", proc::self_pid(), fd,
-             static_cast<int>(len > 900 ? 900 : len), static_cast<char*>(buf));
+        char text[900];
+        const size_t m = std::min(len, sizeof text);
+        if (copy_in(text, args[0], m)) logf("[pid %d fd %d] %.*s", proc::self_pid(), fd, static_cast<int>(m), text);
+        errno = EBADF;
       }
       return transfer(fd, true, write_result(fd, host(r), true));
     }
@@ -4173,11 +4174,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       auto* iov = gp<iovec>(a[1]);
       int cnt = static_cast<int>(a[2]);
       ssize_t r = readv(fd, iov, cnt);
-      if (r < 0 && errno == EFAULT && cnt > 0 && cnt <= 1024 &&
-          vm::range_in_guest(a[1], static_cast<size_t>(cnt) * sizeof(iovec))) {
+      if (r < 0 && errno == EFAULT && cnt > 0 && cnt <= 1024) {
         bool hit = false;
-        for (int i = 0; i < cnt; ++i)
-          hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iov[i].iov_base), iov[i].iov_len);
+        iovec part;
+        for (int i = 0; i < cnt && copy_in(&part, a[1] + i * sizeof part, sizeof part); ++i)
+          hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(part.iov_base), part.iov_len);
+        errno = EFAULT;
         if (hit) r = readv(fd, iov, cnt);
       }
       return transfer(a[0], false, host(r));
@@ -4192,15 +4194,16 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int count = static_cast<int>(args[1]);
       bool dgram = local_dgram(fd);
       if (dgram && net_ctl_fd(fd)) {
-        if (count < 0 || count > 64 || (count > 0 && !vm::range_in_guest(args[0], static_cast<size_t>(count) * sizeof(iovec))))
-          return Sys::fail(d::EINVAL_);
+        if (count < 0 || count > 64) return Sys::fail(d::EINVAL_);
+        iovec parts[64];
+        if (count && !copy_in(parts, args[0], count * sizeof *parts)) return Sys::fail(d::EFAULT_);
         std::vector<uint8_t> flat;
         for (int k = 0; k < count; ++k) {
-          if (v[k].iov_len > 65536 - flat.size()) return Sys::fail(d::EINVAL_);
-          uint64_t base = reinterpret_cast<uint64_t>(v[k].iov_base);
-          if (v[k].iov_len && !vm::range_in_guest(base, v[k].iov_len)) return Sys::fail(d::EFAULT_);
-          const auto* p = static_cast<const uint8_t*>(v[k].iov_base);
-          flat.insert(flat.end(), p, p + v[k].iov_len);
+          const size_t at = flat.size(), part = parts[k].iov_len;
+          if (part > 65536 - at) return Sys::fail(d::EINVAL_);
+          flat.resize(at + part);
+          if (part && !copy_in(flat.data() + at, reinterpret_cast<uint64_t>(parts[k].iov_base), part))
+            return Sys::fail(d::EFAULT_);
         }
         return net_ctl_write(fd, flat.data(), flat.size());
       }
@@ -4211,8 +4214,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!guarded && log_on(Log::kTrap) && (fd == 1 || fd == 2)) {
         for (int k = 0; k < count && k < 8; ++k) {
           char t[600];
-          size_t m = v[k].iov_len < sizeof t - 1 ? v[k].iov_len : sizeof t - 1;
-          memcpy(t, v[k].iov_base, m);
+          iovec part;
+          if (!copy_in(&part, args[0] + k * sizeof part, sizeof part)) break;
+          size_t m = std::min(part.iov_len, sizeof t - 1);
+          if (!copy_in(t, reinterpret_cast<uint64_t>(part.iov_base), m)) break;
           for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
           t[m] = 0;
           logf("  writev fd %d: %s", fd, t);

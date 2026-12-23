@@ -1154,6 +1154,20 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
   return Sys::ok();
 }
 
+// The answer to a guest: packed in ikernel's memory, handed over once it is whole.
+Sys getattrlist_out(const char* host_path, const char* guest_path, const uint32_t* al, uint64_t buf, uint64_t size,
+                    uint64_t options, int fd, bool dir_only) {
+  // XNU's ATTR_MAX_BUFFER_LONGPATHS (bsd/sys/attr.h) and to spare: every attribute at once fits.
+  uint8_t answer[20480];
+  const uint64_t cap = std::min<uint64_t>(size, sizeof answer);
+  memset(answer, 0, cap);
+  Sys r = do_getattrlist(host_path, guest_path, al, reinterpret_cast<uint64_t>(answer), cap, options, fd, dir_only);
+  if (r.err || cap < 4) return r;
+  uint32_t total;
+  memcpy(&total, answer, 4);
+  return copy_out(buf, answer, std::min<uint64_t>(total, cap)) ? r : Sys::fail(d::EFAULT_);
+}
+
 // XNU bsd/sys/xattr.h: XATTR_MAXNAMELEN is 127.
 constexpr size_t kXattrNameMax = 127;
 int xattr_name(uint64_t name, char (&out)[5 + kXattrNameMax + 1]) {
@@ -3899,8 +3913,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (n == B_fgetattrlist) {
         if ((e = fd_guest_path(static_cast<int>(a[0]), gpath))) { *out = Sys::fail(e); return true; }
         path::resolve(gpath, true, hp);
-        if (!copy_in(al, a[1], sizeof al) || (a[3] && !vm::range_in_guest(a[2], a[3]))) { *out = Sys::fail(d::EFAULT_); return true; }
-        *out = do_getattrlist(hp, gpath, al, a[2], a[3], a[4], static_cast<int>(a[0]));
+        *out = copy_in(al, a[1], sizeof al)
+                   ? getattrlist_out(hp, gpath, al, a[2], a[3], a[4], static_cast<int>(a[0]), false)
+                   : Sys::fail(d::EFAULT_);
         return true;
       }
       bool isat = n == B_getattrlistat;
@@ -3916,12 +3931,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if ((e = at_path(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, gpth, follow, hp,
                        gpath, no_links))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, false)) { *out = Sys::fail(d::EPERM_); return true; }
-      if (!copy_in(al, a[isat ? 2 : 1], sizeof al) ||
-          (a[isat ? 4 : 3] && !vm::range_in_guest(a[isat ? 3 : 2], a[isat ? 4 : 3]))) {
-        *out = Sys::fail(d::EFAULT_);
-        return true;
-      }
-      *out = do_getattrlist(hp, gpath, al, a[isat ? 3 : 2], a[isat ? 4 : 3], opts, -1, dir_only);
+      *out = copy_in(al, a[isat ? 2 : 1], sizeof al)
+                 ? getattrlist_out(hp, gpath, al, a[isat ? 3 : 2], a[isat ? 4 : 3], opts, -1, dir_only)
+                 : Sys::fail(d::EFAULT_);
       return true;
     }
     case B_setattrlist: case B_setattrlistat: case B_fsetattrlist: {

@@ -2115,8 +2115,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         return 0;
       }
       uint32_t name = 0;
-      const uint64_t args[4] = {0, reinterpret_cast<uint64_t>(rq.data + 4), size, reinterpret_cast<uint64_t>(&name)};
-      const int kr = static_cast<int>(trap::mach(c, 70 /*host_create_mach_voucher_trap*/, args));
+      const int kr = trap::create_voucher(rq.data + 4, size, &name);
       uint32_t disp = MACH_MSG_TYPE_MOVE_SEND;
       n = kr ? r.simple(kr) : r.ports(&name, &disp, 1);
       return 0;
@@ -3125,7 +3124,10 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       int kr = vm::map_anon(&dst, dst_size, dmask, static_cast<uint32_t>(flags & (1 | 0x4000)),
                             PROT_READ | PROT_WRITE);
       if (kr) return reply(kr == 3 /*KERN_NO_SPACE*/ ? 3 : 46 /*KERN_NOT_SUPPORTED*/);
-      memcpy(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), src_size);
+      if (!trap::copy_out(dst, reinterpret_cast<const void*>(src), src_size)) {
+        vm::deallocate(dst, dst_size);
+        return reply(2 /*KERN_PROTECTION_FAILURE*/);
+      }
       if (prot != (PROT_READ | PROT_WRITE)) vm::protect(dst, dst_size, prot);
       uint64_t at = src;
       if (options & 1 /*VM_REALLOCATE_ZERO_FILL_SOURCE*/)

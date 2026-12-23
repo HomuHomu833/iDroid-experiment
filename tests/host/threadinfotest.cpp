@@ -385,6 +385,7 @@ bool entitlement(const char*, const char*, char*, size_t) { return false; }
 uint32_t security_config_of(int32_t, bool*) { return 0; }
 bool platform_binary_of(int32_t) { return false; }
 int bank_recipe(uint8_t*, uint32_t*) { return 4; }
+int create_voucher(const uint8_t*, uint64_t, uint32_t*) { return 4; }
 const char* kernel_version() { return ""; }
 }  // namespace trap
 

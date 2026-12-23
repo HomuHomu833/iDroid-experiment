@@ -488,7 +488,13 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const 
     frame.mc.ns.fpcr = fp->fpcr;
   }
 
-  memcpy(reinterpret_cast<void*>(frame_sp), &frame, sizeof frame);
+  if (!trap::copy_out(frame_sp, &frame, sizeof frame)) {
+    // XNU bsd/dev/arm/unix_signal.c, sendsig: a process whose stack cannot take the frame
+    // ends with SIGILL, whatever it does with that signal.
+    logf("ikernel: no stack for signal %d's frame at %#llx (pc %#llx)", dsig, (unsigned long long)frame_sp,
+         (unsigned long long)m.pc);
+    trap::guest_crashed(SIGILL);
+  }
 
   uint32_t new_dmask = saved_dmask | act.mask;
   if (!(act.flags & kDarwinSaNodefer)) new_dmask |= 1u << (dsig - 1);
@@ -1382,16 +1388,6 @@ bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void
   return true;
 }
 
-void log_guest_frames(uint64_t fp) {
-  // Frame-pointer walk through guest frames.
-  for (int i = 0; i < 32 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
-    uint64_t next = reinterpret_cast<uint64_t*>(fp)[0], ret = reinterpret_cast<uint64_t*>(fp)[1];
-    logf("  frame %2d %#llx", i, (unsigned long long)(ret & 0x0000007FFFFFFFFFull));
-    if (next <= fp) break;
-    fp = next;
-  }
-}
-
 namespace {
 
 // Reads guest memory that may not be mapped: false where any of it is not.
@@ -1400,6 +1396,21 @@ bool read_guest(uint64_t addr, void* out, size_t n) {
   return process_vm_readv(static_cast<pid_t>(syscall(SYS_getpid)), &local, 1, &remote, 1, 0) ==
          static_cast<ssize_t>(n);
 }
+
+}  // namespace
+
+void log_guest_frames(uint64_t fp) {
+  // Frame-pointer walk through guest frames.
+  for (int i = 0; i < 32 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
+    uint64_t f[2];
+    if (!read_guest(fp, f, sizeof f)) break;
+    logf("  frame %2d %#llx", i, (unsigned long long)(f[1] & 0x0000007FFFFFFFFFull));
+    if (f[0] <= fp) break;
+    fp = f[0];
+  }
+}
+
+namespace {
 
 // A C string of the guest's, for the log: up to cap - 1 bytes, as far as it can be read.
 void read_guest_string(uint64_t addr, char* out, size_t cap) {
@@ -2200,20 +2211,25 @@ void install_signal_handlers() {
 }
 
 int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
-  if (dsig < 1 || dsig > 31) return d::EINVAL_;
-  if (nsa_addr && (dsig == 9 || dsig == 17)) return d::EINVAL_;
-  if (osa_addr && !vm::range_in_guest(osa_addr, 16)) return d::EFAULT_;
-  if (nsa_addr && !vm::range_in_guest(nsa_addr, 24)) return d::EFAULT_;
+  if (dsig < 1 || dsig > 31 || dsig == 9 || dsig == 17) return d::EINVAL_;
 
   GuestSigAction old_act{};
   GuestSigAction new_act{};
   if (nsa_addr) {
-    const auto* src = reinterpret_cast<const uint8_t*>(nsa_addr);
+    uint8_t src[24];
+    if (!trap::copy_in(src, nsa_addr, sizeof src)) return d::EFAULT_;
     memcpy(&new_act.handler, src + 0, 8);
     memcpy(&new_act.tramp, src + 8, 8);
     memcpy(&new_act.mask, src + 16, 4);
     memcpy(&new_act.flags, src + 20, 4);
     new_act.mask &= ~kUncatchableDarwinMask;
+  }
+
+  if (osa_addr) {
+    // The old action is handed over before the new one is taken, as on XNU. A probe first:
+    // the copy must not fault with the lock held.
+    const uint8_t none[16] = {};
+    if (!trap::copy_out(osa_addr, none, sizeof none)) return d::EFAULT_;
   }
 
   {
@@ -2274,24 +2290,21 @@ int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
   }
 
   if (osa_addr) {
-    auto* dst = reinterpret_cast<uint8_t*>(osa_addr);
-    memset(dst, 0, 16);
-    memcpy(dst + 0, &old_act.handler, 8);
-    memcpy(dst + 8, &old_act.mask, 4);
-    memcpy(dst + 12, &old_act.flags, 4);
+    uint8_t old[16];
+    memcpy(old + 0, &old_act.handler, 8);
+    memcpy(old + 8, &old_act.mask, 4);
+    memcpy(old + 12, &old_act.flags, 4);
+    if (!trap::copy_out(osa_addr, old, sizeof old)) return d::EFAULT_;
   }
   return 0;
 }
 
 int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_addr) {
-  if (oset_addr && !vm::range_in_guest(oset_addr, 4)) return d::EFAULT_;
-  if (set_addr && !vm::range_in_guest(set_addr, 4)) return d::EFAULT_;
+  uint32_t dmask = 0;
+  if (set_addr && !trap::copy_in(&dmask, set_addr, sizeof dmask)) return d::EFAULT_;
   if (set_addr && how != 1 && how != 2 && how != 3) return d::EINVAL_;
   uint32_t old = th ? th->guest_sigmask : read_host_sigmask_darwin();
-  if (oset_addr) memcpy(reinterpret_cast<void*>(oset_addr), &old, 4);
   if (set_addr) {
-    uint32_t dmask = 0;
-    memcpy(&dmask, reinterpret_cast<const void*>(set_addr), 4);
     dmask &= ~kUncatchableDarwinMask;
     uint32_t next = old;
     if (how == 1 /*SIG_BLOCK*/) next = old | dmask;
@@ -2300,6 +2313,8 @@ int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_
     if (th) th->guest_sigmask = next;
     sync_host_sigmask(next);
   }
+  // XNU (bsd/kern/kern_sig.c) does not look at whether the old mask could be handed over.
+  if (oset_addr) trap::copy_out(oset_addr, &old, sizeof old);
   return 0;
 }
 
@@ -2369,8 +2384,6 @@ int guest_masked_poll(ThreadHost* th, uint32_t dmask, pollfd* fds, nfds_t count,
 }
 
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
-  if (oss_addr && !vm::range_in_guest(oss_addr, sizeof(DarwinSigAltStack))) return d::EFAULT_;
-  if (nss_addr && !vm::range_in_guest(nss_addr, sizeof(DarwinSigAltStack))) return d::EFAULT_;
   if (oss_addr) {
     DarwinSigAltStack oss{};
     if (th) {
@@ -2380,13 +2393,13 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
     } else {
       oss.ss_flags = kDarwinSsDisable;
     }
-    memcpy(reinterpret_cast<void*>(oss_addr), &oss, sizeof oss);
+    if (!trap::copy_out(oss_addr, &oss, sizeof oss)) return d::EFAULT_;
   }
   if (nss_addr && th) {
-    if (th->on_altstack) return d::EPERM_;
     DarwinSigAltStack nss{};
-    memcpy(&nss, reinterpret_cast<const void*>(nss_addr), sizeof nss);
+    if (!trap::copy_in(&nss, nss_addr, sizeof nss)) return d::EFAULT_;
     if (nss.ss_flags & ~kDarwinSsDisable) return d::EINVAL_;
+    if (th->on_altstack) return nss.ss_flags & kDarwinSsDisable ? d::EINVAL_ : d::EPERM_;
     if (nss.ss_flags & kDarwinSsDisable) {
       th->altstack_sp = 0;
       th->altstack_size = 0;
@@ -2411,18 +2424,12 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
     }
     return false;
   }
-  if (!vm::range_in_guest(uctx_addr, sizeof(DarwinUContext64))) {
-    *err_out = d::EFAULT_;
-    return false;
-  }
   DarwinUContext64 duc{};
-  memcpy(&duc, reinterpret_cast<const void*>(uctx_addr), sizeof duc);
-  if (!vm::range_in_guest(duc.uc_mcontext, sizeof(DarwinMContext64))) {
+  DarwinMContext64 dmc{};
+  if (!trap::copy_in(&duc, uctx_addr, sizeof duc) || !trap::copy_in(&dmc, duc.uc_mcontext, sizeof dmc)) {
     *err_out = d::EFAULT_;
     return false;
   }
-  DarwinMContext64 dmc{};
-  memcpy(&dmc, reinterpret_cast<const void*>(duc.uc_mcontext), sizeof dmc);
   if (!vm::in_guest(dmc.ss.pc)) {
     *err_out = d::EINVAL_;
     return false;

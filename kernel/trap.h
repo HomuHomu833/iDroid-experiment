@@ -47,6 +47,7 @@ uint64_t mach(Ctx& c, int num, const uint64_t* a);
 // A voucher's bank attribute as a recipe {key, command, previous_voucher, content_size; content}
 // into the `*size` bytes at `out`; *size becomes what it takes. A kern_return_t.
 int bank_recipe(uint8_t* out, uint32_t* size);
+int create_voucher(const uint8_t* recipes, uint64_t size, uint32_t* name);
 
 // In a forked child: forget the parent's psynch mutex handoffs.
 void reset_sync_after_fork();
