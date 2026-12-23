@@ -33,6 +33,7 @@
 #include "isa_compat.h"
 #include "torch.h"
 #include "wifi.h"
+#include "if_settings.h"
 #include "commpage.h"
 #include "loader.h"
 #include "log.h"
@@ -390,6 +391,7 @@ int main(int argc, char** argv) {
   cellular::init();  // the same for the phone's SIM cards
   sensors::init();  // the same for location fixes
   wifi::init();
+  netif::init();
   torch::init();  // before the first fork: shared torch state and requests
   if (wifi_socket) wifi::enable();
   // Start host link listeners before the rest of kernel setup so Android providers

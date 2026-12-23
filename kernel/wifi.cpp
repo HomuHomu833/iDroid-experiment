@@ -1044,6 +1044,18 @@ void init() {
   g_shared = new (shm::alloc(sizeof(Shared))) Shared();
 }
 
+void post_link_event(bool lo, uint32_t code, const int32_t* value) {
+  struct { NetEventData who; int32_t value; } data{};
+  data.who.if_family = lo ? 1 : 2;  // IFNET_FAMILY_LOOPBACK, _ETHERNET
+  memcpy(data.who.if_name, lo ? "lo" : "en", 3);
+  if (value) data.value = *value;
+  {
+    shm::Hold hold(g_shared->lock);
+    push_shared_event_locked(kKevClassNetwork, kKevSubclassDl, code, &data, value ? sizeof data : sizeof data.who);
+  }
+  shm::futex_wake_all(&g_shared->event_seq);
+}
+
 void enable() {
   if (g_shared) g_shared->enabled = true;
 }
@@ -1384,7 +1396,7 @@ bool set_kev_filter(int fd, uint64_t arg, Sys* out) {
         s.kev_class = req[1];
         s.kev_subclass = req[2];
         s.filtered = true;
-        if (s.kev_class == kKevClassIeee80211) notify_fd = s.write_fd;
+        if (enabled() && s.kev_class == kKevClassIeee80211) notify_fd = s.write_fd;
         break;
       }
     }

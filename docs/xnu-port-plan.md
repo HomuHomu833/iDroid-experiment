@@ -454,6 +454,15 @@ itself, with one inode and a link count of 2 (`path.h link_body`, `tests/guest/h
 and with it Terminal's saved sessions). shortcut: two names, one folder; an inode table if a program
 needs more.
 
+What `ifconfig` and `configd` set of lo0 and en0 is kept for every process (`kernel/if_settings.cpp`,
+`tests/guest/ifsettings.c`): flags, MTU, metric, description, throttle, log level, link quality,
+QoS and L4S modes, network signature, NAT64 prefixes and the on/off settings, with XNU's privileges
+and errors, and the link events of those that have one. Event sockets hear them without the Wi-Fi
+bridge too. Shortcuts: an interface that is down only says so, as its traffic is Android's; with the
+Wi-Fi bridge on `wifi.cpp` still accepts en0's flags and addresses without keeping them; there are no
+cloners, so `ifconfig bridge0 create` is EINVAL. Not there: setting addresses (`SIOCAIFADDR`,
+`SIOCDIFADDR`, IPv6's), the link address, multicast membership by request.
+
 `netstat -s`, `-m`, `-i` and `-a` of both systems run to their end (`tests/guest/netstats.c`): the
 statistics of each protocol have XNU's sizes, names and numbers, and are 0, as Android shows an app
 none of the host's counters; there are no network buffers, but their classes; the interface MIB has

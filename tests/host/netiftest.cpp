@@ -10,6 +10,7 @@
 #include "../../kernel/wifi.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/trap.h"
+#include "../../kernel/if_settings.h"
 namespace idroid::wifi {
 CarPlayLink active;
 CarPlayLink carplay_link() { return active; }
@@ -18,6 +19,15 @@ bool powered() { return false; }
 bool associated() { return false; }
 }
 namespace idroid::proc { int32_t self_pid() { return 1; } Transfers& transfers() { static Transfers value{}; return value; } }
+namespace idroid::netif {  // nothing set
+int flags(bool, int host) { return host; }
+trap::Sys set_flags(bool, int, uint16_t) { return trap::Sys::ok(); }
+int32_t mtu(bool lo) { return lo ? 16384 : 1500; }
+uint32_t eflags(bool) { return 0; }
+bool link_quality(bool, int8_t*) { return false; }
+bool global_request(uint32_t, uint64_t, trap::Sys*) { return false; }
+bool request(uint32_t, uint64_t, bool, trap::Sys*) { return false; }
+}
 namespace idroid::path { const char* root() { return "/"; } size_t root_len() { return 1; } }
 namespace idroid::trap {
 static NetworkRoute fixture;

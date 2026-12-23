@@ -34,7 +34,7 @@ static int ask(const char* name, int number, int size) {
 
 int main(void) {
   static const int zero[] = {23,  53,  93,  95,  96,  97,  136, 157, 162, 182, 183, 186, 192,
-                             199, 202, 204, 206, 207, 209, 216, 218, 224, 225, 226, 228};
+                             199, 202, 204, 207, 209, 216, 218, 224, 225, 226, 228};
   static const int absent[] = {58, 63, 64, 71, 127};
   static const char* const names[] = {"lo0", "en0"};
   s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -51,6 +51,7 @@ int main(void) {
     wrong = 0;
     for (unsigned i = 0; i < sizeof absent / sizeof *absent; ++i) wrong += ask(name, absent[i], 32) != EOPNOTSUPP;
     check("no tunnel address, VLAN, bond or generic request", !wrong && ask(name, 61, 817) == EOPNOTSUPP);
+    check("no extended flags: eight bytes", !ask(name, 206, 32) && !r.longs[2]);
     check("no start delay", !ask(name, 164, 32) && !r.longs[2]);
     check("no log level", !ask(name, 156, 32) && !r.longs[2] && !r.longs[3]);
     check("no direct link: one byte", !ask(name, 222, 32) && !r.bytes[16] && r.bytes[17] == 0xff);

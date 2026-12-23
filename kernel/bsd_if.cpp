@@ -20,6 +20,7 @@
 
 #include "darwin.h"
 #include "device_id.h"
+#include "if_settings.h"
 #include "log.h"
 #include "path.h"
 #include "network_route.h"
@@ -36,11 +37,13 @@ struct NetIfInfo {
   bool has_default = false;
 };
 
-int en0_flags(const NetIfInfo& info) {
+int en0_link_flags(const NetIfInfo& info) {
   bool up = info.addr != 0;
   if (!up && wifi::enabled()) up = wifi::powered();
   return up ? 0x8863 : 0x8822;
 }
+int en0_flags(const NetIfInfo& info) { return netif::flags(false, en0_link_flags(info)); }
+int lo0_flags() { return netif::flags(true, 0x8049); }
 
 // Without a panel (shell and local targets), ask Linux for this route. A direct
 // route, e.g. a cellular link, need not have a gateway. Never guess one from the IP.
@@ -307,9 +310,9 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
     }
   };
 
-  append_if(1, "lo0", 0x18 /* IFT_LOOP */, 0x8049, 16384, nullptr, 0, true,
+  append_if(1, "lo0", 0x18 /* IFT_LOOP */, lo0_flags(), netif::mtu(true), nullptr, 0, true,
             htonl(0x7f000001u), htonl(0xff000000u), false);
-  append_if(4, "en0", 0x06 /* IFT_ETHER */, en0_flags(info), 1500, en0_mac, 6,
+  append_if(4, "en0", 0x06 /* IFT_ETHER */, en0_flags(info), netif::mtu(false), en0_mac, 6,
             info.addr != 0, info.addr, info.mask, info.mask != UINT32_MAX);
 
   return read_blob(out.data(), out.size(), oldp, oldlenp);
@@ -389,13 +392,13 @@ Sys net_if_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
     uint8_t* p = dst.data() + base;
     const char* ifn = (idx == 1) ? "lo0" : "en0";
     memcpy(p, ifn, strlen(ifn));
-    uint32_t flags = (idx == 1) ? 0x8049u : static_cast<uint32_t>(en0_flags(info));
+    uint32_t flags = static_cast<uint32_t>(idx == 1 ? lo0_flags() : en0_flags(info));
     memcpy(p + 20, &flags, 4);
     uint8_t* d = p + 52;
     d[0] = (idx == 1) ? 0x18 : 0x06;  // ifi_type (IFT_LOOP / IFT_ETHER)
     d[3] = (idx == 1) ? 0 : 6;        // ifi_addrlen
     d[4] = (idx == 1) ? 0 : 14;       // ifi_hdrlen
-    uint32_t mtu = (idx == 1) ? 16384u : 1500u;
+    int32_t mtu = netif::mtu(idx == 1);
     memcpy(d + 8, &mtu, 4);
     if (idx == 1 || idx == 4) interface_stats(d, true, idx == 1);
   };
@@ -570,7 +573,10 @@ static Sys connection_ids(int fd, bool associations, uint64_t arg) {
   return copy_out(arg, &req, sizeof req) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
-static int link_quality(bool lo) { return lo || net_if_info().addr || wifi::carplay_link() ? 100 : -2; }
+static int link_quality(bool lo) {
+  if (int8_t set; netif::link_quality(lo, &set)) return set;
+  return lo || net_if_info().addr || wifi::carplay_link() ? 100 : -2;
+}
 
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
   if (cmd == 0xc0407398u) {
@@ -593,6 +599,7 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     *out = interface_list(arg);
     return true;
   }
+  if (netif::global_request(cmd, arg, out)) return true;
   // A single ifreq (or the same name prefix in the larger requests).
   char name[17] = {};
   if (!copy_in(name, arg, 16)) { *out = Sys::fail(d::EFAULT_); return true; }
@@ -602,10 +609,33 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     *out = copy_out(arg + 16, &v, sizeof v) ? Sys::ok() : Sys::fail(d::EFAULT_);
     return true;
   };
-  int32_t mtu = lo ? 16384 : 1500;
+  if (netif::request(cmd, arg, lo, out)) return true;
+  const int32_t mtu = netif::mtu(lo);
   switch (cmd) {
     case 0xc0206911u:  // SIOCGIFFLAGS
-      return answer(static_cast<int16_t>(lo ? 0x8049 : en0_flags(net_if_info())));
+      return answer(static_cast<int16_t>(lo ? lo0_flags() : en0_flags(net_if_info())));
+    case 0x80206910u: {  // SIOCSIFFLAGS
+      uint16_t want;
+      *out = copy_in(&want, arg + 16, sizeof want) ? netif::set_flags(lo, lo ? 0x8049 : en0_link_flags(net_if_info()), want)
+                                                   : Sys::fail(d::EFAULT_);
+      return true;
+    }
+    case 0xc0206937u: {  // SIOCSIFMEDIA: the medium en0 has, or any
+      int32_t want;
+      if (proc::cred().euid) *out = Sys::fail(d::EPERM_);
+      else if (!copy_in(&want, arg + 16, sizeof want)) *out = Sys::fail(d::EFAULT_);
+      else if (want == 31) *out = Sys::ok();  // IFM_OTHER
+      else *out = !lo && (want == 0x20 || want == network_route().media(wifi::enabled())) ? Sys::ok() : Sys::fail(d::EOPNOTSUPP_);
+      return true;
+    }
+    case 0xc020699eu: {  // SIOCGIFLLADDR
+      if (lo) { *out = Sys::fail(d::EADDRNOTAVAIL_); return true; }
+      uint8_t sa[16] = {6, 18};  // AF_LINK
+      memcpy(sa + 2, device_id::mac_wifi(), 6);
+      return answer(sa);
+    }
+    case 0xc0206989u:  // SIOCGIFGETRTREFCNT: the routes NET_RT_DUMP lists
+      return answer(uint32_t{!lo && net_if_info().has_default});
     case 0xc0206922u: {  // SIOCGIFDSTADDR: Ethernet is not point-to-point
       if (!lo) { *out = Sys::fail(d::EADDRNOTAVAIL_); return true; }
       uint8_t sa[16];
@@ -654,14 +684,17 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     }
     case 0xc0206933u: return answer(mtu);  // SIOCGIFMTU
     case 0xc0206944u: {  // SIOCGIFDEVMTU
-      int32_t devmtu[] = {mtu, 68, mtu};
+      if (lo) { *out = Sys::fail(d::EOPNOTSUPP_); return true; }
+      const int32_t devmtu[] = {mtu, 68, 1500};
       return answer(devmtu);
     }
     case 0xc020695bu:  // SIOCGIFCAP
-    case 0xc020698eu: return answer(uint64_t{0});  // SIOCGIFEFLAGS
+      return answer(uint64_t{0});
     case 0xc020698au: return answer(int32_t{link_quality(lo)});  // SIOCGIFLINKQUALITYMETRIC
     case 0xc02069d9u: return answer(uint64_t{1});  // SIOCGIFGENERATIONID
-    case 0xc02069a0u: return answer(uint32_t{!lo && !wifi::carplay_link() && network_route().expensive()});  // SIOCGIFEXPENSIVE
+    case 0xc02069a0u:   // SIOCGIFEXPENSIVE
+      return answer(uint32_t{(netif::eflags(lo) & netif::kExpensive) != 0 ||
+                             (!lo && !wifi::carplay_link() && network_route().expensive())});
     case 0xc020699fu: {  // SIOCGIFTYPE: IFT, family, subfamily (WIFI=3 when Wi-Fi bridge enabled)
       uint32_t sub = (!lo && wifi::enabled()) ? 3u : 0u;
       uint32_t kind[] = {lo ? 24u : 6u, lo ? 1u : 2u, sub};
@@ -696,53 +729,19 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     }
     // What nothing here sets, as a new interface has it (XNU bsd/net/if.c ifioctl_ifreq,
     // if_private.h struct ifreq; numbers in bsd/sys/sockio.h and sockio_private.h).
-    case 0xc0206917u:  // SIOCGIFMETRIC
     case 0xc0206935u:  // SIOCGIFPHYS
     case 0xc020695du:  // SIOCGLINKHEURISTICS
-    case 0xc020695fu:  // SIOCGPOINTOPOINTMDNS
-    case 0xc0206960u:  // SIOCGINBANDWAKEPKT
-    case 0xc0206961u:  // SIOCGLOWPOWERWAKE
     case 0xc0206988u:  // SIOCGIFWAKEFLAGS
     case 0xc020699du:  // SIOCGIFDELEGATE
-    case 0xc02069a2u:  // SIOCGIF2KCL
-    case 0xc02069b6u:  // SIOCGQOSMARKINGMODE
-    case 0xc02069b7u:  // SIOCGQOSMARKINGENABLED
-    case 0xc02069bau:  // SIOCGIFTIMESTAMPENABLED
-    case 0xc02069c0u:  // SIOCGIFLOWINTERNET
     case 0xc02069c7u:  // SIOCGIFLOWPOWER
-    case 0xc02069cau:  // SIOCGIFMPKLOG
-    case 0xc02069ccu:  // SIOCGIFCONSTRAINED
-    case 0xc02069ceu:  // SIOCGIFXFLAGS
-    case 0xc02069cfu:  // SIOCGIFNOACKPRIO
-    case 0xc02069d1u:  // SIOCGETROUTERMODE
-    case 0xc02069d8u:  // SIOCGIFNOTRAFFICSHAPING
-    case 0xc02069dau:  // SIOCGIFULTRACONSTRAINED
-    case 0xc02069e0u:  // SIOCGIFDELAYWAKEPKTEVENT
     case 0xc02069e1u:  // SIOCGIFDISABLEINPUT
-    case 0xc02069e2u:  // SIOCGIFCONGESTEDLINK
-    case 0xc02069e4u:  // SIOCGIFL4S
     case 0xc1206989u:  // SIOCGETROUTERMODE_IN6 (in6_ifreq)
       return answer(int32_t{0});
-    case 0xc02069deu: return answer(uint8_t{0});  // SIOCGIFDIRECTLINK
     case 0xc02069a4u: return answer(uint64_t{0});  // SIOCGSTARTDELAY: queue length, timeout
-    case 0xc020699cu: {  // SIOCGIFLOG: level, flags, category, subcategory
-      const int32_t log[4] = {};
-      return answer(log);
-    }
     case 0xc02069aau: {  // SIOCGIFINTERFACESTATE: what is valid, RRC, link quality, availability
       const uint8_t state[4] = {static_cast<uint8_t>(lo ? 0 : 2), 0, static_cast<uint8_t>(link_quality(lo)), 0};
       return answer(state);
     }
-    case 0xc02069acu:  // SIOCGIFPROBECONNECTIVITY
-      if (proc::cred().euid) { *out = Sys::fail(d::EPERM_); return true; }
-      return answer(int32_t{0});
-    case 0xc0946990u: {  // SIOCGIFDESC (if_descreq): the length, the text
-      const uint8_t none[4 + 128] = {};
-      return answer(none);
-    }
-    case 0xc0146995u:  // SIOCGIFTHROTTLE: lo0 has no start routine to hold back
-      if (lo) { *out = Sys::fail(d::ENXIO_); return true; }
-      return answer(uint32_t{0});
     case 0xc02069a7u: return answer(uint32_t{0});  // SIOCGIFAGENTIDS64: no network agents
     case 0xc02069c4u: {  // SIOCGIFPROTOLIST64: count, 0, the list
       struct { uint32_t count, reserved; uint64_t list; } want;
@@ -756,14 +755,7 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
       }
       return answer(count);
     }
-    case 0xc02869afu: {  // SIOCGIFNETSIGNATURE (if_nsreq): the address family asked for
-      uint8_t family;
-      if (!copy_in(&family, arg + 16, 1)) { *out = Sys::fail(d::EFAULT_); return true; }
-      *out = Sys::fail(family == 2 || family == 30 ? d::ENOENT_ : d::EINVAL_);
-      return true;
-    }
     case 0xc02469c9u:  // SIOCGIFCLAT46ADDR
-    case 0xc06069c1u:  // SIOCGIFNAT64PREFIX
       *out = Sys::fail(d::ENOENT_);
       return true;
     // Neither loopback nor Ethernet has these (lo_ioctl, ether_ioctl).
@@ -776,9 +768,8 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
       *out = Sys::fail(d::EOPNOTSUPP_);
       return true;
     default: {
-      // The settings, root's to change: the _IOW requests with an ifreq, and these _IOWR ones.
-      static constexpr uint8_t kSet[] = {55, 92, 94, 139, 141, 155, 161, 163, 169, 171, 180, 181, 184,
-          185, 187, 188, 191, 200, 203, 205, 208, 211, 212, 213, 214, 215, 219, 220, 221, 223};
+      // The other settings, root's to change: the _IOW requests with an ifreq, and these _IOWR ones.
+      static constexpr uint8_t kSet[] = {94, 188};  // SIOCSATTACHPROTONULL, SIOCSIFSUBFAMILY
       const uint32_t request = cmd & ~0xffu;
       const bool set = request == 0x80206900u ||
                        (request == 0xc0206900u && memchr(kSet, static_cast<int>(cmd & 0xff), sizeof kSet));

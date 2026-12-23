@@ -50,6 +50,7 @@
 #include "../../kernel/systm.h"
 #include "../../kernel/threads.h"
 #include "../../kernel/tcp_endpoints.h"
+#include "../../kernel/if_settings.h"
 #include "../../kernel/trap.h"
 #include "../../kernel/vm.h"
 #include "../../kernel/wifi.h"
@@ -176,6 +177,11 @@ void sweep() {}  // no table: systm::init is not called here
 }  // namespace systm
 }  // namespace idroid
 
+namespace idroid::netif {  // nothing set
+int32_t mtu(bool lo) { return lo ? 16384 : 1500; }
+uint32_t eflags(bool) { return 0; }
+uint32_t xflags(bool) { return 0; }
+}
 namespace idroid::trap {
 static int pending_receiver = -1;
 bool stale_carplay_socket(int fd);

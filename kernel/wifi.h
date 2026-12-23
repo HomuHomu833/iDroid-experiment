@@ -62,6 +62,8 @@ struct CarPlayLink {
 // Only the AirPlay sender and its mDNS discovery see this additional address.
 // A scoped, local-only access point must never replace Android's default route.
 CarPlayLink carplay_link();
+// A link event (KEV_DL_SUBCLASS) of lo0 or en0 for every process's event sockets, with its value if it has one.
+void post_link_event(bool lo, uint32_t code, const int32_t* value = nullptr);
 void set_bind_socket_path(const char* wifi_path);
 // Even a negative reply can follow an actual change to the network mark.
 enum class BindResult { kNotSent, kUnconfirmed, kConfirmed };

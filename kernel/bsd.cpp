@@ -1829,10 +1829,12 @@ Sys do_fcntl(const uint64_t* a) {
       if (sock || pipe) {
         // The host keeps the owner, translated, so SIGIO reaches the guest process.
         if (cmd == 5) {
-          errno = 0;
-          const int v = fcntl(fd, F_GETOWN);  // a process group reads back negative
-          if (v == -1 && errno) return host(v);
-          const int g = v > 0 ? std::max(proc::guest_pid_of(v), 0) : v < 0 ? -proc::guest_pgid_of_host(-v) : 0;
+          // Not F_GETOWN: a group under 4096 reads back as an errno.
+          f_owner_ex own{};
+          if (fcntl(fd, F_GETOWN_EX, &own) != 0) return host(-1);
+          const int g = own.pid <= 0 ? 0
+                        : own.type == F_OWNER_PGRP ? -proc::guest_pgid_of_host(own.pid)
+                                                   : std::max(proc::guest_pid_of(own.pid), 0);
           return Sys::ok(static_cast<uint32_t>(pipe ? -g : g));
         }
         const int g = static_cast<int>(arg);
@@ -4732,7 +4734,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           uint32_t filter[3];
           if (!copy_in(filter, a[2], sizeof filter)) return Sys::fail(d::EFAULT_);
           systm::event_filter(fd, filter[0], filter[1], filter[2]);
-          if (wifi::enabled() && wifi::set_kev_filter(fd, a[2], &net_res)) return net_res;
+          if (wifi::set_kev_filter(fd, a[2], &net_res)) return net_res;
           return Sys::ok();
         }
         case 0x400c6503u: {  // SIOCGKEVFILT (struct kev_request: vendor_code, kev_class, kev_subclass)

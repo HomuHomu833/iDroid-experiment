@@ -44,6 +44,7 @@
 #include "gen/trap_names.inc"
 #include "identity.h"
 #include "kevent.h"
+#include "if_settings.h"
 #include "log.h"
 #include "proc.h"
 #include <sys/sendfile.h>
@@ -3034,31 +3035,14 @@ Sys open_socket(int domain, int type, int protocol) {
     if (protocol == 1 ? type != SOCK_RAW : type != SOCK_DGRAM && type != SOCK_STREAM)
       return Sys::fail(d::err(EPROTOTYPE));
   }
-  // PF_SYSTEM: configd needs an event socket even when no events arrive.
-  if (domain == 32 && protocol == 1) {
-    if (wifi::enabled()) {
-      int fd = wifi::open_kev_socket();
-      if (fd >= 0) {
-        set_inert_ctl(fd, false);
-        set_local_dgram(fd, true);
-        if (auto m = meta_install_fresh(fd, true)) m->kev.store(true, std::memory_order_release);
-        systm::event_opened(fd);
-        return Sys::ok(fd);
-      }
-    }
-    // A socket that nothing writes to, as on XNU a socket (fstat, the event socket lists);
-    // the other end stays open outside the guest's fd range until this one closes.
-    int pair[2];
-    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair)) return Sys::fail(d::err(errno));
-    int keep = fcntl(pair[1], F_DUPFD_CLOEXEC, 900);
-    close(pair[1]);
-    if (keep < 0) { close(pair[0]); return Sys::fail(d::EMFILE_); }
-    set_inert_ctl(pair[0], false);
-    set_local_dgram(pair[0], true);
-    if (auto m = meta_install_fresh(pair[0], true)) m->kev.store(true, std::memory_order_release);
-    ctl_register(pair[0], keep);
-    systm::event_opened(pair[0]);
-    return Sys::ok(pair[0]);
+  if (domain == 32 && protocol == 1) {  // PF_SYSTEM events: the links' and, with its bridge, Wi-Fi's
+    const int fd = wifi::open_kev_socket();
+    if (fd < 0) return Sys::fail(d::EMFILE_);
+    set_inert_ctl(fd, false);
+    set_local_dgram(fd, true);
+    if (auto m = meta_install_fresh(fd, true)) m->kev.store(true, std::memory_order_release);
+    systm::event_opened(fd);
+    return Sys::ok(fd);
   }
   if (domain == 32 && protocol == 2) {
     // Keep the other end of the inert kernel control socket outside the guest's fd range.
@@ -4933,6 +4917,13 @@ Sys necp_action(const uint64_t* a) {
   if (id_addr && id_len && !vm::range_in_guest(id_addr, id_len)) return Sys::fail(d::EFAULT_);
   if (size && !vm::range_in_guest(buf_addr, size)) return Sys::fail(d::EFAULT_);
   if (a[1] == 9) {  // COPY_INTERFACE
+    // NECP_INTERFACE_FLAG_*: what ifconfig and configd set of the interface
+    auto interface_settings = [](bool lo) {
+      const uint32_t e = netif::eflags(lo), x = netif::xflags(lo);
+      return (e & netif::kExpensive ? 1u : 0u) | (e & netif::kNoAckPriority ? 4u : 0u) | (x & netif::kMpkLog ? 0x20u : 0u) |
+             (x & netif::kConstrained ? 0x40u : 0u) | (x & netif::kUltraConstrained ? 0x4000u : 0u) |
+             (x & netif::kLowPowerWake ? 0x8000u : 0u);
+    };
     // struct necp_interface_details (XNU bsd/net/necp.h): the name is IFXNAMSIZ (24) bytes.
     // type is the functional type (IFRTYPE_FUNCTIONAL_*: 1 loopback, 3 Wi-Fi).
     struct Interface {
@@ -4950,9 +4941,10 @@ Sys necp_action(const uint64_t* a) {
       shm::Hold hold(state.lock);
       uint32_t flags = state.route.routed() ? 0x1400u : 0u;
       if (state.route.expensive()) flags |= 1;
-      iface = {"en0", kInterfaceIndex, state.generation, state.route.functional_type(), 0, flags, 1500};
+      flags |= interface_settings(false);
+      iface = {"en0", kInterfaceIndex, state.generation, state.route.functional_type(), 0, flags, uint32_t(netif::mtu(false))};
     }
-    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, 0, 16384};
+    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, interface_settings(true), uint32_t(netif::mtu(true))};
     else return Sys::fail(d::ENOENT_);
     if (!copy_out(buf_addr, &iface, sizeof iface) ||
         (size > sizeof iface && !zero_guest(buf_addr + sizeof iface, size - sizeof iface)))
