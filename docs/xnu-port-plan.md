@@ -237,6 +237,11 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
   - Pointers: every copy of `ioctl` and `fcntl` in `bsd.cpp` is checked, so memory that is not
     there or cannot be written is `EFAULT` and no crash. A request that only gives an answer
     looks at its descriptor first (`EBADF`, `ENOTTY`), as on XNU.
+  - The same for folder listings, `openbyid_np`, `fsgetpath` and `bsdthread_register`
+    (`tests/guest/dirfault.c`): a listing that cannot be handed over loses no entry, and
+    `getdirentries64` keeps off the 4 bytes of flags that end a buffer of 1024 or more, which
+    Libc's `readdir` reads. Open: a bad **path** pointer still crashes most calls that take one
+    (`open`, `stat64`, `access`, `rename`, ...): they read it with `gstr`, not `copy_in_path`.
   - Still open: `SIOCGCONNINFO`'s TCP data (`CIAUX_TCP`) and its answer for a socket not
     connected (`tests/guest/network.c` wants the error); `TIOCSTAT` (control-T's status line),
     `TIOCUCNTL`; `DKIOCGETPROVISIONSTATUS`, `DKIOCGETPHYSICALEXTENT`, `DKIOCGETFIRMWAREPATH`,

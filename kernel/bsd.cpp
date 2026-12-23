@@ -2593,8 +2593,38 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
   return false;
 }
 
-Sys do_getdirentries64(const uint64_t* a) {
-  const int fd = static_cast<int>(a[0]);
+// Where a listing is, to go back to when its entries could not be handed over.
+class DirPlace {
+ public:
+  explicit DirPlace(int fd) : fd_(fd), at_(lseek(fd, 0, SEEK_CUR)) {
+    Hold hold(g_dev_synth_lock);
+    if (const DevSynthState* st = dev_synth_find(fd)) state_ = *st;
+  }
+  void go_back() const {
+    if (at_ >= 0) lseek(fd_, at_, SEEK_SET);
+    Hold hold(g_dev_synth_lock);
+    DevSynthState* st = dev_synth_find(fd_);
+    if (!st) return;
+    if (state_.fd < 0) {
+      std::erase_if(g_dev_synth, [this](const DevSynthState& x) { return x.fd == fd_; });
+      return;
+    }
+    *st = state_;
+    dev_synth_sync_group(state_);
+  }
+
+ private:
+  int fd_;
+  off_t at_;
+  DevSynthState state_;
+};
+
+// One read of a folder is a block of the host's (8 KiB) at most, repacked: under 11 KiB.
+constexpr size_t kDirBlock = 16384;
+
+// getdirentries64's entries into `block`, ikernel's own memory; `base` takes the offset the
+// read started at.
+Sys read_dirents(int fd, uint8_t* block, size_t cap, int64_t* base_out) {
   char dev_dir[path::kMax];
   const bool have_guest_path = fd_guest_path(fd, dev_dir);
   if (sandbox::profile_vault_denied(nullptr, fd)) return Sys::fail(d::EPERM_);
@@ -2625,8 +2655,7 @@ Sys do_getdirentries64(const uint64_t* a) {
         n = 0;
       } else {
         int e = 0;
-        n = dev_synth_entries(gp<uint8_t>(a[1]), static_cast<size_t>(a[2]),
-                              &st->index, &e);
+        n = dev_synth_entries(block, cap, &st->index, &e);
         if (n < 0) return Sys::fail(e);
         if (n == 0) {
           st->done = true;
@@ -2638,8 +2667,7 @@ Sys do_getdirentries64(const uint64_t* a) {
       }
     } else {
       int e = 0;
-      n = bsd_fd::getdirentries64(fd, gp<uint8_t>(a[1]), a[2],
-                                  a[3] ? &base : nullptr, &e);
+      n = bsd_fd::getdirentries64(fd, block, cap, &base, &e);
       if (n < 0) return Sys::fail(e);
       if (n == 0 && have_stat) {
         // Real EOF: serve the synthetic phase, but commit the state only
@@ -2648,8 +2676,7 @@ Sys do_getdirentries64(const uint64_t* a) {
         // like the real helper; a larger retry then re-enters here.
         size_t index = 0;
         int se = 0;
-        n = dev_synth_entries(gp<uint8_t>(a[1]), static_cast<size_t>(a[2]),
-                              &index, &se);
+        n = dev_synth_entries(block, cap, &index, &se);
         if (n < 0) return Sys::fail(se);
         base = kDevSynthBase;
         if (!st) {
@@ -2673,10 +2700,10 @@ Sys do_getdirentries64(const uint64_t* a) {
     }
   } else {
     int e = 0;
-    n = bsd_fd::getdirentries64(fd, gp<uint8_t>(a[1]), a[2], a[3] ? &base : nullptr, &e);
+    n = bsd_fd::getdirentries64(fd, block, cap, &base, &e);
     if (n < 0) return Sys::fail(e);
   }
-  if (a[3]) memcpy(gp<uint8_t>(a[3]), &base, 8);
+  *base_out = base;
   // What the read returned names files: their inodes are worth keeping, so that a call
   // that comes back with one (openbyid_np) can find the file again. The folder is the one the
   // descriptor names, and only a descriptor that names one of the guest's has such a name:
@@ -2684,8 +2711,7 @@ Sys do_getdirentries64(const uint64_t* a) {
   char dir[path::kMax];
   if (have_guest_path) strcpy(dir, dev_dir);
   if (n > 0 && have_guest_path) {
-    uint8_t* block = gp<uint8_t>(a[1]);
-    const int32_t fsid = volume_dev(static_cast<int>(a[0]));
+    const int32_t fsid = volume_dev(fd);
     char g[path::kMax];
     const size_t dlen = (dir[0] == '/' && dir[1] == '\0') ? 0 : strlen(dir);
     if (dlen + 2 < sizeof g) {
@@ -2718,7 +2744,7 @@ Sys do_getdirentries64(const uint64_t* a) {
           memcpy(g + base_len, e.name, e.namlen);
           g[base_len + e.namlen] = '\0';
           struct stat entry;
-          if (volume_root(g) && !fstatat(static_cast<int>(a[0]), e.name, &entry, AT_SYMLINK_NOFOLLOW) &&
+          if (volume_root(g) && !fstatat(fd, e.name, &entry, AT_SYMLINK_NOFOLLOW) &&
               S_ISDIR(entry.st_mode)) memcpy(block + record, &root_id, sizeof root_id);
           else note_inode_path(fsid, e.ino, g);
         }
@@ -2726,6 +2752,30 @@ Sys do_getdirentries64(const uint64_t* a) {
     }
   }
   return Sys::ok(static_cast<uint64_t>(n));
+}
+
+// getdirentries64(fd, buf, bufsize, off_t *position).
+Sys do_getdirentries64(const uint64_t* a) {
+  // XNU bsd/sys/dirent_private.h: a buffer of 1024 bytes or more ends in 4 bytes of flags,
+  // which Libc's readdir reads: GETDIRENTRIES64_EOF where nothing is left to list.
+  const bool extended = a[2] >= 1024;
+  const uint64_t size = extended ? a[2] - 4 : a[2];
+  const int fd = static_cast<int>(a[0]);
+  uint8_t block[kDirBlock];
+  int64_t base = 0;
+  const DirPlace place(fd);
+  const Sys r = read_dirents(fd, block, std::min<uint64_t>(size, sizeof block), &base);
+  if (r.err) return r;
+  if (r.v0 && !copy_out(a[1], block, r.v0)) {
+    place.go_back();
+    return Sys::fail(d::EFAULT_);
+  }
+  // shortcut: the end is told by a read that finds nothing, where XNU may tell it with the
+  // last entries: one more call for a folder.
+  const uint32_t flags = r.v0 ? 0 : 1;
+  if (!copy_out(a[3], &base, sizeof base) || (extended && !copy_out(a[1] + size, &flags, sizeof flags)))
+    return Sys::fail(d::EFAULT_);
+  return r;
 }
 
 // ulock: the low byte of op is the type (XNU: 1 COMPARE_AND_WAIT, 2 UNFAIR_LOCK,
@@ -4530,26 +4580,23 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                              : host(readlink(hp, gp<char>(a[2]), a[3]));
     }
     case B_getdirentries64:
-      if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
-      if (a[3] && !vm::range_in_guest(a[3], sizeof(int64_t))) return Sys::fail(d::EFAULT_);
       return do_getdirentries64(a);
     case B_getdirentries: {
       // XNU vfs_syscalls.c getdirentries: getdirentries64's read, with the file system's plain
       // records (VNOP_READDIR without VNODE_READDIR_EXTENDED), the kernel's struct dirent: a
       // 32-bit d_ino, d_reclen, d_type, d_namlen and the name, 4-byte aligned. *basep (a
       // long) takes the offset the read started at; the bytes put out are returned.
-      const uint64_t count = std::min<uint64_t>(a[2] & 0xffffffffu, 128u << 20);  // u_int count
-      if (count && !vm::range_in_guest(a[1], count)) return Sys::fail(d::EFAULT_);
-      std::vector<uint8_t> raw(count);
+      const uint32_t count = static_cast<uint32_t>(a[2]);  // u_int count
+      uint8_t raw[kDirBlock];
       int64_t base = 0;
-      const uint64_t args[4] = {a[0], reinterpret_cast<uint64_t>(raw.data()), count, reinterpret_cast<uint64_t>(&base)};
-      Sys r = do_getdirentries64(args);
+      const DirPlace place(static_cast<int>(a[0]));
+      Sys r = read_dirents(static_cast<int>(a[0]), raw, std::min<size_t>(count, sizeof raw), &base);
       if (r.err) return r;
       // The plain records are smaller than the extended ones, so all that was read fits.
       std::vector<uint8_t> plain;
       plain.reserve(r.v0);
       for (uint64_t i = 0; i + 21 <= r.v0;) {
-        const uint8_t* e = raw.data() + i;
+        const uint8_t* e = raw + i;
         uint64_t ino;
         uint16_t reclen, namlen;
         memcpy(&ino, e, 8), memcpy(&reclen, e + 16, 2), memcpy(&namlen, e + 18, 2);
@@ -4564,7 +4611,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         memcpy(&plain[at + 8], e + 21, namlen);
         i += reclen;
       }
-      if (!plain.empty() && !copy_out(a[1], plain.data(), plain.size())) return Sys::fail(d::EFAULT_);
+      if (!plain.empty() && !copy_out(a[1], plain.data(), plain.size())) {
+        place.go_back();
+        return Sys::fail(d::EFAULT_);
+      }
       if (!copy_out(a[3], &base, 8)) return Sys::fail(d::EFAULT_);
       return Sys::ok(plain.size());
     }
@@ -5526,28 +5576,33 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_sysctl: return sysctl(c, a);
     case B_sysctlbyname: return sysctlbyname(c, a);
     case B_bsdthread_register: {
-      threads::g_reg.thread_start = a[0];
-      threads::g_reg.wqthread = a[1];
-      threads::g_reg.pthread_size = a[2];
-      threads::g_reg.dispatchqueue_offset = a[5];
-      if (a[3] && a[4] >= 16 && vm::range_in_guest(a[3], 16)) {
-        memcpy(&threads::g_reg.dispatchqueue_offset, gp<uint8_t>(a[3]) + 8, 8);
-      }
-      set_dispatchqueue_offset(threads::g_reg.dispatchqueue_offset);
-      if (a[3] && a[4] >= 56) {
-        uint8_t* data = gp<uint8_t>(a[3]);
-        memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
-        memcpy(&threads::g_reg.mach_thread_self_offset, data + 32, 4);
+      // struct _pthread_registration_data (libpthread private/bsdthread_private.h): read and
+      // answered before anything of it is taken, so that a call that fails changes nothing.
+      uint8_t data[56] = {};
+      const size_t given = a[3] ? std::min<uint64_t>(a[4], sizeof data) : 0;
+      if (given && !copy_in(data, a[3], given)) return Sys::fail(d::EFAULT_);
+      const bool app = proc::spawned_as_app();
+      if (given == sizeof data) {
         // main_qos: the main thread's QoS as a pthread priority (1 << (8 + class - 1), the
         // relative priority 0xff). As XNU starts it: user-interactive (class 6) where the
         // process was spawned as an app, otherwise the legacy class (4: qos_class_main() is then
         // QOS_CLASS_DEFAULT, never unspecified).
-        const bool app = proc::spawned_as_app();
-        uint64_t main_qos = qos_nice::main_priority(app), hint = 0x16f000000ull;
+        const uint64_t main_qos = qos_nice::main_priority(app), hint = 0x16f000000ull;
+        const uint32_t policy = 0x100 | 0;  // ulock-based mutexes, first-fit
         memcpy(data + 16, &main_qos, 8);
-        memcpy(data + 40, &hint, 8);   // stack_addr_hint
-        uint32_t policy = 0x100 | 0;   // ulock-based mutexes, first-fit
+        memcpy(data + 40, &hint, 8);  // stack_addr_hint
         memcpy(data + 48, &policy, 4);
+        if (!copy_out(a[3], data, sizeof data)) return Sys::fail(d::EINVAL_);  // as XNU
+      }
+      threads::g_reg.thread_start = a[0];
+      threads::g_reg.wqthread = a[1];
+      threads::g_reg.pthread_size = a[2];
+      threads::g_reg.dispatchqueue_offset = a[5];
+      if (given >= 16) memcpy(&threads::g_reg.dispatchqueue_offset, data + 8, 8);
+      set_dispatchqueue_offset(threads::g_reg.dispatchqueue_offset);
+      if (given == sizeof data) {
+        memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
+        memcpy(&threads::g_reg.mach_thread_self_offset, data + 32, 4);
         // An app's main thread draws its frames: the GPU's host gives it the frame's
         // performance hint (gpu.h).
         if (app) gpu::frame_thread();
@@ -5701,11 +5756,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       //
       // XNU reads the two as the separate pointers the call declares, answers the descriptor as
       // the call's own result, and leaves both inputs as the caller wrote them.
-      if (!vm::range_in_guest(a[0], 8) || !vm::range_in_guest(a[1], 8)) return Sys::fail(d::EFAULT_);
-      int32_t fsid;
+      int32_t fsids[2];
       uint64_t ino;
-      memcpy(&fsid, gp<uint8_t>(a[0]), 4);
-      memcpy(&ino, gp<uint8_t>(a[1]), 8);
+      if (!copy_in(fsids, a[0], sizeof fsids) || !copy_in(&ino, a[1], sizeof ino)) return Sys::fail(d::EFAULT_);
+      const int32_t fsid = fsids[0];
       int dflags = static_cast<int>(a[2]);
       // O_EVTONLY opens a descriptor to be told of changes to; only its number is used
       // afterwards (fstat, kevent, close), which a plain read-only descriptor answers.
@@ -5818,7 +5872,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_fsgetpath_ext: {
       // fsgetpath(buf, size, fsid_t*, objid) / fsgetpath_ext(buf, size, fsid_t*, objid, flags)
       uint32_t fsid[2];
-      memcpy(fsid, gp<uint8_t>(a[2]), 8);
+      if (!copy_in(fsid, a[2], sizeof fsid)) return Sys::fail(d::EFAULT_);
       const int32_t dev = static_cast<int32_t>(fsid[0]);
       auto matches_live = [&](const char* candidate) {
         char hp[path::kMax];
@@ -5852,8 +5906,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (sandbox::guest_path_denied(known, false)) return Sys::fail(d::EPERM_);
       size_t len = strlen(known) + 1;
       if (len > a[1]) return Sys::fail(d::ENOSPC_);
-      memcpy(gp<char>(a[0]), known, len);
-      return Sys::ok(len);
+      return copy_out(a[0], known, len) ? Sys::ok(len) : Sys::fail(d::EFAULT_);
     }
     case B_crossarch_trap: return Sys::fail(d::ENOTSUP_);
     case B_proc_info: return proc_info(c, a);
@@ -5869,7 +5922,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           case B_sendmsg_x: return send_result(static_cast<int>(a[0]), r, a[3]);
           case B_recvfrom: case B_recvfrom_nocancel: {
             if (a[3] & 2) return read_result(static_cast<int>(a[0]), r, true);  // MSG_PEEK
-            uint64_t plen = (a[4] && a[5] && vm::range_in_guest(a[5], 4)) ? *gp<uint32_t>(a[5]) : 0;
+            uint32_t plen = 0;
+            if (a[4] && a[5] && !copy_in(&plen, a[5], sizeof plen)) plen = 0;
             return transfer(a[0], false, r, a[4], plen);
           }
           case B_recvmsg: case B_recvmsg_nocancel:
