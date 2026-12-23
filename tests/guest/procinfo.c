@@ -90,6 +90,8 @@ static void threads(void) {
   check("LISTTHREADIDS cut to one", info(getpid(), 28, 0, ids, 15) == 8);
   check("LISTTHREADIDS needs room for one", fails(info(getpid(), 28, 0, ids, 7), ENOMEM));
 
+  // It says that it is ready just before it waits.
+  for (int i = 0; i < 200 && info(getpid(), 15, other_tid, b, sizeof b) == 112 && u32(b, 24) != 3; ++i) usleep(5000);
   memset(b, 0xff, sizeof b);
   check("THREADID64INFO", info(getpid(), 15, other_tid, b, sizeof b) == 112 && u32(b, 20) == 1 /*POLICY_TIMESHARE*/ &&
                               u32(b, 24) == 3 /*TH_STATE_WAITING*/);
