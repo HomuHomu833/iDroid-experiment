@@ -1949,6 +1949,11 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     dump_guest_threads(si, uc);
     return;
   }
+  if (sig != SIGSYS && vm::in_guest(pc))
+    if (ThreadHost* th = current_thread()) {
+      loader::leave_svc_trampoline(uc, th);
+      pc = uc->uc_mcontext.pc;
+    }
   if (sig == kSuspendSignal || sig == kTerminateSignal) {
     // thread_suspend_port: in guest code the thread stands here; in a call the suspender
     // takes the call's registers (call_state); elsewhere (on the way in or out of a call)

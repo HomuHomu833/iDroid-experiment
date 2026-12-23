@@ -473,6 +473,10 @@ uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len, uint64_t 
   return 0;
 }
 
+struct SvcTrampoline { uint64_t lo, sites; };
+SvcTrampoline g_svc_trampolines[32];
+int g_nsvc_trampolines = 0;
+
 // Builds a userspace fast-svc trampoline page at `tramp` (size `tramp_len`) for `sites`.
 // Layout:
 //   +0x00..+0x17: shared 6-insn dispatcher (saves x15, loads pc_table[i] into fast_uc.pc, br host)
@@ -480,7 +484,8 @@ uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len, uint64_t 
 //   +0x20..      : N * 16-byte per-site thunks (mrs x17,tpidr_el0; str x16,[x17,#72]; movz x16,#i; b +0)
 //   +pc_table_off: N * 8-byte return PCs (sites[i] + 4)
 bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<uint64_t>& sites) {
-  if (sites.empty() || sites.size() > 65535) return false;
+  if (sites.empty() || sites.size() > 65535 ||
+      g_nsvc_trampolines == static_cast<int>(std::size(g_svc_trampolines))) return false;
   uint64_t pc_table_off = 0x20 + sites.size() * 16;
   uint64_t need = pc_table_off + sites.size() * 8;
   if (need > tramp_len || pc_table_off - 4 >= (1ull << 20)) return false;
@@ -525,6 +530,7 @@ bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<u
     return false;
   }
   vm::mark(tramp, tramp_len, true);
+  g_svc_trampolines[g_nsvc_trampolines++] = {tramp, sites.size()};
   return true;
 }
 
@@ -1000,6 +1006,7 @@ void map_shared_cache(const char* guest_dir) {
   g_nwr_files = 0;
   g_nwr_maps = 0;
   g_nro_ranges = 0;
+  g_nsvc_trampolines = 0;
   g_cache_ready = false;
   g_cache_overflow = false;
   g_nexec_maps = 0;
@@ -1124,6 +1131,27 @@ void patch_pacga(uint64_t site, uint32_t insn) {
   }
 }
 
+void leave_svc_trampoline(ucontext_t* uc, const idroid::ThreadHost* th) {
+  auto& m = uc->uc_mcontext;
+  for (int i = 0; i < g_nsvc_trampolines; ++i) {
+    const SvcTrampoline& t = g_svc_trampolines[i];
+    const uint64_t thunks = 0x20 + t.sites * 16, off = m.pc - t.lo;
+    if (off >= thunks) continue;
+    // The instruction it stands at (emit_svc_trampoline): of its site's thunk, or of the dispatcher.
+    const bool thunk = off >= 0x20;
+    const uint64_t at = (thunk ? off & 15 : off) / 4;
+    const auto* back = reinterpret_cast<const uint64_t*>(t.lo + thunks);
+    const uint64_t site = thunk ? (off - 0x20) / 16 : m.regs[16];
+    if (!thunk && at < 3 && site >= t.sites) return;
+    const uint64_t pc = thunk || at < 3 ? back[site] : at < 5 ? m.regs[16] : th->fast_uc.uc_mcontext.pc;
+    if (!thunk && at >= 2) m.regs[15] = th->tmp_x15;
+    if (!thunk || at == 3) m.regs[16] = th->tmp_x16;
+    if (!thunk || at >= 1) m.regs[17] = 0;
+    m.pc = pc - 4;
+    return;
+  }
+}
+
 bool is_pacga_branch(uint64_t site, uint32_t insn) {
   if (!g_npacga_regions || (site >= g_corecrypto.lo && site < g_corecrypto.hi)) return false;
   bool code = false;
@@ -1138,6 +1166,12 @@ void reset_and_map_shared_cache(const char* guest_dir) {
   if (g_cache_ready && g_cache_metal == needs_metal() && g_cache_cpu_apps == needs_cpu_apps() &&
       !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
+    // The old dyld's trampoline is gone with it.
+    g_nsvc_trampolines = static_cast<int>(
+        std::remove_if(g_svc_trampolines, g_svc_trampolines + g_nsvc_trampolines, [](const SvcTrampoline& t) {
+          return std::none_of(g_ro_ranges, g_ro_ranges + g_nro_ranges,
+                              [&](vm::Range r) { return t.lo >= r.lo && t.lo < r.hi; });
+        }) - g_svc_trampolines);
     g_nknown = 0;
     register_file(g_cache.dev, g_cache.ino, cache_guest_path());
     for (int f = 0; f < g_nwr_files; ++f) {

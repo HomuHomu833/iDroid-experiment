@@ -4,7 +4,9 @@
 // the initial stack dyld expects (KernelArgs).
 #pragma once
 #include <cstdint>
+#include <ucontext.h>
 
+namespace idroid { struct ThreadHost; }
 namespace idroid::loader {
 
 struct SharedCache {
@@ -62,6 +64,11 @@ struct Image {
 };
 // Maps /usr/lib/dyld (MH_DYLINKER) at a slide. Returns 0 or a Darwin errno.
 int map_dylinker(const char* guest_path, Image* out);
+// A fast system call goes from its site through a trampoline that is guest code but not the
+// guest's: its number waits in the thread's ThreadHost, where a call of a signal handler would
+// put its own. A thread found there is moved back to the site, its registers as they were (x17
+// apart, which a fast call does not keep), so that it makes the call after whatever is done.
+void leave_svc_trampoline(ucontext_t* uc, const idroid::ThreadHost* th);
 // Rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in a writable code range.
 void rewrite_tpidrro(uint64_t addr, uint64_t len);
 // Maps a thin or fat arm64/arm64e MH_EXECUTE. Returns 0 or a Darwin errno.
