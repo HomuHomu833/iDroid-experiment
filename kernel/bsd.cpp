@@ -120,7 +120,6 @@ namespace d = idroid::darwin;
 
 template <typename T>
 T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
-const char* gstr(uint64_t addr) { return reinterpret_cast<const char*>(addr); }
 
 Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
 
@@ -197,13 +196,14 @@ void disk_stat(struct stat* st, bool raw, uint32_t rdev) {
   st->st_blksize = 4096;
 }
 
+constexpr size_t kDarwinPathMax = 1024;  // MAXPATHLEN (XNU bsd/sys/syslimits.h PATH_MAX)
+int copy_in_str(uint64_t p, char* out, size_t cap);
+
 // Resolves (dirfd, path) to a host path. st_out and have_st, when given, take the final
 // component's metadata where the resolver had it (path::resolve_stat).
-int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out,
+int at_path(int64_t dirfd, const char* gpth, bool follow, char* host_out,
             struct stat* st_out = nullptr, bool* have_st = nullptr, bool no_link_anywhere = false) {
   if (have_st) *have_st = false;
-  const char* gpth = gstr(p);
-  if (!gpth) return d::EFAULT_;
   char base[path::kMax];
   const char* b = nullptr;
   if (gpth[0] != '/' && static_cast<int32_t>(dirfd) != d::AT_FDCWD_) {
@@ -853,11 +853,11 @@ int locked_open(ThreadHost* th, const char* name, int flags, mode_t mode, int op
 }
 
 Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
-  const char* gpth = gstr(p);
-  if (!gpth) return Sys::fail(d::EFAULT_);
+  char gpth[kDarwinPathMax];
+  if (int e = copy_in_str(p, gpth, sizeof gpth)) return Sys::fail(e);
   char host_path[path::kMax];
   bool follow = !(dflags & (d::O_NOFOLLOW_ | d::O_SYMLINK_));
-  if (int e = at_path(dirfd, p, follow, host_path)) return Sys::fail(e);
+  if (int e = at_path(dirfd, gpth, follow, host_path)) return Sys::fail(e);
   int lflags = d::open_flags_to_linux(dflags, host_path);
   // Keep O_NOFOLLOW on host open(2) for "/.nofollow/" paths so a concurrent swap of the
   // final component to a symlink after path::resolve() cannot open or truncate its target.
@@ -4428,12 +4428,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
       // _extended: (path, stat*, xsecurity*, size_t* xsecurity_size) also gives the
       // file's ACL. No file here has one: its size comes back 0.
-      char hp[path::kMax];
+      char hp[path::kMax], name[kDarwinPathMax];
+      if (int e = copy_in_str(a[0], name, sizeof name)) return Sys::fail(e);
       bool follow = n == B_stat64 || n == B_stat64_extended || n == B_stat || n == B_stat_extended;
       struct stat st;
       bool have_st = false;
-      if (int e = follow ? path::resolve_stat(gstr(a[0]), true, hp, &st, &have_st)
-                         : path::resolve(gstr(a[0]), false, hp))
+      if (int e = follow ? path::resolve_stat(name, true, hp, &st, &have_st)
+                         : path::resolve(name, false, hp))
         return Sys::fail(e);
       if (sandbox::host_path_denied(hp, false, "file-read-metadata")) return Sys::fail(d::EPERM_);
       d::stat64_ result{};
@@ -4457,11 +4458,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // ditto and a bundle's copyfile ask with AT_SYMLINK_NOFOLLOW_ANY: a last link they are
       // told is a folder or a file is copied as one (a framework's Versions/Current, ...).
       const bool no_links = a[3] & d::AT_SYMLINK_NOFOLLOW_ANY_;
-      const bool as_dir = path::names_directory(gstr(a[1]));
+      char name[kDarwinPathMax];
+      if (int e = copy_in_str(a[1], name, sizeof name)) return Sys::fail(e);
+      const bool as_dir = path::names_directory(name);
       bool follow = as_dir || !(a[3] & (d::AT_SYMLINK_NOFOLLOW_ | d::AT_SYMLINK_NOFOLLOW_ANY_));
       struct stat st;
       bool have_st = false;
-      if (int e = at_path(static_cast<int64_t>(a[0]), a[1], follow, hp,
+      if (int e = at_path(static_cast<int64_t>(a[0]), name, follow, hp,
                           follow ? &st : nullptr, follow ? &have_st : nullptr, no_links))
         return Sys::fail(e);
       struct stat dst;
@@ -4484,12 +4487,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // A name that ends in a slash asks for the directory it names: a last link is
       // followed whatever the flags say, and what is found has to be a directory. The
       // resolver drops the slash, so it is looked for here.
-      const char* asked = gstr(n == B_access ? a[0] : a[1]);
-      if (!asked) return Sys::fail(d::EFAULT_);  // as the resolvers answer no name at all
+      char asked[kDarwinPathMax];
+      int e = copy_in_str(n == B_access ? a[0] : a[1], asked, sizeof asked);
+      if (e) return Sys::fail(e);
       const bool as_dir = path::names_directory(asked);
       const bool link_itself = (aflags & (d::AT_SYMLINK_NOFOLLOW_ | d::AT_SYMLINK_NOFOLLOW_ANY_)) && !as_dir;
-      int e = n == B_access ? path::resolve(asked, true, hp)
-                            : at_path(static_cast<int64_t>(a[0]), a[1], !link_itself, hp, nullptr, nullptr, no_links);
+      e = n == B_access ? path::resolve(asked, true, hp)
+                        : at_path(static_cast<int64_t>(a[0]), asked, !link_itself, hp, nullptr, nullptr, no_links);
       if (e) return Sys::fail(e);
       struct stat lst;
       if (as_dir && stat(hp, &lst) == 0 && !S_ISDIR(lst.st_mode)) return Sys::fail(d::ENOTDIR_);
@@ -4571,9 +4575,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(readlinkat(fd, "", gp<char>(a[1]), a[2]));
     }
     case B_readlink: case B_readlinkat: {
-      char hp[path::kMax];
-      int e = n == B_readlink ? path::resolve(gstr(a[0]), false, hp)
-                              : at_path(static_cast<int64_t>(a[0]), a[1], false, hp);
+      char hp[path::kMax], name[kDarwinPathMax];
+      int e = copy_in_str(n == B_readlink ? a[0] : a[1], name, sizeof name);
+      if (!e) e = n == B_readlink ? path::resolve(name, false, hp)
+                                  : at_path(static_cast<int64_t>(a[0]), name, false, hp);
       if (e) return Sys::fail(e);
       if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
       return n == B_readlink ? host(readlink(hp, gp<char>(a[1]), a[2]))
@@ -5713,7 +5718,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_kdebug_typefilter: return Sys::fail(d::EINVAL_);
     case B_terminate_with_payload: case B_abort_with_payload: {
       // abort_with_payload(reason_namespace, reason_code, payload, size, reason_string, flags)
+      // EXIT_REASON_USER_DESC_MAX_LEN (XNU osfmk/kern/kcdata.h) is 1024: a longer one is cut there,
+      // and one that cannot be read is left out.
       uint64_t str = n == B_abort_with_payload ? a[4] : a[5];
+      char why[1024] = "";
+      if (str && copy_in_str(str, why, sizeof why)) why[sizeof why - 1] = 0;
       // terminate_with_payload names one process: XNU refuses pid <= 0 (EINVAL) before it
       // looks at anything else. kill would take it as a process group.
       if (n == B_terminate_with_payload && static_cast<int32_t>(a[0]) <= 0) return Sys::fail(d::EINVAL_);
@@ -5731,7 +5740,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         // Always told: an app ended this way leaves no crash report, and only this says why.
         logf("ikernel: pid %d (%s) ends pid %d, namespace %llu code %#llx: %s", proc::self_pid(), g_exe_path,
              static_cast<int32_t>(a[0]), (unsigned long long)a[1], (unsigned long long)a[2],
-             str ? gstr(str) : "");
+             why);
         if (proc::host_pid_of(static_cast<int32_t>(a[0])) <= 0) return Sys::fail(d::ESRCH_);
         if (!proc::may_signal(static_cast<int32_t>(a[0]), 9 /*SIGKILL*/)) return Sys::fail(d::EPERM_);
         proc::set_exit_reason(static_cast<int32_t>(a[0]), reason);
@@ -5740,7 +5749,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       logf("ikernel: %s (pid %d %s) namespace %llu code %#llx: %s", bsd_name(n), proc::self_pid(), g_exe_path,
            (unsigned long long)a[n == B_abort_with_payload ? 0 : 1],
-           (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "");
+           (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], why);
       log_guest_frames(c.x()[29]);
       log_crash_messages();
       proc::set_exit_reason(proc::self_pid(), reason);

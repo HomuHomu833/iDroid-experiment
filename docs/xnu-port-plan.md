@@ -240,8 +240,10 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
   - The same for folder listings, `openbyid_np`, `fsgetpath` and `bsdthread_register`
     (`tests/guest/dirfault.c`): a listing that cannot be handed over loses no entry, and
     `getdirentries64` keeps off the 4 bytes of flags that end a buffer of 1024 or more, which
-    Libc's `readdir` reads. Open: a bad **path** pointer still crashes most calls that take one
-    (`open`, `stat64`, `access`, `rename`, ...): they read it with `gstr`, not `copy_in_path`.
+    Libc's `readdir` reads.
+  - The same for every call that takes a path or a name (`tests/guest/pathfault.c`): it is copied
+    in once, as XNU's `copyinstr` does, so 1024 bytes without an end are `ENAMETOOLONG`. So are an
+    attribute's name over 127 bytes, a shared memory object's over 31 and a semaphore's over 30.
   - Still open: `SIOCGCONNINFO`'s TCP data (`CIAUX_TCP`) and its answer for a socket not
     connected (`tests/guest/network.c` wants the error); `TIOCSTAT` (control-T's status line),
     `TIOCUCNTL`; `DKIOCGETPROVISIONSTATUS`, `DKIOCGETPHYSICALEXTENT`, `DKIOCGETFIRMWAREPATH`,
@@ -717,7 +719,8 @@ reason), kqueue contents and signals by audit token (`tests/guest/procinfo.c`).
 states and lenient mode, and refuses what a release kernel does; before, unknown commands
 succeeded (`tests/guest/memstat.c`). `DIRTYCONTROL` keeps what a daemon says of itself: tracked, may
 exit when idle, launching, dirty (`proc::dirty_control`, `tests/guest/procinfo.c`). Pid 1 ends the
-clean ones after XNU's 10 s when Android is about to kill for memory (`proc::host_tight`). Gaps: the
+clean ones after XNU's 10 s when Android is about to kill for memory (`proc::host_tight`), and one at
+work goes last, once memory is critical (upstream's `DirtyState`, `tests/guest/dirtytrack.c`). Gaps: the
 state moves no jetsam band, `proc_terminate` does not ask it, and `SHUTDOWN_ON_CLEAN` ends nothing.
 `SIGEV_KEVENT` tells a kqueue of a finished aio request,
 and filters XNU refuses are refused (`tests/guest/kqaio.c`). `csops` has
@@ -726,7 +729,7 @@ and filters XNU refuses are refused (`tests/guest/kqaio.c`). `csops` has
 `vm.loadavg` (`tests/guest/hoststats.c`).
 
 Shortcuts in it: another process's kqueues and workqueue read as empty, exit payloads and
-reason strings are not kept, `DIRTYCONTROL` state is not kept, kill counts and expired-task
+reason strings are not kept, kill counts and expired-task
 statistics are zero.
 
 `EVFILT_VNODE` (what `DISPATCH_SOURCE_TYPE_VNODE` watches files with) reports writes, growth,
