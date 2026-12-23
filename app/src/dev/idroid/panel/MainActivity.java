@@ -1425,6 +1425,7 @@ public final class MainActivity extends Activity {
         if (external != null) external.start();
         if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
+        CellularLink.start(this);  // the same for the phone's SIM cards, where the user turned that on
         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
         if (Device.current(this).ios()) SendToAndroid.start(this);
     }
@@ -1724,6 +1725,7 @@ public final class MainActivity extends Activity {
         volumeKeys.cancel();
         if (motionLink != null) { motionLink.release(); motionLink = null; }
         LocationLink.stop(this);
+        CellularLink.stop();
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         if (Build.VERSION.SDK_INT >= 29) unregisterThermalListener();
         lastDisplayRotationState = -1;

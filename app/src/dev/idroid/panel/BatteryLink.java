@@ -25,8 +25,8 @@ import java.nio.ByteOrder;
  * app process lives, since iOS goes on running in the background and the battery goes on
  * changing there.
  *
- * The same link carries location fixes from LocationLink via {@link #post}, tagged by their
- * magic. The latest record of each type goes over every new connection, the battery's first.
+ * The same link carries LocationLink's fixes and CellularLink's SIM cards via {@link #post},
+ * tagged by their magic. The latest record of each type goes over every new connection, the battery's first.
  */
 final class BatteryLink {
     private static final int MAGIC = 0x54424449;  // 'IDBT'
@@ -197,15 +197,16 @@ final class BatteryLink {
                     }
                 }
                 seenPoke = pokeGen;
-                // The battery's first where it is among them (the map's order). Where the
-                // phone is goes to an iOS only (iPhone, iPad): never to a watch or a Mac this
-                // process connects to later, whose systems have no use for it.
+                // The battery's first where it is among them (the map's order). The others,
+                // where the phone is and its SIM cards, go to an iOS only (iPhone, iPad): never
+                // to a watch or a Mac this process connects to later, whose systems have no use
+                // for them.
                 s = socket;
                 if (s == null) device = Device.current(app);
                 boolean ios = device.ios() && Device.current(app).ios();
                 for (java.util.Map.Entry<Integer, byte[]> e : last.entrySet()) {
                     if (!fresh.contains(e.getKey())) continue;
-                    if (e.getKey() == LocationLink.MAGIC && !ios) continue;
+                    if (e.getKey() != MAGIC && !ios) continue;
                     byte[] record = e.getValue();
                     if (e.getKey() == MAGIC && device == Device.WATCH && !watchOnCharger(app)) {
                         // Keep the cached Android reading intact for the next device.
