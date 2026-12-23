@@ -336,6 +336,13 @@ struct XSockstatN {
   uint32_t len, kind;
   uint64_t tc[4][4];  // per traffic class: rx packets, rx bytes, tx packets, tx bytes
 };
+struct XUnpcbN {  // bsd/sys/unpcb.h struct xunpcb_n
+  uint32_t len, kind;
+  uint64_t unpp, vnode, ino, conn, refs, reflink;
+  int32_t cc, mbcnt, flags;
+  uint64_t gencnt;
+  uint8_t addr[256], caddr[256];  // sockaddr_un: its own, its peer's
+};
 struct XTcpcbN {
   uint32_t len, kind;
   uint64_t segq;
@@ -349,13 +356,24 @@ struct XTcpcbN {
   uint32_t rest3[8];
 };
 #pragma pack(pop)
+struct XSockGen {  // bsd/net/route_private.h struct xrtsockgen, bsd/sys/vsock.h struct xvsockpgen
+  uint64_t len, count, gen, sogen;
+};
+struct XRouteSockPcb {  // bsd/net/route_private.h struct xrtsockpcb
+  uint32_t len, kind;
+  uint64_t gencnt;
+  uint16_t family, protocol;
+  uint8_t faddr[256], laddr[256];
+};
+static_assert(sizeof(XUnpcbN) == 588 && offsetof(XUnpcbN, addr) == 76);
+static_assert(sizeof(XRouteSockPcb) == 536 && offsetof(XRouteSockPcb, faddr) == 20);
 static_assert(sizeof(XInpGen) == 24 && sizeof(XInpcbN) == 104 && offsetof(XInpcbN, faddr) == 48);
 static_assert(sizeof(XSocketN) == 104 && offsetof(XSocketN, pgid) == 56 && offsetof(XSocketN, gencnt) == 76);
 static_assert(sizeof(XSockbufN) == 32 && sizeof(XSockstatN) == 136);
 static_assert(sizeof(XTcpcbN) == 204 && offsetof(XTcpcbN, state) == 36 && offsetof(XTcpcbN, maxseg) == 132);
 
 constexpr uint32_t kXsoSocket = 0x1, kXsoRcvbuf = 0x2, kXsoSndbuf = 0x4, kXsoStats = 0x8,
-                   kXsoInpcb = 0x10, kXsoTcpcb = 0x20;
+                   kXsoInpcb = 0x10, kXsoTcpcb = 0x20, kXsoUnpcb = 0x200, kXsoRoutepcb = 0x400;
 constexpr size_t round64(size_t n) { return (n + 7) & ~size_t{7}; }
 constexpr size_t kInpItem = round64(sizeof(XInpcbN)) + round64(sizeof(XSocketN)) +
                             2 * round64(sizeof(XSockbufN)) + round64(sizeof(XSockstatN));
@@ -643,10 +661,90 @@ int systm_list(uint32_t kind, std::vector<uint8_t>* out, std::vector<uint32_t>* 
   return count;
 }
 
+// The live local (AF_UNIX) sockets of every guest process, or with `route` its PF_ROUTE ones, as
+// XNU lists them (unp_pcblist_n, route_pcblist); returns how many, of both types for local ones.
+int local_list(bool route, bool stream, std::vector<uint8_t>* out) {
+  std::vector<uint64_t> systm_inos;  // PF_SYSTEM sockets are local ones on the host too
+  if (systm::table) {
+    shm::Hold hold(systm::table->lock);
+    for (const auto& p : systm::table->pcbs)
+      if (p.kind) systm_inos.push_back(p.ino);
+  }
+  int count = 0;
+  each_socket([&](int fd, uint64_t ino, int32_t pid, uint32_t uid) {
+    int type = 0, v = 0;
+    socklen_t n = sizeof type;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n) || (type != SOCK_STREAM && type != SOCK_DGRAM)) return;
+    uint8_t name[256], peer[256];
+    const LocalSocket kind = net_local_socket(fd, name, peer);
+    if (kind != (route ? LocalSocket::kRoute : LocalSocket::kLocal)) return;
+    if (std::find(systm_inos.begin(), systm_inos.end(), ino) != systm_inos.end()) return;
+    ++count;
+    if (!out || (!route && stream != (type == SOCK_STREAM))) return;
+    auto add = [&](const void* rec, size_t len) {
+      const size_t at = out->size();
+      out->resize(at + round64(len));
+      memcpy(out->data() + at, rec, len);
+    };
+    XSocketN so{};
+    so.len = sizeof so;
+    so.kind = kXsoSocket;
+    so.so = so.pcb = so.gencnt = ino;
+    so.type = static_cast<int16_t>(route ? SOCK_RAW : type);
+    so.family = route ? 17 : 1;  // PF_ROUTE, PF_LOCAL
+    so.uid = uid;
+    so.last_pid = so.e_pid = pid;
+    so.usecount = 1;
+    if (route || peer[0]) so.state |= 0x2;  // SS_ISCONNECTED, which raw_usrreq's attach sets too
+    n = sizeof v;
+    if (!getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &v, &n) && v) so.options |= 0x2;  // SO_ACCEPTCONN
+    XSockbufN rcv{}, snd{};
+    rcv.len = snd.len = sizeof rcv;
+    rcv.kind = kXsoRcvbuf;
+    snd.kind = kXsoSndbuf;
+    // net.local.stream.{send,recv}space, net.local.dgram.{maxdgram,recvspace}, RAWSNDQ and RAWRCVQ
+    snd.hiwat = route || type == SOCK_STREAM ? 8192 : 2048;
+    rcv.hiwat = route || type == SOCK_STREAM ? 8192 : 4096;
+    rcv.lowat = snd.lowat = 1;
+    if (!so.options && ioctl(fd, FIONREAD, &v) == 0) rcv.cc = static_cast<uint32_t>(v);
+    XSockstatN st{};
+    st.len = sizeof st;
+    st.kind = kXsoStats;
+    if (route) {
+      XRouteSockPcb pcb{};
+      pcb.len = sizeof pcb;
+      pcb.kind = kXsoRoutepcb;
+      pcb.gencnt = ino;
+      pcb.family = 17;
+      add(&pcb, sizeof pcb);
+    } else {
+      XUnpcbN pcb{};
+      pcb.len = sizeof pcb;
+      pcb.kind = kXsoUnpcb;
+      pcb.unpp = pcb.gencnt = ino;
+      pcb.cc = static_cast<int32_t>(rcv.cc);
+      // An unnamed socket has no address at all. shortcut: xunp_conn is 0, as the host does not tell
+      // which socket the peer is; the peer's name does say it for a named one.
+      if (name[0] > 2) {
+        memcpy(pcb.addr, name, sizeof pcb.addr);
+        pcb.vnode = ino;
+      }
+      if (peer[0] > 2) memcpy(pcb.caddr, peer, sizeof pcb.caddr);
+      add(&pcb, sizeof pcb);
+    }
+    add(&so, sizeof so);
+    add(&rcv, sizeof rcv);
+    add(&snd, sizeof snd);
+    add(&st, sizeof st);
+  });
+  return count;
+}
+
 // Writes a list for sysctl's `a`: the header, the items and the header again (XNU's form
 // for a reader to check that it did not change meanwhile; only the header when empty).
+template <typename Head = XInpGen>  // struct xsystmgen and struct xunpgen have the same layout
 Sys list_out(const uint64_t* a, uint32_t n, uint64_t gen, size_t item, const std::vector<uint8_t>& items) {
-  XInpGen head{sizeof(XInpGen), n, gen, gen};  // struct xsystmgen has the same layout
+  const Head head{sizeof(Head), n, gen, gen};
   uint64_t oldlen = 0;
   if (a[3] && !copy_in(&oldlen, a[3], sizeof oldlen)) return Sys::fail(d::EFAULT_);
   if (!a[2]) {
@@ -668,7 +766,9 @@ Sys list_out(const uint64_t* a, uint32_t n, uint64_t gen, size_t item, const std
   return len < all.size() ? Sys::fail(d::ENOMEM_) : Sys::ok();
 }
 
-// A statistics structure: as much as fits, no ENOMEM (XNU kctl_getstat, kevt_getstat).
+}  // namespace
+
+// XNU kctl_getstat, kevt_getstat, ip_getstat and the like.
 Sys stats_out(const uint64_t* a, const void* stats, uint64_t size) {
   if (a[4]) return Sys::fail(d::EPERM_);
   uint64_t len = size;
@@ -680,7 +780,22 @@ Sys stats_out(const uint64_t* a, const void* stats, uint64_t size) {
   if (a[3] && !idroid::trap::copy_out(a[3], &len, sizeof len)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
 }
-}  // namespace
+
+Sys local_pcblist_n(bool stream, const uint64_t* a) {
+  std::vector<uint8_t> items;
+  const int n = local_list(false, stream, a[2] ? &items : nullptr);
+  return list_out(a, static_cast<uint32_t>(n), static_cast<uint64_t>(n), round64(sizeof(XUnpcbN)) + kSystmItem, items);
+}
+
+int local_pcbcount() { return local_list(false, true, nullptr); }
+
+Sys route_pcblist(const uint64_t* a) {
+  std::vector<uint8_t> items;
+  const int n = local_list(true, false, a[2] ? &items : nullptr);
+  return list_out<XSockGen>(a, static_cast<uint32_t>(n), static_cast<uint64_t>(n), sizeof(XRouteSockPcb) + kSystmItem, items);
+}
+
+Sys no_sockets(const uint64_t* a) { return list_out<XSockGen>(a, 0, 0, 0, {}); }
 
 Sys pcblist_n(int proto, const uint64_t* a) {
   std::vector<uint8_t> items;

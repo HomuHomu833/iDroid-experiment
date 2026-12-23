@@ -370,6 +370,16 @@ Sys net_if_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
     int32_t ifcount = 4;
     return read_blob(&ifcount, sizeof ifcount, oldp, oldlenp);
   }
+  // IFDATA_SUPPLEMENTAL, _LINKHEURISTICS and _LPWSTATS (if_mib.c make_ifmibdata): as much as fits
+  // of ifmibdata_supplemental, if_linkheuristics and if_lpw_stats, which nothing here counts.
+  if (n == 6 && (name[3] == 2 || name[3] == 3) && name[5] >= 5 && name[5] <= 7) {
+    if (name[3] == 2 && name[4] != 1 && name[4] != 4) return Sys::fail(d::ENOENT_);
+    const uint64_t size = name[5] == 5 ? 712 : name[5] == 6 ? 144 : 32;
+    uint64_t cap = 0;
+    if (!copy_in(&cap, oldlenp, sizeof cap)) return Sys::fail(d::EFAULT_);
+    const std::vector<uint8_t> none(name[3] == 3 ? 2 * size : size);  // lo0 and en0
+    return read_blob(none.data(), oldp ? std::min<uint64_t>(cap, none.size()) : none.size(), oldp, oldlenp);
+  }
   const NetIfInfo info = net_if_info();
   auto append_mib = [&](std::vector<uint8_t>& dst, int idx) {
     // ifmibdata: 52B header + 128B pack(4) if_data64 = 180B.

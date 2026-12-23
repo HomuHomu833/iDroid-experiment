@@ -163,7 +163,7 @@ _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESIZE _DKIOCSETSTATIC
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-266 of 2603 handled, 2337 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+294 of 2603 handled, 2309 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -217,18 +217,17 @@ kern.interrupt_masked_threshold_mt kern.interrupt_timer_coalescing_enabled
 kern.iokit_test_service_setup kern.iokittest kern.ios13extended_footprint_limit_mb
 kern.iossupportversion kern.ipc kern.ipc.accept_list_waits kern.ipc.bigpipes
 kern.ipc.do_drain_domains kern.ipc.do_recvmsg_x_donttrunc kern.ipc.extbkidlercvhiwat
-kern.ipc.extbkidlestat kern.ipc.extbkidletime kern.ipc.io.policy.log kern.ipc.io_policy
-kern.ipc.maxextbkidleperproc kern.ipc.maxpipekva kern.ipc.maxpipekvawired kern.ipc.maxrecvmsgx
-kern.ipc.maxsendmsgx kern.ipc.mb_drain_force kern.ipc.mb_drain_maxint
-kern.ipc.mb_memory_pressure_percentage kern.ipc.mb_normalized kern.ipc.mb_stat kern.ipc.mb_tag_stats
-kern.ipc.mb_tag_test kern.ipc.mb_watchdog kern.ipc.mb_wd_dump kern.ipc.mbstat kern.ipc.mbtxcf
-kern.ipc.mbtxcf.aborted kern.ipc.mbtxcf.callbacks kern.ipc.mbtxcf.index kern.ipc.mbtxcf.requested
-kern.ipc.mc_threshold_scale_factor kern.ipc.missingpktinfo kern.ipc.mleak_sample_factor
-kern.ipc.mleak_table kern.ipc.mleak_top_trace kern.ipc.nmbclusters kern.ipc.notsent_lowat
-kern.ipc.pipekva kern.ipc.pipekvawired kern.ipc.pipes kern.ipc.sendmsg_x_mode
-kern.ipc.sockbuf_waste_factor kern.ipc.socket_debug kern.ipc.sodefunct_calls kern.ipc.sodefunctlog
-kern.ipc.somaxconn kern.ipc.soqlencomp kern.ipc.soqlimitcompat kern.ipc.sorecvmincopy
-kern.ipc.soreserveheadroom kern.ipc.sorestrictrecv kern.ipc.sorestrictsend
+kern.ipc.extbkidletime kern.ipc.io.policy.log kern.ipc.io_policy kern.ipc.maxextbkidleperproc
+kern.ipc.maxpipekva kern.ipc.maxpipekvawired kern.ipc.maxrecvmsgx kern.ipc.maxsendmsgx
+kern.ipc.mb_drain_force kern.ipc.mb_drain_maxint kern.ipc.mb_memory_pressure_percentage
+kern.ipc.mb_normalized kern.ipc.mb_tag_stats kern.ipc.mb_tag_test kern.ipc.mb_watchdog
+kern.ipc.mb_wd_dump kern.ipc.mbtxcf kern.ipc.mbtxcf.aborted kern.ipc.mbtxcf.callbacks
+kern.ipc.mbtxcf.index kern.ipc.mbtxcf.requested kern.ipc.mc_threshold_scale_factor
+kern.ipc.missingpktinfo kern.ipc.mleak_sample_factor kern.ipc.mleak_table kern.ipc.mleak_top_trace
+kern.ipc.nmbclusters kern.ipc.notsent_lowat kern.ipc.pipekva kern.ipc.pipekvawired kern.ipc.pipes
+kern.ipc.sendmsg_x_mode kern.ipc.sockbuf_waste_factor kern.ipc.socket_debug kern.ipc.sodefunct_calls
+kern.ipc.sodefunctlog kern.ipc.somaxconn kern.ipc.soqlencomp kern.ipc.soqlimitcompat
+kern.ipc.sorecvmincopy kern.ipc.soreserveheadroom kern.ipc.sorestrictrecv kern.ipc.sorestrictsend
 kern.ipc.sosend_assert_panic kern.ipc.sosendbigcl_ignore_capab kern.ipc.sosendminchain
 kern.ipc.sotcdb kern.ipc.sothrottlelog kern.ipc.throttle_best_effort kern.ipc_control_port_options
 kern.ipc_portbt kern.ipc_voucher_trace_contents kern.is_mte_enabled
@@ -456,11 +455,11 @@ machdep.user_idle_level machdep.vectors machdep.vectors.IPI machdep.vectors.time
 machdep.wfe_allowed machdep.wfe_rec_clamp machdep.wfe_rec_max machdep.wfe_rec_none
 machdep.wfe_rec_override_mat machdep.wkdm_isa_2p_war_required machdep.wkdmdretries
 machdep.wkdmdretriespb machdep.x2apic_enabled machdep.x86_fp_simd_isr_uses net.aop
-net.aop.driver_stats net.aop.proc_activity_bitmaps net.aop.protocol_stats net.api_stats net.cfil
+net.aop.driver_stats net.aop.proc_activity_bitmaps net.aop.protocol_stats net.cfil
 net.cfil.active_count net.cfil.behavior_flags net.cfil.close_wait_timeout net.cfil.filter_list
 net.cfil.log net.cfil.log_data net.cfil.log_pid net.cfil.log_port net.cfil.log_proto
-net.cfil.log_stats net.cfil.sbtrim net.cfil.sock_attached_count net.cfil.sock_list net.cfil.stats
-net.classq net.classq.flow.q.l4s_local_ce_report net.classq.flow.q.l4s_min_delay_threshold
+net.cfil.log_stats net.cfil.sbtrim net.cfil.sock_attached_count net.cfil.sock_list net.classq
+net.classq.flow.q.l4s_local_ce_report net.classq.flow.q.l4s_min_delay_threshold
 net.classq.flow.q.max_pkt_pacing_interval net.classq.flow.q.pkt_compressor
 net.classq.flow.q.pkt_pacing_leeway net.classq.flow_congestion_feedback net.classq.flow_control_adv
 net.classq.flow_q net.classq.fq.codel.enable_ecn net.classq.fq.codel.enable_l4s
@@ -469,22 +468,21 @@ net.classq.fq.codel.target_qdelay net.classq.fq.codel.update_interval net.classq
 net.classq.l4s_ce_threshold net.classq.scheduler.available_models net.classq.verbose net.diagnose
 net.filter_state net.flow.divert.debug_log net.flow.divert.disable_guard_proxy net.flow_divert
 net.inet net.inet.apn.fallback.enable net.inet.apn_fallback net.inet.icmp net.inet.icmp.bmcastecho
-net.inet.icmp.drop_redirect net.inet.icmp.log_redirect net.inet.icmp.maskrepl net.inet.icmp.stats
+net.inet.icmp.drop_redirect net.inet.icmp.log_redirect net.inet.icmp.maskrepl
 net.inet.icmp.suppress_icmp_port_unreach net.inet.icmp.timestamp net.inet.icmp.verbose net.inet.igmp
 net.inet.igmp.default_version net.inet.igmp.gsrdelay net.inet.igmp.ifinfo net.inet.igmp.legacysupp
-net.inet.igmp.recvifkludge net.inet.igmp.sendlocal net.inet.igmp.sendra net.inet.igmp.stats
-net.inet.igmp.v1enable net.inet.igmp.v2enable net.inet.igmp.v3stats net.inet.ip
-net.inet.ip.accept_sourceroute net.inet.ip.adj_clear_hwcksum net.inet.ip.adj_partial_sum
-net.inet.ip.check_interface net.inet.ip.checkinterface_debug net.inet.ip.dummynet
-net.inet.ip.dummynet.curr_time net.inet.ip.dummynet.expire net.inet.ip.dummynet.extract_heap
-net.inet.ip.dummynet.hash_size net.inet.ip.dummynet.max_chain_len net.inet.ip.dummynet.ready_heap
-net.inet.ip.dummynet.red_avg_pkt_size net.inet.ip.dummynet.red_lookup_depth
-net.inet.ip.dummynet.red_max_pkt_size net.inet.ip.dummynet.search_steps
-net.inet.ip.dummynet.searches net.inet.ip.force_ipsum net.inet.ip.forge_ce net.inet.ip.forwarding
-net.inet.ip.fragpackets net.inet.ip.gifttl net.inet.ip.input_perf net.inet.ip.input_perf_bins
-net.inet.ip.input_perf_data net.inet.ip.linklocal net.inet.ip.linklocal.in
-net.inet.ip.linklocal.in.allowbadttl net.inet.ip.linklocal.stat net.inet.ip.log
-net.inet.ip.log.privacy net.inet.ip.maxchainsent net.inet.ip.maxfragpackets
+net.inet.igmp.recvifkludge net.inet.igmp.sendlocal net.inet.igmp.sendra net.inet.igmp.v1enable
+net.inet.igmp.v2enable net.inet.ip net.inet.ip.accept_sourceroute net.inet.ip.adj_clear_hwcksum
+net.inet.ip.adj_partial_sum net.inet.ip.check_interface net.inet.ip.checkinterface_debug
+net.inet.ip.dummynet net.inet.ip.dummynet.curr_time net.inet.ip.dummynet.expire
+net.inet.ip.dummynet.extract_heap net.inet.ip.dummynet.hash_size net.inet.ip.dummynet.max_chain_len
+net.inet.ip.dummynet.ready_heap net.inet.ip.dummynet.red_avg_pkt_size
+net.inet.ip.dummynet.red_lookup_depth net.inet.ip.dummynet.red_max_pkt_size
+net.inet.ip.dummynet.search_steps net.inet.ip.dummynet.searches net.inet.ip.force_ipsum
+net.inet.ip.forge_ce net.inet.ip.forwarding net.inet.ip.fragpackets net.inet.ip.gifttl
+net.inet.ip.input_perf net.inet.ip.input_perf_bins net.inet.ip.input_perf_data net.inet.ip.linklocal
+net.inet.ip.linklocal.in net.inet.ip.linklocal.in.allowbadttl net.inet.ip.linklocal.stat
+net.inet.ip.log net.inet.ip.log.privacy net.inet.ip.maxchainsent net.inet.ip.maxfragpackets
 net.inet.ip.maxfragsperpacket net.inet.ip.mcast net.inet.ip.mcast.filters net.inet.ip.mcast.loop
 net.inet.ip.mcast.maxgrpsrc net.inet.ip.mcast.maxsocksrc net.inet.ip.mtu net.inet.ip.output_perf
 net.inet.ip.output_perf_bins net.inet.ip.output_perf_data net.inet.ip.portrange
@@ -493,23 +491,23 @@ net.inet.ip.portrange.ipport_allow_udp_port_exhaustion net.inet.ip.portrange.las
 net.inet.ip.portrange.lowfirst net.inet.ip.portrange.lowlast net.inet.ip.redirect
 net.inet.ip.rfc6864 net.inet.ip.rtexpire net.inet.ip.rtmaxcache net.inet.ip.rtminexpire
 net.inet.ip.rx_chainsz net.inet.ip.select_srcif_debug net.inet.ip.sendsourcequench
-net.inet.ip.sourceroute net.inet.ip.stats net.inet.ip.stealth net.inet.ip.subnets_are_local
-net.inet.ip.ttl net.inet.ipsec net.inet.ipsec.ah_cleartos net.inet.ipsec.ah_net_deflev
-net.inet.ipsec.ah_offsetmask net.inet.ipsec.ah_trans_deflev net.inet.ipsec.bypass
-net.inet.ipsec.def_policy net.inet.ipsec.dfbit net.inet.ipsec.ecn net.inet.ipsec.esp_net_deflev
-net.inet.ipsec.esp_port net.inet.ipsec.esp_randpad net.inet.ipsec.esp_trans_deflev
-net.inet.ipsec.stats net.inet.log_restricted net.inet.mptcp net.inet.mptcp.allow_aggregate
-net.inet.mptcp.alternate_port net.inet.mptcp.dss_csum net.inet.mptcp.enable net.inet.mptcp.enable_v1
-net.inet.mptcp.expected_progress_headstart net.inet.mptcp.fail net.inet.mptcp.keepalive
-net.inet.mptcp.mptcp_cap_retr net.inet.mptcp.no_first_party net.inet.mptcp.nrto
-net.inet.mptcp.pcbcount net.inet.mptcp.pcblist net.inet.mptcp.probecnt net.inet.mptcp.probeto
-net.inet.mptcp.reass_qlen net.inet.mptcp.rto net.inet.mptcp.rto_thresh net.inet.mptcp.rtthist_thresh
-net.inet.mptcp.tw net.inet.raw net.inet.raw.maxdgram net.inet.raw.pcblist net.inet.raw.pcblist64
-net.inet.raw.recvspace net.inet.tcp net.inet.tcp.background_sockets net.inet.tcp.backoff_maximum
-net.inet.tcp.blackhole net.inet.tcp.cache_list net.inet.tcp.cc_debug
-net.inet.tcp.change_mss_recommended net.inet.tcp.clear_tfocache net.inet.tcp.cubic_sockets
-net.inet.tcp.disable_access_to_stats net.inet.tcp.disable_tcp_heuristics net.inet.tcp.do_timestamps
-net.inet.tcp.ecn net.inet.tcp.ecn_initiate_out net.inet.tcp.ecn_timeout net.inet.tcp.fastopen_key
+net.inet.ip.sourceroute net.inet.ip.stealth net.inet.ip.subnets_are_local net.inet.ip.ttl
+net.inet.ipsec net.inet.ipsec.ah_cleartos net.inet.ipsec.ah_net_deflev net.inet.ipsec.ah_offsetmask
+net.inet.ipsec.ah_trans_deflev net.inet.ipsec.bypass net.inet.ipsec.def_policy net.inet.ipsec.dfbit
+net.inet.ipsec.ecn net.inet.ipsec.esp_net_deflev net.inet.ipsec.esp_port net.inet.ipsec.esp_randpad
+net.inet.ipsec.esp_trans_deflev net.inet.log_restricted net.inet.mptcp
+net.inet.mptcp.allow_aggregate net.inet.mptcp.alternate_port net.inet.mptcp.dss_csum
+net.inet.mptcp.enable net.inet.mptcp.enable_v1 net.inet.mptcp.expected_progress_headstart
+net.inet.mptcp.fail net.inet.mptcp.keepalive net.inet.mptcp.mptcp_cap_retr
+net.inet.mptcp.no_first_party net.inet.mptcp.nrto net.inet.mptcp.pcbcount net.inet.mptcp.pcblist
+net.inet.mptcp.probecnt net.inet.mptcp.probeto net.inet.mptcp.reass_qlen net.inet.mptcp.rto
+net.inet.mptcp.rto_thresh net.inet.mptcp.rtthist_thresh net.inet.mptcp.tw net.inet.raw
+net.inet.raw.maxdgram net.inet.raw.pcblist net.inet.raw.pcblist64 net.inet.raw.recvspace
+net.inet.tcp net.inet.tcp.background_sockets net.inet.tcp.backoff_maximum net.inet.tcp.blackhole
+net.inet.tcp.cache_list net.inet.tcp.cc_debug net.inet.tcp.change_mss_recommended
+net.inet.tcp.clear_tfocache net.inet.tcp.cubic_sockets net.inet.tcp.disable_access_to_stats
+net.inet.tcp.disable_tcp_heuristics net.inet.tcp.do_timestamps net.inet.tcp.ecn
+net.inet.tcp.ecn_initiate_out net.inet.tcp.ecn_timeout net.inet.tcp.fastopen_key
 net.inet.tcp.fin_timeout net.inet.tcp.heuristics_list net.inet.tcp.keepcnt net.inet.tcp.keepidle
 net.inet.tcp.keepinit net.inet.tcp.keepintvl net.inet.tcp.l4s_developer net.inet.tcp.log
 net.inet.tcp.log.bind_anon_port net.inet.tcp.log.enable net.inet.tcp.log.enable_usage
@@ -523,7 +521,7 @@ net.inet.tcp.mss_rec_medium net.inet.tcp.newreno_sockets net.inet.tcp.now net.in
 net.inet.tcp.pcblist64 net.inet.tcp.probe_if_fix_port net.inet.tcp.progress_enable
 net.inet.tcp.reass net.inet.tcp.reass.overflows net.inet.tcp.reass.qlen net.inet.tcp.recvspace
 net.inet.tcp.report_stats_interval net.inet.tcp.rexmt_thresh net.inet.tcp.rxt_seg_drop
-net.inet.tcp.rxt_seg_max net.inet.tcp.sendspace net.inet.tcp.stats net.inet.tcp.syncookie
+net.inet.tcp.rxt_seg_max net.inet.tcp.sendspace net.inet.tcp.syncookie
 net.inet.tcp.syncookie_hmac_sha256 net.inet.tcp.tcbhashsize net.inet.tcp.tcp_resched_timerlist
 net.inet.tcp.tcp_timer_advanced net.inet.tcp.test_cache net.inet.tcp.tso_debug net.inet.udp
 net.inet.udp.blackhole net.inet.udp.checksum net.inet.udp.log net.inet.udp.log.bind_anon_port
@@ -534,7 +532,7 @@ net.inet.udp.log.remote_port_excluded net.inet.udp.log.remote_port_included net.
 net.inet.udp.maxdgram net.inet.udp.pcblist net.inet.udp.pcblist64
 net.inet.udp.port_unreach_rlc_bucket_ms net.inet.udp.port_unreach_rlc_enable
 net.inet.udp.port_unreach_rlc_use_ts net.inet.udp.port_unreach_rlc_verbose
-net.inet.udp.randomize_ports net.inet.udp.recvspace net.inet.udp.stats net.inet6 net.inet6.icmp6
+net.inet.udp.randomize_ports net.inet.udp.recvspace net.inet6 net.inet6.icmp6
 net.inet6.icmp6.errppslimit net.inet6.icmp6.errppslimit_random_incr net.inet6.icmp6.nd6_accept_6to4
 net.inet6.icmp6.nd6_debug net.inet6.icmp6.nd6_delay net.inet6.icmp6.nd6_drlist
 net.inet6.icmp6.nd6_llreach_base net.inet6.icmp6.nd6_lookup_ipv6 net.inet6.icmp6.nd6_maxproxiedsol
@@ -543,8 +541,8 @@ net.inet6.icmp6.nd6_optimistic_dad net.inet6.icmp6.nd6_prlist net.inet6.icmp6.nd
 net.inet6.icmp6.nd6_prune net.inet6.icmp6.nd6_prune_lazy net.inet6.icmp6.nd6_rtilist
 net.inet6.icmp6.nd6_umaxtries net.inet6.icmp6.nd6_useloopback net.inet6.icmp6.nodeinfo
 net.inet6.icmp6.prproxy_cnt net.inet6.icmp6.rappslimit net.inet6.icmp6.rediraccept
-net.inet6.icmp6.redirtimeout net.inet6.icmp6.stats net.inet6.icmp6.suppress_icmp6_port_unreach
-net.inet6.ip6 net.inet6.ip6.accept_rtadv net.inet6.ip6.addrctlpolicy net.inet6.ip6.adj_clear_hwcksum
+net.inet6.icmp6.redirtimeout net.inet6.icmp6.suppress_icmp6_port_unreach net.inet6.ip6
+net.inet6.ip6.accept_rtadv net.inet6.ip6.addrctlpolicy net.inet6.ip6.adj_clear_hwcksum
 net.inet6.ip6.adj_partial_sum net.inet6.ip6.auto_flowlabel net.inet6.ip6.auto_linklocal
 net.inet6.ip6.cga_conflict_retries net.inet6.ip6.check_interface net.inet6.ip6.checkinterface_debug
 net.inet6.ip6.clat_debug net.inet6.ip6.compliance_profile net.inet6.ip6.dad_count
@@ -559,39 +557,37 @@ net.inet6.ip6.mcast.filters net.inet6.ip6.mcast.loop net.inet6.ip6.mcast.maxgrps
 net.inet6.ip6.mcast.maxsocksrc net.inet6.ip6.mcast_pmtu net.inet6.ip6.nd6_dad_nonce_max_count
 net.inet6.ip6.neighborgcthresh net.inet6.ip6.only_allow_rfc4193_prefixes net.inet6.ip6.output_perf
 net.inet6.ip6.output_perf_bins net.inet6.ip6.output_perf_data net.inet6.ip6.prefer_tempaddr
-net.inet6.ip6.redirect net.inet6.ip6.rip6stats net.inet6.ip6.rr_prune net.inet6.ip6.rtexpire
-net.inet6.ip6.rtmaxcache net.inet6.ip6.rtminexpire net.inet6.ip6.select_src_expensive_secondary_if
+net.inet6.ip6.redirect net.inet6.ip6.rr_prune net.inet6.ip6.rtexpire net.inet6.ip6.rtmaxcache
+net.inet6.ip6.rtminexpire net.inet6.ip6.select_src_expensive_secondary_if
 net.inet6.ip6.select_src_strong_end net.inet6.ip6.select_srcaddr_debug
-net.inet6.ip6.select_srcif_debug net.inet6.ip6.stats net.inet6.ip6.ula_use_tempaddr
-net.inet6.ip6.use_defaultzone net.inet6.ip6.use_deprecated net.inet6.ip6.use_tempaddr
-net.inet6.ip6.v6only net.inet6.ipsec6 net.inet6.ipsec6.ah_net_deflev
-net.inet6.ipsec6.ah_trans_deflev net.inet6.ipsec6.def_policy net.inet6.ipsec6.ecn
-net.inet6.ipsec6.esp_net_deflev net.inet6.ipsec6.esp_randpad net.inet6.ipsec6.esp_trans_deflev
-net.inet6.ipsec6.stats net.inet6.mld net.inet6.mld.gsrdelay net.inet6.mld.ifinfo
+net.inet6.ip6.select_srcif_debug net.inet6.ip6.ula_use_tempaddr net.inet6.ip6.use_defaultzone
+net.inet6.ip6.use_deprecated net.inet6.ip6.use_tempaddr net.inet6.ip6.v6only net.inet6.ipsec6
+net.inet6.ipsec6.ah_net_deflev net.inet6.ipsec6.ah_trans_deflev net.inet6.ipsec6.def_policy
+net.inet6.ipsec6.ecn net.inet6.ipsec6.esp_net_deflev net.inet6.ipsec6.esp_randpad
+net.inet6.ipsec6.esp_trans_deflev net.inet6.mld net.inet6.mld.gsrdelay net.inet6.mld.ifinfo
 net.inet6.mld.use_allow net.inet6.mld.v1enable net.inet6.mld.v2enable net.inet6.send
 net.inet6.send.cga_parameters net.inet6.send.opmode net.inet6.send.opstate net.inet6.tcp6
 net.inet6.udp6 net.ipsec net.ipsec.max_pending_input net.ipsec.ring_size net.ipsec.rx_fsw_ring_size
 net.ipsec.tx_fsw_ring_size net.ipsec.verify_interface_creation net.key.ah_keymin
 net.key.blockacq_count net.key.blockacq_lifetime net.key.esp_auth net.key.esp_keymin
-net.key.int_random net.key.larval_lifetime net.key.natt_keepalive_interval net.key.pcbcount
-net.key.pcblist net.key.pfkeystat net.key.prefered_oldsa net.key.spi_maxval net.key.spi_minval
-net.key.spi_trycnt net.link net.link.bond net.link.bond.log_level net.link.bridge
-net.link.bridge.allow_lro_num_seg net.link.bridge.check_dhcp_xid
-net.link.bridge.delayed_callback_delay net.link.bridge.dhcp_xid_max_entry_count
-net.link.bridge.enable_early_input net.link.bridge.hostfilterstats net.link.bridge.inherit_mac
-net.link.bridge.log_level net.link.bridge.log_stp net.link.bridge.output_skip_filters
-net.link.bridge.reduce_tso_mtu net.link.bridge.rtable_hash_size_max
-net.link.bridge.rtable_prune_period net.link.bridge.tso_reduce_mss_forwarding
-net.link.bridge.tso_reduce_mss_tx net.link.bridge.txstart net.link.bridge.use_dhcp_xid
-net.link.droptap net.link.droptap.total_tap_count net.link.droptap.verbose net.link.ether
-net.link.ether.inet net.link.ether.inet.arp_llreach_base net.link.ether.inet.arp_unicast_lim
-net.link.ether.inet.host_down_time net.link.ether.inet.keep_announcements
-net.link.ether.inet.log_arp_warnings net.link.ether.inet.max_age net.link.ether.inet.maxhold
-net.link.ether.inet.maxhold_total net.link.ether.inet.maxtries net.link.ether.inet.probe_intvl
-net.link.ether.inet.proxyall net.link.ether.inet.prune_intvl
-net.link.ether.inet.send_conflicting_probes net.link.ether.inet.sendllconflict
-net.link.ether.inet.stats net.link.ether.inet.useloopback net.link.ether.inet.verbose net.link.fake
-net.link.fake.bsd_mode net.link.fake.buflet_size net.link.fake.expiration_threshold
+net.key.int_random net.key.larval_lifetime net.key.natt_keepalive_interval net.key.prefered_oldsa
+net.key.spi_maxval net.key.spi_minval net.key.spi_trycnt net.link net.link.bond
+net.link.bond.log_level net.link.bridge net.link.bridge.allow_lro_num_seg
+net.link.bridge.check_dhcp_xid net.link.bridge.delayed_callback_delay
+net.link.bridge.dhcp_xid_max_entry_count net.link.bridge.enable_early_input
+net.link.bridge.hostfilterstats net.link.bridge.inherit_mac net.link.bridge.log_level
+net.link.bridge.log_stp net.link.bridge.output_skip_filters net.link.bridge.reduce_tso_mtu
+net.link.bridge.rtable_hash_size_max net.link.bridge.rtable_prune_period
+net.link.bridge.tso_reduce_mss_forwarding net.link.bridge.tso_reduce_mss_tx net.link.bridge.txstart
+net.link.bridge.use_dhcp_xid net.link.droptap net.link.droptap.total_tap_count
+net.link.droptap.verbose net.link.ether net.link.ether.inet net.link.ether.inet.arp_llreach_base
+net.link.ether.inet.arp_unicast_lim net.link.ether.inet.host_down_time
+net.link.ether.inet.keep_announcements net.link.ether.inet.log_arp_warnings
+net.link.ether.inet.max_age net.link.ether.inet.maxhold net.link.ether.inet.maxhold_total
+net.link.ether.inet.maxtries net.link.ether.inet.probe_intvl net.link.ether.inet.proxyall
+net.link.ether.inet.prune_intvl net.link.ether.inet.send_conflicting_probes
+net.link.ether.inet.sendllconflict net.link.ether.inet.useloopback net.link.ether.inet.verbose
+net.link.fake net.link.fake.bsd_mode net.link.fake.buflet_size net.link.fake.expiration_threshold
 net.link.fake.fail_ioctl net.link.fake.fcs net.link.fake.hwcsum net.link.fake.if_adv_intvl
 net.link.fake.link_layer_aggregation_factor net.link.fake.llink_cnt net.link.fake.log_level
 net.link.fake.low_latency net.link.fake.lro net.link.fake.max_mtu net.link.fake.multibuflet
@@ -652,9 +648,8 @@ net.link.loopback.max_dequeue net.link.loopback.sched_model net.link.pktap
 net.link.pktap.count_unknown_if_type net.link.pktap.log net.link.pktap.total_tap_count
 net.link.redirect net.link.vlan net.link.vlan.enabled net.link.vlan.link net.link.vlan.log_level
 net.local net.local.dgram net.local.dgram.maxdgram net.local.dgram.pcblist net.local.dgram.pcblist64
-net.local.dgram.pcblist_n net.local.dgram.recvspace net.local.inflight net.local.log
-net.local.pcbcount net.local.stream net.local.stream.pcblist net.local.stream.pcblist64
-net.local.stream.pcblist_n net.local.stream.recvspace net.local.stream.sendspace
+net.local.dgram.recvspace net.local.inflight net.local.log net.local.stream net.local.stream.pcblist
+net.local.stream.pcblist64 net.local.stream.recvspace net.local.stream.sendspace
 net.local.stream.tracemdns net.mpklog net.mpklog.enabled net.mpklog.type net.ndrv
 net.ndrv.multi_max_count net.ndrv.pcbcount net.necp net.necp.arena_count net.necp.client_count
 net.necp.client_fd_count net.necp.collect_stats_interval_us net.necp.data_tracing_ifindex
@@ -680,18 +675,17 @@ net.qos.custom.netsvctype.to.dscp.vo net.qos.custom.netsvctype_to_dscp net.qos.c
 net.qos.default_netsvctype_to_dscp_map net.qos.dscp_to_wifi_ac_map net.qos.reset_dscp_to_wifi_ac_map
 net.qos.verbose net.restricted.port.bitmap net.restricted.port.enforced
 net.restricted.port.test_entitlement net.restricted.port.test_superuser net.restricted.port.verbose
-net.restricted_port net.route net.route.pcblist net.route.verbose net.routetable net.soflow
-net.soflow.count net.soflow.disable net.soflow.high_water_mark net.soflow.log_level
-net.soflow.log_pid net.soflow.log_port net.soflow.log_proto net.soflow.nstat_disable net.statistics
+net.restricted_port net.route net.route.verbose net.routetable net.soflow net.soflow.count
+net.soflow.disable net.soflow.high_water_mark net.soflow.log_level net.soflow.log_pid
+net.soflow.log_port net.soflow.log_proto net.soflow.nstat_disable net.statistics
 net.statistics_privcheck net.stats net.stats.api_report_interval net.stats.debug_pid
-net.stats.global_counts net.stats.lim_min_rx_pkts net.stats.lim_min_tx_pkts
-net.stats.lim_report_interval net.stats.metrics net.stats.progress net.stats.recvspace
-net.stats.sendspace net.stats.stats net.systm net.systm.kctl net.systm.kctl.autorcvbufhigh
-net.systm.kctl.autorcvbufmax net.systm.kctl.panicdebug net.systm.kevt net.tracker
-net.tracker.extended_idle_timeout net.tracker.idle_timeout net.tracker.log net.utun
+net.stats.lim_min_rx_pkts net.stats.lim_min_tx_pkts net.stats.lim_report_interval net.stats.metrics
+net.stats.progress net.stats.recvspace net.stats.sendspace net.systm net.systm.kctl
+net.systm.kctl.autorcvbufhigh net.systm.kctl.autorcvbufmax net.systm.kctl.panicdebug net.systm.kevt
+net.tracker net.tracker.extended_idle_timeout net.tracker.idle_timeout net.tracker.log net.utun
 net.utun.max_pending_input net.utun.ring_size net.utun.rx_fsw_ring_size net.utun.tx_fsw_ring_size
-net.vsock net.vsock.pcbcount net.vsock.pcblist net.vsock.private.pcbcount net.vsock.private.pcblist
-net.vsock.recvspace net.vsock.sendspace net.vsock_private security.codesigning
+net.vsock net.vsock.private.pcbcount net.vsock.private.pcblist net.vsock.recvspace
+net.vsock.sendspace net.vsock_private security.codesigning
 security.codesigning.security_boot_mode_complete security.codesigning.trustcaches
 security.codesigning.trustcaches.num_engineering security.codesigning.trustcaches.num_loadable
 security.codesigning.trustcaches.num_static security.mac.device_enforce security.mac.labelvnodes
@@ -1034,10 +1028,7 @@ _DKIOCSETSTATIC: IOStorageFamily
 
 ```
 hw.optional.ptrauth: objc4
-kern.ipc.extbkidlestat: network_cmds
-kern.ipc.mb_stat: network_cmds
 kern.ipc.mb_tag_stats: network_cmds
-kern.ipc.mbstat: network_cmds
 kern.ipc.mleak_table: network_cmds
 kern.ipc.mleak_top_trace: network_cmds
 kern.memorypressure_manual_trigger: system_cmds
@@ -1046,29 +1037,16 @@ kern.total_corpses_count: system_cmds
 machdep.memmap.Other: top
 machdep.memmap.Reserved: top
 machdep.memmap.Unusable: top
-net.api_stats: network_cmds
 net.inet.igmp.ifinfo: network_cmds
-net.inet.igmp.v3stats: network_cmds
 net.inet.ip.dummynet.red_avg_pkt_size: network_cmds
 net.inet.ip.dummynet.red_lookup_depth: network_cmds
 net.inet.ip.mcast.filters: network_cmds
-net.inet.ip.stats: network_cmds
-net.inet.ipsec.stats: network_cmds
 net.inet.mptcp.allow_aggregate: configd
 net.inet.mptcp.pcblist: network_cmds
-net.inet.tcp.stats: network_cmds
-net.inet.udp.stats: network_cmds
 net.inet6.ip6.mcast.filters: network_cmds
-net.inet6.ipsec6.stats: network_cmds
 net.inet6.mld.ifinfo: network_cmds
 net.inet6.send.cga_parameters: network_cmds
-net.key.pcbcount: network_cmds
-net.key.pfkeystat: network_cmds
-net.link.ether.inet.stats: network_cmds
 net.link.generic.system.llreach_info: network_cmds
-net.local.pcbcount: network_cmds
-net.route.pcblist: network_cmds
-net.stats.stats: network_cmds
 vfs.generic.maxtypenum: adv_cmds
 vfs.generic.print_busy_vnodes: DiskArbitration
 vfs.nspace.prevent_materialization: file_cmds

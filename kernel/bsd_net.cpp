@@ -1963,9 +1963,8 @@ struct Address {
 
   // The guest's name for a host path under the root; outside it, unnamed, or named through
   // its directory (read_local), no path.
-  bool write_local(uint64_t dst, uint32_t* size) {
+  uint32_t local_name(uint8_t* out) const {
     const auto& un = reinterpret_cast<const sockaddr_un&>(storage);
-    uint8_t out[kDarwinUnixSize] = {};
     uint32_t n = 2;
     size_t have = len > offsetof(sockaddr_un, sun_path) ? len - offsetof(sockaddr_un, sun_path) : 0;
     std::string_view host(un.sun_path, strnlen(un.sun_path, have));
@@ -1981,6 +1980,12 @@ struct Address {
     }
     out[0] = static_cast<uint8_t>(n);
     out[1] = 1;
+    return n;
+  }
+
+  bool write_local(uint64_t dst, uint32_t* size) {
+    uint8_t out[kDarwinUnixSize] = {};
+    const uint32_t n = local_name(out);
     uint32_t to_copy = std::min(*size, n);
     if (to_copy && !copy_out(dst, out, to_copy)) return false;
     *size = n;
@@ -5304,8 +5309,8 @@ int carplay_socket_alias(int closing, dev_t dev, ino_t ino) {
   return -1;
 }
 
-bool net_route_fd(int fd) {
-  if (!g_has_routes) return false;
+namespace {
+bool self_connected(int fd) {
   sockaddr_un local{}, peer{};
   socklen_t len = sizeof local, n = sizeof peer;
   return getsockname(fd, reinterpret_cast<sockaddr*>(&local), &len) == 0 &&
@@ -5313,6 +5318,25 @@ bool net_route_fd(int fd) {
          len <= sizeof local && !local.sun_path[0] &&
          getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &n) == 0 && n == len &&
          !memcmp(&local, &peer, len);
+}
+}  // namespace
+
+bool net_route_fd(int fd) { return g_has_routes && self_connected(fd); }
+
+// `fd` may be another process's socket. A datagram socket that stands for a loopback UDP one is none.
+LocalSocket net_local_socket(int fd, uint8_t (&name)[256], uint8_t (&peer)[256]) {
+  static_assert(kDarwinUnixSize <= sizeof name);
+  memset(name, 0, sizeof name);
+  memset(peer, 0, sizeof peer);
+  Address own{}, other{};
+  own.len = other.len = sizeof own.storage;
+  if (getsockname(fd, reinterpret_cast<sockaddr*>(&own.storage), &own.len) || own.storage.ss_family != AF_UNIX ||
+      lo_bound_port(fd) >= 0)
+    return LocalSocket::kNone;
+  if (self_connected(fd)) return LocalSocket::kRoute;
+  own.local_name(name);
+  if (!getpeername(fd, reinterpret_cast<sockaddr*>(&other.storage), &other.len)) other.local_name(peer);
+  return LocalSocket::kLocal;
 }
 
 // write and writev are sends too. Keep the whole vector in one datagram and

@@ -75,6 +75,11 @@ idroid::trap::Sys idroid::trap::kctl_reg_list(const uint64_t*) { return Sys::ok(
 idroid::trap::Sys idroid::trap::systm_pcblist(bool, const uint64_t*) { return Sys::ok(); }
 idroid::trap::Sys idroid::trap::systm_stats(bool, const uint64_t*) { return Sys::ok(); }
 int idroid::trap::systm_pcbcount(bool) { return 0; }
+idroid::trap::Sys idroid::trap::local_pcblist_n(bool, const uint64_t*) { return idroid::trap::Sys::ok(); }
+int idroid::trap::local_pcbcount() { return 0; }
+idroid::trap::Sys idroid::trap::route_pcblist(const uint64_t*) { return idroid::trap::Sys::ok(); }
+idroid::trap::Sys idroid::trap::no_sockets(const uint64_t*) { return idroid::trap::Sys::ok(); }
+idroid::trap::Sys idroid::trap::stats_out(const uint64_t*, const void*, uint64_t) { return idroid::trap::Sys::ok(); }
 // IODeviceTree:/chosen, as each check sets it.
 static std::map<std::string, std::string> g_chosen;
 bool idroid::iokit::chosen_data(const char* key, std::string* out) {

@@ -454,6 +454,15 @@ itself, with one inode and a link count of 2 (`path.h link_body`, `tests/guest/h
 and with it Terminal's saved sessions). shortcut: two names, one folder; an inode table if a program
 needs more.
 
+`netstat -s`, `-m`, `-i` and `-a` of both systems run to their end (`tests/guest/netstats.c`): the
+statistics of each protocol have XNU's sizes, names and numbers, and are 0, as Android shows an app
+none of the host's counters; there are no network buffers, but their classes; the interface MIB has
+its supplemental parts; `net.local.{stream,dgram}.pcblist_n` and `net.route.pcblist` list the
+guest's sockets (shortcut: a peer is told by its name alone). Not there: `net.link.droptap.drop_stats`
+(newer than these sources), `kern.ipc.mb_tag_stats`, the multicast nodes (`net.inet.igmp.ifinfo`,
+`net.inet6.mld.ifinfo`, `mcast.filters`). `getsockname` of a local socket bound through a symlink
+gives the real path, XNU's the one given to `bind`.
+
 A pty's mode is kept beside its owner (0620 until its owner changes it, `tests/guest/ttyioctl.c`),
 Seatbelt patterns may have groups, and `mkdir`, `mknod`, `mkfifo` and `clonefile` say `EEXIST`
 before the policy or a read-only volume is asked. Homebrew's post-install steps need all three.

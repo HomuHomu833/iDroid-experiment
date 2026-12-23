@@ -13,6 +13,7 @@
 
 #include <pthread.h>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -295,6 +296,60 @@ Sys self_region_footprint(const uint64_t* a) {
   if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
   g_self_region_footprint = v != 0;
   return Sys::ok();
+}
+
+// A statistics structure nothing counts into (XNU's ip_getstat and the like): Android shows an app
+// none of the host's counters. shortcut: count here if a program ever needs one of them.
+template <uint32_t kSize>
+Sys no_stats(const uint64_t* a) {
+  static const uint8_t none[kSize] = {};
+  return stats_out(a, none, kSize);
+}
+// The same declared with SYSCTL_STRUCT, for which a buffer too small is ENOMEM.
+template <uint32_t kSize>
+Value no_struct() {
+  static const uint8_t none[kSize] = {};
+  return {T::kOpaque, nullptr, 0, none, kSize};
+}
+
+// The ports a sleeping interface was asked to keep (XNU bsd/net/if_ports_used.c): struct xnpigen and
+// no struct net_port_info (140 bytes), as no interface sleeps here.
+// shortcut: PRIV_NET_PRIVILEGED_NETWORK_STATISTICS is root alone; an entitlement gives it too.
+Sys ports_used(const uint64_t* a) {
+  if (proc::cred().euid != 0 || a[4]) return Sys::fail(d::EPERM_);
+  static const uint32_t none[8] = {sizeof none, 0, 0, 140};
+  return read_value({"", {0}, [] { return Value{T::kOpaque, nullptr, 0, none, sizeof none}; }}, a[2], a[3]);
+}
+
+// kern.ipc.mbstat and mb_stat (XNU bsd/sys/mbuf.h; bsd/kern/uipc_mbuf.c mbinit): the sizes of XNU's
+// network buffers. The host keeps its own, so there are none of any class.
+Value mbstat() {
+  static const auto stat = [] {
+    std::array<uint32_t, 584 / 4> s{};  // struct mbstat: m_mtypes[256] of 16 bits is words 7 to 134
+    s[137] = 512;                       // m_msize: _MSIZE
+    s[138] = 2048;                      // m_mclbytes
+    s[139] = 576;                       // m_minclsize: MLEN + MHLEN
+    s[140] = s[141] = 288;              // m_mlen, m_mhlen: less struct m_hdr_common, 224 bytes
+    s[144] = 4096;                      // m_bigmclbytes
+    return s;
+  }();
+  return {T::kOpaque, nullptr, 0, stat.data(), sizeof stat};
+}
+Value mb_stat() {
+  struct Class { char name[16]; uint32_t size, counts[29]; };  // mb_class_stat_t
+  static_assert(sizeof(Class) == 136);
+  static const struct { uint32_t count, pad; Class classes[7]; } stat = [] {
+    auto of = [](const char* name, uint32_t size) {
+      Class c{};
+      strncpy(c.name, name, sizeof c.name - 1);
+      c.size = size;
+      c.counts[17] = 1;  // mbcl_mc_state: MCS_ONLINE
+      return c;
+    };
+    return decltype(stat){7, 0, {of("mbuf", 512), of("cl", 2048), of("bigcl", 4096), of("16kcl", 16384),
+                                 of("mbuf_cl", 2560), of("mbuf_bigcl", 4608), of("mbuf_16kcl", 16896)}};
+  }();
+  return {T::kOpaque, nullptr, 0, &stat, sizeof stat};
 }
 
 // A read-write int: the old value out, then the new one in, which only root may write (a
@@ -597,6 +652,44 @@ const Entry kEntries[] = {
     {"net.inet.tcp.pcbcount", {0}, [] { return i32(pcbcount(IPPROTO_TCP)); }},
     {"net.inet.udp.pcbcount", {0}, [] { return i32(pcbcount(IPPROTO_UDP)); }},
     {"net.inet.raw.pcbcount", {0}, [] { return i32(pcbcount(IPPROTO_RAW)); }},
+    // netstat -s and -m (network_cmds netstat.tproj), with the sizes of XNU's structures.
+    {"net.inet.ip.stats", {4, 2, 0, 12}, [] { return i32(0); }, no_stats<196>},
+    {"net.inet.icmp.stats", {4, 2, 1, 2}, no_struct<368>},
+    {"net.inet.igmp.stats", {4, 2, 2, 1}, no_struct<36>},
+    {"net.inet.igmp.v3stats", {0}, no_struct<168>},
+    {"net.inet.tcp.stats", {4, 2, 6, 4}, [] { return i32(0); }, no_stats<912>},
+    {"net.inet.udp.stats", {4, 2, 17, 2}, [] { return i32(0); }, no_stats<104>},
+    {"net.inet.ipsec.stats", {0}, no_struct<12432>},
+    {"net.inet6.ip6.stats", {4, 30, 41, 6}, [] { return i32(0); }, no_stats<3592>},
+    {"net.inet6.ip6.rip6stats", {4, 30, 41, 36}, no_struct<56>},
+    {"net.inet6.icmp6.stats", {4, 30, 58, 1}, no_struct<4344>},
+    {"net.inet6.ipsec6.stats", {0}, no_struct<12432>},
+    {"net.link.ether.inet.stats", {0}, [] { return i32(0); }, no_stats<64>},
+    {"net.link.generic.system.port_used.stats", {0}, [] { return i32(0); }, no_stats<368>},
+    {"net.link.generic.system.port_used.current_wakeuuid", {0}, no_struct<16>},
+    {"net.link.generic.system.port_used.list", {0}, [] { return i32(0); }, ports_used},
+    {"net.key.pfkeystat", {0}, [] { return i32(0); }, no_stats<4240>},
+    {"net.key.pcbcount", {0}, [] { return i32(0); }},  // no PF_KEY sockets
+    {"net.key.pcblist", {0}, [] { return i32(0); }, [](const uint64_t* a) { return no_sockets(a); }},
+    {"net.stats.stats", {0}, no_struct<64>},
+    {"net.stats.global_counts", {0}, no_struct<432>},
+    {"net.api_stats", {0}, no_struct<416>},
+    {"net.cfil.stats", {0}, no_struct<320>},
+    {"kern.ipc.mbstat", {0}, mbstat},
+    {"kern.ipc.mb_stat", {0}, mb_stat},
+    // SO_EXTENDED_BK_IDLE's limits (uipc_socket.c SO_IDLE_BK_IDLE_*), then its counters
+    {"kern.ipc.extbkidlestat", {0}, [] {
+      static const uint32_t stat[15] = {1, 600, 131072};
+      return Value{T::kOpaque, nullptr, 0, stat, sizeof stat};
+    }},
+    {"net.local.pcbcount", {0}, [] { return i32(local_pcbcount()); }},
+    {"net.local.stream.pcblist_n", {0}, [] { return i32(0); }, [](const uint64_t* a) { return local_pcblist_n(true, a); }},
+    {"net.local.dgram.pcblist_n", {0}, [] { return i32(0); }, [](const uint64_t* a) { return local_pcblist_n(false, a); }},
+    {"net.route.pcblist", {0}, [] { return i32(0); }, route_pcblist},
+    {"net.vsock.pcbcount", {0}, [] { return i32(0); }},  // no virtual machine, no vsock
+    {"net.vsock.pcblist", {0}, [] { return i32(0); }, [](const uint64_t* a) { return no_sockets(a); }},
+    {"net.vsock_private.pcbcount", {0}, [] { return i32(0); }},
+    {"net.vsock_private.pcblist", {0}, [] { return i32(0); }, [](const uint64_t* a) { return no_sockets(a); }},
     {"net.systm.kctl.reg_list", {0}, [] { return i32(0); }, [](const uint64_t* a) { return kctl_reg_list(a); }},
     {"net.systm.kctl.pcblist", {0}, [] { return i32(0); }, [](const uint64_t* a) { return systm_pcblist(true, a); }},
     {"net.systm.kctl.stats", {0}, [] { return i32(0); }, [](const uint64_t* a) { return systm_stats(true, a); }},
@@ -848,12 +941,17 @@ const Entry* by_oid(const int* oid, unsigned n) {
     const Entry& e = kEntries[oid[0] - kSyntheticBase];
     return entry_visible(e) ? &e : nullptr;
   }
+  if (n == 4) {
+    for (const auto& e : kEntries)
+      if (e.oid[3] && !memcmp(e.oid, oid, sizeof e.oid)) return entry_visible(e) ? &e : nullptr;
+    return nullptr;
+  }
   if (n != 2) return nullptr;
   static const struct OidTable {
     const Entry* tbl[10][128]{};
     OidTable() {
       for (const auto& e : kEntries) {
-        if (e.oid[0] > 0 && e.oid[0] < 10 && e.oid[1] >= 0 && e.oid[1] < 128 &&
+        if (!e.oid[3] && e.oid[0] > 0 && e.oid[0] < 10 && e.oid[1] >= 0 && e.oid[1] < 128 &&
             !tbl[e.oid[0]][e.oid[1]]) {
           tbl[e.oid[0]][e.oid[1]] = &e;
         }
@@ -865,7 +963,7 @@ const Entry* by_oid(const int* oid, unsigned n) {
     return (e && entry_visible(*e)) ? e : nullptr;
   }
   for (const auto& e : kEntries)
-    if (e.oid[0] == oid[0] && e.oid[1] == oid[1])
+    if (!e.oid[3] && e.oid[0] == oid[0] && e.oid[1] == oid[1])
       return entry_visible(e) ? &e : nullptr;
   return nullptr;
 }
@@ -1367,11 +1465,9 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       ILOG(kMissing, "sysctl name2oid %.*s", static_cast<int>(nl), nm);
       return Sys::fail(d::ENOENT_);
     }
-    int oid[2];
-    unsigned on = e->oid[0] ? 2 : 1;
-    if (e->oid[0]) { oid[0] = e->oid[0]; oid[1] = e->oid[1]; }
-    else oid[0] = kSyntheticBase + static_cast<int>(e - kEntries);
-    return reply_oid(oid, on * sizeof(int));
+    if (e->oid[0]) return reply_oid(e->oid, (e->oid[3] ? 4 : 2) * sizeof(int));
+    const int oid = kSyntheticBase + static_cast<int>(e - kEntries);
+    return reply_oid(&oid, sizeof oid);
   }
   if (n >= 3 && name[0] == 0 && (name[1] == 1 || name[1] == 4))
     return oid_meta(name[1], name + 2, n - 2, a[2], a[3]);

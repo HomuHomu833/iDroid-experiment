@@ -76,6 +76,17 @@ Sys kctl_reg_list(const uint64_t* a);
 Sys systm_pcblist(bool control, const uint64_t* a);
 Sys systm_stats(bool control, const uint64_t* a);
 int systm_pcbcount(bool control);
+// net.local.{stream,dgram}.pcblist_n and net.local.pcbcount, net.route.pcblist, and the lists of
+// kinds no guest has a socket of (net.key, net.vsock).
+Sys local_pcblist_n(bool stream, const uint64_t* a);
+int local_pcbcount();
+Sys route_pcblist(const uint64_t* a);
+Sys no_sockets(const uint64_t* a);
+// A statistics structure for a sysctl's arguments: as much as fits, no ENOMEM.
+Sys stats_out(const uint64_t* a, const void* stats, uint64_t size);
+// What a host AF_UNIX socket is to the guest, with its own and its peer's sockaddr_un.
+enum class LocalSocket { kNone, kLocal, kRoute };
+LocalSocket net_local_socket(int fd, uint8_t (&name)[256], uint8_t (&peer)[256]);
 bool icmp_poll_err_is_readable(int fd);
 // A TCP connection's pending error (Darwin's number, 0 for none). The host tells it once and
 // forgets it, so an event that tells it (`pending`: the host has one) keeps it for the program,
