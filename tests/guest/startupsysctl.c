@@ -9,6 +9,7 @@
 #include <mach/mach.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/sysctl.h>
 
 static int bad;
@@ -107,12 +108,24 @@ int main(void) {
   static const struct { const char* name; unsigned long size; long long value; } ios[] = {
       {"kern.memorystatus_freeze_count", 4, 0}, {"kern.memorystatus_thaw_count_since_boot", 8, 0},
       {"kern.memorystatus_freezer_thaw_percentage", 4, 100}, {"vm.page_secluded_target", 4, 0},
-      {"vm.phantom_cache_thrashing_threshold", 4, 500}, {"net.inet.apn_fallback.enable", 4, 1}};
+      {"vm.phantom_cache_thrashing_threshold", 4, 500}, {"net.inet.apn_fallback.enable", 4, 1},
+      {"hw.use_kernelmanagerd", 4, 0}, {"kern.ipc.njclbytes", 4, 16384},
+      {"net.qos.policy.restricted", 4, 0}, {"net.qos.policy.restrict_avapps", 4, 0},
+      {"net.qos.policy.wifi_enabled", 4, 0}, {"net.qos.policy.capable_enabled", 4, 0}};
   for (unsigned i = 0; i < sizeof ios / sizeof ios[0]; ++i) {
     long long v = 0;
     len = sizeof v;
     check(ios[i].name, sysctlbyname(ios[i].name, &v, &len, NULL, 0) == 0 && len == ios[i].size && v == ios[i].value);
   }
+  int clock[5] = {0};
+  len = sizeof clock;
+  check("kern.clockrate: 100 Hz",
+        sysctlbyname("kern.clockrate", clock, &len, NULL, 0) == 0 && len == sizeof clock && clock[0] == 100 &&
+            clock[1] == 10000 && clock[2] == 0 && clock[3] == 100 && clock[4] == 100);
+  char swap[64] = "";
+  len = sizeof swap;
+  check("vm.swapfileprefix", sysctlbyname("vm.swapfileprefix", swap, &len, NULL, 0) == 0 &&
+                                 !strcmp(swap, "/private/var/vm/swapfile"));
   unsigned pages = 0;
   len = sizeof pages;
   check("kern.memorystatus_available_pages",

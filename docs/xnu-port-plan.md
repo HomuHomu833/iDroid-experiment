@@ -725,9 +725,21 @@ The event for a TCP connection that ended tells its error: `fflags` of `EVFILT_R
 Linux tells an error once, so it is kept for the program's next read, connect or `SO_ERROR`. Gaps:
 another process that shares the socket reads the end of the stream in its place. A write on such a
 connection is `EPIPE` and leaves the error too (`trap::ended_socket_write`), and `SO_NOSIGPIPE` is
-kept: off at first, a socket's own or its listener's. Gaps: `send` and its like never send
-`SIGPIPE`, which XNU's do without `SO_NOSIGPIPE` or `MSG_NOSIGNAL`; a write that finds a reset which
-came after the peer's `FIN` leaves no error; a socket passed to another process loses the option.
+kept: off at first, a socket's own or its listener's, and it goes with a stream passed to another
+process (`trap::adopt_socket`). `send`, `sendmsg` and `sendmsg_x` send `SIGPIPE` too, but for that
+option and `MSG_NOSIGNAL`, and are `ENOTCONN` on a TCP socket never connected
+(`trap::never_connected`). Gaps: a write that finds a reset which came after the peer's `FIN` leaves
+no error; `write` on a TCP socket never connected is `EPIPE` with Linux's own `SIGPIPE`; a write or
+send on one still connecting is `EAGAIN`, XNU's `ENOTCONN`; a datagram socket loses the option when
+passed.
+
+The interface requests `ifconfig` and `configd` make answer for lo0 and en0 as a new interface does
+(`tests/guest/ifioctl.c`, `net_ioctl`): settings nothing changed are 0, there are no agents, NAT64
+prefixes or network signature, and what neither interface has is `EOPNOTSUPP`, as is a request no
+interface knows (it was `ENOTTY`; configd's source tells neither from other failures). Settings are
+root's to change, `EPERM` for others; root's changes still do nothing but fail. Not answered:
+`SIOCGIFLINKPARAMS`, `SIOCGIFQUEUESTATS`, `SIOCGIFNEXUS`, `SIOCGIFLLADDR`, `SIOCGIFOPPORTUNISTIC`,
+`SIOCGIFGETRTREFCNT`, network agents' data.
 
 `kill(2)` asks `cansignal` (`proc::may_signal` answers it for the other calls that signal): init
 is refused even to root, others need a matching user, and `SIGCONT` passes within a session. A

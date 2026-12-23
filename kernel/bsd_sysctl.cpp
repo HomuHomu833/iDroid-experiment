@@ -405,6 +405,22 @@ const Entry kEntries[] = {
       for (int i = 0; i < 3; ++i) load.average[i] = static_cast<uint32_t>(si.loads[i] >> (SI_LOAD_SHIFT - 11));
       return Value{T::kOpaque, nullptr, 0, &load, sizeof load};
     }},
+    // XNU bsd/kern/kern_clock.c: hz, tick, tickadj, stathz, profhz
+    {"kern.clockrate", {1, 12}, [] {
+      static const int32_t info[] = {100, 10000, 0, 100, 100};
+      return Value{T::kOpaque, nullptr, 0, info, sizeof info};
+    }},
+    {"kern.ipc.njclbytes", {0}, [] { return i32(16384); }},    // M16KCLBYTES (uipc_mbuf.c)
+    {"hw.use_kernelmanagerd", {0}, [] { return i32(loader::is_macos()); }},  // kern_mib.c
+    {"sysctl.proc_translated", {0}, [] { return i32(0); }, nullptr, On::kMac},  // CONFIG_ROSETTA; never translated here
+    {"vm.swapfileprefix", {0}, [] {  // osfmk/vm/vm_compressor_backing_store_internal.h
+      return str(loader::is_macos() ? "/System/Volumes/VM/swapfile" : "/private/var/vm/swapfile");
+    }},
+    // No access point asks for Fastlane marking (netinet/in_tclass.c).
+    {"net.qos.policy.restricted", {0}, [] { return i32(0); }},
+    {"net.qos.policy.restrict_avapps", {0}, [] { return i32(0); }},
+    {"net.qos.policy.wifi_enabled", {0}, [] { return i32(0); }},
+    {"net.qos.policy.capable_enabled", {0}, [] { return i32(0); }},
     {"kern.boottime", {1, 21}, [] {
        static thread_local timeval32x boot;
        const int64_t us = commpage::boot_us();
@@ -1146,6 +1162,7 @@ Sys oid_meta(int which, const int* oid, unsigned n, uint64_t oldp, uint64_t oldl
       case T::kI64: type = 4; format = "Q"; break;  // CTLTYPE_QUAD
       case T::kOpaque:
         if (!strcmp(e->name, "kern.boottime")) format = "S,timeval";
+        if (!strcmp(e->name, "kern.clockrate")) format = "S,clockinfo";
         break;
     }
     kind = 0x80000000u | type;  // CTLFLAG_RD

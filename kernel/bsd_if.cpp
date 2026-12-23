@@ -19,6 +19,7 @@
 
 #include "darwin.h"
 #include "device_id.h"
+#include "log.h"
 #include "path.h"
 #include "network_route.h"
 #include "proc.h"
@@ -534,6 +535,8 @@ bool net_en0_ipv4(uint32_t* addr, uint32_t* mask) {
   return info.addr != 0;
 }
 
+static int link_quality(bool lo) { return lo || net_if_info().addr || wifi::carplay_link() ? 100 : -2; }
+
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
   if (cmd == 0xc0407398u) {
     *out = connection_info(fd, arg);
@@ -616,7 +619,7 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     }
     case 0xc020695bu:  // SIOCGIFCAP
     case 0xc020698eu: return answer(uint64_t{0});  // SIOCGIFEFLAGS
-    case 0xc020698au: return answer(lo || net_if_info().addr || wifi::carplay_link() ? 100 : -2);  // SIOCGIFLINKQUALITYMETRIC
+    case 0xc020698au: return answer(int32_t{link_quality(lo)});  // SIOCGIFLINKQUALITYMETRIC
     case 0xc02069d9u: return answer(uint64_t{1});  // SIOCGIFGENERATIONID
     case 0xc02069a0u: return answer(uint32_t{!lo && !wifi::carplay_link() && network_route().expensive()});  // SIOCGIFEXPENSIVE
     case 0xc020699fu: {  // SIOCGIFTYPE: IFT, family, subfamily (WIFI=3 when Wi-Fi bridge enabled)
@@ -651,7 +654,103 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
       int32_t result[] = {media, 0, up ? 3 : 1, up ? media : 0, 1};
       return answer(result);
     }
-    default: return false;
+    // What nothing here sets, as a new interface has it (XNU bsd/net/if.c ifioctl_ifreq,
+    // if_private.h struct ifreq; numbers in bsd/sys/sockio.h and sockio_private.h).
+    case 0xc0206917u:  // SIOCGIFMETRIC
+    case 0xc0206935u:  // SIOCGIFPHYS
+    case 0xc020695du:  // SIOCGLINKHEURISTICS
+    case 0xc020695fu:  // SIOCGPOINTOPOINTMDNS
+    case 0xc0206960u:  // SIOCGINBANDWAKEPKT
+    case 0xc0206961u:  // SIOCGLOWPOWERWAKE
+    case 0xc0206988u:  // SIOCGIFWAKEFLAGS
+    case 0xc020699du:  // SIOCGIFDELEGATE
+    case 0xc02069a2u:  // SIOCGIF2KCL
+    case 0xc02069b6u:  // SIOCGQOSMARKINGMODE
+    case 0xc02069b7u:  // SIOCGQOSMARKINGENABLED
+    case 0xc02069bau:  // SIOCGIFTIMESTAMPENABLED
+    case 0xc02069c0u:  // SIOCGIFLOWINTERNET
+    case 0xc02069c7u:  // SIOCGIFLOWPOWER
+    case 0xc02069cau:  // SIOCGIFMPKLOG
+    case 0xc02069ccu:  // SIOCGIFCONSTRAINED
+    case 0xc02069ceu:  // SIOCGIFXFLAGS
+    case 0xc02069cfu:  // SIOCGIFNOACKPRIO
+    case 0xc02069d1u:  // SIOCGETROUTERMODE
+    case 0xc02069d8u:  // SIOCGIFNOTRAFFICSHAPING
+    case 0xc02069dau:  // SIOCGIFULTRACONSTRAINED
+    case 0xc02069e0u:  // SIOCGIFDELAYWAKEPKTEVENT
+    case 0xc02069e1u:  // SIOCGIFDISABLEINPUT
+    case 0xc02069e2u:  // SIOCGIFCONGESTEDLINK
+    case 0xc02069e4u:  // SIOCGIFL4S
+    case 0xc1206989u:  // SIOCGETROUTERMODE_IN6 (in6_ifreq)
+      return answer(int32_t{0});
+    case 0xc02069deu: return answer(uint8_t{0});  // SIOCGIFDIRECTLINK
+    case 0xc02069a4u: return answer(uint64_t{0});  // SIOCGSTARTDELAY: queue length, timeout
+    case 0xc020699cu: {  // SIOCGIFLOG: level, flags, category, subcategory
+      const int32_t log[4] = {};
+      return answer(log);
+    }
+    case 0xc02069aau: {  // SIOCGIFINTERFACESTATE: what is valid, RRC, link quality, availability
+      const uint8_t state[4] = {static_cast<uint8_t>(lo ? 0 : 2), 0, static_cast<uint8_t>(link_quality(lo)), 0};
+      return answer(state);
+    }
+    case 0xc02069acu:  // SIOCGIFPROBECONNECTIVITY
+      if (proc::cred().euid) { *out = Sys::fail(d::EPERM_); return true; }
+      return answer(int32_t{0});
+    case 0xc0946990u: {  // SIOCGIFDESC (if_descreq): the length, the text
+      const uint8_t none[4 + 128] = {};
+      return answer(none);
+    }
+    case 0xc0146995u:  // SIOCGIFTHROTTLE: lo0 has no start routine to hold back
+      if (lo) { *out = Sys::fail(d::ENXIO_); return true; }
+      return answer(uint32_t{0});
+    case 0xc02069a7u: return answer(uint32_t{0});  // SIOCGIFAGENTIDS64: no network agents
+    case 0xc02069c4u: {  // SIOCGIFPROTOLIST64: count, 0, the list
+      struct { uint32_t count, reserved; uint64_t list; } want;
+      if (!copy_in(&want, arg + 16, sizeof want)) { *out = Sys::fail(d::EFAULT_); return true; }
+      if (want.reserved) { *out = Sys::fail(d::EINVAL_); return true; }
+      const uint32_t families[] = {2, 30};  // PF_INET, PF_INET6
+      uint32_t count = want.list ? std::min(want.count, 2u) : 2u;
+      if (want.list && count && !copy_out(want.list, families, count * 4)) {
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
+      return answer(count);
+    }
+    case 0xc02869afu: {  // SIOCGIFNETSIGNATURE (if_nsreq): the address family asked for
+      uint8_t family;
+      if (!copy_in(&family, arg + 16, 1)) { *out = Sys::fail(d::EFAULT_); return true; }
+      *out = Sys::fail(family == 2 || family == 30 ? d::ENOENT_ : d::EINVAL_);
+      return true;
+    }
+    case 0xc02469c9u:  // SIOCGIFCLAT46ADDR
+    case 0xc06069c1u:  // SIOCGIFNAT64PREFIX
+      *out = Sys::fail(d::ENOENT_);
+      return true;
+    // Neither loopback nor Ethernet has these (lo_ioctl, ether_ioctl).
+    case 0xc020693au:  // SIOCGIFGENERIC
+    case 0xc331693du:  // SIOCGIFSTATUS
+    case 0xc020693fu:  // SIOCGIFPSRCADDR
+    case 0xc0206940u:  // SIOCGIFPDSTADDR
+    case 0xc0206947u:  // SIOCGIFBOND
+    case 0xc020697fu:  // SIOCGIFVLAN
+      *out = Sys::fail(d::EOPNOTSUPP_);
+      return true;
+    default: {
+      // The settings, root's to change: the _IOW requests with an ifreq, and these _IOWR ones.
+      static constexpr uint8_t kSet[] = {55, 92, 94, 139, 141, 155, 161, 163, 169, 171, 180, 181, 184,
+          185, 187, 188, 191, 200, 203, 205, 208, 211, 212, 213, 214, 215, 219, 220, 221, 223};
+      const uint32_t request = cmd & ~0xffu;
+      const bool set = request == 0x80206900u ||
+                       (request == 0xc0206900u && memchr(kSet, static_cast<int>(cmd & 0xff), sizeof kSet));
+      if (set && proc::cred().euid) {
+        *out = Sys::fail(d::EPERM_);
+        return true;
+      }
+      // One that neither the interface nor a protocol knows (ifioctl's end).
+      ILOG(kMissing, "ioctl %#x of %s", cmd, name);
+      *out = Sys::fail(d::EOPNOTSUPP_);
+      return true;
+    }
   }
 }
 }  // namespace idroid::trap

@@ -78,7 +78,7 @@ UL_FLAGS_MASK=0xFFFFFF00
 
 ## ioctl requests (_IO* in bsd/sys, bsd/net, bsd/netinet*, bsd/dev)
 
-80 of 640 handled, 560 with no mention.
+124 of 640 handled, 516 with no mention.
 
 ```
 BIOCFLUSH BIOCGBATCHWRITE BIOCGBLEN BIOCGDIRECTION BIOCGDLT BIOCGDLTLIST BIOCGDVRTIN BIOCGETIF
@@ -132,42 +132,34 @@ SIOCDRADD_IN6_32 SIOCDRADD_IN6_64 SIOCDRDEL_IN6 SIOCDRDEL_IN6_32 SIOCDRDEL_IN6_6
 SIOCGASSOCIDS32 SIOCGASSOCIDS64 SIOCGCONNIDS SIOCGCONNIDS32 SIOCGCONNIDS64 SIOCGCONNINFO
 SIOCGCONNINFO32 SIOCGCONNORDER SIOCGDEFIFACE_IN6 SIOCGDEFIFACE_IN6_32 SIOCGDEFIFACE_IN6_64
 SIOCGDRVSPEC SIOCGDRVSPEC32 SIOCGDRVSPEC64 SIOCGETMIFCNT_IN6 SIOCGETMIFCNT_IN6_32
-SIOCGETMIFCNT_IN6_64 SIOCGETROUTERMODE SIOCGETROUTERMODE_IN6 SIOCGETSGCNT_IN6 SIOCGHIWAT SIOCGIF2KCL
-SIOCGIF6LOWPAN SIOCGIFADDR_IN6 SIOCGIFAGENTDATA SIOCGIFAGENTDATA32 SIOCGIFAGENTDATA64
-SIOCGIFAGENTIDS SIOCGIFAGENTIDS32 SIOCGIFAGENTIDS64 SIOCGIFAGENTLIST SIOCGIFAGENTLIST32
-SIOCGIFAGENTLIST64 SIOCGIFALIFETIME_IN6 SIOCGIFALTMTU SIOCGIFASYNCMAP SIOCGIFBOND SIOCGIFCGAPREP_IN6
-SIOCGIFCGAPREP_IN6_32 SIOCGIFCGAPREP_IN6_64 SIOCGIFCLAT46ADDR SIOCGIFCONF32 SIOCGIFCONF64
-SIOCGIFCONGESTEDLINK SIOCGIFCONSTRAINED SIOCGIFDELAYWAKEPKTEVENT SIOCGIFDELEGATE SIOCGIFDESC
-SIOCGIFDIRECTLINK SIOCGIFDISABLEINPUT SIOCGIFDSTADDR_IN6 SIOCGIFGENERIC SIOCGIFGETRTREFCNT
-SIOCGIFINTERFACESTATE SIOCGIFKPI SIOCGIFL4S SIOCGIFLINKPARAMS SIOCGIFLLADDR SIOCGIFLOG
-SIOCGIFLOWINTERNET SIOCGIFLOWPOWER SIOCGIFMAC SIOCGIFMEDIA32 SIOCGIFMEDIA64 SIOCGIFMETRIC
-SIOCGIFMPKLOG SIOCGIFNAT64PREFIX SIOCGIFNETMASK_IN6 SIOCGIFNETSIGNATURE SIOCGIFNEXUS
-SIOCGIFNOACKPRIO SIOCGIFNOTRAFFICSHAPING SIOCGIFOPPORTUNISTIC SIOCGIFORDER SIOCGIFPDSTADDR
-SIOCGIFPDSTADDR_IN6 SIOCGIFPHYS SIOCGIFPREFIX_IN6 SIOCGIFPROBECONNECTIVITY SIOCGIFPROTOLIST
-SIOCGIFPROTOLIST32 SIOCGIFPROTOLIST64 SIOCGIFPSRCADDR SIOCGIFPSRCADDR_IN6 SIOCGIFQUEUESTATS
-SIOCGIFSTATUS SIOCGIFSTAT_ICMP6 SIOCGIFSTAT_IN6 SIOCGIFTCPKAOMAX SIOCGIFTHROTTLE
-SIOCGIFTIMESTAMPENABLED SIOCGIFULTRACONSTRAINED SIOCGIFVLAN SIOCGIFWAKEFLAGS SIOCGIFXFLAGS
-SIOCGIFXMEDIA32 SIOCGIFXMEDIA64 SIOCGINBANDWAKEPKT SIOCGKEVVENDOR SIOCGLINKHEURISTICS SIOCGLOWAT
-SIOCGLOWPOWERWAKE SIOCGNBRINFO_IN6 SIOCGNBRINFO_IN6_32 SIOCGNBRINFO_IN6_64 SIOCGPGRP
-SIOCGPOINTOPOINTMDNS SIOCGPPPCSTATS SIOCGPPPSTATS SIOCGQOSMARKINGENABLED SIOCGQOSMARKINGMODE
-SIOCGSCOPE6 SIOCGSCOPE6DEF SIOCGSTARTDELAY SIOCIFCREATE SIOCIFCREATE2 SIOCIFDESTROY SIOCIFGCLONERS
-SIOCIFGCLONERS32 SIOCIFGCLONERS64 SIOCLL_CGASTART SIOCLL_CGASTART_32 SIOCLL_CGASTART_64 SIOCLL_START
-SIOCLL_START_32 SIOCLL_STOP SIOCPROTOATTACH_IN6 SIOCPROTOATTACH_IN6_32 SIOCPROTODETACH
-SIOCPROTODETACH_IN6 SIOCRSLVMULTI SIOCSATTACHPROTONULL SIOCSCONNORDER SIOCSDEFIFACE_IN6
-SIOCSDEFIFACE_IN6_32 SIOCSDEFIFACE_IN6_64 SIOCSDRVSPEC SIOCSDRVSPEC32 SIOCSDRVSPEC64 SIOCSECNMODE
-SIOCSETROUTERMODE SIOCSETROUTERMODE_IN6 SIOCSGIFPREFIX_IN6 SIOCSHIWAT SIOCSIF2KCL SIOCSIF6LOWPAN
-SIOCSIFADDR SIOCSIFADDR_IN6 SIOCSIFALIFETIME_IN6 SIOCSIFALTMTU SIOCSIFASYNCMAP SIOCSIFBOND
-SIOCSIFBRDADDR SIOCSIFCAP SIOCSIFCGAPREP_IN6 SIOCSIFCGAPREP_IN6_32 SIOCSIFCGAPREP_IN6_64
-SIOCSIFCONGESTEDLINK SIOCSIFCONSTRAINED SIOCSIFDELAYWAKEPKTEVENT SIOCSIFDESC SIOCSIFDIRECTLINK
-SIOCSIFDISABLEINPUT SIOCSIFDISABLEOUTPUT SIOCSIFDSTADDR SIOCSIFDSTADDR_IN6 SIOCSIFESTTHROUGHPUT
-SIOCSIFEXPENSIVE SIOCSIFGENERIC SIOCSIFINFO_FLAGS SIOCSIFINTERFACESTATE SIOCSIFISCOMPANIONLINK
-SIOCSIFISVPN SIOCSIFKPI SIOCSIFL4S SIOCSIFLINKPARAMS SIOCSIFLINKQUALITYMETRIC SIOCSIFLLADDR
-SIOCSIFLOG SIOCSIFLOWINTERNET SIOCSIFLOWPOWER SIOCSIFMAC SIOCSIFMANAGEMENT SIOCSIFMARKWAKEPKT
-SIOCSIFMEDIA SIOCSIFMETRIC SIOCSIFMPKLOG SIOCSIFMTU SIOCSIFNAT64PREFIX SIOCSIFNETMASK
-SIOCSIFNETMASK_IN6 SIOCSIFNETSIGNATURE SIOCSIFNETWORKID SIOCSIFNOACKPRIO SIOCSIFNOTRAFFICSHAPING
-SIOCSIFOPPORTUNISTIC SIOCSIFORDER SIOCSIFPEEREGRESSFUNCTIONALTYPE SIOCSIFPHYADDR SIOCSIFPHYADDR_IN6
-SIOCSIFPHYADDR_IN6_32 SIOCSIFPHYADDR_IN6_64 SIOCSIFPHYS SIOCSIFPREFIX_IN6 SIOCSIFPROBECONNECTIVITY
-SIOCSIFRADIODETAILS SIOCSIFSUBFAMILY SIOCSIFTHROTTLE SIOCSIFTIMESTAMPDISABLE SIOCSIFTIMESTAMPENABLE
+SIOCGETMIFCNT_IN6_64 SIOCGETSGCNT_IN6 SIOCGHIWAT SIOCGIF6LOWPAN SIOCGIFADDR_IN6 SIOCGIFAGENTDATA
+SIOCGIFAGENTDATA32 SIOCGIFAGENTDATA64 SIOCGIFAGENTIDS SIOCGIFAGENTIDS32 SIOCGIFAGENTLIST
+SIOCGIFAGENTLIST32 SIOCGIFAGENTLIST64 SIOCGIFALIFETIME_IN6 SIOCGIFALTMTU SIOCGIFASYNCMAP
+SIOCGIFCGAPREP_IN6 SIOCGIFCGAPREP_IN6_32 SIOCGIFCGAPREP_IN6_64 SIOCGIFCONF32 SIOCGIFCONF64
+SIOCGIFDSTADDR_IN6 SIOCGIFGETRTREFCNT SIOCGIFKPI SIOCGIFLINKPARAMS SIOCGIFLLADDR SIOCGIFMAC
+SIOCGIFMEDIA32 SIOCGIFMEDIA64 SIOCGIFNETMASK_IN6 SIOCGIFNEXUS SIOCGIFOPPORTUNISTIC SIOCGIFORDER
+SIOCGIFPDSTADDR_IN6 SIOCGIFPREFIX_IN6 SIOCGIFPROTOLIST SIOCGIFPROTOLIST32 SIOCGIFPSRCADDR_IN6
+SIOCGIFQUEUESTATS SIOCGIFSTAT_ICMP6 SIOCGIFSTAT_IN6 SIOCGIFTCPKAOMAX SIOCGIFXMEDIA32 SIOCGIFXMEDIA64
+SIOCGKEVVENDOR SIOCGLOWAT SIOCGNBRINFO_IN6 SIOCGNBRINFO_IN6_32 SIOCGNBRINFO_IN6_64 SIOCGPGRP
+SIOCGPPPCSTATS SIOCGPPPSTATS SIOCGSCOPE6 SIOCGSCOPE6DEF SIOCIFCREATE SIOCIFCREATE2 SIOCIFDESTROY
+SIOCIFGCLONERS SIOCIFGCLONERS32 SIOCIFGCLONERS64 SIOCLL_CGASTART SIOCLL_CGASTART_32
+SIOCLL_CGASTART_64 SIOCLL_START SIOCLL_START_32 SIOCLL_STOP SIOCPROTOATTACH_IN6
+SIOCPROTOATTACH_IN6_32 SIOCPROTODETACH SIOCPROTODETACH_IN6 SIOCRSLVMULTI SIOCSATTACHPROTONULL
+SIOCSCONNORDER SIOCSDEFIFACE_IN6 SIOCSDEFIFACE_IN6_32 SIOCSDEFIFACE_IN6_64 SIOCSDRVSPEC
+SIOCSDRVSPEC32 SIOCSDRVSPEC64 SIOCSECNMODE SIOCSETROUTERMODE SIOCSETROUTERMODE_IN6
+SIOCSGIFPREFIX_IN6 SIOCSHIWAT SIOCSIF2KCL SIOCSIF6LOWPAN SIOCSIFADDR SIOCSIFADDR_IN6
+SIOCSIFALIFETIME_IN6 SIOCSIFALTMTU SIOCSIFASYNCMAP SIOCSIFBOND SIOCSIFBRDADDR SIOCSIFCAP
+SIOCSIFCGAPREP_IN6 SIOCSIFCGAPREP_IN6_32 SIOCSIFCGAPREP_IN6_64 SIOCSIFCONGESTEDLINK
+SIOCSIFCONSTRAINED SIOCSIFDELAYWAKEPKTEVENT SIOCSIFDESC SIOCSIFDIRECTLINK SIOCSIFDISABLEINPUT
+SIOCSIFDISABLEOUTPUT SIOCSIFDSTADDR SIOCSIFDSTADDR_IN6 SIOCSIFESTTHROUGHPUT SIOCSIFEXPENSIVE
+SIOCSIFGENERIC SIOCSIFINFO_FLAGS SIOCSIFINTERFACESTATE SIOCSIFISCOMPANIONLINK SIOCSIFISVPN
+SIOCSIFKPI SIOCSIFL4S SIOCSIFLINKPARAMS SIOCSIFLINKQUALITYMETRIC SIOCSIFLLADDR SIOCSIFLOG
+SIOCSIFLOWINTERNET SIOCSIFLOWPOWER SIOCSIFMAC SIOCSIFMANAGEMENT SIOCSIFMARKWAKEPKT SIOCSIFMEDIA
+SIOCSIFMETRIC SIOCSIFMPKLOG SIOCSIFMTU SIOCSIFNAT64PREFIX SIOCSIFNETMASK SIOCSIFNETMASK_IN6
+SIOCSIFNETSIGNATURE SIOCSIFNETWORKID SIOCSIFNOACKPRIO SIOCSIFNOTRAFFICSHAPING SIOCSIFOPPORTUNISTIC
+SIOCSIFORDER SIOCSIFPEEREGRESSFUNCTIONALTYPE SIOCSIFPHYADDR SIOCSIFPHYADDR_IN6 SIOCSIFPHYADDR_IN6_32
+SIOCSIFPHYADDR_IN6_64 SIOCSIFPHYS SIOCSIFPREFIX_IN6 SIOCSIFPROBECONNECTIVITY SIOCSIFRADIODETAILS
+SIOCSIFSUBFAMILY SIOCSIFTHROTTLE SIOCSIFTIMESTAMPDISABLE SIOCSIFTIMESTAMPENABLE
 SIOCSIFULTRACONSTRAINED SIOCSIFVLAN SIOCSINBANDWAKEPKT SIOCSLOWAT SIOCSLOWPOWERWAKE SIOCSNDFLUSH_IN6
 SIOCSPFXFLUSH_IN6 SIOCSPGRP SIOCSPOINTOPOINTMDNS SIOCSQOSMARKINGENABLED SIOCSQOSMARKINGMODE
 SIOCSRTRFLUSH_IN6 SIOCSSCOPE6 SPOTLIGHT_IOC_GET_LAST_MTIME SPOTLIGHT_IOC_GET_MOUNT_TIME TIOCCONS
@@ -183,7 +175,7 @@ _DKIOCCSSETLVNAME _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESI
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-257 of 2603 handled, 2346 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+266 of 2603 handled, 2337 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min hw.cacheconfig
@@ -200,14 +192,14 @@ hw.optional.legacy_name hw.optional.mmx hw.optional.mpx hw.optional.ptrauth hw.o
 hw.optional.rtm hw.optional.sgx hw.optional.sse hw.optional.sse2 hw.optional.sse3 hw.optional.sse4_1
 hw.optional.sse4_2 hw.optional.supplementalsse3 hw.optional.wkdm_popcount hw.optional.x86_64
 hw.packages hw.pagesize_compat hw.perflevel0 hw.perflevel1 hw.prffrequency hw.prffrequency_max
-hw.prffrequency_min hw.serialdebugmode hw.tbfrequency_compat hw.use_kernelmanagerd
-hw.use_recovery_securityd hw.vectorunit kern.affinity_sets_enabled kern.affinity_sets_mapping
-kern.aiomax kern.aioprocmax kern.aiothreads kern.audit_session_debug kern.auxiliaryfilesetuuid
-kern.backtrace.kernel_tests kern.bootreason kern.bootsignature kern.bridge kern.check_openevt
-kern.clockrate kern.clutch_bucket_group_cpu_stats kern.coalition_gpu_energy_test
-kern.coalition_notify kern.coalition_page_count kern.coalition_pid_list kern.coalition_roles
-kern.coalitions kern.console_mode kern.coredump_encryption_key kern.count_syscalls kern.cpc
-kern.cpc.log kern.cpc.secure kern.cpc.state kern.cpu_checkin_interval kern.crash_behavior_test_mode
+hw.prffrequency_min hw.serialdebugmode hw.tbfrequency_compat hw.use_recovery_securityd hw.vectorunit
+kern.affinity_sets_enabled kern.affinity_sets_mapping kern.aiomax kern.aioprocmax kern.aiothreads
+kern.audit_session_debug kern.auxiliaryfilesetuuid kern.backtrace.kernel_tests kern.bootreason
+kern.bootsignature kern.bridge kern.check_openevt kern.clutch_bucket_group_cpu_stats
+kern.coalition_gpu_energy_test kern.coalition_notify kern.coalition_page_count
+kern.coalition_pid_list kern.coalition_roles kern.coalitions kern.console_mode
+kern.coredump_encryption_key kern.count_syscalls kern.cpc kern.cpc.log kern.cpc.secure
+kern.cpc.state kern.cpu_checkin_interval kern.crash_behavior_test_mode
 kern.crash_behavior_test_would_panic kern.cseg_unwedge_thread kern.cseg_wedge_setup
 kern.cseg_wedge_thread kern.darkboot kern.debug_disable_interrupts_test
 kern.debug_disable_preemption_test kern.debug_syscall_rejection_mode kern.delayterm
@@ -244,8 +236,8 @@ kern.ipc.mb_memory_pressure_percentage kern.ipc.mb_normalized kern.ipc.mb_stat k
 kern.ipc.mb_tag_test kern.ipc.mb_watchdog kern.ipc.mb_wd_dump kern.ipc.mbstat kern.ipc.mbtxcf
 kern.ipc.mbtxcf.aborted kern.ipc.mbtxcf.callbacks kern.ipc.mbtxcf.index kern.ipc.mbtxcf.requested
 kern.ipc.mc_threshold_scale_factor kern.ipc.missingpktinfo kern.ipc.mleak_sample_factor
-kern.ipc.mleak_table kern.ipc.mleak_top_trace kern.ipc.njclbytes kern.ipc.nmbclusters
-kern.ipc.notsent_lowat kern.ipc.pipekva kern.ipc.pipekvawired kern.ipc.pipes kern.ipc.sendmsg_x_mode
+kern.ipc.mleak_table kern.ipc.mleak_top_trace kern.ipc.nmbclusters kern.ipc.notsent_lowat
+kern.ipc.pipekva kern.ipc.pipekvawired kern.ipc.pipes kern.ipc.sendmsg_x_mode
 kern.ipc.sockbuf_waste_factor kern.ipc.socket_debug kern.ipc.sodefunct_calls kern.ipc.sodefunctlog
 kern.ipc.somaxconn kern.ipc.soqlencomp kern.ipc.soqlimitcompat kern.ipc.sorecvmincopy
 kern.ipc.soreserveheadroom kern.ipc.sorestrictrecv kern.ipc.sorestrictsend
@@ -697,19 +689,18 @@ net.qos.custom.netsvctype.to.dscp.bk net.qos.custom.netsvctype.to.dscp.oam
 net.qos.custom.netsvctype.to.dscp.rd net.qos.custom.netsvctype.to.dscp.rv
 net.qos.custom.netsvctype.to.dscp.sig net.qos.custom.netsvctype.to.dscp.vi
 net.qos.custom.netsvctype.to.dscp.vo net.qos.custom.netsvctype_to_dscp net.qos.custom.reset
-net.qos.default_netsvctype_to_dscp_map net.qos.dscp_to_wifi_ac_map net.qos.policy.capable_enabled
-net.qos.policy.restrict_avapps net.qos.policy.restricted net.qos.policy.wifi_enabled
-net.qos.reset_dscp_to_wifi_ac_map net.qos.verbose net.restricted.port.bitmap
-net.restricted.port.enforced net.restricted.port.test_entitlement net.restricted.port.test_superuser
-net.restricted.port.verbose net.restricted_port net.route net.route.pcblist net.route.verbose
-net.routetable net.soflow net.soflow.count net.soflow.disable net.soflow.high_water_mark
-net.soflow.log_level net.soflow.log_pid net.soflow.log_port net.soflow.log_proto
-net.soflow.nstat_disable net.statistics net.statistics_privcheck net.stats
-net.stats.api_report_interval net.stats.debug_pid net.stats.global_counts net.stats.lim_min_rx_pkts
-net.stats.lim_min_tx_pkts net.stats.lim_report_interval net.stats.metrics net.stats.progress
-net.stats.recvspace net.stats.sendspace net.stats.stats net.systm net.systm.kctl
-net.systm.kctl.autorcvbufhigh net.systm.kctl.autorcvbufmax net.systm.kctl.panicdebug net.systm.kevt
-net.tracker net.tracker.extended_idle_timeout net.tracker.idle_timeout net.tracker.log net.utun
+net.qos.default_netsvctype_to_dscp_map net.qos.dscp_to_wifi_ac_map net.qos.reset_dscp_to_wifi_ac_map
+net.qos.verbose net.restricted.port.bitmap net.restricted.port.enforced
+net.restricted.port.test_entitlement net.restricted.port.test_superuser net.restricted.port.verbose
+net.restricted_port net.route net.route.pcblist net.route.verbose net.routetable net.soflow
+net.soflow.count net.soflow.disable net.soflow.high_water_mark net.soflow.log_level
+net.soflow.log_pid net.soflow.log_port net.soflow.log_proto net.soflow.nstat_disable net.statistics
+net.statistics_privcheck net.stats net.stats.api_report_interval net.stats.debug_pid
+net.stats.global_counts net.stats.lim_min_rx_pkts net.stats.lim_min_tx_pkts
+net.stats.lim_report_interval net.stats.metrics net.stats.progress net.stats.recvspace
+net.stats.sendspace net.stats.stats net.systm net.systm.kctl net.systm.kctl.autorcvbufhigh
+net.systm.kctl.autorcvbufmax net.systm.kctl.panicdebug net.systm.kevt net.tracker
+net.tracker.extended_idle_timeout net.tracker.idle_timeout net.tracker.log net.utun
 net.utun.max_pending_input net.utun.ring_size net.utun.rx_fsw_ring_size net.utun.tx_fsw_ring_size
 net.vsock net.vsock.pcbcount net.vsock.pcblist net.vsock.private.pcbcount net.vsock.private.pcblist
 net.vsock.recvspace net.vsock.sendspace net.vsock_private security.codesigning
@@ -721,21 +712,20 @@ security.mac.posixsem_enforce security.mac.posixshm_enforce security.mac.proc_en
 security.mac.socket_enforce security.mac.system_enforce security.mac.sysvmsg_enforce
 security.mac.sysvsem_enforce security.mac.sysvshm_enforce security.mac.vm_enforce
 security.mac.vnode_enforce security.mac.vnode_label_count sysctl.name2oid sysctl.next
-sysctl.oiddescr sysctl.oidfmt sysctl.proc_native sysctl.proc_translated txm.metrics
-txm.metrics.acceleration txm.metrics.trustcaches vfs.generic.conf vfs.generic.ctlbyfsid
-vfs.generic.maxtypenum vfs.generic.nfs.server vfs.generic.nfs.server.async
-vfs.generic.nfs.server.debug_ctl vfs.generic.nfs.server.export_hash_size
-vfs.generic.nfs.server.fsevents vfs.generic.nfs.server.gss_context_ttl
-vfs.generic.nfs.server.nfsd_sock_idle_timeout vfs.generic.nfs.server.nfsd_tcp_connections
-vfs.generic.nfs.server.nfsd_thread_count vfs.generic.nfs.server.nfsd_thread_max
-vfs.generic.nfs.server.reqcache_size vfs.generic.nfs.server.request_queue_length
-vfs.generic.nfs.server.require_resv_port vfs.generic.nfs.server.unprocessed_rpc_current
-vfs.generic.nfs.server.unprocessed_rpc_max vfs.generic.nfs.server.upcall_queue_count
-vfs.generic.nfs.server.upcall_queue_limit vfs.generic.nfs.server.upcall_queue_max_seen
-vfs.generic.nfs.server.use_upcall_svc vfs.generic.nfs.server.user_stats
-vfs.generic.nfs.server.wg_delay vfs.generic.nfs.server.wg_delay_v3 vfs.generic.noremotehang
-vfs.generic.print_busy_vnodes vfs.generic.root_unmounted_cleanly vfs.generic.sync_timeout
-vfs.generic.trace_paths vfs.generic.vfsidlist vfs.io_compression_dump_stats
+sysctl.oiddescr sysctl.oidfmt sysctl.proc_native txm.metrics txm.metrics.acceleration
+txm.metrics.trustcaches vfs.generic.conf vfs.generic.ctlbyfsid vfs.generic.maxtypenum
+vfs.generic.nfs.server vfs.generic.nfs.server.async vfs.generic.nfs.server.debug_ctl
+vfs.generic.nfs.server.export_hash_size vfs.generic.nfs.server.fsevents
+vfs.generic.nfs.server.gss_context_ttl vfs.generic.nfs.server.nfsd_sock_idle_timeout
+vfs.generic.nfs.server.nfsd_tcp_connections vfs.generic.nfs.server.nfsd_thread_count
+vfs.generic.nfs.server.nfsd_thread_max vfs.generic.nfs.server.reqcache_size
+vfs.generic.nfs.server.request_queue_length vfs.generic.nfs.server.require_resv_port
+vfs.generic.nfs.server.unprocessed_rpc_current vfs.generic.nfs.server.unprocessed_rpc_max
+vfs.generic.nfs.server.upcall_queue_count vfs.generic.nfs.server.upcall_queue_limit
+vfs.generic.nfs.server.upcall_queue_max_seen vfs.generic.nfs.server.use_upcall_svc
+vfs.generic.nfs.server.user_stats vfs.generic.nfs.server.wg_delay vfs.generic.nfs.server.wg_delay_v3
+vfs.generic.noremotehang vfs.generic.print_busy_vnodes vfs.generic.root_unmounted_cleanly
+vfs.generic.sync_timeout vfs.generic.trace_paths vfs.generic.vfsidlist vfs.io_compression_dump_stats
 vfs.io_compression_stats_block_size vfs.io_compression_stats_enable vfs.lease
 vfs.lease.break_timeout vfs.lease.entitlement_override vfs.ncstats vfs.ncstats.cl_lock_hits
 vfs.ncstats.cl_smr_fallback vfs.ncstats.cl_smr_hits vfs.ncstats.cl_smr_misses
@@ -906,16 +896,15 @@ vm.shared_region_destroy_delay vm.shared_region_key_count vm.shared_region_pager
 vm.shared_region_pager_count vm.shared_region_pager_slid vm.shared_region_pager_slid_error
 vm.shared_region_peak vm.shared_region_persistence vm.shared_region_pivot
 vm.shared_region_reslide_count vm.shared_region_trace_level vm.shared_region_unnest_logging
-vm.shared_region_version vm.stat vm.submap_test_ctl vm.swap_enabled vm.swapfileprefix
-vm.task_no_footprint_for_debug vm.task_vm_objects_slotmap vm.total_delayed_free_pt_count
-vm.uc_decompressions vm.upl_pages_tainted vm.user_pte_pages vm.user_tte_pages vm.user_tte_root
-vm.user_wire_limit vm.vm_clump_alloc vm.vm_clump_inrange vm.vm_clump_inserts
-vm.vm_clump_promote_threshold vm.vm_clump_promotes vm.vm_clump_stats1 vm.vm_clump_stats10
-vm.vm_clump_stats11 vm.vm_clump_stats12 vm.vm_clump_stats13 vm.vm_clump_stats14 vm.vm_clump_stats15
-vm.vm_clump_stats16 vm.vm_clump_stats2 vm.vm_clump_stats3 vm.vm_clump_stats4 vm.vm_clump_stats5
-vm.vm_clump_stats6 vm.vm_clump_stats7 vm.vm_clump_stats8 vm.vm_clump_stats9 vm.vm_copy_src_large
-vm.vm_copy_src_not_internal vm.vm_copy_src_not_symmetric vm.vm_create_upl_extra_cow
-vm.vm_create_upl_extra_cow_pages vm.vm_create_upl_lookup_failure_copy
+vm.shared_region_version vm.stat vm.submap_test_ctl vm.swap_enabled vm.task_no_footprint_for_debug
+vm.task_vm_objects_slotmap vm.total_delayed_free_pt_count vm.uc_decompressions vm.upl_pages_tainted
+vm.user_pte_pages vm.user_tte_pages vm.user_tte_root vm.user_wire_limit vm.vm_clump_alloc
+vm.vm_clump_inrange vm.vm_clump_inserts vm.vm_clump_promote_threshold vm.vm_clump_promotes
+vm.vm_clump_stats1 vm.vm_clump_stats10 vm.vm_clump_stats11 vm.vm_clump_stats12 vm.vm_clump_stats13
+vm.vm_clump_stats14 vm.vm_clump_stats15 vm.vm_clump_stats16 vm.vm_clump_stats2 vm.vm_clump_stats3
+vm.vm_clump_stats4 vm.vm_clump_stats5 vm.vm_clump_stats6 vm.vm_clump_stats7 vm.vm_clump_stats8
+vm.vm_clump_stats9 vm.vm_copy_src_large vm.vm_copy_src_not_internal vm.vm_copy_src_not_symmetric
+vm.vm_create_upl_extra_cow vm.vm_create_upl_extra_cow_pages vm.vm_create_upl_lookup_failure_copy
 vm.vm_create_upl_lookup_failure_write vm.vm_debug_events vm.vm_do_collapse_compressor
 vm.vm_do_collapse_compressor_pages vm.vm_do_collapse_terminate vm.vm_do_collapse_terminate_failure
 vm.vm_grab_anon_nops vm.vm_grab_anon_overrides vm.vm_ktrace vm.vm_map_user_range_default
@@ -978,46 +967,18 @@ SIOCDRDEL_IN6: configd
 SIOCGCONNINFO: configd
 SIOCGDEFIFACE_IN6: network_cmds
 SIOCGDRVSPEC: configd network_cmds
-SIOCGETROUTERMODE: network_cmds
-SIOCGETROUTERMODE_IN6: network_cmds
 SIOCGIFAGENTDATA: network_cmds
 SIOCGIFAGENTIDS: network_cmds
 SIOCGIFALIFETIME_IN6: network_cmds
-SIOCGIFBOND: configd network_cmds
-SIOCGIFCLAT46ADDR: network_cmds
-SIOCGIFCONGESTEDLINK: network_cmds
-SIOCGIFCONSTRAINED: network_cmds
-SIOCGIFDELEGATE: configd network_cmds
-SIOCGIFDESC: network_cmds
 SIOCGIFGETRTREFCNT: configd network_cmds
-SIOCGIFINTERFACESTATE: network_cmds
-SIOCGIFL4S: network_cmds
 SIOCGIFLINKPARAMS: network_cmds
-SIOCGIFLOG: network_cmds
-SIOCGIFLOWPOWER: network_cmds
-SIOCGIFMETRIC: network_cmds
-SIOCGIFMPKLOG: network_cmds
-SIOCGIFNAT64PREFIX: network_cmds
 SIOCGIFNEXUS: network_cmds
-SIOCGIFPDSTADDR: network_cmds
 SIOCGIFPDSTADDR_IN6: network_cmds
-SIOCGIFPSRCADDR: network_cmds
 SIOCGIFPSRCADDR_IN6: network_cmds
 SIOCGIFQUEUESTATS: network_cmds
-SIOCGIFSTATUS: network_cmds
 SIOCGIFSTAT_ICMP6: network_cmds
 SIOCGIFSTAT_IN6: network_cmds
-SIOCGIFTHROTTLE: network_cmds
-SIOCGIFTIMESTAMPENABLED: network_cmds
-SIOCGIFVLAN: configd
-SIOCGIFXFLAGS: network_cmds
-SIOCGINBANDWAKEPKT: network_cmds
-SIOCGLINKHEURISTICS: network_cmds
-SIOCGLOWPOWERWAKE: network_cmds
 SIOCGNBRINFO_IN6: network_cmds
-SIOCGQOSMARKINGENABLED: network_cmds
-SIOCGQOSMARKINGMODE: network_cmds
-SIOCGSTARTDELAY: network_cmds
 SIOCIFCREATE: configd network_cmds
 SIOCIFCREATE2: network_cmds
 SIOCIFDESTROY: configd network_cmds
@@ -1083,15 +1044,12 @@ TIOCSETP: Libc
 
 ```
 hw.optional.ptrauth: objc4
-hw.use_kernelmanagerd: IOKitUser system_cmds
-kern.clockrate: network_cmds
 kern.ipc.extbkidlestat: network_cmds
 kern.ipc.mb_stat: network_cmds
 kern.ipc.mb_tag_stats: network_cmds
 kern.ipc.mbstat: network_cmds
 kern.ipc.mleak_table: network_cmds
 kern.ipc.mleak_top_trace: network_cmds
-kern.ipc.njclbytes: network_cmds
 kern.memorypressure_manual_trigger: system_cmds
 kern.memorystatus_vm_pressure_send: system_cmds
 kern.total_corpses_count: system_cmds
@@ -1119,15 +1077,11 @@ net.key.pfkeystat: network_cmds
 net.link.ether.inet.stats: network_cmds
 net.link.generic.system.llreach_info: network_cmds
 net.local.pcbcount: network_cmds
-net.qos.policy.restrict_avapps: configd
-net.qos.policy.restricted: configd
 net.route.pcblist: network_cmds
 net.stats.stats: network_cmds
-sysctl.proc_translated: libmalloc
 vfs.generic.maxtypenum: adv_cmds
 vfs.generic.print_busy_vnodes: DiskArbitration
 vfs.nspace.prevent_materialization: file_cmds
 vm.footprint_suspend: dyld
 vm.reclaim.enabled: libmalloc
-vm.swapfileprefix: system_cmds
 ```
