@@ -632,9 +632,13 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
 // The system call a thread is in: entered, and left (where it stops if suspended meanwhile).
 // call_state is 1 in a call, 2 once a suspender has taken the call's registers as the
 // thread's (the thread is then stopped without a signal, which would interrupt the call).
+// It stays 0 in sigreturn (184, or by way of syscall 0), which changes every register: whoever
+// suspends the thread waits until it has.
 inline void call_enter(ThreadHost* th, ucontext_t* uc) {
+  const auto& r = uc->uc_mcontext.regs;
+  const uint32_t number = static_cast<uint32_t>(r[16] ? r[16] : r[0]);
   th->in_call = uc;
-  __atomic_store_n(&th->call_state, 1, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&th->call_state, number != 184, __ATOMIC_SEQ_CST);
 }
 
 inline void call_leave(ThreadHost* th, ucontext_t* uc) {
@@ -670,7 +674,8 @@ int thread_suspend_port(uint32_t port) {
     __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
     return 0;
   }
-  if (__atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST) > 0) return 0;
+  // Suspended already or not, it is waited for: the first to suspend it may still be waiting.
+  __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
   for (int tries = 0; tries < 500; ++tries) {
     if (load(&th->stopped)) return 0;
     int32_t in = 1;
@@ -887,14 +892,11 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
     return 0;
   }
   ucontext_t* uc = nullptr;
-  bool temp_suspended = false;
-  if (th == g_tls_th) {
+  const bool temp_suspended = th != g_tls_th;
+  if (!temp_suspended) {
     uc = th->in_call;
   } else {
-    if (load(&th->suspend_count) <= 0) {
-      if (thread_suspend_port(port) != 0) return 5;
-      temp_suspended = true;
-    }
+    if (thread_suspend_port(port) != 0) return 5;
     uc = load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
   }
   if (!uc) {
@@ -944,6 +946,10 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
 
 bool thread_port_is_current(uint32_t port) { return g_tls_th && live_find(port) == g_tls_th; }
 
+namespace {
+bool host_thread_runs(int32_t tid);
+}  // namespace
+
 int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count) {
   // XNU osfmk/kern/thread_act.c thread_set_state_internal, arm machine_thread_set_state:
   // another thread is stopped while its registers change; the caller's own change at once.
@@ -953,14 +959,19 @@ int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, ui
   const uint32_t head = flavor == 1 ? 2 : 0;
   if (flavor == 1 && (count < 2 || in[0] != 6 || in[1] != kWords)) return 4;
   if (flavor == 17 ? count < kNeonWords : ((flavor != 6 && flavor != 1) || count < head + kWords)) return 4;
-  bool temp_suspended = false;
+  const bool temp_suspended = th != g_tls_th;
   ucontext_t* uc = nullptr;
-  if (th == g_tls_th) {
+  if (!temp_suspended) {
     uc = th->in_call;
   } else {
-    if (load(&th->suspend_count) <= 0) {
-      if (thread_suspend_port(port) != 0) return 5;
-      temp_suspended = true;
+    if (thread_suspend_port(port) != 0) return 5;
+    // A call that still runs would put its answer over the new registers: it ends first
+    // (XNU's thread_stop). The answer of one that waits goes over them there too.
+    // shortcut: one that waits for a lock of ikernel's counts as one that waits; tell them
+    // apart if a caller loses x0 to it.
+    for (int tries = 0; tries < 500 && !load(&th->stopped) && host_thread_runs(th->host_tid); ++tries) {
+      struct timespec ts = {0, 2 * 1000 * 1000};
+      futex(&th->stopped, FUTEX_WAIT_PRIVATE, 0, &ts);
     }
     uc = load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
   }
@@ -1041,6 +1052,12 @@ ProcStat read_proc_thread_stat(int32_t host_pid, int32_t host_tid, uint64_t* use
   *sys_us = ticks_to_us(kt);
   *state = st;
   return ProcStat::kOk;
+}
+
+bool host_thread_runs(int32_t tid) {
+  uint64_t user = 0, sys = 0;
+  char state = 0;
+  return read_proc_thread_stat(getpid(), tid, &user, &sys, &state) == ProcStat::kOk && state == 'R';
 }
 
 void read_proc_thread_comm(int32_t host_pid, int32_t host_tid, char out[64]) {

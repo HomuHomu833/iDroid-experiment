@@ -241,10 +241,7 @@ void* host_thread_main(void* arg) {
   const bool hold = s.suspended && thread_registered(th);
   if (hold) __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
   if (s.ready) sem_post(s.ready);
-  for (int32_t c; hold && (c = __atomic_load_n(&th->suspend_count, __ATOMIC_SEQ_CST)) > 0;) {
-    end_if_terminating();
-    futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
-  }
+  if (hold) stop_if_suspended(th, nullptr);  // stopped, with no registers to show yet
   idroid_enter_guest_regs(&s.regs.x[0]);
 }
 

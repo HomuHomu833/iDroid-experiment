@@ -434,6 +434,10 @@ flavors are that control port too); `thread_set_special_port` is `KERN_NO_ACCESS
 `THREAD_KERNEL_PORT` without `CSR_ALLOW_KERNEL_DEBUGGER`; `thread_raise_exception` is a
 Rosetta routine: `MIG_BAD_ID` on iOS, `KERN_FAILURE` on macOS (nothing is translated).
 `thread_abort` and `_safely` check the thread (shortcut: its wait is not interrupted).
+A thread in `sigreturn`, which changes every register, counts as stopped only once it has
+(`tests/guest/sigstate.c`): before, a register change made meanwhile was lost and
+`thread_get_state` could answer half of each. `thread_set_state` waits for a call that still
+runs, as XNU's `thread_stop` does, and every suspender waits, not the first alone.
 
 **Done: task routines of the release kernel** (`tests/guest/taskmig.c`). The dyld
 registration routines succeed as `kdebug_trace_dyld` does while kdebug does not trace dyld
