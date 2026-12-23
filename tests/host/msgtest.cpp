@@ -233,6 +233,30 @@ static uint64_t guest_copy(const void* src, size_t n) {
   return reinterpret_cast<uint64_t>(p);
 }
 
+// mach_msg as a task makes it: a message being sent is in the task's memory (one buffer for each
+// thread here), the only memory ikernel reads one from.
+static uint64_t task_msg(trap::Ctx& ctx, ipc::MsgArgs a) {
+  static constexpr size_t kCap = 1024 * 1024;
+  static std::atomic<uint64_t> next{0x300000000ull};
+  static thread_local uint8_t* buffer = nullptr;
+  const uint64_t own = a.buf;
+  if (!(a.options & 1) || a.send_size > kCap || a.rcv_size > kCap || vm::range_in_guest(own, a.send_size))
+    return ipc::mach_msg(ctx, a);
+  for (int i = 0; !buffer && i < 64; ++i) {
+    void* p = mmap(reinterpret_cast<void*>(next.fetch_add(kCap)), kCap, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) continue;
+    if (vm::range_in_guest(reinterpret_cast<uint64_t>(p), kCap)) buffer = static_cast<uint8_t*>(p);
+    else munmap(p, kCap);
+  }
+  if (!buffer) return ~0ull;
+  memcpy(buffer, reinterpret_cast<const void*>(own), a.send_size);
+  a.buf = reinterpret_cast<uint64_t>(buffer);
+  const uint64_t r = ipc::mach_msg(ctx, a);
+  if (a.options & 2) memcpy(reinterpret_cast<void*>(own), buffer, a.rcv_size);
+  return r;
+}
+
 static int guest_port_get_attributes(uint32_t name, int32_t flavor, int32_t* info, uint32_t* count) {
   uint32_t cnt = *count;
   uint8_t* g = guest_arena(sizeof(uint32_t) + 16 + static_cast<size_t>(cnt) * 4);
@@ -287,7 +311,7 @@ static Received roundtrip(uint32_t port, uint32_t copy, uint32_t payload_size) {
   a.remote = port;
   a.id = id;
   a.buf = reinterpret_cast<uint64_t>(msg);
-  uint64_t r = ipc::mach_msg(ctx, a);
+  uint64_t r = task_msg(ctx, a);
   check(r == ipc::MACH_MSG_SUCCESS, "send");
 
   uint8_t rcv[512 + 68] = {};
@@ -303,7 +327,7 @@ static Received roundtrip(uint32_t port, uint32_t copy, uint32_t payload_size) {
   b.buf = reinterpret_cast<uint64_t>(rcv);
   b.rcv_size = size + 8;
   b.rcv_name = port;
-  r = ipc::mach_msg(ctx, b);
+  r = task_msg(ctx, b);
   check(r == ipc::MACH_MSG_SUCCESS, "receive");
   if (r) return {};
 
@@ -420,7 +444,7 @@ static uint64_t send_raw(uint8_t* msg, uint32_t size, uint32_t port, bool comple
   a.remote = port;
   a.id = id;
   a.buf = reinterpret_cast<uint64_t>(msg);
-  return ipc::mach_msg(ctx, a);
+  return task_msg(ctx, a);
 }
 
 // One descriptor of a complex message at `at`: 12 bytes for a port, 16 for the others.
@@ -450,7 +474,7 @@ static void drain(uint32_t port) {
   b.buf = reinterpret_cast<uint64_t>(rcv);
   b.rcv_size = sizeof rcv;
   b.rcv_name = port;
-  if (ipc::mach_msg(ctx, b)) {
+  if (task_msg(ctx, b)) {
     check(false, "receive validation message");
     return;
   }
@@ -535,7 +559,7 @@ static void descriptor_validation(uint32_t port) {
       b.buf = reinterpret_cast<uint64_t>(rcv.data());
       b.rcv_size = static_cast<uint32_t>(rcv.size());
       b.rcv_name = port;
-      const bool received = ipc::mach_msg(ctx, b) == 0;
+      const bool received = task_msg(ctx, b) == 0;
       check(received, "a long descriptor list is received");
       uint32_t ndesc = 0;
       memcpy(&ndesc, rcv.data() + 24, 4);
@@ -686,7 +710,7 @@ static void receive_copyout_failure() {
     a.local = reply;
     a.id = id;
     a.buf = reinterpret_cast<uint64_t>(msg);
-    check(ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS, "copyout fault: send with send-once reply");
+    check(task_msg(ctx, a) == ipc::MACH_MSG_SUCCESS, "copyout fault: send with send-once reply");
   }
   uint8_t rcv[256] = {};
   uint32_t got = 0, bytes = 0;
@@ -813,7 +837,7 @@ static void receive_copyout_failure() {
     a.local = reply;
     a.id = id2;
     a.buf = reinterpret_cast<uint64_t>(m);
-    check(ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS,
+    check(task_msg(ctx, a) == ipc::MACH_MSG_SUCCESS,
           "copyout fault: send with send-once reply and OOL descriptor");
     int maps0 = vm::g_test_maps, deallocs0 = vm::g_test_deallocs;
     ipc::MsgArgs b{};
@@ -823,7 +847,7 @@ static void receive_copyout_failure() {
     b.rcv_name = dest;
     b.aux = 0x1000;  // any guest address; the injected write failure is what fails
     g_guest_write_fail_after = 4;  // header, count, descriptor, trailer succeed; aux fails
-    r = ipc::mach_msg(ctx, b);
+    r = task_msg(ctx, b);
     g_guest_write_fail_after = -1;
     check(r == ipc::MACH_RCV_INVALID_DATA, "copyout fault: aux write failure is MACH_RCV_INVALID_DATA");
     check(vm::g_test_maps == maps0 + 1 && vm::g_test_deallocs == deallocs0 + 1,
@@ -861,7 +885,7 @@ static bool send_empty(uint32_t port, uint32_t id) {
   a.remote = port;
   a.id = id;
   a.buf = reinterpret_cast<uint64_t>(msg);
-  return ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
+  return task_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
 }
 
 // Sends `right` (a name here, with `disposition`) in a port descriptor to `port` (MAKE_SEND).
@@ -884,7 +908,7 @@ static bool send_right(uint32_t port, uint32_t right, uint8_t disposition) {
   a.remote = port;
   a.id = id;
   a.buf = reinterpret_cast<uint64_t>(msg);
-  return ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
+  return task_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
 }
 
 // A child process (task `child`, sharing the IPC tables) blocks receiving on a port of its
@@ -913,7 +937,7 @@ static void blocked_receiver_wakes() {
     a.buf = reinterpret_cast<uint64_t>(rcv);
     a.rcv_size = sizeof rcv;
     a.rcv_name = name;
-    uint64_t r = ipc::mach_msg(ctx, a);
+    uint64_t r = task_msg(ctx, a);
     if (write(done[1], &r, sizeof r) != sizeof r) _exit(2);
     _exit(0);
   }
@@ -1008,7 +1032,7 @@ static void blocked_receiver_round_trip() {
     a.buf = reinterpret_cast<uint64_t>(rcv);
     a.rcv_size = sizeof rcv;
     a.rcv_name = name;
-    uint64_t r = ipc::mach_msg(ctx, a);
+    uint64_t r = task_msg(ctx, a);
     if (write(done[1], &r, sizeof r) != sizeof r) _exit(2);
     _exit(0);
   }
@@ -1140,7 +1164,7 @@ static void sender_test(uint32_t port) {
       a.remote = port;
       a.id = msg[5];
       a.buf = reinterpret_cast<uint64_t>(msg);
-      result = ipc::mach_msg(ctx, a);
+      result = task_msg(ctx, a);
     } else {
       result = ipc::kernel_send(port, 20, reinterpret_cast<const uint8_t*>(msg), size);
     }
@@ -1240,7 +1264,7 @@ static void qlimit_and_send_timeout() {
     a.id = 0x5151;
     a.timeout_ms = timeout_ms;
     a.buf = reinterpret_cast<uint64_t>(msg);
-    return ipc::mach_msg(ctx, a);
+    return task_msg(ctx, a);
   };
   auto recv_one = [](uint32_t port) {
     uint8_t rcv[64 + 68] = {};
@@ -1250,7 +1274,7 @@ static void qlimit_and_send_timeout() {
     b.buf = reinterpret_cast<uint64_t>(rcv);
     b.rcv_size = sizeof rcv;
     b.rcv_name = port;
-    return ipc::mach_msg(ctx, b);
+    return task_msg(ctx, b);
   };
 
   // Invalid MPO_QLIMIT (> 1024) fails before allocating any name or port.
@@ -1323,7 +1347,7 @@ static void qlimit_and_send_timeout() {
     a.send_size = csize;
     a.remote = p;
     a.buf = reinterpret_cast<uint64_t>(bad_small);
-    check(ipc::mach_msg(ctx, a) == ipc::MACH_SEND_MSG_TOO_SMALL,
+    check(task_msg(ctx, a) == ipc::MACH_SEND_MSG_TOO_SMALL,
           "qlimit=1: 24-byte complex message on full queue returns MACH_SEND_MSG_TOO_SMALL");
 
     uint8_t bad_type[24 + 4 + 16] = {};
@@ -1336,7 +1360,7 @@ static void qlimit_and_send_timeout() {
     bad_type[28 + 11] = 7;  // invalid descriptor type
     a.send_size = csize;
     a.buf = reinterpret_cast<uint64_t>(bad_type);
-    check(ipc::mach_msg(ctx, a) == ipc::MACH_SEND_INVALID_TYPE,
+    check(task_msg(ctx, a) == ipc::MACH_SEND_INVALID_TYPE,
           "qlimit=1: invalid descriptor type on full queue returns MACH_SEND_INVALID_TYPE");
   }
 
@@ -1361,7 +1385,7 @@ static void qlimit_and_send_timeout() {
     nb.rcv_size = sizeof nbuf;
     nb.rcv_name = np;
     uint32_t nid = 0, nval = 0;
-    check(ipc::mach_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS, "send_possible: fired after receive");
+    check(task_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS, "send_possible: fired after receive");
     memcpy(&nid, nbuf + 20, 4);
     memcpy(&nval, nbuf + 32, 4);
     check(nid == 66 && nval == p, "send_possible: notification carries msgid 66 and port name");
@@ -1373,7 +1397,7 @@ static void qlimit_and_send_timeout() {
     check(recv_one(np) == ipc::MACH_RCV_TIMED_OUT, "send_possible: silent before qlimit raise");
     int32_t ql2_tmp = 2;
     check(ipc::port_set_attributes(p, 1, &ql2_tmp, 1) == 0, "send_possible: raise qlimit to 2");
-    check(ipc::mach_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS, "send_possible: fired after qlimit raise");
+    check(task_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS, "send_possible: fired after qlimit raise");
     memcpy(&nid, nbuf + 20, 4);
     check(nid == 66, "send_possible: qlimit raise notification carries msgid 66");
 
@@ -1384,7 +1408,7 @@ static void qlimit_and_send_timeout() {
     check(ipc::port_request_notification(p, 66, 1, 0, 21, &prev) == 0 && prev != 0,
           "send_possible: cancel returns previous notify right");
     check(ipc::port_deallocate(prev) == 0, "send_possible: deallocate cancelled prev");
-    check(ipc::mach_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS,
+    check(task_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS,
           "send_possible: deallocating cancelled send-once delivers SEND_ONCE");
     memcpy(&nid, nbuf + 20, 4);
     check(nid == 71 /*MACH_NOTIFY_SEND_ONCE*/, "send_possible: cancelled prev notification is SEND_ONCE (71)");
@@ -1407,7 +1431,7 @@ static void qlimit_and_send_timeout() {
           "send_possible: MACH_SEND_NOTIFY on full queue arms sync=0 request");
     check(recv_one(np) == ipc::MACH_RCV_TIMED_OUT, "send_possible: armed request stays silent while full");
     check(recv_one(p) == ipc::MACH_MSG_SUCCESS, "send_possible: drain after MACH_SEND_NOTIFY");
-    check(ipc::mach_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS, "send_possible: armed request fires after drain");
+    check(task_msg(ctx, nb) == ipc::MACH_MSG_SUCCESS, "send_possible: armed request fires after drain");
     memcpy(&nid, nbuf + 20, 4);
     memcpy(&nval, nbuf + 32, 4);
     check(nid == 66 && nval == p, "send_possible: MACH_SEND_NOTIFY notification carries msgid 66 and port name");
@@ -1474,7 +1498,7 @@ static void qlimit_and_send_timeout() {
     a.remote = s->port;
     a.id = 0x5252;
     a.buf = reinterpret_cast<uint64_t>(msg);
-    s->result.store(ipc::mach_msg(ctx, a), std::memory_order_release);
+    s->result.store(task_msg(ctx, a), std::memory_order_release);
     s->done.store(true, std::memory_order_release);
     return nullptr;
   };
@@ -1572,7 +1596,7 @@ static void qlimit_and_send_timeout() {
     db.rcv_size = sizeof dbuf;
     db.rcv_name = np_dead;
     uint32_t did = 0;
-    check(ipc::mach_msg(ctx, db) == ipc::MACH_MSG_SUCCESS, "send_possible: dead port delivers notification");
+    check(task_msg(ctx, db) == ipc::MACH_MSG_SUCCESS, "send_possible: dead port delivers notification");
     memcpy(&did, dbuf + 20, 4);
     check(did == 72 /*MACH_NOTIFY_DEAD_NAME*/, "send_possible: dead port delivers DEAD_NAME (72)");
     check(ipc::port_destruct(np_dead, 0, 0) == 0, "send_possible: destroy np_dead");
@@ -1647,7 +1671,7 @@ static void qlimit_and_send_timeout() {
     rb.buf = reinterpret_cast<uint64_t>(rbuf);
     rb.rcv_size = sizeof rbuf;
     rb.rcv_name = reply;
-    check(ipc::mach_msg(ctx, rb) == ipc::MACH_MSG_SUCCESS, "io_drop_wake: receive registration reply");
+    check(task_msg(ctx, rb) == ipc::MACH_MSG_SUCCESS, "io_drop_wake: receive registration reply");
     uint32_t notifier_name = 0;
     memcpy(&notifier_name, rbuf + 28, 4);
     uint8_t body[16] = {1, 2, 3, 4};
@@ -1699,7 +1723,7 @@ static void qlimit_and_send_timeout() {
       __atomic_store_n(&cur->pending_sigs, 1u, __ATOMIC_RELEASE);
       if (auto* w = __atomic_load_n(&cur->location_wait, __ATOMIC_ACQUIRE)) shm::wake_all(w);
     };
-    check(ipc::mach_msg(sctx, sa) == ipc::MACH_SEND_INTERRUPTED,
+    check(task_msg(sctx, sa) == ipc::MACH_SEND_INTERRUPTED,
           "wait_boundary: pre-sleep signal returns MACH_SEND_INTERRUPTED without sleeping");
     check(th_host.location_wait == nullptr, "wait_boundary: location_wait cleared after signal interrupt");
 
@@ -1728,9 +1752,9 @@ static void qlimit_and_send_timeout() {
       rb.buf = reinterpret_cast<uint64_t>(rcv);
       rb.rcv_size = sizeof rcv;
       rb.rcv_name = g_drain_port;
-      ipc::mach_msg(rctx, rb);
+      task_msg(rctx, rb);
     };
-    const uint64_t expired_rc = ipc::mach_msg(sctx, sa);
+    const uint64_t expired_rc = task_msg(sctx, sa);
     threads::g_blocking_enter = nullptr;
     threads::t_constrained_worker = false;
     check(g_wait_boundary_hits == 1,
@@ -2208,7 +2232,7 @@ int main(int argc, char** argv) {
       args.remote = bridge;
       args.local = name;
       args.buf = reinterpret_cast<uint64_t>(msg);
-      return ipc::mach_msg(ctx, args) == ipc::MACH_MSG_SUCCESS;
+      return task_msg(ctx, args) == ipc::MACH_MSG_SUCCESS;
     };
 
     uint32_t pin = ipc::kobject_port(mig::Kobj::kAuditSession, 789);
@@ -2359,7 +2383,7 @@ int main(int argc, char** argv) {
           a.local = right_port;
           a.id = id;
           a.buf = reinterpret_cast<uint64_t>(msg);
-          return ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
+          return task_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
         };
         auto recv_right = [](uint32_t bridge_rx, uint32_t* out_name) {
           uint8_t rcv[64] = {};
@@ -2781,7 +2805,7 @@ int main(int argc, char** argv) {
       a.remote = dest_tx;
       a.id = msgid;
       a.buf = reinterpret_cast<uint64_t>(buf);
-      return ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
+      return task_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
     };
     auto recv_port_desc = [](uint32_t rx, uint32_t* out_id, uint32_t* out_port) {
       uint8_t rcv[96] = {};
@@ -3191,7 +3215,7 @@ int main(int argc, char** argv) {
       a.remote = dest;
       a.id = id;
       a.buf = reinterpret_cast<uint64_t>(msg);
-      check(ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS, "send to pset member");
+      check(task_msg(ctx, a) == ipc::MACH_MSG_SUCCESS, "send to pset member");
     }
     for (int w = 0; w < 50 && batch_hits.load(std::memory_order_acquire) == 0; ++w) usleep(2000);
     check(batch_hits.load(std::memory_order_acquire) >= 1 &&
@@ -3289,7 +3313,7 @@ int main(int argc, char** argv) {
       m.rcv_size = sizeof buf;
       m.rcv_name = t;
       m.timeout_ms = 1000;
-      return ipc::mach_msg(ctx, m) == ipc::MACH_MSG_SUCCESS && !ipc::peek(t, nullptr);
+      return task_msg(ctx, m) == ipc::MACH_MSG_SUCCESS && !ipc::peek(t, nullptr);
     };
     check(fires(timers[257]) && fires(timers[256]), "timer ports past the list still fire");
     ipc::mk_timer_destroy(timers[0]);
@@ -3331,7 +3355,7 @@ int main(int argc, char** argv) {
       a.local = local;
       a.id = msgid;
       a.buf = reinterpret_cast<uint64_t>(buf);
-      return ipc::mach_msg(ctx, a);
+      return task_msg(ctx, a);
     };
     auto recv_nonblock = [](uint32_t p, uint32_t cap, uint32_t* out_id = nullptr,
                             uint32_t* out_val = nullptr, uint8_t* raw_out = nullptr) -> uint64_t {
@@ -3343,7 +3367,7 @@ int main(int argc, char** argv) {
       b.rcv_size = cap;
       b.rcv_name = p;
       b.timeout_ms = 0;
-      uint64_t r = ipc::mach_msg(ctx, b);
+      uint64_t r = task_msg(ctx, b);
       if (r == ipc::MACH_MSG_SUCCESS) {
         uint32_t id = 0, sz = 0;
         memcpy(&sz, buf + 4, 4);
@@ -3517,7 +3541,7 @@ int main(int argc, char** argv) {
         a.remote = dest;
         a.id = msgid;
         a.buf = reinterpret_cast<uint64_t>(buf);
-        return ipc::mach_msg(ctx, a);
+        return task_msg(ctx, a);
       };
       uint32_t p = ipc::port_allocate(1), np = ipc::port_allocate(1), prev = 0;
       int32_t st[10];
@@ -3877,7 +3901,7 @@ int main(int argc, char** argv) {
       a.buf = reinterpret_cast<uint64_t>(rcv);
       a.rcv_size = sizeof rcv;
       a.rcv_name = b.name;
-      b.r.store(ipc::mach_msg(ctx, a), std::memory_order_release);
+      b.r.store(task_msg(ctx, a), std::memory_order_release);
       return nullptr;
     };
     auto wait_result = [](Blocked& b) {
@@ -4166,9 +4190,9 @@ int main(int argc, char** argv) {
     a.send_size = 24;
     a.buf = reinterpret_cast<uint64_t>(buf);
     a.rcv_size = sizeof buf;
-    check(ipc::mach_msg(ctx, a) == ipc::MACH_SEND_INVALID_DATA, "kobject parse error precedes receive");
+    check(task_msg(ctx, a) == ipc::MACH_SEND_INVALID_DATA, "kobject parse error precedes receive");
     a.id = mig::kTestRequest;
-    bool ok = !ipc::mach_msg(ctx, a) && buf[1] == mig::kTestSize && buf[5] == a.id + 100;
+    bool ok = !task_msg(ctx, a) && buf[1] == mig::kTestSize && buf[5] == a.id + 100;
     for (uint32_t i = 6; i < mig::kTestSize / 4; ++i) ok &= buf[i] == 0x12121212;
     check(ok, "full kobject reply survives handler return");
     ipc::port_deallocate(a.remote);
@@ -4224,7 +4248,7 @@ int main(int argc, char** argv) {
     b.rcv_size = sizeof rcv;
     b.rcv_name = port;
     uint32_t got = 0;
-    uint64_t rr = ipc::mach_msg(ctx, b);
+    uint64_t rr = task_msg(ctx, b);
     memcpy(&got, rcv + 28, 4);
     check(rr == 0 && got == 0xFFFFFFFFu, "names used up: a received right arrives as a dead name, no abort");
     for (uint32_t n : dead) ipc::port_mod_refs(n, 4, -1);
@@ -4345,7 +4369,7 @@ int main(int argc, char** argv) {
         a.send_size = sizeof msg;
         a.remote = p;
         trap::Ctx ctx{};
-        check(ipc::mach_msg(ctx, a) == 0x1000000c,
+        check(task_msg(ctx, a) == 0x1000000c,
               "mach_msg OOL memory PROT_NONE returns MACH_SEND_INVALID_MEMORY");
 
         // OOL ports descriptor pointing to PROT_NONE page returns MACH_SEND_INVALID_MEMORY (0x1000000c).
@@ -4353,7 +4377,7 @@ int main(int argc, char** argv) {
         msg[28 + 10] = 20;  // MAKE_SEND
         msg[28 + 11] = 2;   // MACH_MSG_OOL_PORTS_DESCRIPTOR
         memcpy(msg + 28 + 12, &pcnt, 4);
-        check(ipc::mach_msg(ctx, a) == 0x1000000c,
+        check(task_msg(ctx, a) == 0x1000000c,
               "mach_msg OOL ports PROT_NONE returns MACH_SEND_INVALID_MEMORY");
 
         ipc::port_destroy(ipc::current_task(), p);
