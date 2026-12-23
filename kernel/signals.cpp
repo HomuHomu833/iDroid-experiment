@@ -1876,6 +1876,40 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
   return false;
 }
 
+extern "C" const char __executable_start[], etext[];  // the linker's: ikernel's own code
+
+namespace {
+// Whether n bytes at addr could be read: a fault's report must not fault itself.
+bool peek(uint64_t addr, void* out, size_t n) {
+  iovec local{out, n}, remote{reinterpret_cast<void*>(addr), n};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+
+// What a fault in the kernel leaves on its thread. With a bad sp Linux starts this handler at
+// the top of the signal stack, over the newest frames; the calls below them are still there.
+void log_faulted_thread(const siginfo_t* si, const mcontext_t& m) {
+  ThreadHost* th = g_tls_th;
+  logf("  code %d sp %#llx fp %#llx thread %d", si->si_code, (unsigned long long)m.sp,
+       (unsigned long long)m.regs[29], static_cast<int>(gettid()));
+  if (!th) return;
+  const auto& last = th->fast_uc.uc_mcontext;
+  logf("  signal stack %p call state %d in call %p stopped %d suspends %d last fast call %lld pc %#llx sp %#llx",
+       static_cast<void*>(th), th->call_state, static_cast<void*>(th->in_call), th->stopped,
+       th->suspend_count, (long long)last.regs[16], (unsigned long long)last.pc, (unsigned long long)last.sp);
+  const uint64_t here = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
+  const uint64_t top = reinterpret_cast<uint64_t>(th) + ThreadHost::kStackSize;
+  uint64_t at = here > reinterpret_cast<uint64_t>(th) && here < top ? here : top;
+  for (int found = 0; found < 24 && at > top - 0x8000;) {
+    uint64_t w;
+    at -= 8;
+    if (!peek(at, &w, sizeof w)) break;
+    if (w < reinterpret_cast<uint64_t>(__executable_start) || w >= reinterpret_cast<uint64_t>(etext) || (w & 3)) continue;
+    logf("  left at -%#llx: %#llx", (unsigned long long)(top - at), (unsigned long long)w);
+    ++found;
+  }
+}
+}  // namespace
+
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   auto* uc = static_cast<ucontext_t*>(ctx);
   uint64_t pc = uc->uc_mcontext.pc;
@@ -1975,11 +2009,12 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
          (unsigned long long)uc->uc_mcontext.regs[30],
          (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr), g_exe_path);
+    log_faulted_thread(si, uc->uc_mcontext);
     // Host frame chain (symbolize with llvm-addr2line -e build/android/ikernel).
     uint64_t fp = uc->uc_mcontext.regs[29];
     for (int i = 0; i < 12 && fp && !(fp & 7); ++i) {
       uint64_t f[2];
-      memcpy(f, reinterpret_cast<void*>(fp), 16);
+      if (!peek(fp, f, sizeof f)) break;
       logf("  host frame %d %#llx", i, (unsigned long long)f[1]);
       if (f[0] <= fp) break;
       fp = f[0];
