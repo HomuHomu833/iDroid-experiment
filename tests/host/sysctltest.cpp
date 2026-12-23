@@ -154,6 +154,34 @@ void check_chosen() {
   vm::g_guest_hi = old_hi;
 }
 
+// A Mac's programs all get its own answers, whatever platform they are built for; an iOS one is
+// told of an iPad in hw.machine alone.
+void check_mac_system() {
+  using namespace idroid;
+  using namespace idroid::trap;
+  const uint64_t old_hi = vm::g_guest_hi;
+  vm::g_guest_hi = UINT64_MAX;
+  auto text = [](const char* name) {
+    char buf[256] = {};
+    size_t len = sizeof buf;
+    const Entry* e = by_name(name, strlen(name));
+    return e && !read_value(*e, reinterpret_cast<uint64_t>(buf), reinterpret_cast<uint64_t>(&len)).err
+               ? std::string(buf) : std::string("none");
+  };
+  const std::string phone = text("hw.machine");
+  check(phone != "arm64" && phone != "iPad8,6", "hw.machine: the phone's on iOS");
+  loader::g_mac_system = true;
+  for (uint32_t platform : {1u, 2u, 6u}) {
+    loader::g_platform = platform;
+    check(text("hw.machine") == (platform == 2 ? "iPad8,6" : "arm64"), "hw.machine on a Mac");
+    check(text("hw.product") == "MacBookAir10,1", "hw.product on a Mac");
+  }
+  loader::g_platform = 2;
+  loader::g_mac_system = false;
+  check(text("hw.machine") == phone, "hw.machine: the phone's again");
+  vm::g_guest_hi = old_hi;
+}
+
 // Tier 2 sysctls, through their entries and handlers: kern.msgbuf, vm.darkwake_mode
 // (read, root-only write, value checks) and the power manager's absolute times.
 void check_tier2() {
@@ -545,6 +573,7 @@ int main() {
   check_guest_copy();
   check_procargs();
   check_tier2();
+  check_mac_system();
   check_chosen();
   check_name_and_format();
   if (failures) return 1;

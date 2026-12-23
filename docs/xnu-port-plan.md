@@ -290,6 +290,11 @@ take `settimeofday`'s check. Shortcuts: what the modes set is not kept, and `adj
 the delta at once instead of slewing it. `socket_delegate` is root's (`EACCES` otherwise,
 `ESRCH` for an effective pid that is no process); shortcut: the effective pid is not kept.
 
+**Done: one kernel for a Mac's programs** (`tests/guest/onekernel.c`). `loader::is_macos()` asks
+the system, not the program: Mac Catalyst programs got the iOS kernel's answers on macOS, and
+`UIKitSystem` aborted without an audit session, again and again. An iOS program there is told
+`hw.machine` `iPad8,6` (`HW_MACHINE`), checked in `tests/host/sysctltest.cpp` alone.
+
 **Done: audit on iOS.** An iOS kernel is built without `CONFIG_AUDIT` (`config_audit` is in
 `MASTER.arm64.MacOSX` and `MASTER.x86_64` alone), so in iOS mode `audit`, `auditon`,
 `getauid`, `setauid`, `getaudit_addr`, `setaudit_addr`, `auditctl` and

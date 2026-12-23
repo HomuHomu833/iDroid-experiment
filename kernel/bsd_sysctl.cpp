@@ -643,7 +643,10 @@ const Entry kEntries[] = {
     {"kern.bootobjectspath", {0}, [] { return str(""); },
      [](const uint64_t* a) { return chosen_sysctl(a, Chosen::kBootObjects); }},
     {"kern.memorystatus_level", {0}, [] { return i32(proc::memorystatus_level()); }},
-    {"hw.machine", {6, 1}, [] { return str(loader::is_macos() ? "arm64" : identity::get().machine); }},
+    // An iOS program on a Mac is told of an iPad (XNU kern_mib.c, HW_MACHINE).
+    {"hw.machine", {6, 1}, [] {
+      return str(!loader::is_macos() ? identity::get().machine : loader::g_platform == 2 ? "iPad8,6" : "arm64");
+    }},
     {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().board); }},
     {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
     {"hw.byteorder", {6, 4}, [] { return i32(1234); }},

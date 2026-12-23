@@ -17,8 +17,11 @@ struct SharedCache {
   uint64_t dynamic_offset = 0, dynamic_size = 0;
 };
 extern SharedCache g_cache;
-extern uint32_t g_platform;  // LC_BUILD_VERSION platform: 1 macOS, 2 iOS
-inline bool is_macos() { return g_platform == 1; }
+extern uint32_t g_platform;  // the program's LC_BUILD_VERSION platform: 1 macOS, 2 iOS, 6 Mac Catalyst
+inline bool g_mac_system = false;  // the root is a Mac's
+// Whether the kernel is to be macOS's. A Mac has one kernel for all its programs, those built for
+// Mac Catalyst or iOS too; a macOS program alone in another root gets it as well.
+inline bool is_macos() { return g_mac_system || g_platform == 1; }
 
 // (device, inode) -> guest path for the files the kernel opened itself (fsgetpath).
 void register_file(uint64_t dev, uint64_t ino, const char* guest_path);
