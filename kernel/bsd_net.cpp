@@ -271,6 +271,8 @@ struct SocketMeta {
   std::atomic<int32_t> buf_size[2]{};
   // SO_SNDLOWAT, SO_RCVLOWAT as XNU keeps them (0: never set; socket_lowat).
   std::atomic<int32_t> lowat[2]{};
+  // The host's SO_ERROR taken for an event, Darwin's number (socket_event_error).
+  int error = 0;  // guarded by g_meta_lock
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
   std::unique_ptr<IcmpState> icmp;
 };
@@ -3216,6 +3218,7 @@ Sys socket_error(int fd, const uint64_t* a) {
   if (a[3] && !copy_in(&n, a[4], sizeof n)) return Sys::fail(d::EFAULT_);
   int value = 0;
   socklen_t size = sizeof value;
+  if (int held = take_socket_error(fd)) return option_result(a, held, n);
   if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &value, &size)) return Sys::fail(d::err(errno));
   if (!value) tcp_endpoints::connected(fd);
   return option_result(a, value ? d::err(value) : 0, n);
@@ -5362,6 +5365,41 @@ bool net_is_internal_fd(int fd) {
 
 bool icmp_poll_err_is_readable(int fd) { return is_icmp_v4_fd(fd); }
 
+// shortcut: kept for this process and its duplicates of the descriptor; another process that
+// shares the socket reads the end of the stream instead. Move it to shared memory if one minds.
+int socket_event_error(int fd, bool pending) {
+  if (!pending) return take_socket_error(fd, true);
+  int domain = 0, type = 0;
+  socklen_t len = sizeof domain;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) || (domain != AF_INET && domain != AF_INET6)) return 0;
+  len = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_STREAM) return 0;
+  auto m = socket_meta(fd, true);
+  if (!m) return 0;
+  // Taken and kept in one step: a read that finds the host's error gone waits here for it.
+  std::lock_guard<std::mutex> hold(g_meta_lock);
+  int value = 0;
+  len = sizeof value;
+  if (!m->error && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &value, &len) && value)
+    // Linux's reset after the peer's FIN is EPIPE, XNU's ECONNRESET (tcp_input.c, CLOSE_WAIT).
+    m->error = d::err(value == EPIPE ? ECONNRESET : value);
+  return m->error;
+}
+
+int take_socket_error(int fd, bool peek) {
+  auto m = socket_meta(fd, false);
+  if (!m) return 0;
+  std::lock_guard<std::mutex> hold(g_meta_lock);
+  return peek ? m->error : std::exchange(m->error, 0);
+}
+
+// A connect after a failed one: Linux answers with that one's error, or ECONNABORTED where it is
+// told already.
+static Sys connect_error(int fd, Sys result) {
+  const int held = take_socket_error(fd);
+  return held && result.err == d::err(ECONNABORTED) ? Sys::fail(held) : result;
+}
+
 ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, uint32_t offender_ip,
                                     uint32_t orig_dst_ip, const uint8_t* err_payload,
                                     size_t err_payload_len, bool peek, uint8_t* dst_buf,
@@ -5749,7 +5787,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       }
       bool done;
       if (!e) e = lo_route(fd, dst, false, &done);
-      *out = e ? Sys::fail(e) : lo_connected(fd, dst, connect_socket(fd, dst));
+      *out = e ? Sys::fail(e) : connect_error(fd, lo_connected(fd, dst, connect_socket(fd, dst)));
       if (!out->err || out->err == d::EINPROGRESS_) {
         size_t sent = 0;
         uint32_t cid = 1;
@@ -5804,7 +5842,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);
         else if (done) *out = Sys::ok();
         else if (n == B_bind) *out = bind_guest(fd, addr);
-        else *out = lo_connected(fd, addr, connect_socket(fd, addr));
+        else *out = connect_error(fd, lo_connected(fd, addr, connect_socket(fd, addr)));
       }
       return true;
     }

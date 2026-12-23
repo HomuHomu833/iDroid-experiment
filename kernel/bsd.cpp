@@ -3448,8 +3448,16 @@ static Sys local_reset_is_eof(int fd, Sys result) {
   return Sys::ok(0);
 }
 
+// A read's result: soreceive gives a pending error once there is no more data, also one that an
+// event has told already (socket_event_error). MSG_PEEK leaves it.
+static Sys read_result(int fd, Sys result, bool peek = false) {
+  if (!result.err && !result.v0)
+    if (int e = take_socket_error(fd, peek)) return Sys::fail(e);
+  return local_reset_is_eof(fd, result);
+}
+
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
-  if (!write) result = local_reset_is_eof(fd, result);
+  if (!write) result = read_result(fd, result);
   if (result.err || !result.v0 || !identity::mac()) return result;
   struct stat st{};
   if (fstat(fd, &st)) return result;
@@ -5466,12 +5474,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           case B_sendmsg: case B_sendmsg_nocancel:
             return transfer(a[0], true, r);
           case B_recvfrom: case B_recvfrom_nocancel: {
-            if (a[3] & 2) return local_reset_is_eof(static_cast<int>(a[0]), r);  // MSG_PEEK
+            if (a[3] & 2) return read_result(static_cast<int>(a[0]), r, true);  // MSG_PEEK
             uint64_t plen = (a[4] && a[5] && vm::range_in_guest(a[5], 4)) ? *gp<uint32_t>(a[5]) : 0;
             return transfer(a[0], false, r, a[4], plen);
           }
           case B_recvmsg: case B_recvmsg_nocancel:
-            return (a[2] & 2) ? local_reset_is_eof(static_cast<int>(a[0]), r) : transfer(a[0], false, r);
+            return (a[2] & 2) ? read_result(static_cast<int>(a[0]), r, true) : transfer(a[0], false, r);
           default: return r;
         }
       }

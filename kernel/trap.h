@@ -76,6 +76,11 @@ Sys systm_pcblist(bool control, const uint64_t* a);
 Sys systm_stats(bool control, const uint64_t* a);
 int systm_pcbcount(bool control);
 bool icmp_poll_err_is_readable(int fd);
+// A TCP connection's pending error (Darwin's number, 0 for none). The host tells it once and
+// forgets it, so an event that tells it (`pending`: the host has one) keeps it for the program,
+// whose next read, connect or getsockopt(SO_ERROR) takes it, as XNU's so_error.
+int socket_event_error(int fd, bool pending);
+int take_socket_error(int fd, bool peek = false);
 ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, uint32_t offender_ip,
                                     uint32_t orig_dst_ip, const uint8_t* err_payload,
                                     size_t err_payload_len, bool peek, uint8_t* dst_buf,

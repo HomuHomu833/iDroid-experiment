@@ -14,7 +14,7 @@ void logf(const char*, ...) {}
 ThreadHost* current_thread() { return nullptr; }
 namespace commpage { uint64_t absolute_time() { return 0; } }
 namespace darwin { int err(int e) { return e; } }
-namespace trap { bool icmp_poll_err_is_readable(int) { return false; } }
+namespace trap { bool icmp_poll_err_is_readable(int) { return false; } int socket_event_error(int, bool) { return 0; } }
 namespace proc {
 int32_t self_pid() { return 1; }
 uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL

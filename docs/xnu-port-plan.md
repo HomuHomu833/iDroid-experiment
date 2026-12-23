@@ -716,6 +716,12 @@ the room there is. Gaps: any datagram wakes its reader, as Linux tells the size 
 alone; a socket's read mark stops at half of XNU's most; more room to write is looked for every
 20 ms, as Linux does not tell of it.
 
+The event for a TCP connection that ended tells its error: `fflags` of `EVFILT_READ` and
+`EVFILT_WRITE`, `data` of `EVFILT_SOCK` (`tests/guest/kqsockerr.c`, `trap::socket_event_error`).
+Linux tells an error once, so it is kept for the program's next read, connect or `SO_ERROR`. Gaps:
+another process that shares the socket reads the end of the stream in its place; a write after a
+reset is `ECONNRESET` where XNU has `EPIPE`, unless an event told the error first.
+
 `kill(2)` asks `cansignal` (`proc::may_signal` answers it for the other calls that signal): init
 is refused even to root, others need a matching user, and `SIGCONT` passes within a session. A
 group or a broadcast (-1, once a stub) reaches the processes the caller may signal, with

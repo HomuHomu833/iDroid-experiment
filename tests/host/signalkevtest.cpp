@@ -117,7 +117,7 @@ namespace trap {
 bool necp_has_route_watch() { return false; }
 void necp_route_event() {}
 void necp_route_tick() {}
-bool icmp_poll_err_is_readable(int) { return false; }
+bool icmp_poll_err_is_readable(int) { return false; } int socket_event_error(int, bool) { return 0; }
 }  // namespace trap
 
 }  // namespace idroid

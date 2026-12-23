@@ -104,7 +104,7 @@ static std::atomic<int> g_necp_ticks{0};
 bool necp_has_route_watch() { return g_necp_watch.load(std::memory_order_acquire); }
 void necp_route_event() {}
 void necp_route_tick() { g_necp_ticks.fetch_add(1, std::memory_order_acq_rel); }
-bool icmp_poll_err_is_readable(int) { return false; }
+bool icmp_poll_err_is_readable(int) { return false; } int socket_event_error(int, bool) { return 0; }
 }  // namespace trap
 
 }  // namespace idroid

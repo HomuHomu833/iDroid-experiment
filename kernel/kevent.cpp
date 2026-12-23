@@ -848,8 +848,13 @@ int send_space(int fd) {
 }
 
 // The bytes a read of the socket gives where FIONREAD says 0: Linux's ends at the out-of-band mark
-// even when the reader is there, and stays so after a recv(MSG_OOB).
+// even when the reader is there, and stays so after a recv(MSG_OOB). A pending error is the
+// program's, and any recv would take it: not asked then, nor of a datagram socket.
 int peek_size(int fd) {
+  struct pollfd pf{fd, 0, 0};
+  int type = 0;
+  socklen_t len = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != 0 || type != SOCK_STREAM || poll(&pf, 1, 0) != 0) return 0;
   const ssize_t n = recv(fd, nullptr, INT_MAX, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
   return n > 0 ? static_cast<int>(n) : 0;
 }
@@ -1860,6 +1865,11 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       out->fflags = k.sock_state & k.kev.fflags;
       // SOCKEV_CONNECTED remains set after a peer FIN (XNU get_sockev_state).
       out->data = (k.sock_state & kDisconnected) ? 2 : 1;
+      if (k.sock_state & kDisconnected)
+        if (int e = trap::socket_event_error(static_cast<int>(k.kev.ident), true)) {
+          out->data = e;  // filt_sockev_common: so_error in place of the state
+          out->flags |= EV_EOF;
+        }
       k.active = false;
       break;
     case EVFILT_AIO:  // ext: the request's error and return value; the request is done with
@@ -1925,6 +1935,10 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         k.active = false;
         break;
       }
+      if (polled > 0 && (pf.revents & (reading ? POLLHUP | POLLRDHUP : POLLHUP))) {
+        k.kev.flags |= EV_EOF;  // ended since the wakeup
+        out->flags |= EV_EOF;
+      }
       if (reading) {
         if (ioctl(fd, FIONREAD, &avail) != 0) {
           // A listening socket: the data is its queue's length in XNU, which Linux does not
@@ -1939,6 +1953,8 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         }
       }
       if (k.kev.filter == EVFILT_WRITE) avail = send_space(fd);
+      // The end of a connection tells its error (so_error).
+      if (k.kev.flags & EV_EOF) out->fflags = trap::socket_event_error(fd, pf.revents & POLLERR);
       out->data = avail;
       k.active = false;
       break;

@@ -39,7 +39,7 @@ bool copy_in(void* dst, uint64_t src, size_t n) {
   memcpy(dst, reinterpret_cast<const void*>(src), n);
   return true;
 }
-bool icmp_poll_err_is_readable(int) { return false; }
+bool icmp_poll_err_is_readable(int) { return false; } int socket_event_error(int, bool) { return 0; }
 }
 bool test_autoreap;
 std::atomic<int> thread_error{0};
