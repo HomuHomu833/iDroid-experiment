@@ -23,6 +23,7 @@
 #include <limits>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1415,6 +1416,16 @@ static void test_package_service(const char* root) {
       bool turned = r.ret == 0;
       for (size_t i = 0; i < big && turned; ++i) turned = out[i] == in[big - 1 - i];
       expect("a large structure in and out", turned ? 0 : -1, 0);
+      const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+      const size_t out_span = (big + pg - 1) & ~(pg - 1);
+      expect("protect package out buffer PROT_READ", mprotect(out, out_span, PROT_READ), 0);
+      expect("package service read-only OOL output returns kIOReturnBadArgument",
+             call_method(conn, 1, {}, nullptr, 0, 0, 0, reinterpret_cast<uint64_t>(out), big, false,
+                         reinterpret_cast<uint64_t>(in), big)
+                 .ret,
+             static_cast<int32_t>(0xe00002c2));
+      expect("restore package out buffer PROT_READ|PROT_WRITE",
+             mprotect(out, out_span, PROT_READ | PROT_WRITE), 0);
     } else {
       expect("guest memory for a large structure", -1, 0);
     }
@@ -2404,6 +2415,7 @@ int main() {
     pid_t child = fork();
     if (child == 0) {
       iokit::g_dynamic_island = true;
+      expect("requested island", iokit::has_dynamic_island(), 1);
       iokit::g_panel_width = 786;
       iokit::g_panel_height = 1704;
       std::string match;
@@ -2428,6 +2440,60 @@ int main() {
     }
     int status = 0;
     expect("island product", child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
+  }
+
+  // SpringBoard can query the firmware shape before any IOKit request.
+  {
+    snprintf(file, sizeof file, "%s/registry.bin", dir);
+    auto write_registry = [&](const std::string& bytes) {
+      FILE* f = fopen(file, "wb");
+      if (!f) return false;
+      bool ok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+      return fclose(f) == 0 && ok;
+    };
+    for (auto& [key, value] : product.dict)
+      if (key == "props") value.dict.emplace_back("island-notch-location", Val::data(std::string("\1\0\0\0", 4)));
+    std::string native("\xd3\x00\x00\x00", 4);
+    encode(product, true, native);
+    if (!write_registry(native)) return 2;
+    pid_t child = fork();
+    if (child == 0) _exit(iokit::has_dynamic_island() ? 0 : 1);
+    int status = 0;
+    expect("native island without override", child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
+
+    // A Mac's volumes on their synthesized disks, by the names fwprep gives them (macos.go).
+    auto volume = [](const char* bsd, uint64_t id) {
+      return Val::dictOf({{"name", Val(bsd)}, {"class", Val("AppleAPFSVolume")},
+                          {"chain", Val::arrOf({Val("AppleAPFSVolume"), Val("IOMedia"), Val("IOService")})},
+                          {"id", Val(id)}, {"planes", Val(1)}, {"props", Val::dictOf({{"BSD Name", Val(bsd)}})},
+                          {"children", Val::arrOf({})}});
+    };
+    std::string volumes("\xd3\x00\x00\x00", 4);
+    encode(Val::dictOf({{"name", Val("Root")}, {"class", Val("IORegistryEntry")},
+                        {"chain", Val::arrOf({Val("IORegistryEntry")})}, {"id", Val(1)}, {"planes", Val(3)},
+                        {"props", Val::dictOf({})},
+                        {"children", Val::arrOf({volume("disk1s1", 2), volume("disk1s2", 3), volume("disk2s2", 4)})}}),
+           true, volumes);
+    if (!write_registry(volumes)) return 2;
+    fflush(stdout);
+    child = fork();
+    if (child == 0) {
+      g_test_mac = true;
+      for (auto [bsd, key, has] : {std::tuple<const char*, const char*, bool>{"disk1s1", "VolGroupUUID", true},
+                                   {"disk1s2", "VolGroupUUID", true}, {"disk2s2", "VolGroupUUID", false},
+                                   {"disk1s2", "autodiskmount", false}, {"disk2s2", "autodiskmount", true}}) {
+        std::string match, req, ool;
+        putCStr(match, (std::string("<dict><key>BSD Name</key><string>") + bsd + "</string></dict>").c_str());
+        const uint64_t node = ask_port(2873, mig::Kobj::kIoMain, 0, match);
+        putCStr(req, key);
+        const int32_t got = ask(2805, static_cast<uint32_t>(node), req, nullptr, mig::Kobj::kIoObject, nullptr, &ool);
+        expect((std::string(bsd) + " " + key).c_str(), node != ~0ull && (got == 0) == has, 1);
+      }
+      fflush(stdout);
+      _exit(failures ? 1 : 0);
+    }
+    expect("Mac volumes", child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
+    if (!write_registry(registry)) return 2;
   }
 
   // Run before the parent's first IOKit call so these threads race on load().
@@ -2506,6 +2572,7 @@ int main() {
     put32(island, 16);
     expect("no island without --dynamic-island",
            ask(2812, static_cast<uint32_t>(node), island), kIOReturnNoResources);
+    expect("notched firmware without override", iokit::has_dynamic_island(), 0);
   }
   std::string text;
   putCStr(text, "Text");
@@ -3919,6 +3986,104 @@ auto test_compass_motion = []() {
     kgsl.reply = "150 100\n";
     expect("gpu util clamps to 100",
            iokit::sample_gpu_utilization(st, t_recover + 500 * kMs, true, fake_read, &kgsl), 100);
+  }
+
+  // Fault-safe guest memory checks for registry bin_buf (2888/2889) and service_properties (2828).
+  {
+    const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    uint8_t* buf = static_cast<uint8_t*>(alloc_guest_ool(2 * pg));
+    expect("guest fault test pages mapped", buf != nullptr, 1);
+    if (buf) {
+      uint8_t* noacc = buf;
+      uint8_t* ro = buf + pg;
+      expect("mprotect noacc PROT_NONE", mprotect(noacc, pg, PROT_NONE), 0);
+      expect("mprotect ro PROT_READ", mprotect(ro, pg, PROT_READ), 0);
+      const uint64_t kNoAcc = reinterpret_cast<uint64_t>(noacc);
+      const uint64_t kRo = reinterpret_cast<uint64_t>(ro);
+
+      std::string match_disk;
+      putCStr(match_disk, "<dict><key>BSD Name</key><string>disk0s1</string></dict>");
+      const uint64_t disk_node = ask_port(2873, mig::Kobj::kIoObject, 0, match_disk);
+      expect("fault test found disk0s1", disk_node != ~0ull, 1);
+      if (disk_node != ~0ull) {
+        auto make_2889 = [&](uint64_t dst, uint64_t cap) {
+          std::string req;
+          putCStr(req, "IOService");
+          putCStr(req, "BSD Name");
+          put32(req, 0);
+          put64(req, dst);
+          put64(req, cap);
+          return req;
+        };
+        auto make_2888 = [&](uint64_t dst, uint64_t cap) {
+          std::string req;
+          put64(req, dst);
+          put64(req, cap);
+          return req;
+        };
+        constexpr int32_t kBadArg = static_cast<int32_t>(0xe00002c2);
+        expect("2889 PROT_NONE returns kIOReturnBadArgument",
+               ask(2889, static_cast<uint32_t>(disk_node), make_2889(kNoAcc, pg)), kBadArg);
+        expect("2889 PROT_READ returns kIOReturnBadArgument",
+               ask(2889, static_cast<uint32_t>(disk_node), make_2889(kRo, pg)), kBadArg);
+        expect("2888 PROT_NONE returns kIOReturnBadArgument",
+               ask(2888, static_cast<uint32_t>(disk_node), make_2888(kNoAcc, pg)), kBadArg);
+        expect("2888 PROT_READ returns kIOReturnBadArgument",
+               ask(2888, static_cast<uint32_t>(disk_node), make_2888(kRo, pg)), kBadArg);
+
+        expect("restore noacc to PROT_READ|PROT_WRITE for control", mprotect(noacc, pg, PROT_READ | PROT_WRITE), 0);
+        std::string rep2889, rep2888;
+        memset(noacc, 0xaa, pg);
+        expect("2889 writable succeeds",
+               ask(2889, static_cast<uint32_t>(disk_node), make_2889(kNoAcc, pg), &rep2889), 0);
+        {
+          uint64_t written = 0;
+          if (rep2889.size() >= 8) memcpy(&written, rep2889.data(), 8);
+          expect("2889 wrote non-empty bytes", written > 0 && written <= pg ? 1 : 0, 1);
+          expect("2889 destination no longer sentinel",
+                 written > 0 && noacc[0] != 0xaa ? 1 : 0, 1);
+        }
+        memset(noacc, 0x55, pg);
+        expect("2888 writable succeeds",
+               ask(2888, static_cast<uint32_t>(disk_node), make_2888(kNoAcc, pg), &rep2888), 0);
+        {
+          uint64_t written = 0;
+          if (rep2888.size() >= 8) memcpy(&written, rep2888.data(), 8);
+          expect("2888 wrote non-empty bytes", written > 0 && written <= pg ? 1 : 0, 1);
+          expect("2888 destination no longer sentinel",
+                 written > 0 && noacc[0] != 0x55 ? 1 : 0, 1);
+        }
+        expect("re-protect noacc PROT_NONE", mprotect(noacc, pg, PROT_NONE), 0);
+      }
+
+      std::string match_hid;
+      putCStr(match_hid, "<dict><key>IONameMatch</key><string>compassmotion</string></dict>");
+      const uint64_t hid_obj = ask_port(2873, mig::Kobj::kIoMain, 0, match_hid);
+      expect("fault test found compassmotion", hid_obj != ~0ull, 1);
+      if (hid_obj != ~0ull) {
+        auto send_2828 = [&](uint32_t rq_size, uint64_t addr, uint32_t sz) {
+          uint8_t body[20] = {};
+          const uint32_t count = 1;
+          memcpy(body, &count, 4);
+          memcpy(body + 4, &addr, 8);
+          body[4 + 11] = 1;  // MACH_MSG_OOL_DESCRIPTOR
+          memcpy(body + 4 + 12, &sz, 4);
+          mig::Request rq{};
+          rq.id = 2828;
+          rq.kobj_data = hid_obj;
+          rq.bits = 0x80000000u;
+          rq.size = rq_size;
+          rq.body = body;
+          mig::ReplySpec out;
+          return iokit::serve(mig::Kobj::kIoObject, rq, out) ? out.ret : 0x7fffffff;
+        };
+        expect("2828 truncated complex message handled safely", send_2828(24, kNoAcc, 32), 0);
+        expect("2828 PROT_NONE OOL descriptor handled safely", send_2828(24 + 4 + 16, kNoAcc, 32), 0);
+        expect("2828 oversized OOL descriptor handled safely", send_2828(24 + 4 + 16, kRo, 0x100000), 0);
+      }
+
+      munmap(buf, 2 * pg);
+    }
   }
 
   std::string rm = std::string("rm -rf ") + root;

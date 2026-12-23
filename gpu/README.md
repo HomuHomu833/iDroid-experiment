@@ -657,7 +657,10 @@ pass or `VkCommandBufferInheritanceRenderingInfo`). This lets the primary choose
 compatible store ops (`VK_ATTACHMENT_STORE_OP_DONT_CARE` on uninterrupted end,
 or `VK_ATTACHMENT_STORE_OP_STORE` on interruption) after the draws. A barrier,
 feedback layout move, or copy that interrupts rendering flushes with the
-original stores before the next load. The initial zero clear, subpass ordering
+original stores before the next load. On PowerVR driver build 6967606 (26.1), a
+secondary command buffer that inherits a dynamic rendering ends in a crash inside
+a later `vkQueueSubmit` (#3347), so its dynamic renderings record on the primary
+with their original stores (`DriverBug::SecondaryInDynamicRendering`). The initial zero clear, subpass ordering
 and load-to-read dependency stay in place. Late colour, depth, or stencil store action changes, queries, additional planes, source attachment stand-ins or YCbCr targets,
 `StoreAndMultisampleResolve` and layered rendering keep their stores (`MultisampleResolve` passes with stand-in or copy-out resolves still discard the `Memoryless` multisample source while keeping the resolved image's store). Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
 

@@ -13,7 +13,7 @@ static void *testSymbol(void *, const char *);
 #ifdef TEST_INTEGRATED_FTVC
 // Exercise the actual H264H7.videoencoder entry point and CarPlay display
 // gating. Supply local stand-ins for getprogname, access and open so we verify
-// process selection, --carplay device gating and the open flags at session start.
+// process selection, device gating and the open flags at session start.
 static const char *testProgName(void);
 static int displayAccess(const char *path, int mode);
 static int displayDevice(const char *path, int flags);
@@ -226,12 +226,12 @@ int main(void) {
     activeProg = "avconferenced";
     H264H7EncoderRegister();
     assert(hevcRegistrations == 1 && !registrations && !factory && !accessChecks);
-    // airplayd without --carplay (/dev/idroid-carplay-encoder absent) registers nothing.
+    // airplayd refused the device (/dev/idroid-carplay-encoder absent) registers nothing.
     carPlayAllowed = false;
     activeProg = "airplayd";
     H264H7EncoderRegister();
     assert(hevcRegistrations == 1 && !registrations && !factory && accessChecks == 1);
-    // airplayd with --carplay registers ftvc once and stays idempotent.
+    // airplayd with the device registers ftvc once and stays idempotent.
     carPlayAllowed = true;
     H264H7EncoderRegister();
     assert(hevcRegistrations == 1 && factory && registrations == 1 && accessChecks == 2);

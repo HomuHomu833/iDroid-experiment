@@ -256,6 +256,12 @@
     <string name="settings_audio_effects">System audio effects</string>
     <string name="settings_audio_effects_on">Route guest audio through the normal mixer so the device can apply system effects (e.g. Dolby Atmos / spatial audio, if supported by your device and headphones), which may improve sound quality. Turn off if you notice haptic-sync issues.</string>
     <string name="settings_audio_effects_off">Low-latency path (default), keeps ringtone and vibration in sync</string>
+    <string name="settings_background_audio">Play in the background</string>
+    <string name="settings_background_audio_detail">iOS keeps playing after you leave iDroid or lock the screen, with controls in the notification and on your headset.</string>
+    <string name="media_play">Play</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_next">Next</string>
+    <string name="media_previous">Previous</string>
     <string name="settings_camera">iPhone camera</string>
     <string name="settings_camera_detail">Turn off to reduce memory and GPU use when you don’t need the camera. Takes effect the next time iOS starts.</string>
     <string name="bluetooth_permission_off">To discover Bluetooth devices in iOS, allow Nearby devices in Android’s app permissions for iDroid, then turn Bluetooth back on in iOS.</string>

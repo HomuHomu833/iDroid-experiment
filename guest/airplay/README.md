@@ -10,11 +10,16 @@ the Android phone's.
   `guest/carplay/display.m`) is installed as `/System/Library/VideoEncoders/H264H7.videoencoder`.
   That name is in VideoToolbox's own list of encoder plug-ins and the phone's firmware has no file
   there. Every process that looks for encoders loads it; it registers HEVC in `avconferenced`, and
-  `ftvc` in `airplayd` when `--carplay` exposes `/dev/idroid-carplay-encoder`.
+  `ftvc` (H.264) in `airplayd`.
 - **The device** `/dev/idroid-screen-encoder` is the app's `camera.sock` in mode 9. `ikernel`
   opens it for `avconferenced` alone. The app (`VideoEncoderLink.java`) encodes with
   `MediaCodec`, in hardware or not at all: without a hardware HEVC encoder that takes NV12, or
   before Android 10 (API 29), the plug-in declines the session and mirroring does not start.
+- **H.264.** With some receivers `airplayd` does not hand the screen to `avconferenced` and
+  encodes it as H.264 itself, asking for `ftvc`. On an iPhone guest it gets
+  `/dev/idroid-carplay-encoder`, the app's `camera.sock` in mode 8, with or without `--carplay`
+  ([CarPlay display encoder](../carplay/README.md)). This too is hardware only, on Android 10 or
+  later.
 - **The cache patch** (`codePatches` in `tools/fwprep/cache.go`, VideoProcessing) takes HEVC
   streams past a rate control that needs each frame's statistics from Apple's encoder.
 - **Finding the receiver** takes the app's local network access (Settings → Hardware and
@@ -23,8 +28,9 @@ the Android phone's.
 
 ## Protocol
 
-Integers are 32 bits, big-endian. The guest opens the device, and the app answers 1 if it has
-an encoder or hangs up. With the first frame the guest sends
+This is HEVC, mode 9; H.264's mode 8 is in the CarPlay document. Integers are 32 bits,
+big-endian. The guest opens the device, and the app answers 1 if it has an encoder or hangs up.
+With the first frame the guest sends
 
     width  height  frames a second  bits a second
 

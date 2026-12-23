@@ -102,7 +102,7 @@ const Mount kMounts[] = {
 // named here is one the IOKit registry publishes: a guest that resolves each mount's device
 // by its BSD Name (as it does when it scans the volumes) finds nothing for a device the
 // registry does not have. The OS cryptex is a directory of the Preboot volume, so its mount
-// names that volume's device, which fwprep publishes as disk0s1s3.
+// names that volume's device, which fwprep publishes as disk1s3.
 constexpr char kMacPreboot[] = "/System/Volumes/Preboot";
 // Some Mac clients cache case sensitivity by fsid. This directory mount
 // has a separate identity, but no second block device. Use its backing
@@ -111,16 +111,16 @@ constexpr char kMacPreboot[] = "/System/Volumes/Preboot";
 // resolving nested file URLs (EIO in Launch Services).
 char g_fold_mount[1024];
 size_t g_fold_len;
-constexpr Mount kMacData = {"/System/Volumes/Data", "apfs", "/dev/disk0s1s2",
+constexpr Mount kMacData = {"/System/Volumes/Data", "apfs", "/dev/disk1s2",
                             0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000002};
 const Mount kMacMounts[] = {
-    {"/", "apfs", "/dev/disk0s1s1", 0x1000 | 0x4000 | 0x8000 | 0x800000, 0x1000001},
+    {"/", "apfs", "/dev/disk1s1", 0x1000 | 0x4000 | 0x8000 | 0x800000, 0x1000001},
     {"/dev", "devfs", "devfs", 0x1000 | 0x100000, 0x2000002},
     kMacData,
-    {kMacPreboot, "apfs", "/dev/disk0s1s3", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000003},
-    {"/System/Cryptexes/OS", "apfs", "/dev/disk0s1s3", 0x1 | 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000, 0x1000004},
+    {kMacPreboot, "apfs", "/dev/disk1s3", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000003},
+    {"/System/Cryptexes/OS", "apfs", "/dev/disk1s3", 0x1 | 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000, 0x1000004},
     // fwprep's iSC container publishes this as a separate, writable APFS volume.
-    {"/System/Volumes/Hardware", "apfs", "/dev/disk0s2s3", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000005},
+    {"/System/Volumes/Hardware", "apfs", "/dev/disk2s3", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000005},
     // Last, omitted unless configured before the first guest process.
     {g_fold_mount, "apfs", g_fold_mount, kMacData.flags, 0x1000006},
 };
@@ -3370,11 +3370,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       *out = host(ftruncate(static_cast<int>(a[0]), static_cast<off_t>(a[1])));
       return true;
-    case B_fdatasync: *out = host(fdatasync(static_cast<int>(a[0]))); return true;
     // Same strategy as F_FULLFSYNC / F_BARRIERFSYNC in do_fcntl: keep SQLite and app
     // installs from stalling on host block-device flushes during boot.
     // A descriptor that is no file's (a pipe, a socket) has nothing to write out: EINVAL.
-    case B_fsync: case B_fsync_nocancel: {
+    // fdatasync asks for less than fsync and is answered the same way.
+    case B_fsync: case B_fsync_nocancel: case B_fdatasync: {
       struct stat st;
       if (fstat(static_cast<int>(a[0]), &st)) *out = Sys::fail(d::EBADF_);
       else if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && is_anonymous_pipe(static_cast<int>(a[0])))) *out = Sys::fail(d::EINVAL_);

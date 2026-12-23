@@ -76,6 +76,15 @@ final class ThemePrefs {
                 android.R.color.system_accent1_200, android.R.color.system_accent1_600);
     }
 
+    static int onAccent(Context c) {
+        double lum = android.graphics.Color.luminance(accent(c));
+        double whiteContrast = 1.05 / (lum + 0.05);
+        double blackContrast = (lum + 0.05) / 0.05;
+        return whiteContrast >= blackContrast
+                ? android.graphics.Color.WHITE
+                : android.graphics.Color.BLACK;
+    }
+
     static int ok(Context c) {
         return pick(c, R.color.ok,
                 android.R.color.system_accent1_200, android.R.color.system_accent1_600);

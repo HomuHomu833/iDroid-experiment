@@ -1,8 +1,9 @@
 # CarPlay display encoder
 
-The optional arm64e plugin reuses the camera encoder's H.264 framing
-and ordered VideoToolbox replies for the `ftvc` codec requested by the
-CarPlay virtual display on iOS 24B156. The camera build continues to
+The arm64e plugin reuses the camera encoder's H.264 framing
+and ordered VideoToolbox replies for the `ftvc` codec requested on iOS 24B156
+by the CarPlay virtual display, and by `airplayd` when it mirrors the screen to
+an AirPlay receiver in H.264. The camera build continues to
 register only the `avc1` encoder.
 
 ## Wireless setup
@@ -60,12 +61,11 @@ The app installs `H264H7.videoencoder` at
 loads natively when `airplayd` looks up `ftvc` (no `DYLD_INSERT_LIBRARIES`
 injection is needed). `H264H7EncoderRegister()` checks both the process
 name (`airplayd`) and `access("/dev/idroid-carplay-encoder", R_OK | W_OK)`.
-The kernel exposes and opens `/dev/idroid-carplay-encoder` only when
-`--carplay` is active on an iPhone guest and the caller is
-`/usr/libexec/airplayd`, so boots without `--carplay` do not register
-`ftvc`. Opening an encoder session selects mode 8 on the same-UID
-`camera.sock` before returning the stream. All camera capture devices
-remain exclusive to `cameracaptured`.
+The kernel exposes and opens `/dev/idroid-carplay-encoder` only on an
+iPhone guest and only to `/usr/libexec/airplayd`, with or without
+`--carplay`: screen mirroring needs `ftvc` too. Opening an encoder session
+selects mode 8 on the same-UID `camera.sock` before returning the stream. All
+camera capture devices remain exclusive to `cameracaptured`.
 
 The wire format follows [camera mode 8](../camera/README.md#hardware-avc-recording).
 Android receives the width and height, then sends SPS and PPS lengths

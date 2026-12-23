@@ -87,6 +87,10 @@ void logf(const char* fmt, ...) {
   abort();
 }
 
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+  return pthread_create(t, attr, main, arg);
+}
+
 namespace isa_compat {  // (memobj tells it what happens to the images' memory)
 static std::atomic<uint64_t> forgotten{0};
 void forget(uint64_t addr, uint64_t) { forgotten.store(addr, std::memory_order_relaxed); }
@@ -2843,6 +2847,43 @@ int main() {
     vm::release(rw_src, vm::kPage);
     vm::release(ro_src, vm::kPage);
     vm::release(none_src, vm::kPage);
+  }
+
+  // Background threshold collector (ik-memobj-gc): runs off the caller's thread once started.
+  {
+    static pthread_t caller_tid;
+    static std::atomic<int> caller_scans{0};
+    static std::atomic<int> bg_scans{0};
+    caller_tid = pthread_self();
+    proc::g_host_pids_hook = [](int32_t* out, int cap) -> int {
+      if (pthread_equal(pthread_self(), caller_tid))
+        caller_scans.fetch_add(1, std::memory_order_relaxed);
+      else
+        bg_scans.fetch_add(1, std::memory_order_relaxed);
+      if (cap <= 0) return 0;
+      out[0] = static_cast<int32_t>(getpid());
+      return 1;
+    };
+    memobj::start_collector();
+    uint32_t p1 = 0, p2 = 0;
+    uint64_t sz1 = 33ull << 20, sz2 = vm::kPage;
+    int kr1 = memobj::make_entry(&sz1, 0, PROT_READ | PROT_WRITE | 0x020000u /*NAMED_CREATE*/, 0, &p1);
+    if (kr1 == 0 && p1) ipc::port_deallocate(p1);
+    int kr2 = memobj::make_entry(&sz2, 0, PROT_READ | PROT_WRITE | 0x020000u /*NAMED_CREATE*/, 0, &p2);
+    const int sync_scans = caller_scans.load(std::memory_order_relaxed);
+    int32_t de = -1;
+    int64_t db = -1;
+    for (int wait = 0; wait < 200; ++wait) {
+      memobj::dead_counters(&de, &db);
+      if (de == 0 && db == 0 && bg_scans.load(std::memory_order_relaxed) > 0) break;
+      usleep(5000);
+    }
+    memobj::stop_collector();
+    proc::g_host_pids_hook = nullptr;
+    check(kr1 == 0 && kr2 == 0 && sync_scans == 0 && bg_scans.load(std::memory_order_relaxed) > 0 &&
+              de == 0 && db == 0,
+          "async collector: threshold GC runs on background thread and reclaims orphan entries");
+    if (p2) ipc::port_deallocate(p2);
   }
 
   cleanup_dir(path::g_shm_dir);

@@ -13,7 +13,7 @@
 #ifdef IDROID_FTVC_ENCODER
 // The CarPlay ftvc path is built into H264H7.videoencoder alongside the
 // AirPlay HEVC path. It uses the mode 8 AVC wire format and registers only
-// ftvc in airplayd when --carplay exposes /dev/idroid-carplay-encoder.
+// ftvc in airplayd, through /dev/idroid-carplay-encoder.
 #include <pthread.h>
 #include "../carplay/avc_timing.h"
 #include "../carplay/ftvc.h"
@@ -637,8 +637,9 @@ void registerVideoEncoder(OSType codec, NSString *identifier) {
 }
 
 #ifdef IDROID_FTVC_ENCODER
-// 24B156 requests ftvc for the CarPlay virtual display. Built into
-// H264H7.videoencoder and registered only in airplayd under --carplay.
+// 24B156 requests ftvc for the CarPlay virtual display, and for a screen
+// that airplayd mirrors itself. Built into H264H7.videoencoder and
+// registered only in airplayd.
 OSStatus idroidRegisterFtvcEncoder(IDroidFtvcOpen openStream) {
   if (!openStream) return kVTParameterErr;
   static dispatch_once_t once;

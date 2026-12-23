@@ -217,6 +217,7 @@ jobs:
             app/src/dev/idroid/panel/PanelOutbox.java tests/host/PanelOutboxTest.java \
             app/src/dev/idroid/panel/PanelOutput.java tests/host/PanelOutputTest.java \
             app/src/dev/idroid/panel/VolumeKeys.java tests/android/VolumeKeysTest.java \
+            app/src/dev/idroid/panel/RimTouch.java tests/android/RimTouchTest.java \
             app/src/dev/idroid/panel/OrientationLockSyncState.java tests/host/OrientationLockSyncTest.java \
             app/src/dev/idroid/panel/IosFileTree.java tests/host/IosFileTreeTest.java \
             app/src/dev/idroid/panel/SendToAndroidState.java tests/host/SendToAndroidStateTest.java \
@@ -230,6 +231,7 @@ jobs:
             app/src/dev/idroid/panel/CameraYuv.java tests/android/CameraYuvTest.java \
             app/src/dev/idroid/panel/ExitSummary.java tests/android/ExitSummaryTest.java \
             app/src/dev/idroid/panel/HapticDetector.java tests/android/HapticDetectorTest.java \
+            app/src/dev/idroid/panel/RichTapWorker.java tests/android/RichTapWorkerTest.java \
             app/src/dev/idroid/panel/NetworkReport.java tests/android/NetworkReportTest.java \
             app/src/dev/idroid/panel/UpdateSite.java app/src/dev/idroid/panel/UpdateFeed.java \
             tests/android/UpdateSiteTest.java tests/android/UpdateFeedTest.java \
@@ -241,10 +243,10 @@ jobs:
                      BluetoothSinkTest BluetoothHandoffTest TorchLinkTest FirmwareChunkLogTest \
                      FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
                      InstallJobsTest MotionAxesTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
-                     VolumeKeysTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
+                     VolumeKeysTest RimTouchTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \
                      CameraSelectionTest \
-                     BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest ExitSummaryTest HapticDetectorTest NetworkReportTest \
+                     BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
                      UpdateSiteTest UpdateFeedTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done

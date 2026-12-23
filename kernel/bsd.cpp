@@ -253,7 +253,7 @@ Sys send_video_surface(int fd, uint64_t arg) {
       a.st_dev != b.st_dev || a.st_ino != b.st_ino)
     return Sys::fail(d::EACCES_);
   avc::VideoSurface frame;
-  memcpy(&frame, gp<void>(arg), sizeof frame);
+  if (!copy_in(&frame, arg, sizeof frame)) return Sys::fail(d::EFAULT_);
   uint64_t at, capacity;
   int ram;
   if (!frame.luma || frame.luma > 4096 * 2304 * 2 || frame.uv <= frame.y ||
@@ -344,8 +344,10 @@ Sys open_screen_encoder(int flags) {
   return open_bridge(flags, "camera.sock", 9);
 }
 
+// The ftvc (H.264) encoder that guest/carplay registers in airplayd: CarPlay's display, and the
+// screen mirrored to an AirPlay receiver that airplayd encodes for itself. Not only with --carplay.
 bool carplay_encoder_allowed() {
-  return g_carplay && identity::phone() && !strcmp(g_exe_path, "/usr/libexec/airplayd");
+  return identity::phone() && !strcmp(g_exe_path, "/usr/libexec/airplayd");
 }
 
 // The actuator (guest/audio): the waveform of iOS's haptics, to the app that has a motor to
@@ -430,6 +432,10 @@ template<class F>
 int change_fd(int fd, F change) {
   {
     Hold hold(g_open_lock);
+    if (fd >= 0 && fd == g_collector_fd) {
+      errno = EBADF;
+      return -1;
+    }
     for (int pending : g_pending_opens) {
       if (pending == fd) {
         errno = EBADF;
@@ -972,7 +978,7 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
       return Sys::fail(d::EACCES_);
     return host(bluetooth::open_endpoint(commands, lflags));
   }
-  // An opted-in display has its own encoder-only device. Select mode 8
+  // airplayd's display encoder has its own encoder-only device. Select mode 8
   // before returning the socket. Camera capture nodes remain camera-only.
   if (!strcmp(host_path, "/dev/idroid-carplay-encoder")) {
     if (!carplay_encoder_allowed() || (lflags & O_ACCMODE) != O_RDWR) return Sys::fail(d::EACCES_);
@@ -2039,11 +2045,10 @@ Sys do_ioctl_termios(int fd, uint32_t req, uint64_t arg) {
   if (req == 0x40487413u) {  // TIOCGETA
     DarwinTermios dt;
     termios_to_darwin(lt, &dt);
-    memcpy(gp<void>(arg), &dt, sizeof dt);
-    return Sys::ok();
+    return copy_out(arg, &dt, sizeof dt) ? Sys::ok() : Sys::fail(d::EFAULT_);
   }
   DarwinTermios dt;
-  memcpy(&dt, gp<const void>(arg), sizeof dt);
+  if (!copy_in(&dt, arg, sizeof dt)) return Sys::fail(d::EFAULT_);
   termios_to_linux(dt, &lt);
   int act = req == 0x80487415u ? TCSADRAIN : req == 0x80487416u ? TCSAFLUSH : TCSANOW;
   return tcsetattr(fd, act, &lt) == 0 ? Sys::ok() : Sys::fail(d::err(errno));
@@ -2229,11 +2234,10 @@ Sys do_ioctl_ldisc(int fd, uint32_t req, uint64_t arg) {
   if (tcgetattr(fd, &lt) != 0) return Sys::fail(d::err(errno));
   if (req == 0x4004741au) {  // TIOCGETD
     int32_t ldisc = 0;       // TTYDISC
-    memcpy(gp<void>(arg), &ldisc, 4);
-    return Sys::ok();
+    return copy_out(arg, &ldisc, sizeof ldisc) ? Sys::ok() : Sys::fail(d::EFAULT_);
   }
   int32_t ldisc = 0;
-  memcpy(&ldisc, gp<const void>(arg), 4);
+  if (!copy_in(&ldisc, arg, sizeof ldisc)) return Sys::fail(d::EFAULT_);
   return ldisc == 0 ? Sys::ok() : Sys::fail(d::ENXIO_);
 }
 
@@ -3008,6 +3012,10 @@ void open_after_fork(bool child) {
   if (child) {
     for (int fd : g_pending_opens) close(fd);
     g_pending_opens.clear();
+    if (g_collector_fd >= 0) {
+      close(g_collector_fd);
+      g_collector_fd = -1;
+    }
     // A concurrent dup3 may already have installed its pipe while the old
     // socket lingers. Only the child knows which slot it actually inherited.
     for (int fd : g_pending_pipe_dups) note_exec_pipe(fd);
@@ -3093,6 +3101,7 @@ Sys checked_truncate(const char* name, int64_t length) {
 bool is_open_receiver(int fd) {
   if (fd < fileport::kPrivate) return false;
   Hold hold(g_open_lock);
+  if (fd >= 0 && fd == g_collector_fd) return true;
   for (int pending : g_pending_opens)
     if (pending == fd) return true;
   return false;
@@ -4049,10 +4058,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (a[3] && (a[4] & 2 /*GUARD_DUP*/)) {
         new_flags = FD_CLOEXEC;
       } else if (!a[3]) {
-        new_flags = a[5] ? (*gp<int>(a[5]) & FD_CLOEXEC) : 0;
+        int in_flags = 0;
+        if (a[5] && !copy_in(&in_flags, a[5], sizeof in_flags)) return Sys::fail(d::EFAULT_);
+        new_flags = in_flags & FD_CLOEXEC;
       }
+      if (a[5] && !copy_out(a[5], &old_flags, sizeof old_flags)) return Sys::fail(d::EFAULT_);
       if (new_flags != old_flags && set_fd_flags(fd, new_flags) < 0) return Sys::fail(d::err(errno));
-      if (a[5]) *gp<int>(a[5]) = old_flags;
       return Sys::ok();
     }
     case B_guarded_open_np: return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[4]));
@@ -4236,18 +4247,25 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // (accessx_descriptor* entries, size, int* results, uid): descriptors {name offset,
       // flags, pad[2]} then the names; an offset of 0 reuses the previous name. Each
       // result is an errno. The extended rights (delete, append, ...) map onto W_OK.
-      const uint8_t* base = gp<uint8_t>(a[0]);
+      if (a[1] < 16 || a[1] > 65536) return Sys::fail(d::EINVAL_);
+      std::vector<uint8_t> buf(a[1]);
+      if (!copy_in(buf.data(), a[0], a[1])) return Sys::fail(d::EFAULT_);
       uint32_t first;
-      memcpy(&first, base, 4);
+      memcpy(&first, buf.data(), 4);
       uint32_t count = first / 16;
       if (!count || first > a[1]) return Sys::fail(d::EINVAL_);
+      std::vector<int32_t> results(count);
       const char* name = nullptr;
       for (uint32_t i = 0; i < count; ++i) {
         uint32_t off;
         int32_t flags;
-        memcpy(&off, base + i * 16, 4);
-        memcpy(&flags, base + i * 16 + 4, 4);
-        if (off) name = reinterpret_cast<const char*>(base + off);
+        memcpy(&off, buf.data() + i * 16, 4);
+        memcpy(&flags, buf.data() + i * 16 + 4, 4);
+        if (off) {
+          if (off >= a[1] || !memchr(buf.data() + off, '\0', a[1] - off))
+            return Sys::fail(d::EINVAL_);
+          name = reinterpret_cast<const char*>(buf.data() + off);
+        }
         int32_t res = d::EINVAL_;
         char hp[path::kMax];
         if (name && !(res = path::resolve(name, true, hp))) {
@@ -4264,8 +4282,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           else if ((mode & W_OK) && d::is_read_only_host_path(hp)) res = d::EROFS_;
           else res = access_guest(hp, mode, true);
         }
-        if (a[2]) memcpy(gp<uint8_t>(a[2]) + i * 4, &res, 4);
+        results[i] = res;
       }
+      if (a[2] && !copy_out(a[2], results.data(), results.size() * sizeof(int32_t)))
+        return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
     case B_freadlink: {
@@ -4339,10 +4359,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return do_ioctl_termios(fd, req, a[2]);
       if (req == 0x4004741au || req == 0x8004741bu)  // TIOCGETD, TIOCSETD
         return do_ioctl_ldisc(fd, req, a[2]);
-      if (req == 0x40087468u)  // TIOCGWINSZ
-        return host(ioctl(fd, 0x5413, gp<void>(a[2])));
-      if (req == 0x80087467u)  // TIOCSWINSZ
-        return host(ioctl(fd, 0x5414, gp<void>(a[2])));
+      if (req == 0x40087468u) {  // TIOCGWINSZ
+        struct winsize ws{};
+        if (ioctl(fd, 0x5413, &ws) != 0) return Sys::fail(d::err(errno));
+        return copy_out(a[2], &ws, sizeof ws) ? Sys::ok() : Sys::fail(d::EFAULT_);
+      }
+      if (req == 0x80087467u) {  // TIOCSWINSZ
+        // XNU's sys_ioctl copies in IOC_IN arguments before fd lookup, so a bad
+        // pointer returns EFAULT even on a closed descriptor.
+        struct winsize ws{};
+        if (!copy_in(&ws, a[2], sizeof ws)) return Sys::fail(d::EFAULT_);
+        return host(ioctl(fd, 0x5414, &ws));
+      }
       if (req == 0x20007454u) {  // TIOCPTYGRANT: a pty's master alone has it, as it alone
         unsigned int ptn = 0;      // answers Linux's TIOCGPTN.
         if (ioctl(fd, 0x80045430u, &ptn) == 0) {
@@ -4379,8 +4407,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         char pty[128] = {};
         snprintf(pty, sizeof pty, "/dev/ttys%03u", ptn);
-        memcpy(gp<void>(a[2]), pty, sizeof pty);
-        return Sys::ok();
+        return copy_out(a[2], pty, sizeof pty) ? Sys::ok() : Sys::fail(d::EFAULT_);
       }
       if (req == 0x20007461u)  // TIOCSCTTY -> Linux TIOCSCTTY
         return host(ioctl(fd, 0x540Eu, 0));
@@ -4389,13 +4416,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         pid_t hpgrp = 0;
         if (ioctl(fd, 0x540Fu, &hpgrp) != 0) return Sys::fail(d::err(errno));
         int32_t gpgrp = proc::guest_pgid_of_host(static_cast<int32_t>(hpgrp));
-        memcpy(gp<void>(a[2]), &gpgrp, 4);
-        return Sys::ok();
+        return copy_out(a[2], &gpgrp, sizeof gpgrp) ? Sys::ok() : Sys::fail(d::EFAULT_);
       }
       if (req == 0x80047476u) {  // TIOCSPGRP -> Linux TIOCSPGRP (translate guest -> host pgid)
         if (!a[2]) return Sys::fail(d::EFAULT_);
         int32_t gpgrp = 0;
-        memcpy(&gpgrp, gp<void>(a[2]), 4);
+        if (!copy_in(&gpgrp, a[2], sizeof gpgrp)) return Sys::fail(d::EFAULT_);
         if (gpgrp <= 0) return Sys::fail(d::EINVAL_);
         pid_t hpgrp = proc::host_pgid_of_guest(gpgrp);
         if (hpgrp <= 0) return Sys::fail(d::EPERM_);
@@ -4422,31 +4448,34 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           return Sys::ok();
         }
         case 0xc0644e03u: {  // CTLIOCGINFO (struct ctl_info: id, name[96])
-          if (!a[2] || !vm::range_in_guest(a[2], 100)) return Sys::fail(d::EFAULT_);
-          const char* name = gp<char>(a[2]) + 4;
-          const size_t len = strnlen(name, 96);
-          if (!len || len == 96) return Sys::fail(d::EINVAL_);  // XNU ctl_ioctl
-          uint32_t id = systm::control_id(std::string(name, len).c_str());
+          char raw[96];
+          if (!a[2] || a[2] > UINT64_MAX - 100 || !copy_in(raw, a[2] + 4, sizeof raw)) return Sys::fail(d::EFAULT_);
+          const size_t len = strnlen(raw, sizeof raw);
+          if (!len || len == sizeof raw) return Sys::fail(d::EINVAL_);  // XNU ctl_ioctl
+          const uint32_t id = systm::control_id(raw);
           if (!id) {
-            ILOG(kMissing, "CTLIOCGINFO %.*s: no such control", static_cast<int>(len), name);
+            ILOG(kMissing, "CTLIOCGINFO %s: no such control", raw);
             return Sys::fail(d::ENOENT_);
           }
-          memcpy(gp<void>(a[2]), &id, 4);
-          return Sys::ok();
+          return copy_out(a[2], &id, sizeof id) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
         case 0x80187301u: {  // FSEVENTS_CLONE: struct fsevent_clone_args { list, n, depth, int32_t *fd }
-          if (!a[2]) return Sys::fail(d::EFAULT_);
           uint64_t out_fd_ptr = 0;
-          memcpy(&out_fd_ptr, gp<uint8_t>(a[2]) + 16, 8);
+          if (!a[2] || a[2] > UINT64_MAX - 24 || !copy_in(&out_fd_ptr, a[2] + 16, sizeof out_fd_ptr))
+            return Sys::fail(d::EFAULT_);
           if (!out_fd_ptr) return Sys::fail(d::EINVAL_);
           int pfd[2];
           if (pipe2(pfd, O_CLOEXEC) != 0) return Sys::fail(d::err(errno));
+          int32_t rfd = pfd[0];
+          if (!copy_out(out_fd_ptr, &rfd, sizeof rfd)) {
+            close(pfd[0]);
+            close(pfd[1]);
+            return Sys::fail(d::EFAULT_);
+          }
           // Keep the write end open so the fsevents reader thread blocks idle instead of spinning on EOF.
           static int g_fsevents_wr[8];
           static int g_fsevents_n = 0;
           if (g_fsevents_n < 8) g_fsevents_wr[g_fsevents_n++] = pfd[1];
-          int32_t rfd = pfd[0];
-          memcpy(gp<uint8_t>(out_fd_ptr), &rfd, 4);
           fsevents::note(rfd);  // the descriptor the guest reads events from is a watcher
           return Sys::ok();
         }
@@ -4458,15 +4487,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         case 0x8004667eu: {  // FIONBIO
           int fd = static_cast<int>(a[0]), on = 0;
-          memcpy(&on, gp<void>(a[2]), 4);
+          if (!copy_in(&on, a[2], sizeof on)) return Sys::fail(d::EFAULT_);
           shm::Hold hold(*g_status_lock);
           int fl = fcntl(fd, F_GETFL);
           if (fl < 0) return Sys::fail(d::err(errno));
           if (!on && (fl & O_NONBLOCK) && kevent::is_kqueue(fd)) return Sys::ok();
           return host(fcntl(fd, F_SETFL, on ? fl | O_NONBLOCK : fl & ~O_NONBLOCK));
         }
-        case 0x4004667fu:  // FIONREAD
-          return host(ioctl(static_cast<int>(a[0]), 0x541B, gp<void>(a[2])));
+        case 0x4004667fu: {  // FIONREAD
+          int avail = 0;
+          if (ioctl(static_cast<int>(a[0]), 0x541B, &avail) != 0) return Sys::fail(d::err(errno));
+          return copy_out(a[2], &avail, sizeof avail) ? Sys::ok() : Sys::fail(d::EFAULT_);
+        }
         case 0x40047307u: {  // SIOCATMARK (soo_ioctl)
           const int fd = static_cast<int>(a[0]);
           int type;
@@ -4479,9 +4511,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           return host(set_fd_flags(static_cast<int>(a[0]), FD_CLOEXEC));
         case 0x20006602u:  // FIONCLEX
           return host(fcntl(static_cast<int>(a[0]), F_SETFD, 0));
-        case 0x40046501u:  // SIOCGKEVID: the id of the last event
-          if (a[2]) memset(gp<void>(a[2]), 0, 4);
+        case 0x40046501u: {  // SIOCGKEVID: the id of the last event
+          uint32_t zero = 0;
+          if (a[2] && !copy_out(a[2], &zero, sizeof zero)) return Sys::fail(d::EFAULT_);
           return Sys::ok();
+        }
       }
       if (struct stat img; (static_cast<uint32_t>(a[1]) & 0xff00) == ('d' << 8) &&
                            fd_is_disk(static_cast<int>(a[0]), &img)) {
@@ -4490,33 +4524,33 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         switch (static_cast<uint32_t>(a[1])) {
           case 0x40046418u:  // DKIOCGETBLOCKSIZE
           case 0x4004644du:  // DKIOCGETPHYSICALBLOCKSIZE
-            memcpy(gp<void>(a[2]), &kBlock, 4);
-            return Sys::ok();
+            return copy_out(a[2], &kBlock, sizeof kBlock) ? Sys::ok() : Sys::fail(d::EFAULT_);
           case 0x40086419u: {  // DKIOCGETBLOCKCOUNT
             uint64_t count = static_cast<uint64_t>(img.st_size) / kBlock;
-            memcpy(gp<void>(a[2]), &count, 8);
-            return Sys::ok();
+            return copy_out(a[2], &count, sizeof count) ? Sys::ok() : Sys::fail(d::EFAULT_);
           }
           case 0x20006416u:  // DKIOCSYNCHRONIZECACHE
             return host(fsync(static_cast<int>(a[0])));
           case 0x4004644cu: {  // DKIOCGETFEATURES: DK_FEATURE_UNMAP
             uint32_t features = 0x10;
-            memcpy(gp<void>(a[2]), &features, 4);
-            return Sys::ok();
+            return copy_out(a[2], &features, sizeof features) ? Sys::ok() : Sys::fail(d::EFAULT_);
           }
           case 0x4004644fu: {  // DKIOCISSOLIDSTATE
             uint32_t yes = 1;
-            memcpy(gp<void>(a[2]), &yes, 4);
-            return Sys::ok();
+            return copy_out(a[2], &yes, sizeof yes) ? Sys::ok() : Sys::fail(d::EFAULT_);
           }
           case 0x8010641fu: {  // DKIOCUNMAP(dk_unmap_t: extents*, count): the blocks read as zeros
-            uint64_t extents;
-            uint32_t count;
-            memcpy(&extents, gp<void>(a[2]), 8);
-            memcpy(&count, gp<uint8_t>(a[2]) + 8, 4);
+            uint64_t extents = 0;
+            uint32_t count = 0;
+            if (!a[2] || a[2] > UINT64_MAX - 12 ||
+                !copy_in(&extents, a[2], sizeof extents) ||
+                !copy_in(&count, a[2] + 8, sizeof count))
+              return Sys::fail(d::EFAULT_);
             for (uint32_t k = 0; k < count; ++k) {
               uint64_t ext[2];  // offset, length
-              memcpy(ext, gp<uint8_t>(extents) + 16ull * k, 16);
+              if (k > (UINT64_MAX - extents) / 16 ||
+                  !copy_in(ext, extents + 16ull * k, sizeof ext))
+                return Sys::fail(d::EFAULT_);
               if (fallocate(static_cast<int>(a[0]), FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
                             static_cast<off_t>(ext[0]), static_cast<off_t>(ext[1])) != 0)
                 return Sys::fail(d::err(errno));
@@ -4632,14 +4666,20 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_minherit: return Sys::ok();
     case B_mlock: case B_munlock: return Sys::ok();
     case B_msync: case B_msync_nocancel: {
-      // Darwin sys/mman.h: MS_SYNC is 0x10, unlike the host's MS_SYNC.
-      const uint32_t flags = a[2];
-      if (!a[1] || (a[0] & (vm::kPage - 1)) || (flags & 0x11) == 0x11)
+      // <sys/mman.h>'s flags, whose values are not Linux's. As XNU: the address is on a page,
+      // the length is not nothing, and every page of the range is mapped (ENOMEM). The call
+      // waits for the data unless it says MS_ASYNC, or only kills or deactivates pages.
+      constexpr uint64_t kAsync = 0x1, kKillPages = 0x4, kDeactivate = 0x8, kSync = 0x10;
+      uint64_t addr = a[0], len = vm::round_up(a[1]), flags = a[2];
+      if (!a[1] || (addr & (vm::kPage - 1)) || len < a[1] || addr + len < addr ||
+          (flags & (kSync | kAsync)) == (kSync | kAsync))
         return Sys::fail(d::EINVAL_);
-      if (!vm::range_in_guest(a[0], a[1])) return Sys::fail(d::ENOMEM_);
-      int how = (flags & 1) ? MS_ASYNC : MS_SYNC;
-      if (flags & 2) how |= MS_INVALIDATE;
-      return host(msync(reinterpret_cast<void*>(a[0]), a[1], how));
+      // The host has the whole of the guest's space reserved, so it knows no hole.
+      if (!vm::range_in_guest(addr, len)) return Sys::fail(d::ENOMEM_);
+      for (uint64_t page = addr; page < addr + len; page += vm::kPage)
+        if (!memobj::remote_pending(page) && vm::page_free_unlocked(page)) return Sys::fail(d::ENOMEM_);
+      int how = flags & (kAsync | kKillPages | kDeactivate) ? MS_ASYNC : MS_SYNC;
+      return host(msync(reinterpret_cast<void*>(addr), len, how));
     }
 
     case B_semget: return sysv_sem::get(a[0], a[1], a[2]);
@@ -4752,6 +4792,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int r = rlimit::host_resource(which);
       if (r < 0) return Sys::fail(d::EINVAL_);
       struct rlimit rl;
+      static_assert(sizeof(rl) == 16);
       // Keep the host's RLIMIT_NOFILE intact: ikernel places internal descriptors (log,
       // inert control sockets, fileports) at high numbers (>= 900, 2000+), and lowering
       // the hard limit in an unprivileged process would permanently break them.
@@ -4761,7 +4802,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // ~0: as Linux's, a guest reads a limit of -1 (V8 CHECKs RLIMIT_DATA's is not).
       constexpr uint64_t kDarwinInfinity = 0x7fffffffffffffffull;
       if (n == B_setrlimit) {
-        memcpy(&rl, gp<uint8_t>(a[1]), 16);
+        if (!copy_in(&rl, a[1], sizeof rl)) return Sys::fail(d::EFAULT_);
         struct rlimit old;
         uint64_t remembered = g_nofile_max.load(std::memory_order_relaxed);
         if (r == RLIMIT_NOFILE && remembered != rlimit::kInfinity) {
@@ -4792,15 +4833,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (cur != rlimit::kInfinity) {
           rl.rlim_cur = cur;
           rl.rlim_max = g_nofile_max.load(std::memory_order_relaxed);
-          memcpy(gp<uint8_t>(a[1]), &rl, 16);
-          return Sys::ok();
+          return copy_out(a[1], &rl, sizeof rl) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
       }
       if (getrlimit(r, &rl) != 0) return Sys::fail(d::err(errno));
       if (rl.rlim_cur >= kDarwinInfinity) rl.rlim_cur = kDarwinInfinity;
       if (rl.rlim_max >= kDarwinInfinity) rl.rlim_max = kDarwinInfinity;
-      memcpy(gp<uint8_t>(a[1]), &rl, 16);
-      return Sys::ok();
+      return copy_out(a[1], &rl, sizeof rl) ? Sys::ok() : Sys::fail(d::EFAULT_);
     }
     case B_sigsuspend: case B_sigsuspend_nocancel: {
       int err = guest_sigsuspend(c.th, static_cast<uint32_t>(a[0]));
@@ -4838,9 +4877,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_shared_region_check_np:
       // -1 (DYLD_VM_END_MWL): dyld is done with map_with_linking_np.
       if (a[0] == ~0ull) return Sys::ok();
-      if (!vm::range_in_guest(a[0], 8)) return Sys::fail(d::EFAULT_);
-      memcpy(gp<uint8_t>(a[0]), &loader::g_cache.base, 8);
-      return Sys::ok();
+      return copy_out(a[0], &loader::g_cache.base, 8) ? Sys::ok() : Sys::fail(d::EFAULT_);
     case B_shared_region_map_and_slide_2_np: {
       // vm_unix.c shared_region_map_and_slide_2_np(files_count, files, mappings_count,
       // mappings): no file or no mapping is done at once; more than 256 files or 2048 mappings

@@ -22,7 +22,10 @@
 // tools/gen_trap_names.py generates from XNU's system call table. The four values below
 // (142, 322, 453, 483) agree with that table.
 #define BSD_gethostuuid 142
+#define BSD_thread_selfcounts 186
 #define BSD_iopolicysys 322
+#define BSD_auditon 351
+#define BSD_getaudit_addr 357
 #define BSD_memorystatus_get_level 453
 #define BSD_csrctl 483
 #pragma clang diagnostic push
@@ -33,7 +36,8 @@ static long bsd(int number, long a, long b, long c) { return syscall(number, a, 
 int main(void) {
   size_t page = (size_t)getpagesize();
   void* bad = mmap(NULL, page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  assert(bad != MAP_FAILED);
+  void* ro = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  assert(bad != MAP_FAILED && ro != MAP_FAILED);
   struct timespec timeout = {0, 0};
 
   struct rusage ru;
@@ -59,6 +63,49 @@ int main(void) {
   errno = 0;
   assert(bsd(BSD_csrctl, 1, (long)bad, 4) == -1 && errno == ENOSYS);
 
+  uint8_t ainfo[48] = {0};
+  assert(bsd(BSD_getaudit_addr, (long)ainfo, sizeof ainfo, 0) == 0);
+  /* Seed valid auditinfo_addr_t (including asid at +36) before making ro read-only. */
+  __builtin_memcpy(ro, ainfo, sizeof ainfo);
+  assert(mprotect(ro, page, PROT_READ) == 0);
+
+  errno = 0;
+  assert(bsd(BSD_getaudit_addr, (long)bad, sizeof ainfo, 0) == -1 && errno == EFAULT);
+  errno = 0;
+  assert(bsd(BSD_getaudit_addr, (long)ro, sizeof ainfo, 0) == -1 && errno == EFAULT);
+  errno = 0;
+  assert(bsd(BSD_getaudit_addr, 0, sizeof ainfo, 0) == -1 && errno == EFAULT);
+
+  assert(bsd(BSD_auditon, 32 /*A_GETSINFO_ADDR*/, (long)ainfo, sizeof ainfo) == 0);
+  errno = 0;
+  assert(bsd(BSD_auditon, 32, (long)bad, sizeof ainfo) == -1 && errno == EFAULT);
+  errno = 0;
+  assert(bsd(BSD_auditon, 32, (long)ro, sizeof ainfo) == -1 && errno == EFAULT);
+
+  // Keep byte-prefix copy semantics on 44-byte buffer (verified on arm64 macOS XNU:
+  // getaudit_addr(rw, 44) returns 0 and writes the low 4 bytes of flags at offset 40).
+  uint8_t ainfo44[44] = {0};
+  assert(bsd(BSD_getaudit_addr, (long)ainfo44, sizeof ainfo44, 0) == 0);
+
+  uint8_t counts[16] = {0};
+  assert(bsd(BSD_thread_selfcounts, 1, (long)counts, sizeof counts) == 0);
+  void* big_rw = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  assert(big_rw != MAP_FAILED);
+  assert(bsd(BSD_thread_selfcounts, 1, (long)big_rw, 16384) == 0);
+  assert(munmap(big_rw, 16384) == 0);
+  errno = 0;
+  assert(bsd(BSD_thread_selfcounts, 1, (long)bad, sizeof counts) == -1 && errno == EFAULT);
+  errno = 0;
+  assert(bsd(BSD_thread_selfcounts, 1, (long)ro, sizeof counts) == -1 && errno == EFAULT);
+
+  // os_fault_with_payload (B_os_fault_with_payload = 529 in kernel/gen/trap_names.inc):
+  // real arm64 macOS XNU returns 0 without failing when the reason string is unreadable.
+  #pragma clang diagnostic push
+  #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  assert(syscall(529, 0, 0, 0, 0, bad, 0) == 0);
+  #pragma clang diagnostic pop
+
   assert(munmap(bad, page) == 0);
+  assert(munmap(ro, page) == 0);
   puts("done");
 }

@@ -17,6 +17,11 @@ namespace idroid::memobj {
 
 // Creates the shared table (first process, before any fork).
 void init();
+// Starts the background orphan-entry collector thread in PID 1 (launchd).
+// Without it (tests or standalone runs), threshold collection stays synchronous.
+void start_collector();
+// Stops and joins the background collector thread if started by this process (for tests).
+void stop_collector();
 
 // A memory entry port's kobject data: the entry's index, and above it the protections the
 // port does not give, as XNU's named entry keeps a protection of its own: an entry made read
@@ -64,6 +69,9 @@ int remap_remote(int target_task, uint64_t* addr, uint64_t size, uint64_t mask, 
                  uint64_t src, bool copy, int* cur, int* max, bool prot_inout = false);
 // Async-signal-safe SIGSEGV hook for lazily realizing cross-task mappings.
 bool on_remote_fault(uint64_t addr);
+// Whether addr lies in a cross-task mapping of this task's that has not been touched yet: it
+// is mapped, though the allocator does not have it before the first access. Takes no lock.
+bool remote_pending(uint64_t addr);
 // Releases any pending cross-task mappings owned by a dying task.
 void task_gone(int task);
 

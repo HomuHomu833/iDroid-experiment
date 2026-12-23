@@ -43,8 +43,18 @@ namespace {
 using namespace idroid::gen;
 namespace d = idroid::darwin;
 
-template <typename T>
-T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
+bool zero_guest(uint64_t dst, size_t n) {
+  if (!n) return true;
+  if (!vm::range_in_guest(dst, n)) return false;
+  static constexpr uint8_t kZeros[256] = {};
+  while (n > 0) {
+    size_t chunk = n < sizeof kZeros ? n : sizeof kZeros;
+    if (!copy_out(dst, kZeros, chunk)) return false;
+    dst += chunk;
+    n -= chunk;
+  }
+  return true;
+}
 
 std::atomic<uint64_t> g_next_coalition{100};
 
@@ -138,16 +148,19 @@ void audit_make_room(AuditTable* t, int32_t requested) {
   }
 }
 
-void audit_write_addr(const AuditSession& s, uint8_t* dst, size_t len) {
-  memset(dst, 0, len);
-  if (len >= 4) memcpy(dst + 0, &s.auid, 4);
-  if (len >= 12) {
-    memcpy(dst + 4, &s.mask_s, 4);
-    memcpy(dst + 8, &s.mask_f, 4);
-  }
-  if (len >= 36) memcpy(dst + 12, s.termid, 24);
-  if (len >= 40) memcpy(dst + 36, &s.asid, 4);
-  if (len >= 48) memcpy(dst + 40, &s.flags, 8);
+bool copy_out_audit_addr(const AuditSession& s, uint64_t dst, size_t len) {
+  if (!vm::range_in_guest(dst, len)) return false;
+  uint8_t buf[48] = {};
+  memcpy(buf + 0, &s.auid, 4);
+  memcpy(buf + 4, &s.mask_s, 4);
+  memcpy(buf + 8, &s.mask_f, 4);
+  memcpy(buf + 12, s.termid, 24);
+  memcpy(buf + 36, &s.asid, 4);
+  memcpy(buf + 40, &s.flags, 8);
+  size_t head = len < sizeof buf ? len : sizeof buf;
+  if (head && !copy_out(dst, buf, head)) return false;
+  if (len > sizeof buf && !zero_guest(dst + sizeof buf, len - sizeof buf)) return false;
+  return true;
 }
 
 void persona_fill(uint8_t* info, uint32_t id, int32_t type, uint32_t uid, const char* name) {
@@ -206,7 +219,7 @@ Sys fileport_makeport(int fd, uint64_t name_out) {
     return Sys::fail(d::err(error));
   }
   uint32_t name = ipc::kobject_port(mig::Kobj::kFileport, key);
-  if (!name || idroid_guest_store32(gp<void>(name_out), name) < 0) {
+  if (!name || idroid_guest_store32(reinterpret_cast<void*>(name_out), name) < 0) {
     if (name) ipc::port_deallocate(name);
     else fileport::port_gone(key);
     return Sys::fail(name ? d::EFAULT_ : d::ENOMEM_);
@@ -237,59 +250,95 @@ Sys persona_call(const uint64_t* a) {
   if (op == 6 && a[3] && !copy_in(&about, a[3], 4)) return Sys::fail(d::EFAULT_);
   if (op == 10 && a[3] && !copy_in(&about, a[3] + 20, 4)) return Sys::fail(d::EFAULT_);
   uint32_t current = proc::persona_of_pid(about);
-  shm::Hold h(t->lock);
-  auto id_of = [&](int i) { uint32_t v; memcpy(&v, t->info[i] + 4, 4); return v; };
-  auto type_of = [&](int i) { int32_t v; memcpy(&v, t->info[i] + 8, 4); return v; };
+  auto id_of_buf = [](const uint8_t* buf) { uint32_t v; memcpy(&v, buf + 4, 4); return v; };
+  auto type_of_buf = [](const uint8_t* buf) { int32_t v; memcpy(&v, buf + 8, 4); return v; };
   switch (op) {
     case 1: case 2: {  // ALLOC, PALLOC
-      if (!a[2] || t->n >= 64) return Sys::fail(d::EINVAL_);
+      if (!a[2]) return Sys::fail(d::EINVAL_);
       uint8_t info[348];
-      memcpy(info, gp<uint8_t>(a[2]), sizeof info);
+      if (!copy_in(info, a[2], sizeof info)) return Sys::fail(d::EFAULT_);
       uint32_t id;
-      memcpy(&id, info + 4, 4);
-      if (id == 0 || id == 0xffffffffu) id = 1000 + t->next_id++;  // PERSONA_ID_NONE: kernel picks
-      memcpy(info + 4, &id, 4);
-      memcpy(t->info[t->n++], info, sizeof info);
-      if (a[3]) memcpy(gp<uint8_t>(a[3]), &id, 4);
-      ILOG(kLoad, "persona alloc id %u type %d", id, type_of(t->n - 1));
+      {
+        shm::Hold h(t->lock);
+        if (t->n >= 64) return Sys::fail(d::EINVAL_);
+        memcpy(&id, info + 4, 4);
+        const bool picked = (id == 0 || id == 0xffffffffu);
+        if (picked) id = 1000 + t->next_id;  // PERSONA_ID_NONE: kernel picks
+        memcpy(info + 4, &id, 4);
+        if (a[3] && !copy_out(a[3], &id, 4)) return Sys::fail(d::EFAULT_);
+        if (picked) ++t->next_id;
+        memcpy(t->info[t->n++], info, sizeof info);
+      }
+      ILOG(kLoad, "persona alloc id %u type %d", id, type_of_buf(info));
       return Sys::ok(0);
     }
     case 3: {  // DEALLOC (id*)
       uint32_t id = 0;
-      if (a[3]) memcpy(&id, gp<uint8_t>(a[3]), 4);
-      for (int i = 0; i < t->n; ++i)
-        if (id_of(i) == id) { memmove(t->info[i], t->info[i + 1], 348 * (t->n - i - 1)); --t->n; return Sys::ok(0); }
+      if (a[3] && !copy_in(&id, a[3], 4)) return Sys::fail(d::EFAULT_);
+      shm::Hold h(t->lock);
+      for (int i = 0; i < t->n; ++i) {
+        if (id_of_buf(t->info[i]) == id) {
+          memmove(t->info[i], t->info[i + 1], 348 * (t->n - i - 1));
+          --t->n;
+          return Sys::ok(0);
+        }
+      }
       return Sys::fail(d::ESRCH_);
     }
     case 4: case 6: case 10: {  // GET (own id), PIDINFO (pid*), PIDINFO by audit token
-      for (int i = 0; i < t->n; ++i) {
-        if (id_of(i) != current) continue;
-        if (op == 4 && a[3]) memcpy(gp<uint8_t>(a[3]), &current, 4);
-        if (op != 4 && a[2]) memcpy(gp<uint8_t>(a[2]), t->info[i], 348);
-        return Sys::ok(0);
+      uint8_t snap[348];
+      bool found = false;
+      {
+        shm::Hold h(t->lock);
+        for (int i = 0; i < t->n; ++i) {
+          if (id_of_buf(t->info[i]) != current) continue;
+          memcpy(snap, t->info[i], sizeof snap);
+          found = true;
+          break;
+        }
       }
-      return Sys::fail(d::ESRCH_);  // no persona, or it is gone
+      if (!found) return Sys::fail(d::ESRCH_);  // no persona, or it is gone
+      if (op == 4 && a[3] && !copy_out(a[3], &current, 4)) return Sys::fail(d::EFAULT_);
+      if (op != 4 && a[2] && !copy_out(a[2], snap, sizeof snap)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(0);
     }
     case 5: {  // INFO (id*, 0: the caller's) -> info
       uint32_t id = 0;
-      if (a[3]) memcpy(&id, gp<uint8_t>(a[3]), 4);
+      if (a[3] && !copy_in(&id, a[3], 4)) return Sys::fail(d::EFAULT_);
       if (!id) id = current;
-      for (int i = 0; i < t->n; ++i)
-        if (id_of(i) == id) { if (a[2]) memcpy(gp<uint8_t>(a[2]), t->info[i], 348); return Sys::ok(0); }
-      return Sys::fail(d::ESRCH_);
+      uint8_t snap[348];
+      bool found = false;
+      {
+        shm::Hold h(t->lock);
+        for (int i = 0; i < t->n; ++i) {
+          if (id_of_buf(t->info[i]) == id) {
+            memcpy(snap, t->info[i], sizeof snap);
+            found = true;
+            break;
+          }
+        }
+      }
+      if (!found) return Sys::fail(d::ESRCH_);
+      if (a[2] && !copy_out(a[2], snap, sizeof snap)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(0);
     }
     case 7: case 9: {  // FIND (by name/uid in info), FIND_BY_TYPE (info->persona_type)
       int32_t want_type = -1;
-      if (op == 9 && a[2]) memcpy(&want_type, gp<uint8_t>(a[2]) + 8, 4);
+      if (op == 9 && a[2] && !copy_in(&want_type, a[2] + 8, 4)) return Sys::fail(d::EFAULT_);
       uint64_t cap = 0;
-      if (a[4]) memcpy(&cap, gp<uint8_t>(a[4]), 8);
+      if (a[4] && !copy_in(&cap, a[4], 8)) return Sys::fail(d::EFAULT_);
+      uint32_t ids[64];
       uint64_t found = 0;
-      for (int i = 0; i < t->n; ++i) {
-        if (op == 9 && type_of(i) != want_type) continue;
-        if (a[3] && found < cap) { uint32_t id = id_of(i); memcpy(gp<uint8_t>(a[3]) + 4 * found, &id, 4); }
-        ++found;
+      {
+        shm::Hold h(t->lock);
+        for (int i = 0; i < t->n; ++i) {
+          if (op == 9 && type_of_buf(t->info[i]) != want_type) continue;
+          ids[found++] = id_of_buf(t->info[i]);
+        }
       }
-      if (a[4]) memcpy(gp<uint8_t>(a[4]), &found, 8);
+      uint64_t to_copy = found < cap ? found : cap;
+      if (a[3] && to_copy && !copy_out(a[3], ids, to_copy * 4)) return Sys::fail(d::EFAULT_);
+      if (a[4] && !copy_out(a[4], &found, 8)) return Sys::fail(d::EFAULT_);
       return Sys::ok(0);
     }
     default:
@@ -698,12 +747,15 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         if (!a[1] || len < 48) { *out = Sys::fail(d::EINVAL_); return true; }
         int32_t req = 0;
         if (!copy_in(&req, a[1] + 36, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
-        auto* t = audit_table();
-        shm::Hold h(t->lock);
-        auto* s = audit_find_locked(t, req ? req : proc::asid());
-        if (!s) { *out = Sys::fail(d::EINVAL_); return true; }
-        audit_write_addr(*s, gp<uint8_t>(a[1]), len);
-        *out = Sys::ok(0);
+        AuditSession snap{};
+        {
+          auto* t = audit_table();
+          shm::Hold h(t->lock);
+          auto* s = audit_find_locked(t, req ? req : proc::asid());
+          if (!s) { *out = Sys::fail(d::EINVAL_); return true; }
+          snap = *s;
+        }
+        *out = copy_out_audit_addr(snap, a[1], len) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
         return true;
       }
       if (cmd == 39 /*A_GETSFLAGS*/) {
@@ -735,14 +787,17 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         if (!a[1] || len < 44) { *out = Sys::fail(d::EINVAL_); return true; }
         int32_t pid = 0;
         if (!copy_in(&pid, a[1], 4)) { *out = Sys::fail(d::EFAULT_); return true; }
-        auto* t = audit_table();
-        shm::Hold change(t->changes);
-        int32_t id = proc::asid_of_pid(pid);
-        shm::Hold h(t->lock);
-        auto* s = audit_find_locked(t, id);
-        if (!s) { *out = Sys::fail(d::EINVAL_); return true; }
-        audit_write_addr(*s, gp<uint8_t>(a[1]) + 4, len - 4);
-        *out = Sys::ok(0);
+        AuditSession snap{};
+        {
+          auto* t = audit_table();
+          shm::Hold change(t->changes);
+          int32_t id = proc::asid_of_pid(pid);
+          shm::Hold h(t->lock);
+          auto* s = audit_find_locked(t, id);
+          if (!s) { *out = Sys::fail(d::EINVAL_); return true; }
+          snap = *s;
+        }
+        *out = copy_out_audit_addr(snap, a[1] + 4, len - 4) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
         return true;
       }
       *out = Sys::ok(0);
@@ -1000,11 +1055,18 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_audit_session_port: {
       if (!a[1]) { *out = Sys::fail(d::EFAULT_); return true; }
-      shm::Hold change(audit_table()->changes);
-      int32_t req = static_cast<int32_t>(a[0]);
-      uint64_t asid = (req > 0) ? static_cast<uint64_t>(req) : static_cast<uint64_t>(proc::asid());
-      uint32_t port = ipc::kobject_port(mig::Kobj::kAuditSession, asid);
-      memcpy(gp<uint8_t>(a[1]), &port, 4);
+      uint32_t port = 0;
+      {
+        shm::Hold change(audit_table()->changes);
+        int32_t req = static_cast<int32_t>(a[0]);
+        uint64_t asid = (req > 0) ? static_cast<uint64_t>(req) : static_cast<uint64_t>(proc::asid());
+        port = ipc::kobject_port(mig::Kobj::kAuditSession, asid);
+      }
+      if (!copy_out(a[1], &port, 4)) {
+        ipc::port_deallocate(port);
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
       *out = Sys::ok(0);
       return true;
     }
@@ -1028,20 +1090,22 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_getaudit_addr:
-      if (a[0] && a[1]) {
-        auto* t = audit_table();
-        shm::Hold h(t->lock);
-        auto* s = audit_find_locked(t, proc::asid());
-        if (s) {
-          audit_write_addr(*s, gp<uint8_t>(a[0]), a[1]);
-        } else {
-          memset(gp<uint8_t>(a[0]), 0, a[1]);
-          int32_t def = -1;
-          if (a[1] >= 4) memcpy(gp<uint8_t>(a[0]), &def, 4);
-          if (a[1] >= 40) {
-            int32_t id = proc::asid();
-            memcpy(gp<uint8_t>(a[0]) + 36, &id, 4);
+      if (a[1]) {
+        AuditSession snap{};
+        {
+          auto* t = audit_table();
+          shm::Hold h(t->lock);
+          auto* s = audit_find_locked(t, proc::asid());
+          if (s) {
+            snap = *s;
+          } else {
+            snap.auid = -1;
+            snap.asid = proc::asid();
           }
+        }
+        if (!copy_out_audit_addr(snap, a[0], a[1])) {
+          *out = Sys::fail(d::EFAULT_);
+          return true;
         }
       }
       *out = Sys::ok();
@@ -1072,14 +1136,24 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_thread_selfcounts:
-      if (a[1] && a[2]) memset(gp<uint8_t>(a[1]), 0, a[2]);
+      if (a[2] && (!a[1] || !zero_guest(a[1], a[2]))) { *out = Sys::fail(d::EFAULT_); return true; }
       *out = Sys::ok();
       return true;
-    case B_os_fault_with_payload:
+    case B_os_fault_with_payload: {
+      // Real arm64 macOS XNU returns 0 without failing when the reason string is unreadable.
+      char reason[256] = {};
+      if (a[4]) {
+        for (size_t i = 0; i + 1 < sizeof reason; ++i) {
+          char ch = 0;
+          if (!copy_in(&ch, a[4] + i, 1) || !ch) break;
+          reason[i] = ch;
+        }
+      }
       logf("ikernel: os_fault_with_payload ns %llu code %#llx: %s", (unsigned long long)a[0],
-           (unsigned long long)a[1], a[4] ? reinterpret_cast<const char*>(a[4]) : "");
+           (unsigned long long)a[1], reason);
       *out = Sys::ok();
       return true;
+    }
     case B_gethostuuid: {
       // (uuid_t, timespec*): the platform UUID (IOPlatformUUID), shared with IOKit
       if (!copy_out(a[0], device_id::uuid_bytes(identity::mac()), 16)) {

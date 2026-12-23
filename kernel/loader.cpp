@@ -1318,6 +1318,23 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   std::vector<uint8_t> command_bytes(sizeofcmds);
   uint8_t* cmds = command_bytes.data();
   if (!pread_all(fd, cmds, sizeofcmds, base + macho::kHeaderSize)) { close(fd); return 8; }
+  // Code the App Store encrypted is refused before anything of the file is mapped.
+  for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
+    uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
+    if (!size) { close(fd); return 8; }
+    if (cmd == macho::kEncryptionInfo || cmd == macho::kEncryptionInfo64) {
+      uint32_t at = 0, len = 0;
+      if (int e = macho::encrypted_errno(cmds + off, size, &at, &len)) {
+        // Say why: the errno alone reads like a broken file.
+        if (e == 80 /* EAUTH */)
+          logf("ikernel: %s is still encrypted by the App Store (%#x bytes at %#x): it cannot run",
+               guest_path, len, at);
+        close(fd);
+        return e;
+      }
+    }
+    off += size;
+  }
   uint64_t mh = 0, entry = 0;
   uint32_t platform = 2;
   uint8_t cdhash[20] = {};

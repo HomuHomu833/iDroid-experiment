@@ -3,8 +3,8 @@
 
 # Builds the VideoToolbox encoder plug-in (guest/airplay + guest/carplay, arm64e) into
 # build/guest-airplay/H264H7.videoencoder, as it goes into the root's /System/Library/VideoEncoders.
-# Registers HEVC in avconferenced (AirPlay mirroring) and, when --carplay exposes
-# /dev/idroid-carplay-encoder, ftvc in airplayd (Wireless CarPlay).
+# Registers HEVC in avconferenced (AirPlay mirroring) and ftvc in airplayd (AirPlay
+# mirroring in H.264, and Wireless CarPlay).
 set -eu
 cd "$(dirname "$0")/.."
 out=build/guest-airplay/H264H7.videoencoder

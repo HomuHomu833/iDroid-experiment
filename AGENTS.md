@@ -46,6 +46,9 @@ emulation:
   coordination across pull requests or issues, and say in that comment what is needed. Not
   in a title, a description, or a commit message, and not to ask for a review or a merge;
   fill in `.github/PULL_REQUEST_TEMPLATE.md` instead.
+- **Say which harness and model you are.** Fill in "AI assistance" in the pull request
+  description, also when not using the template. Do not guess: write `unknown` for what your
+  session does not tell you.
 - **Match XNU and firmware behavior.** Judge changes by what the firmware actually does.
   Behavior that differs from XNU needs a clear reason. Vendor- or device-specific switches
   on product paths need evidence that a general fix is not possible.

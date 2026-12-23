@@ -846,6 +846,7 @@ final class Kernel {
         }
         if (end == End.UNKNOWN) {
             if (child != null) closeVideo();  // leave unexpected exits to the boot watcher
+            BackgroundService.dropAudio();
             WifiLink.stop();
             return child != null ? status : -1;
         }

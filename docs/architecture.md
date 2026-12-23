@@ -584,10 +584,11 @@ The normal default network remains under Android's control. The mDNS
 responder chooses its source per datagram.
 
 The option also restores the phone's CarPlay launch jobs through
-`fwprep job -carplay` and exposes `/dev/idroid-carplay-encoder` to
-`airplayd` so the `H264H7.videoencoder` plug-in registers `ftvc` on
-this boot. The phone's separate HEVC mirroring and camera paths
-continue to use their existing devices.
+`fwprep job -carplay`. The display's encoder does not depend on it: on any
+iPhone boot the kernel exposes `/dev/idroid-carplay-encoder` to `airplayd`
+and the `H264H7.videoencoder` plug-in registers `ftvc` there, which screen
+mirroring uses too when `airplayd` encodes H.264 itself. The phone's separate
+HEVC mirroring and camera paths continue to use their existing devices.
 
 #### Low energy discovery
 
@@ -770,7 +771,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `fw/` | `isa_census.py` (which instructions the firmware's cache uses) |
 | `tools/fwprep/` | firmware preparation (Go), on device and host alike: AEA/APFS extraction, shared cache (`cache.go`), IOKit registry (`registry.go`), Data volume (`data.go`), launchd job cache (`launchd.go`); built by `scripts/build-fwprep.sh` |
 | `tools/` | `panel.py` (panel and audio link client), `display-relay.c`, `gen_logo.py`, `gen_mig_names.py`, `gen_trap_names.py` |
-| `guest/airplay/` | VideoToolbox encoder plug-in (`H264H7.videoencoder`) for AirPlay HEVC mirroring and opt-in CarPlay `ftvc` ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
+| `guest/airplay/` | VideoToolbox encoder plug-in (`H264H7.videoencoder`) for AirPlay HEVC mirroring and `ftvc` (H.264, AirPlay and CarPlay) ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |

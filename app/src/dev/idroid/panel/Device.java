@@ -218,8 +218,10 @@ enum Device {
                 && c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(MainActivity.NAV_BAR, false)) {
             navigation = navigationHeight(c, d, longSide);
         }
+        boolean immersive = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(PhoneDisplay.IMMERSIVE, false);
         return new PhoneDisplay(points, quality, power != null && power.isPowerSaveMode(),
-                Math.min(w, h), longSide, navigation);
+                Math.min(w, h), longSide, navigation, immersive);
     }
 
     /** The persistent navigation bar in physical pixels, independent of transient visibility. */

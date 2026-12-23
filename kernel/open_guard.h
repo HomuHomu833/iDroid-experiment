@@ -10,5 +10,8 @@ namespace idroid::trap {
 // g_pending_opens for replacement checks and cleanup in the child.
 inline Lock g_open_lock;
 inline bool g_execing = false;  // guarded by g_open_lock
+// Active /proc/<pid>/maps fd held by memobj's background collector (guarded by g_open_lock):
+// protected from guest close/dup2 and closed in forked children by open_after_fork(true).
+inline int g_collector_fd = -1;
 
 }  // namespace idroid::trap

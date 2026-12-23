@@ -251,6 +251,160 @@ int main() {
   }
   puts("ok group kill wakes the parent's observer");
 
+  // Signal permission: a uid-501 process (pid 50) and a root-owned one (pid 60).
+  static p::Table perm{};
+  p::g = &perm;
+  auto& sender = perm.procs[0];
+  sender.used = true;
+  sender.pid = sender.pgid = sender.sid = 50;
+  sender.host_pid = 1000050;
+  sender.cred = {501, 501, 501, 501, 501, 501};
+  auto& other = perm.procs[1];
+  other.used = true;
+  other.pid = other.pgid = other.sid = 60;
+  other.host_pid = 1000060;
+  other.suspend_count = 1;
+  other.sig_watched = true;
+  int bad = 0;
+  auto expect = [&](const char* what, int pid, int sig, int posix, int err, int host_calls) {
+    calls = 0;
+    idroid::trap::Ctx c{};
+    uint64_t args[] = {static_cast<uint64_t>(static_cast<int64_t>(pid)), static_cast<uint64_t>(sig),
+                       static_cast<uint64_t>(posix)};
+    const int got = p::kill(c, args).err;
+    if (got != err || calls != host_calls) {
+      fprintf(stderr, "permission: %s: err %d (want %d), %d host calls (want %d)\n", what, got, err,
+              calls, host_calls);
+      bad = 1;
+    }
+  };
+  auto require = [&](const char* what, bool ok) {
+    if (!ok) {
+      fprintf(stderr, "permission: %s\n", what);
+      bad = 1;
+    }
+  };
+  const int eperm = idroid::darwin::EPERM_, esrch = idroid::darwin::ESRCH_;
+
+  expect("probe of a root process", 60, 0, 1, eperm, 0);
+  expect("SIGKILL of a root process", 60, 9, 1, eperm, 0);
+  expect("SIGCONT from another session", 60, kContinue, 1, eperm, 0);
+  require("a refused signal was posted or resumed the target",
+          !other.sig_posted[9] && !other.sig_posted[kContinue] && other.suspend_count == 1 &&
+              !other.suspend_seq.load() && !other.killed);
+  expect("group of refused members, POSIX", -60, 9, 1, eperm, 0);
+  expect("group of refused members", -60, 9, 0, esrch, 0);
+  expect("group SIGCONT from another session", -60, kContinue, 1, eperm, 0);
+  require("a refused group signal touched a member",
+          !other.sig_posted[9] && other.suspend_count == 1 && !other.killed);
+
+  other.sid = sender.sid;
+  expect("SIGTERM within a session", 60, 15, 1, eperm, 0);
+  expect("SIGCONT within a session", 60, kContinue, 1, 0, 1);
+  require("SIGCONT did not resume", !other.suspend_count);
+  other.sid = 60;
+
+  other.cred = {0, 501, 0, 0, 0, 0};
+  expect("only the target's effective uid matches", 60, 9, 1, eperm, 0);
+  other.cred = {0, 0, 501, 0, 0, 0};
+  expect("saved uid matches", 60, 0, 1, 0, 0);
+  other.cred = {501, 0, 0, 0, 0, 0};
+  expect("real uid matches", 60, 15, 1, 0, 1);
+  sender.cred = {501, 502, 502, 501, 501, 501};
+  expect("sender's real uid matches", 60, 15, 1, 0, 1);
+  sender.cred = {502, 501, 502, 501, 501, 501};
+  expect("sender's effective uid matches", 60, 15, 1, 0, 1);
+  sender.cred = {501, 501, 501, 501, 501, 501};
+  other.cred = {0, 0, 0, 0, 0, 0};
+
+  other.exited = true;
+  expect("unreaped exited process", 60, 0, 1, 0, 0);
+  // No signal of any number reaches it, from a sender refused while it ran or from root.
+  const uint32_t term_posts = other.sig_posted[15], kill_posts = other.sig_posted[9];
+  const uint32_t cont_posts = other.sig_posted[kContinue];
+  other.suspend_count = 1;
+  expect("SIGTERM to an exited process", 60, 15, 1, 0, 0);
+  expect("SIGKILL to an exited process", 60, 9, 1, 0, 0);
+  expect("SIGCONT to an exited process", 60, kContinue, 1, 0, 0);
+  sender.cred = {0, 0, 0, 0, 0, 0};
+  expect("root SIGKILL to an exited process", 60, 9, 1, 0, 0);
+  sender.cred = {501, 501, 501, 501, 501, 501};
+  require("an exited process was posted to, resumed or marked",
+          other.sig_posted[15] == term_posts && other.sig_posted[9] == kill_posts &&
+              other.sig_posted[kContinue] == cont_posts && other.suspend_count == 1 && !other.killed);
+  other.suspend_count = 0;
+  other.exited = false;
+
+  // A group with a member the sender may signal: only that one is signalled.
+  auto& peer = perm.procs[2];
+  peer.used = true;
+  peer.pid = 61;
+  peer.pgid = 60;
+  peer.sid = 61;
+  peer.host_pid = 1000061;
+  peer.cred = sender.cred;
+  other.sig_posted[9] = 0;
+  expect("mixed group", -60, 9, 0, 0, 1);
+  require("mixed group signalled the wrong member",
+          target == peer.host_pid && peer.killed && !other.killed && !other.sig_posted[9]);
+  peer.killed = false;
+  expect("mixed group, POSIX", -60, 9, 1, 0, 1);
+  // The sender alone is allowed, and has no handler: still success.
+  sender.pgid = 60;
+  peer.used = false;
+  expect("own group with only itself allowed", 0, 15, 1, 0, 0);
+  sender.pgid = 50;
+
+  // Pid 1 is signalled by itself only, and a group signal leaves it out.
+  auto& launchd = perm.procs[3];
+  launchd.used = true;
+  launchd.pid = launchd.pgid = launchd.sid = 1;
+  launchd.host_pid = 1000001;
+  launchd.cred = sender.cred;
+  expect("pid 1 from its own uid", 1, 0, 1, eperm, 0);
+  sender.cred = {0, 0, 0, 0, 0, 0};
+  expect("pid 1 from root", 1, 0, 1, eperm, 0);
+  expect("pid 1 from root, SIGKILL", 1, 9, 1, eperm, 0);
+  launchd.sid = sender.sid;
+  expect("pid 1 SIGCONT within a session", 1, kContinue, 1, eperm, 0);
+  launchd.pgid = 60;
+  expect("root's group signal with pid 1 in the group", -60, 15, 1, 0, 1);
+  require("group signal reached pid 1", target == other.host_pid);
+  other.used = false;
+  expect("group of pid 1 alone, POSIX", -60, 9, 1, eperm, 0);
+  launchd.pgid = 1;
+
+  // A group exists while an exited member is unreaped; a reservation is not yet a member.
+  other.used = other.exited = true;
+  expect("group of zombies, POSIX", -60, 9, 1, eperm, 0);
+  expect("group of zombies", -60, 9, 0, esrch, 0);
+  other.used = other.exited = false;  // reaped
+  expect("group whose members were reaped", -60, 9, 1, esrch, 0);
+  other.used = true;
+  other.host_pid = 0;
+  expect("group of one reservation", -60, 9, 1, esrch, 0);
+  other.host_pid = 1000060;
+  expect("missing group", -4000, 0, 1, esrch, 0);
+
+  // An identity the thread assumed counts for one process, not for a group.
+  sender.cred = {501, 501, 501, 501, 501, 501};
+  p::t_assumed_by = sender.pid;
+  p::t_cred = {0, 0, 0, 0, 0, 0};
+  expect("thread assumed root, one process", 60, 9, 1, 0, 1);
+  expect("thread assumed root, group", -60, 9, 1, eperm, 0);
+  require("may_signal and the thread's identity", p::may_signal(60, 9));
+  sender.cred = {0, 0, 0, 0, 0, 0};
+  p::t_cred = {501, 501, 501, 501, 501, 501};
+  expect("thread assumed uid 501, one process", 60, 9, 1, eperm, 0);
+  expect("thread assumed uid 501, group", -60, 9, 1, 0, 1);
+  require("may_signal and the thread's identity", !p::may_signal(60, 9));
+  p::t_assumed_by = 0;
+  p::g_self = 3;
+  expect("pid 1 signals itself", 1, 0, 1, 0, 0);
+  p::g_self = 0;
+  if (bad || perm.lock.s_.load()) return 1;
+  puts("ok signal permission");
+
   // A deferred wake survives another thread beginning the poster's exit. The poster bumps a
   // sleeping watcher's word under the lock (as post_signal does) while a sibling thread
   // quiesces the process to exit: the unlock must not park it before it sends the wake.

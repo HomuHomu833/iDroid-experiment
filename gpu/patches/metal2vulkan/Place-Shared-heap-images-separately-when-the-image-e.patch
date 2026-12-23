@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lancy <i@lancy.me>
+Date: Wed, 23 Dec 2026 04:10:20 +0000
+Subject: [PATCH] Place Shared heap images separately when the image excludes
+ the Shared type
+
+The Vulkan integrated device type does not guarantee that an optimal image accepts host-cached buffer memory. Use the existing separate placement where its memory mask requires it. Keep the Private size query, range checks, block lifetime and heap hazards. An image placed this way does not alias the heap bytes.
+
+Advance RUNTIME_VERSION to 2662 because the same workload can now place
+a Shared heap texture that previously returned Gap::HeapTexture.
+
+Upstream-Status: Pending
+Signed-off-by: Lancy <i@lancy.me>
+---
+ crates/metal2vulkan-runtime/README.md         |  16 +--
+ .../src/tests/sampling.rs                     | 110 +++++++-----------
+ crates/metal2vulkan-runtime/src/texture.rs    |  45 ++++---
+ crates/metal2vulkan/src/cache/mod.rs          |   2 +-
+ 4 files changed, 74 insertions(+), 99 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 03b6c83a113e7dfddb4cf564c26c8c86967d9c88..d5739c43ef591e2e695e1e4ec22d467d38973d51 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -2663,15 +2663,15 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+   answers differ by device, so the consumer places by this device's, and are the same for every
+   storage mode. An image the device requires an allocation of its own for, or whose memory types
+   leave out the heap's (`VkMemoryRequirements::memoryTypeBits`), is `Gap::HeapTexture`: at the
+-  size query, the Private type; at the placement, the block's class's type (a Shared heap's on a
+-  device without unified memory, below: the size query's answer).
++  size query, the Private type; at placement in a pooled Shared heap whose type is excluded,
++  the Private type as well, using the separate image below.
+   `Device::new_heap_texture(descriptor, index, heap, offset)` binds the texture's image at that
+   offset in the heap, where the consumer's own placement put it: no allocation and no texture
+   block, the bytes those the memory holds, as Metal does not zero heap textures. In a Shared
+   block on a device with unified memory (`Device::has_unified_memory`, Vulkan's device type
+   integrated or CPU) the image is the device's optimal image, bound in the Shared type's memory
+-  as one in a Private block is in the Private type's. On a device without it, whose Shared memory
+-  is system memory it reaches across its link, a Shared heap's texture is an optimal image of
++  when the image accepts that type. Where the optimal image excludes the pooled Shared type,
++  or on a device without unified memory, a Shared heap's texture is an optimal image of
+   its own in device memory, made as `Device::new_texture` makes one but not zeroed, and its range
+   in the heap is left unused: it takes a place in a texture block or an allocation of its own,
+   which spills as a texture's does, it aliases no other resource of the heap, and no write of
+@@ -3620,12 +3620,8 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+   27.3 (the known gaps of the macOS release), which describes none of the values from 630 to 645
+   (`BGRA10Unorm`, its packed, sRGB, PQ and HLG forms, `R10UintX6`, `RG10UintX12` and the rest); an
+   Apple M4 under 27.0.1 describes them.
+-- On a device with unified memory, a texture in a Shared heap is placed only where the device's
+-  optimal image of it takes the Shared memory type with no allocation of its own; elsewhere its
+-  placement is `Gap::HeapTexture`, which the consumer counts. lavapipe, the Radeon 780M and the
+-  Iris Xe (Mesa 26.2.6) take it. A device without unified memory makes it as an image of its own
+-  (below), whether or not its images take the Shared type.
+-- On a device without unified memory, a Shared heap's texture is an image of its own in device
++- Without unified memory, or when the optimal image excludes the pooled Shared memory
++  type, a Shared heap's texture is an image of its own in device
+   memory, and its range in the heap is left unused, where a Mac whose Metal makes Shared heap
+   textures has unified memory and the heap's memory is the textures'. So the device memory a
+   program's Shared heaps' textures take is the sum of their images' sizes, on top of the heaps'
+diff --git a/crates/metal2vulkan-runtime/src/tests/sampling.rs b/crates/metal2vulkan-runtime/src/tests/sampling.rs
+index 28465f43ca44a7887388c44851e9c12d52aefbd5..3a118d20dd7d1ab478fda07b1dc27f69ae4afae2 100644
+--- a/crates/metal2vulkan-runtime/src/tests/sampling.rs
++++ b/crates/metal2vulkan-runtime/src/tests/sampling.rs
+@@ -15,8 +15,8 @@
+ //! samples and writes it through views at their own indices, twins and a view of a view among
+ //! them, while a texture shaders reach made without an index is still refused. Textures placed in
+ //! a heap of a Shared block are written, read back and sampled: on a device with unified memory
+-//! in the heap's memory where the device's image takes the Shared memory type, and
+-//! `Gap::HeapTexture` where it does not; on a device without it, and through the two-copy view,
++//! in the heap's memory where the device's image takes the Shared memory type, otherwise, as on a
++//! device without unified memory and through the two-copy view,
+ //! as images of their own, which the host's bytes over their range leave as they were.
+ //!
+ //! `llvm-as` assembles the kernels; without it the test skips visibly.
+@@ -31,7 +31,7 @@ mod on_device {
+     use crate::texture::TextureObject;
+     use crate::{
+         CommandBuffer, CommandBufferStatus, CommandQueue, ComputePipelineDescriptor,
+-        ComputePipelineState, Device, DispatchType, Error, FunctionDescriptor, Gap, HeapRange,
++        ComputePipelineState, Device, DispatchType, Error, FunctionDescriptor, HeapRange,
+         IndexClass, Library, Limit, MemoryClass, NumberedSampler, PixelFormat, Refusal, Region,
+         SamplerDescriptor, SamplerMinMagFilter, SamplerState, StageSource, StorageMode, Texture,
+         TextureDescriptor, TextureType, TextureUsage,
+@@ -577,7 +577,7 @@ mod on_device {
+     /// descriptor on every device, alike in both forms. With unified memory, where the device's image of it takes the
+     /// Shared memory type with no allocation of its own (the Vulkan query,
+     /// `Device::heap_image_fits`), a source and a target placed first-fit by its answers allocate
+-    /// nothing; where the query excludes the type, the placement is `Gap::HeapTexture`. Without
++    /// nothing. An image that excludes the type gets its own storage. Without
+     /// unified memory each is an image of its own whatever the query answers, in no heap's
+     /// memory and in the heap's use (`use_heap` covers it); a placement past the heap's end or
+     /// off the answer's alignment is `Refusal::HeapTexturePlace`, as in the heap's memory; and
+@@ -647,31 +647,6 @@ mod on_device {
+                 }
+             }
+             let fits = descriptors.map(|d| device.heap_image_fits(&d, MemoryClass::Shared));
+-            if unified && fits != [true, true] {
+-                for (d, fits) in descriptors.iter().zip(fits) {
+-                    if fits {
+-                        continue;
+-                    }
+-                    let placed = device.new_heap_texture(d, Some(1), heap, 0).map(drop);
+-                    assert!(
+-                        matches!(
+-                            placed,
+-                            Err(Error::Unsupported(Gap::HeapTexture {
+-                                pixel_format: PixelFormat::RGBA16Float
+-                            }))
+-                        ),
+-                        "{name}: {d:?}: the placement"
+-                    );
+-                }
+-                println!(
+-                    "shared heap: {name}: the image does not take the Shared type ({fits:?}): \
+-                     sized, and the placement is Gap::HeapTexture"
+-                );
+-                device
+-                    .release_block(block)
+-                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+-                return;
+-            }
+             let target_at = source_fit.size.next_multiple_of(target_fit.align);
+             let allocated = || {
+                 let metrics = counters.metrics();
+@@ -687,47 +662,40 @@ mod on_device {
+                 .unwrap_or_else(|error| panic!("{name}: the source: {error}"));
+             let target = (device.new_heap_texture(&target_d, Some(2), heap, target_at))
+                 .unwrap_or_else(|error| panic!("{name}: the target: {error}"));
+-            let form = match unified {
+-                true => {
+-                    assert_eq!(
+-                        allocated(),
+-                        before,
+-                        "{name}: heap textures allocate nothing"
+-                    );
+-                    "in the heap"
+-                }
+-                false => {
+-                    for texture in [&source, &target] {
+-                        let object = TextureObject::object(texture);
+-                        assert!(
+-                            object.placement().is_none() && object.heap_block() == Some(block.id),
+-                            "{name}: an image of its own, in the heap's use"
+-                        );
+-                    }
+-                    let refused = |offset: u64, what: &str| match device
+-                        .new_heap_texture(&source_d, None, heap, offset)
+-                    {
+-                        Err(Error::Refused(Refusal::HeapTexturePlace {
+-                            offset: at,
+-                            size,
+-                            align,
+-                            heap_len,
+-                        })) => assert_eq!(
+-                            (at, size, align, heap_len),
+-                            (offset, source_fit.size, source_fit.align, heap.len),
+-                            "{name}: {what}"
+-                        ),
+-                        Err(error) => panic!("{name}: {what}: {error}"),
+-                        Ok(_) => panic!("{name}: {what}: made"),
+-                    };
+-                    let past = (heap.len - source_fit.size + 1).next_multiple_of(source_fit.align);
+-                    refused(past, "past the heap's end");
+-                    if source_fit.align > 1 {
+-                        refused(source_fit.align / 2, "off the alignment");
+-                    }
+-                    "images of their own"
+-                }
++            let in_heap = fits.map(|fits| unified && fits);
++            for (texture, placed) in [&source, &target].into_iter().zip(in_heap) {
++                let object = TextureObject::object(texture);
++                assert_eq!(object.placement().is_some(), placed, "{name}: placement");
++                assert_eq!(object.heap_block(), Some(block.id), "{name}: heap lifetime");
++            }
++            if in_heap == [true, true] {
++                assert_eq!(
++                    allocated(),
++                    before,
++                    "{name}: heap textures allocate nothing"
++                );
++            }
++            let refused = |offset: u64, what: &str| match device
++                .new_heap_texture_for_views(&source_d, heap, offset)
++            {
++                Err(Error::Refused(Refusal::HeapTexturePlace {
++                    offset: at,
++                    size,
++                    align,
++                    heap_len,
++                })) => assert_eq!(
++                    (at, size, align, heap_len),
++                    (offset, source_fit.size, source_fit.align, heap.len),
++                    "{name}: {what}"
++                ),
++                Err(error) => panic!("{name}: {what}: {error}"),
++                Ok(_) => panic!("{name}: {what}: made"),
+             };
++            let past = (heap.len - source_fit.size + 1).next_multiple_of(source_fit.align);
++            refused(past, "past the heap's end");
++            if source_fit.align > 1 {
++                refused(source_fit.align / 2, "off the alignment");
++            }
+             fill(name, &source);
+             let written: Vec<f32> = (0..SIDE)
+                 .flat_map(|y| (0..SIDE).flat_map(move |x| texel(x, y)))
+@@ -741,7 +709,7 @@ mod on_device {
+                     std::ptr::copy_nonoverlapping(bytes.as_ptr(), contents.as_ptr(), bytes.len())
+                 };
+             };
+-            if !unified {
++            if !in_heap[0] {
+                 let over = (device.new_heap_buffer(heap, 0, source_fit.size))
+                     .unwrap_or_else(|error| panic!("{name}: a buffer over the source: {error}"));
+                 host_write(&over, &vec![0xff; source_fit.size as usize]);
+@@ -780,7 +748,7 @@ mod on_device {
+             });
+             assert_eq!(texels(&over, SIDE), written, "{name}: over the heap buffer");
+             println!(
+-                "shared heap: {name}: {form}: a source of {source_fit:?} at 0 and a target of \
++                "shared heap: {name}: in heap {in_heap:?}: a source of {source_fit:?} at 0 and a target of \
+                  {target_fit:?} at {target_at} in a Shared heap: written, read back and sampled; \
+                  a texture over a buffer at {over_at} reads its bytes"
+             );
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 9ac05c04e1ae32e4dac065f17ea1c998ddc2017e..f213503bd3334af9ad8e7990a0e1219eda850f85 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2056,8 +2056,8 @@ impl Device {
+     ///
+     /// The answer is the same for every storage mode. On a device with unified memory
+     /// ([`Device::has_unified_memory`]), a texture whose image does not take the Shared memory type
+-    /// is sized here and refused where it is placed in a Shared heap; elsewhere a Shared heap's
+-    /// texture is an image of its own, placed in the heap by these answers
++    /// is sized here and placed as an image of its own in a pooled Shared heap. Such an
++    /// image still takes its place in the heap by these answers
+     /// ([`Device::new_heap_texture`]).
+     ///
+     /// A texture buffer ([`TextureType::TextureBuffer`]) has no image: its answer is its texels'
+@@ -2345,9 +2345,9 @@ impl Device {
+     ///
+     /// The heap's block is Private or Shared, as Metal's heap is: in either, the image is the
+     /// device's optimal one. In a Private heap, and in a Shared heap on a device with unified
+-    /// memory ([`Device::has_unified_memory`]: an integrated GPU or a CPU device), it is bound in
+-    /// the block's memory. On a device without it, whose Shared memory is system memory the
+-    /// device reaches across its bus, a Shared heap's texture is an image of its own in device
++    /// memory whose image accepts the Shared type, it is bound in the block's memory.
++    /// Without unified memory, or where the image excludes the pooled Shared type,
++    /// a Shared heap's texture is an image of its own in device
+     /// memory, as [`Device::new_texture`] makes one, and its range in the heap is left unused:
+     /// it allocates, it aliases nothing in the heap, and its bytes are its own, not zeroed, as
+     /// Metal's heap textures are not; its place in the heap is checked as one in the heap's
+@@ -2404,7 +2404,7 @@ impl Device {
+     /// alone: a texture as [`Device::new_texture_for_views`] makes it, its image bound at
+     /// `offset` in `heap` as [`Device::new_heap_texture`] binds one, by the same rule. Nothing is
+     /// allocated, and the bytes are those the heap's memory holds there, but for a Shared heap's
+-    /// texture on a device without unified memory, an image of its own as
++    /// texture that needs an image of its own as
+     /// [`Device::new_heap_texture`] makes one there; its uses, and its
+     /// views', take the heap's id in the compute encoders' hazard sets, and the texture holds the
+     /// block. Where Metal's heap texture has a `gpuResourceID` of its own, this one has none, as
+@@ -2428,8 +2428,8 @@ impl Device {
+     }
+ 
+     /// The source of a texture placed at `offset` in `heap`: the heap's block, which the consumer
+-    /// holds and which is a Private or Shared block of the pool's memory. On a device without
+-    /// unified memory (rule 2's unified-memory query, [`Device::has_unified_memory`]), a Shared
++    /// holds and which is a Private or Shared block of the pool's memory. Without unified memory
++    /// or when the optimal image cannot use the pooled Shared type, a Shared
+     /// heap's texture is an image of its own, its place in the heap checked against the size
+     /// query's answers ([`Device::heap_texture_size_and_align`]) as an image in the heap's memory
+     /// is against its own. A `Memoryless` descriptor's is an image of its own in any heap, at any
+@@ -2452,11 +2452,22 @@ impl Device {
+         if descriptor.storage_mode == StorageMode::Memoryless {
+             return Ok(Source::HeapOwn(block, heap));
+         }
+-        if block.memory.class == MemoryClass::Shared && !self.core().unified_memory() {
+-            let fit = self.heap_texture_size_and_align(descriptor)?;
+-            let (base, block_len) = (block.memory.base(), block.memory.len);
+-            heap_place(heap, offset, fit, base, block_len)?;
+-            return Ok(Source::HeapOwn(block, heap));
++        let core = self.core();
++        let shared = core.memory_type(MemoryClass::Shared);
++        let private = MemoryClass::Private;
++        // Unified memory need not mean a common memory type. Only query again
++        // where the size query's Private type differs from the pooled Shared
++        // block's. An imported allocation keeps its own binding rules below.
++        if block.memory.class == MemoryClass::Shared
++            && (!core.unified_memory()
++                || (block.memory.own.is_none() && shared != core.memory_type(private)))
++        {
++            let (requirements, dedicated) = self.heap_image_requirements(descriptor)?;
++            if !core.unified_memory() || requirements.memory_type_bits & (1 << shared) == 0 {
++                let fit = heap_fit(core, descriptor, private, &requirements, dedicated)?;
++                heap_place(heap, offset, fit, block.memory.base(), block.memory.len)?;
++                return Ok(Source::HeapOwn(block, heap));
++            }
+         }
+         if block.memory.own.is_some() {
+             return Err(Error::Unsupported(Gap::HeapTexture {
+@@ -2916,8 +2927,8 @@ impl Device {
+                     }),
+                 )
+             }
+-            // An image of its own in device memory (`heap_source`): a Shared heap's on a device
+-            // without unified memory, a memoryless one's in any heap; the texture holds the heap's
++            // An image of its own in device memory (`heap_source`): a Shared heap's where the
++            // image cannot share it, a memoryless one's in any heap; the texture holds the heap's
+             // block, as one in it does.
+             Source::HeapOwn(block, _) => (Bind::Pooled, Some(Under::Heap { block, at: None })),
+             Source::Over(..)
+@@ -6782,8 +6793,8 @@ enum Source<'a> {
+     Plain,
+     /// A block, a heap's range of it, and the texture's offset in the heap.
+     Heap(Arc<Block>, HeapRange, u64),
+-    /// A heap's block and range, for an image of its own in device memory: a Shared heap's on a
+-    /// device without unified memory, and a `Memoryless` descriptor's in any heap
++    /// A heap's block and range, for an image of its own in device memory: a Shared heap's where
++    /// the image cannot share it, and a `Memoryless` descriptor's in any heap
+     /// ([`Device::new_heap_texture`]).
+     HeapOwn(Arc<Block>, HeapRange),
+     /// A buffer, the texture's offset in it, its rows' pitch, and what the making does where the
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 3f3cfecc8273f30cf56cb063f7da5e565b88c533..95e589d2ceb6376868b340d848ea1ede6e849fa8 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 641;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2661;
++pub const RUNTIME_VERSION: u32 = 2662;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

@@ -34,6 +34,8 @@ extern bool g_adaptive_phase;
 // DeviceSupportsDynamicIsland is IODeviceTree:/product's island-notch-location being nonzero),
 // so SpringBoard shows its own island in place of the notch.
 extern bool g_dynamic_island;
+// Includes the firmware's native island even without --dynamic-island.
+bool has_dynamic_island();
 
 // Answers an IOKit MIG request (ids 2800..2899) sent to the main port or to an IOKit
 // object. Returns false if the routine is not one handled here.

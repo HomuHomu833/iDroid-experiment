@@ -40,7 +40,7 @@ import android.widget.TextView;
  */
 final class Ui {
     final Activity a;
-    final int bg, card, line, textPrimary, textSecondary, accent, ok, info, warn, error;
+    final int bg, card, line, textPrimary, textSecondary, accent, onAccent, ok, info, warn, error;
     /** The card's corner, and how tall a row stands. */
     private final int radius, rowHeight;
 
@@ -52,6 +52,7 @@ final class Ui {
         textPrimary = ThemePrefs.textPrimary(a);
         textSecondary = ThemePrefs.textSecondary(a);
         accent = ThemePrefs.accent(a);
+        onAccent = ThemePrefs.onAccent(a);
         ok = ThemePrefs.ok(a);
         info = ThemePrefs.info(a);
         warn = a.getColor(R.color.warn);
@@ -486,7 +487,7 @@ final class Ui {
     void primary(Button b) {
         b.setAllCaps(false);
         b.setBackgroundTintList(ColorStateList.valueOf(accent));
-        b.setTextColor(Color.BLACK);
+        b.setTextColor(onAccent);
         b.setMinWidth(dp(120));
     }
 
@@ -604,8 +605,9 @@ final class Ui {
         choices.addView(list, new FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         if (labels.length > 8) {
+            // Let the list shrink in short windows, keeping the title and Cancel visible.
             cardBox.addView(choices, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52 * 8)));
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52 * 8), 1));
         } else {
             cardBox.addView(choices, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
