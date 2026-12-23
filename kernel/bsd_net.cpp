@@ -14,6 +14,7 @@
 #include <linux/filter.h>
 #include <linux/tcp.h>
 #include <net/if.h>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -273,6 +274,7 @@ struct SocketMeta {
   std::atomic<int32_t> lowat[2]{};
   // The host's SO_ERROR taken for an event, Darwin's number (socket_event_error).
   int error = 0;  // guarded by g_meta_lock
+  std::atomic<bool> nosigpipe{false};  // SO_NOSIGPIPE
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
   std::unique_ptr<IcmpState> icmp;
 };
@@ -2845,6 +2847,7 @@ Sys send_file(const uint64_t* a) {
   const int64_t offset = static_cast<int64_t>(a[2]);
   int64_t sent = 0;
   auto finish = [&](int error) {
+    if (ended_socket_write(s, error)) error = d::err(EPIPE);
     if (a[3]) (void)copy_out(a[3], &sent, sizeof sent);
     return error ? Sys::fail(error) : Sys::ok();
   };
@@ -3136,6 +3139,7 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
     // An accepted socket shares the listener's session, not its right to listen.
     accepted->carplay.store(carplay_scope(link), std::memory_order_release);
   }
+  if (socket_nosigpipe(fd)) set_socket_nosigpipe(conn, true);  // sonewconn
   if (dst && !peer.write_guest(dst, len)) {
     meta_close(conn);
     close(conn);
@@ -3552,6 +3556,14 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     }
     return Sys::ok();
   }
+  if (level == 0xffff && opt == 0x1022) {  // SO_NOSIGPIPE, any socket's
+    if (get) return option_result(a, socket_nosigpipe(fd) ? 1 : 0);
+    int on = 0;
+    if (a[4] < sizeof on) return Sys::fail(d::EINVAL_);
+    if (!copy_in(&on, a[3], sizeof on)) return Sys::fail(d::EFAULT_);
+    set_socket_nosigpipe(fd, on);
+    return Sys::ok();
+  }
   // Local (AF_UNIX) peer PID: Darwin SOL_LOCAL (0), LOCAL_PEERPID (2) returns the peer's
   // guest PID translated from Linux SO_PEERCRED.
   if (domain == AF_UNIX && get && level == 0 && opt == 2) {
@@ -3601,7 +3613,6 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   }
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;
   const int darwin_level = level, darwin_opt = opt;
-  bool nosigpipe = false;
   bool policy = false;       // advisory int Darwin options: set is accepted, get answers 0
   bool uuid_policy = false;  // NECP / delegation uuid_t (16-byte) options
   bool bytes_policy = false; // variable-length NECP attributes option
@@ -3629,7 +3640,6 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     constexpr int kSoError = 0x1007;
     constexpr int kSoType = 0x1008;
     constexpr int kSoNread = 0x1020;
-    constexpr int kSoNoSigPipe = 0x1022;
     constexpr int kSoNoAddrErr = 0x1023;
     constexpr int kSoNwrite = 0x1024;
     constexpr int kSoLingerSec = 0x1080;
@@ -3680,10 +3690,6 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case kSoNwrite:
         if (!get) return Sys::fail(d::ENOPROTOOPT_);
         return queued_bytes(fd, a, opt == kSoNread);
-      case kSoNoSigPipe:
-        if (!get) return Sys::ok();  // send uses MSG_NOSIGNAL
-        nosigpipe = true;
-        break;
       case kSoTimestamp:
       case kSoTimestampMonotonic:
       case kSoTimestampContinuous:
@@ -4045,14 +4051,12 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       return Sys::fail(d::EFAULT_);
     return Sys::ok();
   }
-  if (out_if || nosigpipe || policy) {
+  if (out_if || policy) {
     socklen_t len = 0;
     if (!copy_in(&len, a[4], sizeof len)) return Sys::fail(d::EFAULT_);
     if (len < sizeof(int)) return Sys::fail(d::EINVAL_);
     int value = 0;
-    if (nosigpipe) {
-      value = 1;
-    } else if (policy) {
+    if (policy) {
       value = 0;
     } else {
       // Network.framework associates a connected socket with its NECP path.
@@ -5365,21 +5369,51 @@ bool net_is_internal_fd(int fd) {
 
 bool icmp_poll_err_is_readable(int fd) { return is_icmp_v4_fd(fd); }
 
+static bool is_tcp(int fd) {
+  int domain = 0, type = 0;
+  socklen_t len = sizeof domain;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) || (domain != AF_INET && domain != AF_INET6)) return false;
+  len = sizeof type;
+  return !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) && type == SOCK_STREAM;
+}
+
+// shortcut: a reset after the peer's FIN is EPIPE on Linux already, as is any later write, so
+// that write leaves no ECONNRESET for the next read.
+bool ended_socket_write(int fd, int err) {
+  if (err != d::err(ECONNRESET) && err != d::err(ECONNREFUSED) && err != d::err(ETIMEDOUT) &&
+      err != d::err(EHOSTUNREACH) && err != d::err(ENETUNREACH))
+    return false;
+  struct pollfd pf{fd, 0, 0};
+  if (!is_tcp(fd) || poll(&pf, 1, 0) != 1 || !(pf.revents & POLLHUP)) return false;
+  if (auto m = socket_meta(fd, true)) {
+    std::lock_guard<std::mutex> hold(g_meta_lock);
+    if (!m->error) m->error = err;
+  }
+  return true;
+}
+
+bool socket_nosigpipe(int fd) {
+  auto m = socket_meta(fd, false);
+  return m && m->nosigpipe.load(std::memory_order_relaxed);
+}
+
+bool set_socket_nosigpipe(int fd, bool on) {
+  auto m = socket_meta(fd, true);
+  if (m) m->nosigpipe.store(on, std::memory_order_relaxed);
+  return m != nullptr;
+}
+
 // shortcut: kept for this process and its duplicates of the descriptor; another process that
 // shares the socket reads the end of the stream instead. Move it to shared memory if one minds.
 int socket_event_error(int fd, bool pending) {
   if (!pending) return take_socket_error(fd, true);
-  int domain = 0, type = 0;
-  socklen_t len = sizeof domain;
-  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) || (domain != AF_INET && domain != AF_INET6)) return 0;
-  len = sizeof type;
-  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_STREAM) return 0;
+  if (!is_tcp(fd)) return 0;
   auto m = socket_meta(fd, true);
   if (!m) return 0;
   // Taken and kept in one step: a read that finds the host's error gone waits here for it.
   std::lock_guard<std::mutex> hold(g_meta_lock);
   int value = 0;
-  len = sizeof value;
+  socklen_t len = sizeof value;
   if (!m->error && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &value, &len) && value)
     // Linux's reset after the peer's FIN is EPIPE, XNU's ECONNRESET (tcp_input.c, CLOSE_WAIT).
     m->error = d::err(value == EPIPE ? ECONNRESET : value);

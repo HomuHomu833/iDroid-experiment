@@ -719,8 +719,11 @@ alone; a socket's read mark stops at half of XNU's most; more room to write is l
 The event for a TCP connection that ended tells its error: `fflags` of `EVFILT_READ` and
 `EVFILT_WRITE`, `data` of `EVFILT_SOCK` (`tests/guest/kqsockerr.c`, `trap::socket_event_error`).
 Linux tells an error once, so it is kept for the program's next read, connect or `SO_ERROR`. Gaps:
-another process that shares the socket reads the end of the stream in its place; a write after a
-reset is `ECONNRESET` where XNU has `EPIPE`, unless an event told the error first.
+another process that shares the socket reads the end of the stream in its place. A write on such a
+connection is `EPIPE` and leaves the error too (`trap::ended_socket_write`), and `SO_NOSIGPIPE` is
+kept: off at first, a socket's own or its listener's. Gaps: `send` and its like never send
+`SIGPIPE`, which XNU's do without `SO_NOSIGPIPE` or `MSG_NOSIGNAL`; a write that finds a reset which
+came after the peer's `FIN` leaves no error; a socket passed to another process loses the option.
 
 `kill(2)` asks `cansignal` (`proc::may_signal` answers it for the other calls that signal): init
 is refused even to root, others need a matching user, and `SIGCONT` passes within a session. A

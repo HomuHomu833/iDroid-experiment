@@ -2,10 +2,12 @@
 
 // The event for a connection that ended tells its error, as XNU's (bsd/kern/uipc_socket.c
 // filt_soread_common, filt_sowrite_common, filt_sockev_common), and leaves it for the program's
-// next read, connect or getsockopt(SO_ERROR), which alone takes it.
+// next read, connect or getsockopt(SO_ERROR), which alone takes it. A write on such a connection
+// is EPIPE, with SIGPIPE but for SO_NOSIGPIPE, and leaves the error too (sosendcheck, soo_write).
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/event.h>
@@ -193,8 +195,75 @@ static void datagram(void) {
   close(u);
 }
 
+static volatile sig_atomic_t pipes;
+static void on_pipe(int sig) {
+  (void)sig;
+  ++pipes;
+}
+
+static int writes(int fd, int how) {
+  struct iovec v = {"x", 1};
+  errno = 0;
+  const long n = how == 0 ? write(fd, "x", 1) : how == 1 ? writev(fd, &v, 1) : send(fd, "x", 1, MSG_NOSIGNAL);
+  return n < 0 ? -errno : (int)n;
+}
+
+static void write_after(int how, int quiet, const char* name) {
+  int s[2], on = -1;
+  socklen_t len = sizeof on;
+  printf("%s after a reset\n", name);
+  if (!connected(s)) return;
+  check("SO_NOSIGPIPE is off", !getsockopt(s[1], SOL_SOCKET, SO_NOSIGPIPE, &on, &len) && on == 0);
+  if (quiet) {
+    on = 1;
+    check("  turned on", !setsockopt(s[1], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) && fcntl(s[1], F_GETNOSIGPIPE) == 1);
+  }
+  const int signals = !quiet && how != 2;
+  pipes = 0;
+  reset(s[0]);
+  usleep(50000);
+  check("EPIPE", writes(s[1], how) == -EPIPE);
+  check(signals ? "  and SIGPIPE" : "  and no SIGPIPE", pipes == signals);
+  check("so is the next", writes(s[1], how) == -EPIPE && pipes == 2 * signals);
+  change(s[1], EVFILT_READ, EV_ADD, 0);
+  check("the event still tells ECONNRESET", ended(next(2000), EVFILT_READ, ECONNRESET));
+  check("and a read takes it", reads(s[1], 0) == -ECONNRESET && reads(s[1], 0) == 0);
+  close(s[1]);
+}
+
+static void no_signal(void) {
+  int s[2], on = 1;
+  socklen_t len = sizeof on;
+  puts("SO_NOSIGPIPE");
+  for (int quiet = 0; quiet < 2; ++quiet) {
+    socketpair(AF_UNIX, SOCK_STREAM, 0, s);
+    if (quiet) check("set by fcntl", fcntl(s[1], F_SETNOSIGPIPE, 1) == 0);
+    close(s[0]);
+    pipes = 0;
+    check(quiet ? "a local socket with it: no SIGPIPE" : "a local socket: SIGPIPE",
+          writes(s[1], 0) == -EPIPE && writes(s[1], 1) == -EPIPE && pipes == (quiet ? 0 : 2));
+    close(s[1]);
+  }
+  const int l = socket(AF_INET, SOCK_STREAM, 0), c = socket(AF_INET, SOCK_STREAM, 0);
+  at.sin_port = 0;
+  setsockopt(l, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+  bind(l, (struct sockaddr*)&at, sizeof at);
+  listen(l, 1);
+  len = sizeof at;
+  getsockname(l, (struct sockaddr*)&at, &len);
+  connect(c, (struct sockaddr*)&at, sizeof at);
+  const int a = accept(l, NULL, NULL);
+  on = 0;
+  len = sizeof on;
+  check("an accepted socket has its listener's", !getsockopt(a, SOL_SOCKET, SO_NOSIGPIPE, &on, &len) && on == 1);
+  close(a);
+  close(c);
+  close(l);
+}
+
 int main(void) {
   kq = kqueue();
+  signal(SIGPIPE, on_pipe);
   alarm(30);
   a_reset(EVFILT_READ, 0, "EVFILT_READ");
   a_reset(EVFILT_READ, EV_CLEAR, "EVFILT_READ with EV_CLEAR");
@@ -207,6 +276,12 @@ int main(void) {
   no_error();
   state();
   datagram();
+  write_after(0, 0, "write");
+  write_after(1, 0, "writev");
+  write_after(0, 1, "write with SO_NOSIGPIPE");
+  write_after(1, 1, "writev with SO_NOSIGPIPE");
+  write_after(2, 0, "send with MSG_NOSIGNAL");
+  no_signal();
   printf("kqsockerr: %d failed\n", bad);
   if (!bad) puts("done");
   return bad != 0;

@@ -1545,6 +1545,12 @@ Sys do_fcntl(const uint64_t* a) {
       shm::Hold hold(*g_status_lock);
       int flags = fcntl(fd, F_GETFL);
       if (flags < 0) return host(flags);
+      struct stat st;
+      if (!fstat(fd, &st) && S_ISSOCK(st.st_mode)) {  // the socket's SO_NOSIGPIPE
+        if (cmd == 74) return Sys::ok(socket_nosigpipe(fd));
+        set_socket_nosigpipe(fd, static_cast<int>(arg) != 0);
+        return Sys::ok();
+      }
       if (!anonymous_pipe(fd)) return Sys::fail(d::EINVAL_);
       if (cmd == 74) return Sys::ok((flags & O_NOATIME) != 0);
       return host(fcntl(fd, F_SETFL, arg ? flags | O_NOATIME : flags & ~O_NOATIME));
@@ -3456,6 +3462,13 @@ static Sys read_result(int fd, Sys result, bool peek = false) {
   return local_reset_is_eof(fd, result);
 }
 
+// A write's result. `signals`: the call is one that sends SIGPIPE.
+static Sys write_result(int fd, Sys result, bool signals) {
+  if (!result.err || !ended_socket_write(fd, result.err)) return result;
+  if (signals && !socket_nosigpipe(fd)) raise(SIGPIPE);
+  return Sys::fail(d::err(EPIPE));
+}
+
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
   if (!write) result = read_result(fd, result);
   if (result.err || !result.v0 || !identity::mac()) return result;
@@ -3840,7 +3853,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         iovec iov{buf, len};
         return net_dgram_write(fd, &iov, 1);
       }
-      long r = pipe_write(fd, [&] { return write(fd, buf, len); },
+      const bool quiet = socket_nosigpipe(fd);
+      long r = pipe_write(fd, [&] { return quiet ? send(fd, buf, len, MSG_NOSIGNAL) : write(fd, buf, len); },
                           [len](size_t written) { return written < len; });
       if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) &&
           vm::range_in_guest(args[0], len > 900 ? 900 : len)) {
@@ -3848,7 +3862,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         logf("[pid %d fd %d] %.*s", proc::self_pid(), fd,
              static_cast<int>(len > 900 ? 900 : len), static_cast<char*>(buf));
       }
-      return transfer(fd, true, host(r));
+      return transfer(fd, true, write_result(fd, host(r), true));
     }
     case B_pread: case B_pread_nocancel: {
       ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
@@ -3928,7 +3942,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         return false;
       };
-      return transfer(fd, true, host(pipe_write(fd, [&] { return writev(fd, v, count); }, short_write)));
+      const bool quiet = socket_nosigpipe(fd);
+      msghdr msg{};
+      msg.msg_iov = v;
+      msg.msg_iovlen = static_cast<size_t>(count);
+      const long r = pipe_write(fd, [&] { return quiet ? sendmsg(fd, &msg, MSG_NOSIGNAL) : writev(fd, v, count); }, short_write);
+      return transfer(fd, true, write_result(fd, host(r), true));
     }
     case B_guarded_close_np:
     case B_close: case B_close_nocancel: {
@@ -5470,9 +5489,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (net_call(n, a, &r)) {
         switch (n) {
           case B_sendto: case B_sendto_nocancel:
-            return transfer(a[0], true, r, a[4], a[5]);
+            return transfer(a[0], true, write_result(static_cast<int>(a[0]), r, false), a[4], a[5]);
           case B_sendmsg: case B_sendmsg_nocancel:
-            return transfer(a[0], true, r);
+            return transfer(a[0], true, write_result(static_cast<int>(a[0]), r, false));
           case B_recvfrom: case B_recvfrom_nocancel: {
             if (a[3] & 2) return read_result(static_cast<int>(a[0]), r, true);  // MSG_PEEK
             uint64_t plen = (a[4] && a[5] && vm::range_in_guest(a[5], 4)) ? *gp<uint32_t>(a[5]) : 0;

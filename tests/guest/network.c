@@ -242,10 +242,14 @@ static int sockopts_and_close_reuse(void) {
   // (Linux keeps the timeout in ticks, rounded up: 252 ms at 250 Hz.)
   if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &got, &len) != 0 || len != sizeof got ||
       got.tv_sec != 1 || got.tv_usec < 250000 || got.tv_usec >= 260000) return 1;
-  int nosig = 0;
-  len = sizeof nosig;
-  if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig) != 0 ||
-      getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != 1) return 1;
+  int nosig;
+  for (int on = 1; on >= 0; --on) {
+    nosig = on;
+    len = sizeof nosig;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig) != 0) return 1;
+    nosig = -1;
+    if (getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != on) return 1;
+  }
   // Darwin SO_LINGER uses 1/100 s ticks; SO_LINGER_SEC uses seconds directly.
   struct linger lg = {.l_onoff = 1, .l_linger = 200};
   if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg) != 0) return 1;

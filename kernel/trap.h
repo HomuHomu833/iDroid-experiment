@@ -81,6 +81,11 @@ bool icmp_poll_err_is_readable(int fd);
 // whose next read, connect or getsockopt(SO_ERROR) takes it, as XNU's so_error.
 int socket_event_error(int fd, bool pending);
 int take_socket_error(int fd, bool peek = false);
+// Whether a write failed with `err` (Darwin's) as its TCP connection has ended: XNU's sosendcheck has
+// EPIPE for that, and the error stays pending.
+bool ended_socket_write(int fd, int err);
+bool socket_nosigpipe(int fd);  // SO_NOSIGPIPE
+bool set_socket_nosigpipe(int fd, bool on);
 ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, uint32_t offender_ip,
                                     uint32_t orig_dst_ip, const uint8_t* err_payload,
                                     size_t err_payload_len, bool peek, uint8_t* dst_buf,
