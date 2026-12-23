@@ -442,6 +442,8 @@ static void test_seatbelt_rules() {
     (allow file-write* (subpath "/scratch/"))
     (deny file-write* (literal "/scratch/brew"))
     (allow file-write* (regex #"^/dev/fd/[0-9]+$") (regex #"^/dev/tty[a-z0-9]*$"))
+    (allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db(-[^/]+)?$"))
+    (allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/[C,T]/"))
     (deny file-write*)
     (deny file-read* (subpath "/Users/darwin/Documents"))
     (deny network*)
@@ -465,6 +467,10 @@ static void test_seatbelt_rules() {
         profile->permits({"file-write-data", Subject::Path, "/dev/ttys001"}) &&
         !profile->permits({"file-write-data", Subject::Path, "/dev/fd/17/other"}) &&
         !profile->permits({"file-write-data", Subject::Path, "/dev/tty-service"}));
+  check("Seatbelt matches a group and a set with a comma in it",
+        profile->permits({"file-write-data", Subject::Path, "/private/var/folders/a/b/T/xcrun_db-x"}) &&
+        profile->permits({"file-write-data", Subject::Path, "/private/var/folders/a/b/C/file"}) &&
+        !profile->permits({"file-write-data", Subject::Path, "/private/var/folders/a/b/X/file"}));
   check("Seatbelt denies reads inside an excluded subtree",
         !profile->permits({"file-read-data", Subject::Path, "/Users/darwin/Documents/notes"}));
   check("Seatbelt uses the profile default for unmatched known operations",
@@ -499,6 +505,9 @@ static void test_seatbelt_rules() {
         !Profile::parse(R"sb((version 1) (deny default) (allow file-write* (literal "/scratch/../brew")))sb"));
   check("Seatbelt rejects unsupported filters and modifiers",
         !Profile::parse(R"sb((version 1) (allow default) (deny file-write* (regex #"^/(x|y)")))sb") &&
+        !Profile::parse(R"sb((version 1) (allow default) (deny file-write* (regex #"^/(x")))sb") &&
+        !Profile::parse(R"sb((version 1) (allow default) (deny file-write* (regex #"^/x)")))sb") &&
+        !Profile::parse(R"sb((version 1) (allow default) (deny file-write* (regex #"^/x()")))sb") &&
         !Profile::parse(R"sb((version 1) (allow default) (deny file-write* (regex #"^/[9-0]")))sb") &&
         !Profile::parse(R"sb((version 1) (allow default) (allow process-exec (with no-sandbox)))sb"));
   check("Seatbelt rejects a wrong version, duplicate default, and incomplete profile",

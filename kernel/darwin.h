@@ -116,6 +116,9 @@ void stat_from_linux(const struct ::stat& in, stat64_* out);
 void rusage_from_linux(const struct ::rusage& in, void* out);
 inline constexpr char kModeAttr[] = "user.idroid.mode";
 inline constexpr char kBlobLinks[] = "user.idroid.bloblinks";
+// Whether a host path is of the read-only system or /dev, which carry none of these.
+bool is_immutable_system_path(const char* host_path);
+inline constexpr char kLinkName[] = "user.idroid.link";  // the file's second name (path.h link_body)
 // Darwin's dev_t from Linux's: the major in the top 8 bits, the minor in the low 24.
 int32_t dev_from_linux(uint64_t dev);
 

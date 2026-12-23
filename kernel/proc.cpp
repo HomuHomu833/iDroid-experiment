@@ -862,20 +862,40 @@ void* shared_slot(const char* name, size_t size) {
   return nullptr;
 }
 
+// A pair's owner + 1 in the low half; its mode with kPtyModeSet in the high one. 0: neither given.
+static constexpr uint32_t kPtyModeSet = 0x10000;
+static std::atomic<uint64_t>* pty_slot(unsigned n) {
+  auto* slots = static_cast<std::atomic<uint64_t>*>(shared_slot("ptys", sizeof(uint64_t) * kMaxPtys));
+  return slots && n < kMaxPtys ? &slots[n] : nullptr;
+}
+
 void set_pty_owner(unsigned n, uint32_t uid) {
-  auto* owners = static_cast<std::atomic<uint32_t>*>(shared_slot("ptys", sizeof(uint32_t) * kMaxPtys));
-  if (owners && n < kMaxPtys) owners[n].store(uid + 1, std::memory_order_relaxed);
+  if (auto* slot = pty_slot(n)) slot->store(uid + 1, std::memory_order_relaxed);
 }
 
 void forget_pty_owner(unsigned n) {
-  auto* owners = static_cast<std::atomic<uint32_t>*>(shared_slot("ptys", sizeof(uint32_t) * kMaxPtys));
-  if (owners && n < kMaxPtys) owners[n].store(0, std::memory_order_relaxed);
+  if (auto* slot = pty_slot(n)) slot->store(0, std::memory_order_relaxed);
 }
 
 uint32_t pty_owner(unsigned n) {
-  auto* owners = static_cast<std::atomic<uint32_t>*>(shared_slot("ptys", sizeof(uint32_t) * kMaxPtys));
-  const uint32_t v = owners && n < kMaxPtys ? owners[n].load(std::memory_order_relaxed) : 0;
+  auto* slot = pty_slot(n);
+  const uint32_t v = slot ? static_cast<uint32_t>(slot->load(std::memory_order_relaxed)) : 0;
   return v ? v - 1 : cred().ruid;
+}
+
+bool set_pty_mode(unsigned n, uint32_t mode) {
+  if (cred().euid != 0 && cred().euid != pty_owner(n)) return false;
+  if (auto* slot = pty_slot(n)) {
+    uint64_t was = slot->load(std::memory_order_relaxed);
+    while (!slot->compare_exchange_weak(was, static_cast<uint32_t>(was) | uint64_t{mode | kPtyModeSet} << 32)) {}
+  }
+  return true;
+}
+
+uint32_t pty_mode(unsigned n) {
+  auto* slot = pty_slot(n);
+  const uint32_t v = slot ? static_cast<uint32_t>(slot->load(std::memory_order_relaxed) >> 32) : 0;
+  return v & kPtyModeSet ? v & 07777 : 0620;
 }
 
 // The daemons tweaks are loaded into, besides SpringBoard and the apps: those a tweak's
@@ -929,7 +949,7 @@ void init_first(int32_t pid) {
   shared_slot("personas", 32 * 1024);
   shared_slot("audit", 16 * 1024);
   shared_slot("loopback", sizeof(shm::Lock));
-  shared_slot("ptys", sizeof(uint32_t) * kMaxPtys);
+  shared_slot("ptys", sizeof(uint64_t) * kMaxPtys);
   shared_slot("necp-offers", 72 * 1024);
   Proc& p = g->procs[0];
   p.used = true;

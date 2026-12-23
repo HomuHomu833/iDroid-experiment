@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -112,6 +113,15 @@ int main(void) {
   check("TIOCSIG 0: EINVAL", ioctl(master, TIOCSIG, 0) == -1 && errno == EINVAL);
   errno = 0;
   check("TIOCSIG past NSIG: EINVAL", ioctl(master, TIOCSIG, 40) == -1 && errno == EINVAL);
+
+  // The far end is the user's own to chmod: Ruby's PTY.open does (Homebrew's post-install steps).
+  struct stat st;
+  int pair = posix_openpt(O_RDWR | O_NOCTTY);
+  const char* far = grantpt(pair) == 0 && unlockpt(pair) == 0 ? ptsname(pair) : "";
+  check("a granted pty is 0620", stat(far, &st) == 0 && (st.st_mode & 07777) == 0620);
+  check("chmod of it", chmod(far, 0600) == 0 && stat(far, &st) == 0 && (st.st_mode & 07777) == 0600);
+  int end = open(far, O_RDWR | O_NOCTTY);
+  check("fchmod of it", fchmod(end, 0622) == 0 && fstat(end, &st) == 0 && (st.st_mode & 07777) == 0622);
 
   puts(bad ? "FAILED" : "done");
   return bad != 0;

@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <mutex>
+#include <optional>
 #include <fcntl.h>
 #if __has_include(<linux/openat2.h>)
 #include <linux/openat2.h>
@@ -344,6 +345,12 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     // the middle of the path, the way XNU's namei answers FSOPT_NOFOLLOW_ANY. A path
     // under "/.nofollow/" (that prefix taken off above) passes through none: that is
     // XNU's own rule (vfs_lookup.c), and the one main's resolver keeps as well.
+    if (last && (prefixed || no_link_anywhere) && link_body(tmp, link)) {
+      pop(out, &olen);
+      const char* name = strrchr(link, '/') + 1;
+      if (!append(out, &olen, name, strlen(name))) return darwin::ENAMETOOLONG_;
+      continue;
+    }
     if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
     ln = readlink(tmp, link, sizeof link - 1);
     if (ln <= 0) continue;
@@ -436,18 +443,98 @@ int chdir(const char* guest, bool thread) {
   return set_cwd(resolved, st, thread);
 }
 
+// A second name is no link to the guest: a lookup that stops at one is at the file.
+static void at_file(char* host) {
+  char body[kMax];
+  if (!darwin::is_immutable_system_path(host) && link_body(host, body)) strcpy(host, body);
+}
+
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out,
             const char* base, bool no_link_anywhere) {
-  return resolve_impl(guest, follow_last, host_out, guest_out, base, no_link_anywhere,
-                      nullptr, nullptr);
+  int e = resolve_impl(guest, follow_last, host_out, guest_out, base, no_link_anywhere,
+                       nullptr, nullptr);
+  if (!e && !follow_last) at_file(host_out);
+  return e;
 }
 
 int resolve_stat(const char* guest, bool follow_last, char* host_out, struct stat* st_out,
                  bool* have_st, const char* base) {
-  return resolve_impl(guest, follow_last, host_out, nullptr, base, false, st_out, have_st);
+  int e = resolve_impl(guest, follow_last, host_out, nullptr, base, false, st_out, have_st);
+  if (!e && !follow_last) at_file(host_out);
+  return e;
 }
 
 namespace {
+
+constexpr std::string_view kSecondName = "././";  // begins the target of a second name
+
+std::string_view folder_of(const char* path) {
+  const char* slash = strrchr(path, '/');
+  return {path, slash ? static_cast<size_t>(slash - path + 1) : 0};
+}
+const char* name_of(const char* path) { return path + folder_of(path).size(); }
+
+bool sibling(const char* path, const char* name, char* out) {
+  const std::string_view folder = folder_of(path);
+  return snprintf(out, kMax, "%.*s%s", static_cast<int>(folder.size()), folder.data(), name) < static_cast<int>(kMax);
+}
+
+// The name a second name points at, or false.
+bool second_name_target(const char* path, char (&name)[256]) {
+  char target[sizeof name + kSecondName.size()];
+  const ssize_t n = readlink(path, target, sizeof target);
+  if (n <= static_cast<ssize_t>(kSecondName.size()) || n >= static_cast<ssize_t>(sizeof target) ||
+      memcmp(target, kSecondName.data(), kSecondName.size())) return false;
+  const size_t len = n - kSecondName.size();
+  memcpy(name, target + kSecondName.size(), len);
+  name[len] = 0;
+  return !strchr(name, '/');
+}
+
+// Two names change together: whoever changes a pair holds its folder.
+class FolderLock {
+ public:
+  explicit FolderLock(const char* path)
+      : fd_(open(std::string(folder_of(path)).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+    // Not forever: a guest may hold a lock of its own on the folder.
+    for (int tries = 0; fd_ >= 0 && !(held_ = !flock(fd_, LOCK_EX | LOCK_NB)) && tries < 1000; ++tries) usleep(1000);
+  }
+  ~FolderLock() {
+    if (held_) flock(fd_, LOCK_UN);  // a child forked meanwhile has the descriptor too
+    if (fd_ >= 0) close(fd_);
+  }
+  FolderLock(const FolderLock&) = delete;
+  FolderLock& operator=(const FolderLock&) = delete;
+  explicit operator bool() const { return held_; }
+
+ private:
+  int fd_;
+  bool held_ = false;
+};
+
+void forget_second_name(const char* body) {
+  struct stat st;
+  removexattr(body, darwin::kLinkName);
+  if (!lstat(body, &st) && S_ISREG(st.st_mode)) chmod(body, st.st_mode & 07777 & ~S_ISVTX);
+}
+
+int add_second_name(const char* src, const char* dst, int denied) {
+  struct stat st;
+  if (folder_of(src) != folder_of(dst) || lstat(src, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1) return denied;
+  FolderLock lock(src);
+  if (!lock) return EBUSY;
+  if (!lstat(dst, &st)) return EEXIST;
+  if (lstat(src, &st)) return errno;
+  char other[kMax];
+  if (link_partner(src, other)) return EMLINK;
+  const char* name = name_of(dst);
+  if (setxattr(src, darwin::kLinkName, name, strlen(name), 0)) return errno;
+  const std::string target = std::string(kSecondName) + name_of(src);
+  if (!chmod(src, (st.st_mode & 07777) | S_ISVTX) && !symlink(target.c_str(), dst)) return 0;
+  const int error = errno;
+  forget_second_name(src);
+  return error;
+}
 
 const char* webkit_cache_dir(const char* guest) {
   if (const char* c = strstr(guest, "/NetworkCache/")) return c;
@@ -503,6 +590,82 @@ bool jb_rootless_path(const char* p) {
   if (!g_root_len || strncmp(p, g_root, g_root_len) || p[g_root_len] != '/') return false;
   const char* rel = p + g_root_len;
   return strncmp(rel, "/private/var/jb", 15) == 0 && (rel[15] == 0 || rel[15] == '/');
+}
+
+bool link_partner(const char* body, char* name) {
+  char second[256], first[256];
+  const ssize_t n = lgetxattr(body, darwin::kLinkName, second, sizeof second - 1);
+  if (n <= 0) return false;
+  second[n] = 0;
+  return !strchr(second, '/') && sibling(body, second, name) && second_name_target(name, first) &&
+         !strcmp(first, name_of(body));
+}
+
+bool link_body(const char* name, char* body) {
+  char first[256], back[kMax];
+  return second_name_target(name, first) && sibling(name, first, body) && link_partner(body, back) &&
+         !strcmp(name_of(back), name_of(name));
+}
+
+bool has_second_name(const char* host_path, int fd) {
+  char proc[64], file[kMax], name[kMax];
+  if (fd >= 0) format_proc_self_fd(proc, sizeof proc, fd);
+  if (fd >= 0 || !strncmp(host_path, "/proc/self/fd/", 14)) {
+    const ssize_t n = readlink(fd >= 0 ? proc : host_path, file, sizeof file - 1);
+    if (n <= 0) return false;
+    file[n] = 0;
+    host_path = file;
+  }
+  return link_partner(host_path, name);
+}
+
+void name_itself(char* host, const char* guest) {
+  char name[kMax], body[kMax];
+  if (sibling(host, name_of(guest), name) && strcmp(name, host) && link_body(name, body) && !strcmp(body, host))
+    strcpy(host, name);
+}
+
+int rename_linked(const char* from, const char* to, unsigned flags) {
+  char f[kMax], t[kMax];
+  auto paired = [](const char* name, char* other) { return link_body(name, other) || link_partner(name, other); };
+  if (!paired(from, f) && !paired(to, t)) return -1;
+  if (flags & 2u /*RENAME_EXCHANGE*/) return EOPNOTSUPP;
+  const bool one_folder = folder_of(from) == folder_of(to), ordered = strcmp(from, to) < 0;
+  FolderLock lock(ordered ? from : to);
+  if (!lock) return EBUSY;
+  std::optional<FolderLock> second;
+  if (!one_folder && !second.emplace(ordered ? to : from)) return EBUSY;
+  struct stat st;
+  if (lstat(from, &st)) return errno;
+  const bool moves_pair = paired(from, f);
+  if (paired(to, t)) {
+    if (flags & 1u /*RENAME_NOREPLACE*/) return EEXIST;
+    if (!strcmp(t, from) || !strcmp(to, from)) return 0;  // two names of one file: XNU does nothing
+    if (S_ISDIR(st.st_mode)) return ENOTDIR;
+  } else {
+    t[0] = 0;
+  }
+  // As between volumes: mv copies the file and removes this name.
+  if (moves_pair && !one_folder) return EXDEV;
+  // The replaced file lives on under its other name.
+  // shortcut: replacing a first name leaves it missing for an instant; exchange the two if seen.
+  char at[kMax];
+  if (t[0] && link_partner(to, at) && rename(to, t)) return errno;
+  auto move = [&] { return syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, flags) ? errno : 0; };
+  int error;
+  if (moves_pair && link_partner(from, at)) {
+    char next[kMax], name[64];
+    snprintf(name, sizeof name, ".idroid-link-%d", static_cast<int>(syscall(SYS_gettid)));
+    const std::string target = std::string(kSecondName) + name_of(to);
+    if (!sibling(from, name, next)) return ENAMETOOLONG;
+    if (symlink(target.c_str(), next)) return errno;
+    if ((error = move())) unlink(next);
+    else if (rename(next, f)) error = errno;
+  } else if (!(error = move()) && moves_pair && setxattr(f, darwin::kLinkName, name_of(to), strlen(name_of(to)), 0)) {
+    error = errno;
+  }
+  if (t[0] && !error) forget_second_name(t);
+  return error;
 }
 
 // Android SELinux denies file:link on app_data_file. Publish a sibling copy atomically
@@ -614,7 +777,7 @@ int link_fallback(const char* src, const char* dst, int error) {
         return copy_denied_link(src, dst);
     }
   }
-  return error;
+  return add_second_name(src, dst, error);
 }
 
 bool blob_alias(const char* name, char* body) {
@@ -650,6 +813,17 @@ bool blob_alias(const char* name, char* body) {
 }
 
 int unlink_file(const char* name) {
+  char other[kMax];
+  if (link_body(name, other) || link_partner(name, other)) {
+    FolderLock lock(name);
+    if (!lock) { errno = EBUSY; return -1; }
+    const bool second = link_body(name, other);
+    if (second || link_partner(name, other)) {
+      const int r = second ? unlink(name) : rename(name, other);
+      if (!r) forget_second_name(other);
+      return r;
+    }
+  }
   if (strncmp(name, g_root, g_root_len) || name[g_root_len] != '/' ||
       !webkit_cache_dir(name + g_root_len) ||
       (!strstr(name + g_root_len, "/Blobs/") && !std::string_view(name).ends_with("-blob")))

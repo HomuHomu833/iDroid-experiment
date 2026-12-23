@@ -165,4 +165,20 @@ int unlink_file(const char* name);
 // (the hash in Blobs, a record) where a hard link was denied: body gets the file it stands for.
 bool blob_alias(const char* name, char* body);
 
+// A hard link where the host denies one: the file stays at its first name, whose xattr kLinkName
+// and host sticky bit tell of a second one in the same folder, a symbolic link that only the two
+// together make a name of the file. Removing either name leaves the other as a plain file.
+// shortcut: two names in one folder, more are EMLINK or the host's error; an inode table if a
+// program needs them.
+// link_body: name is a second name, and body gets the first. link_partner: the other way round.
+bool link_body(const char* name, char* body);
+bool link_partner(const char* body, char* name);
+// Whether the file, by path or descriptor, has a second name.
+bool has_second_name(const char* host_path, int fd);
+// resolve() gives the first name for either. For what acts on the name itself (unlink, rename):
+// host becomes the name that guest, resolve()'s guest_out, ends in.
+void name_itself(char* host, const char* guest);
+// rename(2) where either name is one of two: 0 or a Linux errno, or -1 where neither is.
+int rename_linked(const char* from, const char* to, unsigned flags);
+
 }  // namespace idroid::path

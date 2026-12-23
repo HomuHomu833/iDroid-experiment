@@ -444,6 +444,20 @@ A thread in `sigreturn`, which changes every register, counts as stopped only on
 `thread_get_state` could answer half of each. `thread_set_state` waits for a call that still
 runs, as XNU's `thread_stop` does, and every suspender waits, not the first alone.
 
+A signal that finds a thread in the fast system call trampoline puts it back at its call first
+(`loader::leave_svc_trampoline`, `tests/guest/sigcall.c`): before, a call the handler made
+replaced the interrupted one's number, and a `read` ran as the handler's `write` (755 of 50
+million calls under a storm of signals, now none).
+
+Android denies apps hard links. `path::link_fallback` gives a file a second name in its own folder
+itself, with one inode and a link count of 2 (`path.h link_body`, `tests/guest/hardlink.c`; `shlock`,
+and with it Terminal's saved sessions). shortcut: two names, one folder; an inode table if a program
+needs more.
+
+A pty's mode is kept beside its owner (0620 until its owner changes it, `tests/guest/ttyioctl.c`),
+Seatbelt patterns may have groups, and `mkdir`, `mknod`, `mkfifo` and `clonefile` say `EEXIST`
+before the policy or a read-only volume is asked. Homebrew's post-install steps need all three.
+
 **Done: task routines of the release kernel** (`tests/guest/taskmig.c`). The dyld
 registration routines succeed as `kdebug_trace_dyld` does while kdebug does not trace dyld
 (`KERN_INVALID_ADDRESS` for no infos); the shared-cache one wants the caller's own task;

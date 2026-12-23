@@ -7,6 +7,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -86,6 +87,19 @@ int64_t getdirentries64(int fd, uint8_t* out, size_t cap, int64_t* base, int* er
       }
       uint8_t* r = out + used;
       uint64_t ino = e->d_ino, seek = static_cast<uint64_t>(e->d_off);
+      if (e->d_type == DT_LNK) {  // a file's second name (path.h link_body) is a file
+        char to[4 + 256];
+        struct stat st;
+        const ssize_t t = readlinkat(fd, e->d_name, to, sizeof to - 1);
+        if (t > 4 && !memcmp(to, "././", 4)) {
+          to[t] = 0;
+          if (!strchr(to + 4, '/') && !fstatat(fd, to + 4, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+              (st.st_mode & S_ISVTX)) {
+            ino = st.st_ino;
+            e->d_type = DT_REG;
+          }
+        }
+      }
       uint16_t reclen = static_cast<uint16_t>(rec), nl = static_cast<uint16_t>(namlen);
       memcpy(r, &ino, 8);
       memcpy(r + 8, &seek, 8);

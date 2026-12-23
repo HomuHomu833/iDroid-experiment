@@ -427,6 +427,21 @@ int at(int64_t dirfd, uint64_t p, bool follow, char* host_out, char* guest_out =
   return at_path(dirfd, g, follow, host_out, guest_out, no_link_anywhere);
 }
 
+// For a call that acts on the name itself, also where it is a file's second one.
+__attribute__((noinline)) int at_name(int64_t dirfd, uint64_t p, char* host_out, bool no_link_anywhere) {
+  char guest[path::kMax];
+  if (int e = at(dirfd, p, false, host_out, guest, no_link_anywhere)) return e;
+  path::name_itself(host_out, guest);
+  return 0;
+}
+
+// mkdir, mknod, mkfifo and clonefile (XNU vfs_syscalls.c) say EEXIST of a name that is taken before
+// the policy or a read-only volume is asked: mkdir -p relies on it. Not symlink, link or rename.
+bool taken(const char* host) {
+  struct stat st;
+  return lstat(host, &st) == 0;
+}
+
 // The xsecurity of a *_extended call: a kauth_filesec in the guest's memory (darwin.h,
 // filesec_size), or none at 0. XNU's kauth_copyinfilesec reads it whole before the call does
 // anything else: EFAULT where it cannot be read, EINVAL where it is not one. The ACL is not
@@ -490,6 +505,8 @@ struct CloneScratch {
 int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth) {
   struct stat st;
   if (lstat(src, &st) != 0) return d::err(errno);
+  // A file's second name is copied as the file.
+  if (S_ISLNK(st.st_mode) && path::link_body(src, scratch.target)) return clone_entry(scratch.target, dst, own, scratch, depth);
   // A copy of a file of the sealed System volume keeps the times the source reports.
   d::sealed_volume_times(src, st);
   struct stat guest = st;
@@ -1328,6 +1345,7 @@ bool crosses_fold_mount(const char* from, const char* to) {
 Sys rename_files(const char* from, const char* to, unsigned flags) {
   if (holds_fold_mount(from) || holds_fold_mount(to)) return Sys::fail(d::EBUSY_);
   if (crosses_fold_mount(from, to)) return Sys::fail(d::EXDEV_);
+  if (int e = path::rename_linked(from, to, flags); e >= 0) return e ? Sys::fail(d::err(e)) : Sys::ok();
   auto perform = [&] {
     return host(flags ? syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, flags) : rename(from, to));
   };
@@ -3083,6 +3101,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       bool isat = n == B_mkdirat;
       if (n == B_mkdir_extended && (e = copy_in_filesec(a[4]))) { *out = Sys::fail(e); return true; }
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
+      if (taken(hp)) { *out = Sys::fail(d::EEXIST_); return true; }
       if (sandbox::host_path_denied(hp, true, "file-write-create")) { *out = Sys::fail(d::EPERM_); return true; }
       VolumePlaces places(hp);  // checked and made with no attach placing a volume between
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
@@ -3106,6 +3125,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         return true;
       }
       if ((e = at(static_cast<int64_t>(a[byfd ? 1 : 2]), a[byfd ? 2 : 3], false, hp2))) { *out = Sys::fail(e); return true; }
+      if (taken(hp2)) { *out = Sys::fail(d::EEXIST_); return true; }
       if ((!byfd && sandbox::host_path_denied(hp, false)) || sandbox::host_path_denied(hp2, true, "file-write-create")) {
         *out = Sys::fail(d::EPERM_);
         return true;
@@ -3134,7 +3154,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_unlink: case B_unlinkat: case B_delete: {
       bool isat = n == B_unlinkat;
       const bool no_links = isat && (a[2] & d::AT_SYMLINK_NOFOLLOW_ANY_);
-      if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp, nullptr, no_links))) {
+      if ((e = at_name(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], hp, no_links))) {
         *out = Sys::fail(e);
         return true;
       }
@@ -3160,8 +3180,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // RENAME_SECLUDE 0x1, RENAME_SWAP 0x2, RENAME_EXCL 0x4, RENAME_NOFOLLOW_ANY 0x10 and
       // RENAME_RESOLVE_BENEATH 0x20 are all there are (0x8 is reserved, and refused).
       if (fl & ~0x37u) { *out = Sys::fail(d::EINVAL_); return true; }
-      if ((e = at(fd1, a[isat ? 1 : 0], false, hp, nullptr, no_links)) ||
-          (e = at(fd2, a[isat ? 3 : 1], false, hp2, nullptr, no_links))) { *out = Sys::fail(e); return true; }
+      if ((e = at_name(fd1, a[isat ? 1 : 0], hp, no_links)) ||
+          (e = at_name(fd2, a[isat ? 3 : 1], hp2, no_links))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true, "file-write-unlink") ||
           sandbox::host_path_denied(hp2, true, "file-write-create")) {
         *out = Sys::fail(d::EPERM_);
@@ -3845,6 +3865,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(e);
         return true;
       }
+      if (taken(hp)) { *out = Sys::fail(d::EEXIST_); return true; }
       if (sandbox::host_path_denied(hp, true, "file-write-create")) { *out = Sys::fail(d::EPERM_); return true; }
       VolumePlaces places(hp);
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
@@ -4066,7 +4087,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           if (got == want) { full = true; break; }
           if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) { pos = de->d_off; continue; }
           const std::string ch = std::string(dir_host) + "/" + de->d_name, cg = gbase + "/" + de->d_name;
-          Sys r = do_getattrlist(ch.c_str(), cg.c_str(), al,
+          char first[path::kMax];
+          const bool second = de->d_type == DT_LNK && path::link_body(ch.c_str(), first);
+          Sys r = do_getattrlist(second ? first : ch.c_str(), cg.c_str(), al,
                                  reinterpret_cast<uint64_t>(rec.data()), rec.size() - 4, kFsoptNoFollow);
           if (r.err == d::EINVAL_) { lseek(dfd, start, SEEK_SET); *out = r; return true; }
           uint32_t len = 0;
@@ -4155,7 +4178,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           // truncates what does not fit, and a cut-off record would end the buffer).
           uint64_t left = a[3] - used;
           alignas(8) uint8_t rec[8192];
-          Sys r = do_getattrlist(ch, cg, al, reinterpret_cast<uint64_t>(rec), sizeof rec - 8,
+          char first[path::kMax];
+          const bool second = de->d_type == DT_LNK && path::link_body(ch, first);
+          Sys r = do_getattrlist(second ? first : ch, cg, al, reinterpret_cast<uint64_t>(rec), sizeof rec - 8,
                                  kFsoptNoFollow | kFsoptCmnExtended | (a[4] & 0x8 /*FSOPT_PACK_INVAL_ATTRS*/), -1, false,
                                  &bulk);
           if (r.err) {

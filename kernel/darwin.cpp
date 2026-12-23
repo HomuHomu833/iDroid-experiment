@@ -15,6 +15,14 @@
 
 #include "path.h"
 
+namespace idroid::proc {
+// proc.cpp's; weak, so that a program built with this file and not that one (the host
+// tests) shows a terminal as any other device.
+uint32_t pty_owner(unsigned n) __attribute__((weak));
+uint32_t pty_mode(unsigned n) __attribute__((weak));
+bool set_pty_mode(unsigned n, uint32_t mode) __attribute__((weak));
+}  // namespace idroid::proc
+
 namespace idroid::darwin {
 
 int err(int e) {
@@ -139,9 +147,13 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
   int r = fd >= 0 ? fstat(fd, &st) : (follow ? stat(host_path, &st) : lstat(host_path, &st));
   if (r != 0) return err(errno);
   if (S_ISLNK(st.st_mode)) return 0;  // symlink modes do not matter on Linux
+  if (proc::set_pty_mode && S_ISCHR(st.st_mode) && major(st.st_rdev) == 136)
+    return proc::set_pty_mode(minor(st.st_rdev), mode & 07777) ? 0 : EPERM_;
   uint32_t perms = mode & 07777;
   uint32_t host_perms = (perms & 0777) | (S_ISDIR(st.st_mode) ? 0700 : 0600);
-  r = fd >= 0 ? fchmod(fd, host_perms) : chmod(host_path, host_perms);
+  // The host's sticky bit on a file is ikernel's own (path.h link_body), not the guest's.
+  const uint32_t kept = S_ISREG(st.st_mode) ? st.st_mode & S_ISVTX : 0;
+  r = fd >= 0 ? fchmod(fd, host_perms | kept) : chmod(host_path, host_perms | kept);
   if (r != 0) return err(errno);
   uint16_t v = static_cast<uint16_t>(perms);
   if (host_perms != perms) {
@@ -720,11 +732,9 @@ static bool is_macos_admin_dir(const char* host_path, int fd) {
 
 }  // namespace idroid::darwin
 
-namespace idroid::proc {
-// proc.cpp's; weak, so that a program built with this file and not that one (the host
-// tests) shows a terminal as any other device.
-uint32_t pty_owner(unsigned n) __attribute__((weak));
-}  // namespace idroid::proc
+namespace idroid::path {
+bool has_second_name(const char* host_path, int fd) __attribute__((weak));  // path.cpp's, as above
+}  // namespace idroid::path
 
 namespace idroid::darwin {
 
@@ -748,13 +758,20 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       }
     }
   }
+  if (S_ISREG(st.st_mode) && (st.st_mode & S_ISVTX) && !immutable) {
+    st.st_mode &= ~S_ISVTX;
+    if (st.st_nlink == 1 && path::has_second_name && path::has_second_name(host_path, fd)) st.st_nlink = 2;
+  }
   if (!need_owner && !need_mode) return;
-  if (need_owner && proc::pty_owner && S_ISCHR(st.st_mode) && major(st.st_rdev) == 136) {
+  if (proc::pty_owner && S_ISCHR(st.st_mode) && major(st.st_rdev) == 136) {
     // A pseudo-terminal's far end (Linux's devpts major; the minor is its number): the
     // user grantpt gave it to, with the group tty, as XNU's pty_grant makes it. The host's
-    // node is the app's user's, whom the guest sees as root. Its mode is the host's.
-    st.st_uid = proc::pty_owner(minor(st.st_rdev));
-    st.st_gid = 4;
+    // node is the app's user's, whom the guest sees as root.
+    if (need_owner) {
+      st.st_uid = proc::pty_owner(minor(st.st_rdev));
+      st.st_gid = 4;
+    }
+    if (need_mode) st.st_mode = S_IFCHR | proc::pty_mode(minor(st.st_rdev));
     return;
   }
   if (immutable) {

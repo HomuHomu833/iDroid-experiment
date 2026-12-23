@@ -174,6 +174,7 @@ inline std::unique_ptr<Profile::Regex> Profile::compile_regex(const std::string&
   // when more SBPL regex syntax can be checked against Seatbelt.
   if (pattern.size() > 512 || !pattern.starts_with("^/")) return nullptr;
   bool can_repeat = false;
+  int groups = 0;
   for (size_t i = 1; i < pattern.size(); ++i) {
     unsigned char ch = pattern[i];
     if (ch == '$' && i == pattern.size() - 1) break;
@@ -182,12 +183,19 @@ inline std::unique_ptr<Profile::Regex> Profile::compile_regex(const std::string&
       can_repeat = false;
       continue;
     }
-    if (ch == '[') {
+    if (ch == '(') {
+      ++groups;
+      can_repeat = false;
+      continue;
+    }
+    if (ch == ')') {
+      if (pattern[i - 1] == '(' || --groups < 0) return nullptr;
+    } else if (ch == '[') {
       const size_t end = pattern.find(']', i + 1);
       if (end == std::string::npos) return nullptr;
       for (size_t j = i + 1; j < end; ++j) {
         unsigned char item = pattern[j];
-        if (!std::isalnum(item) && item != '-' && item != '/' && !(item == '^' && j == i + 1))
+        if (!std::isalnum(item) && item != '-' && item != '/' && item != ',' && !(item == '^' && j == i + 1))
           return nullptr;
       }
       i = end;
@@ -199,6 +207,7 @@ inline std::unique_ptr<Profile::Regex> Profile::compile_regex(const std::string&
     }
     can_repeat = true;
   }
+  if (groups) return nullptr;
   auto regex = std::make_unique<Regex>();
   regex->ready = regcomp(&regex->compiled, pattern.c_str(), REG_EXTENDED | REG_NOSUB) == 0;
   if (!regex->ready) return nullptr;

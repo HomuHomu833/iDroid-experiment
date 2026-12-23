@@ -38,6 +38,10 @@ void set_pty_owner(unsigned n, uint32_t uid);
 // is gone with that pair.
 void forget_pty_owner(unsigned n);
 uint32_t pty_owner(unsigned n);
+// Its mode: 0620 (XNU bsd/kern/tty_dev.c) until its owner or root changes it, which Android
+// denies apps on the host's node. False for anyone else.
+bool set_pty_mode(unsigned n, uint32_t mode);
+uint32_t pty_mode(unsigned n);
 
 // The shared word this process's watcher (kevent's proc_main) sleeps on, bumped and
 // futex-woken after the events it follows: exec, fork and exit of the processes it has
