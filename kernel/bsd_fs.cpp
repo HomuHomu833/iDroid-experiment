@@ -1191,6 +1191,32 @@ bool guest_may_write(const struct stat& st, const proc::Cred& cr) {
   return (st.st_mode & 0002) != 0;
 }
 
+// FSIOC_SYNC_VOLUME (XNU bsd/vfs/vfs_syscalls.c handle_sync_volume): writes the volume of a
+// descriptor, or of a path, to the disk. Only a caller that asks to wait
+// (FSCTL_SYNC_WAIT 2, FSCTL_SYNC_FULLSYNC 1) needs anything done: the host writes by itself.
+Sys sync_volume(int fd, uint64_t path_addr, uint64_t data) {
+  uint32_t flags;
+  if (!copy_in(&flags, data, sizeof flags)) return Sys::fail(d::EFAULT_);
+  if (fd < 0) {
+    char name[kDarwinPathMax], hp[path::kMax];
+    if (int e = copy_in_path(path_addr, name)) return Sys::fail(e);
+    if (int e = path::resolve(name, true, hp, nullptr, nullptr, false)) return Sys::fail(e);
+    if (struct stat st; lstat(hp, &st) != 0) return Sys::fail(d::err(errno));
+  } else if (fcntl(fd, F_GETFD) < 0) {
+    return Sys::fail(d::EBADF_);
+  }
+  if (!(flags & 3)) return Sys::ok();
+  const int root = open(path::root(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);  // every volume's files are here
+  if (root < 0) return host(root);
+  // Android lets an app call syncfs from API 28 on; sync(2), before, is every file system's.
+  int r = 0;
+  if (android_get_device_api_level() >= 28) r = static_cast<int>(syscall(SYS_syncfs, root));
+  else sync();
+  const Sys out = host(r);
+  close(root);
+  return out;
+}
+
 // Darwin bsd/sys/fsctl.h, FSIOC_CAS_BSDFLAGS (_IOWR('A', 20, ...)).
 // Foundation atomically sets UF_TRACKED this way before saving a version.
 constexpr uint32_t kCasBsdFlags = 0xc00c4114;
@@ -3283,6 +3309,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       const uint32_t req = static_cast<uint32_t>(a[1]);
       if (ctl && req != kCasBsdFlags) {
         if (apfs_fsctl(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], req, a[2], a[3], out)) return true;
+        if (req == 0x80044101u) {  // FSIOC_SYNC_VOLUME (sync_volume_np, fsync_volume_np)
+          *out = sync_volume(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], a[2]);
+          return true;
+        }
         // Unhandled file-system private requests: no snapshot, sealed state or device status.
         uint32_t len = (req >> 16) & 0x1FFF;
         ILOG(kMissing, "%s request %#x ('%c' %u, %u bytes): zeroes", bsd_name(n), req,

@@ -98,6 +98,12 @@ inline uint32_t control_id(const char* name) {
   return 0;
 }
 
+inline uint32_t control_count() {
+  if (!table) return kNumKernelControls;
+  shm::Hold hold(table->lock);
+  return table->ncontrols;
+}
+
 // The registration flags of control `id`, or false if there is no such control.
 inline bool control_flags(uint32_t id, uint32_t* flags) {
   if (!table) {

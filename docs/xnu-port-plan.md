@@ -215,6 +215,30 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
 - **The processor set and each processor have one port** (`psettasks` found a second name
   for the same set): asking again gives the port someone holds, as on XNU. `psettasks`,
   `inspectinfo` and `ttyioctl` pass on a phone as an app.
+- **Done: ioctls of any descriptor, sockets, old terminals, disks and fsevents**
+  (`tests/guest/fdioctl.c`, run on a phone as an app, and in macOS mode):
+  - Every descriptor: the argument is copied in before the descriptor is looked at (`EFAULT`
+    before `EBADF`). `FIOASYNC` and `F_SETFL`'s `O_ASYNC`, `FIOSETOWN`, `FIOGETOWN` (XNU copies
+    nothing out for it), `FIONREAD` of a file or directory. `SIGIO` left at its default is now
+    ignored, as on XNU: Linux's default ended the process, whoever sent it.
+  - Sockets: `SIOCSPGRP`/`SIOCGPGRP`, `SIOCGASSOCIDS`, `SIOCGCONNIDS`, `CTLIOCGCOUNT`,
+    `SIOCGKEVVENDOR`. A request the protocol does not know is `ENXIO` of an internet socket,
+    `ENOTSUP` of a system one and `EOPNOTSUPP` of the rest, a terminal's requests included
+    (so `isatty` of a socket no longer sets `ENOTTY`).
+  - Terminals: 4.3BSD's `TIOCGETP`/`SETP`/`SETN`, `TIOCGETC`/`SETC`, `TIOCGLTC`/`SLTC`,
+    `TIOCLGET`/`LSET`/`LBIS`/`LBIC` over termios, and `TIOCHPCL`, `TIOCIXON`/`TIOCIXOFF`,
+    `TIOCCONS`, `TIOCSDRAINWAIT`/`TIOCGDRAINWAIT`. Shortcuts: old flags termios has no place for
+    are not kept; root's `TIOCCONS` and `TIOCSDRAINWAIT` change nothing.
+  - Disks (IOStorageFamily's `IOMediaBSDClient.cpp`): `DKIOCSYNCHRONIZE`, `DKIOCISWRITABLE` and
+    the limits (0, for a property the media lacks). `FSIOC_SYNC_VOLUME` really syncs now when
+    its caller asks to wait.
+  - fsevents: a watcher's own requests, `EINVAL` for any other, and `FSEVENTS_CLONE` checks its
+    list of events.
+  - Still open: `SIOCGCONNINFO`'s TCP data (`CIAUX_TCP`) and its answer for a socket not
+    connected (`tests/guest/network.c` wants the error); `TIOCSTAT` (control-T's status line),
+    `TIOCUCNTL`; `DKIOCGETPROVISIONSTATUS`, `DKIOCGETPHYSICALEXTENT`, `DKIOCGETFIRMWAREPATH`,
+    `DKIOCGETTHROTTLEMASK`; the other `FSIOC_*`. BPF, `DIOC*` (pf) and PPP need what
+    Android gives no app.
 - **Done: terminal ioctls** (`tests/guest/ttyioctl.c`, run on a phone as an app):
   `TIOCDRAIN`, `TIOCFLUSH`, `TIOCSTOP`/`TIOCSTART`, `TIOCOUTQ`, `TIOCSTI`, `TIOCNOTTY`,
   `TIOCEXCL`/`TIOCNXCL`, `TIOCMGET`/`MSET`/`MBIS`/`MBIC`, `TIOCSDTR`/`TIOCCDTR`,
@@ -621,7 +645,7 @@ Totals against xnu-12377.121.6 (`docs/xnu-coverage.md`):
 | task_info, thread_info, host_info flavors | 24 of 30, 6 of 7, 9 of 10 | 6, 1, 1 |
 | kevent filters, csops operations | 11 of 13, 17 of 18 | 2, 1 |
 | sysctl names (x86 and `debug.*` left out) | 125 of 2471 | 2346, mostly `net.*` and `vm.*` internals |
-| ioctl requests (by name) | 56 of 640 | 584; many are served by number with no name beside it |
+| ioctl requests (by name) | 184 of 640 | 456; some are served by number with no name beside it |
 
 Found while building the report, worth doing early:
 

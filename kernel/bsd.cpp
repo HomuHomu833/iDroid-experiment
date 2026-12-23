@@ -107,6 +107,7 @@ Sys net_route_write(int fd, uint64_t buf, size_t len);
 bool net_ctl_fd(int fd);
 Sys net_ctl_write(int fd, const void* buf, size_t len);
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out);
+int net_unknown_ioctl(int fd);
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
@@ -1351,6 +1352,7 @@ Sys do_mmap(const uint64_t* a) {
 
 int fcntl_flags_from_linux(int l) {
   int r = l & 3;
+  if (l & O_ASYNC) r |= 0x40;  // O_ASYNC (bsd/sys/fcntl.h)
   if (l & O_NONBLOCK) r |= d::O_NONBLOCK_;
   if (l & O_APPEND) r |= d::O_APPEND_;
   return r;
@@ -1593,6 +1595,7 @@ Sys do_fcntl(const uint64_t* a) {
       // descriptor nonblocking even when a guest clears its status flags.
       if ((cur & O_NONBLOCK) && !(next & O_NONBLOCK) && kevent::is_kqueue(fd)) next |= O_NONBLOCK;
       next |= cur & O_NOATIME;  // Keep the pipe's F_SETNOSIGPIPE bit.
+      if (arg & 0x40) next |= O_ASYNC;  // sys_fcntl: a new O_ASYNC is FIOASYNC too
       // Preserve Linux's O_DIRECT packet-mode flag on pipes (e.g. /dev/idroid-torch one-way opens).
       if (cur & O_DIRECT) {
         struct stat st;
@@ -2054,6 +2057,170 @@ Sys do_ioctl_termios(int fd, uint32_t req, uint64_t arg) {
   return tcsetattr(fd, act, &lt) == 0 ? Sys::ok() : Sys::fail(d::err(errno));
 }
 
+// 4.3BSD's terminal requests (XNU bsd/kern/tty_compat.c), kept beside termios. Their flags
+// word has sgttyb's sg_flags as its low half and TIOCLGET's local modes as its high half, by
+// the numbers of bsd/sys/ioctl_compat.h. ECHO, TOSTOP, FLUSHO, PENDIN and NOFLSH are termios's.
+namespace old_tty {
+constexpr uint32_t kTandem = 0x1, kCbreak = 0x2, kEcho = 0x8, kCrmod = 0x10, kRaw = 0x20, kOddp = 0x40,
+    kEvenp = 0x80, kAnyp = 0xc0, kXtabs = 0xc00, kCrtbs = 0x10000, kPrtera = 0x20000, kCrtera = 0x40000,
+    kMdmbuf = 0x100000, kLitout = 0x200000, kNohang = 0x1000000, kCrtkil = 0x4000000,
+    kPass8 = 0x8000000, kCtlech = 0x10000000, kDecctq = 0x40000000, kSame = 0xa0c00000;
+// termios (bsd/sys/termios.h).
+constexpr uint64_t kIgnbrk = 0x1, kBrkint = 0x2, kIstrip = 0x20, kInpck = 0x10, kIcrnl = 0x100,
+    kIxon = 0x200, kIxoff = 0x400, kIxany = 0x800, kImaxbel = 0x2000, kTranslate = 0xcc,  // PARMRK IGNPAR IGNCR INLCR
+    kOpost = 0x1, kOnlcr = 0x2, kOxtabs = 0x4, kCsize = 0x300, kCs7 = 0x200, kCs8 = 0x300,
+    kParenb = 0x1000, kParodd = 0x2000, kHupcl = 0x4000, kEchoke = 0x1, kEchoe = 0x2, kEchoprt = 0x20,
+    kEchoctl = 0x40, kIsig = 0x80, kIcanon = 0x100, kIexten = 0x400;
+
+void put(uint64_t& word, uint64_t bits, bool on) { word = on ? word | bits : word & ~bits; }
+
+uint32_t flags_of(const DarwinTermios& t) {
+  uint32_t f = static_cast<uint32_t>(t.lflag) & (kEcho | kSame);
+  auto when = [&](bool on, uint32_t bits) { if (on) f |= bits; };
+  const uint64_t size = t.cflag & (kCsize | kParenb);
+  when(t.iflag & kIxoff, kTandem);
+  when((t.iflag & kIcrnl) || (t.oflag & kOnlcr), kCrmod);
+  if ((t.cflag & kCsize) == kCs8) f |= kPass8 | (t.iflag & kIstrip ? kAnyp : 0);
+  else if (t.cflag & kParenb) f |= !(t.iflag & kInpck) ? kAnyp : t.cflag & kParodd ? kOddp : kEvenp;
+  if (!(t.lflag & kIcanon)) {
+    const bool cooked = (t.iflag & (kInpck | kIstrip | kIxon)) || (t.lflag & (kIexten | kIsig)) || size != kCs8;
+    f |= cooked ? kCbreak : kRaw;
+  }
+  when(!(f & kRaw) && !(t.oflag & kOpost) && size == kCs8, kLitout);
+  when(t.cflag & kMdmbuf, kMdmbuf);
+  when(!(t.cflag & kHupcl), kNohang);
+  when(t.oflag & kOxtabs, kXtabs);
+  when(t.lflag & kEchoe, kCrtera | kCrtbs);
+  when(t.lflag & kEchoke, kCrtkil | kCrtbs);
+  when(t.lflag & kEchoprt, kPrtera);
+  when(t.lflag & kEchoctl, kCtlech);
+  when(!(t.iflag & kIxany), kDecctq);
+  return f;
+}
+
+// What both halves decide: eight bits or seven with parity, and the output processing.
+void set_size(DarwinTermios& t, uint32_t f) {
+  const bool eight = f & (kRaw | kLitout | kPass8);
+  t.cflag = (t.cflag & ~(kCsize | kParenb)) | (eight ? kCs8 : kCs7 | kParenb);
+  put(t.iflag, kIstrip, !(f & (kRaw | kPass8)) || (f & (kRaw | kPass8 | kAnyp)) == (kPass8 | kAnyp));
+  put(t.oflag, kOpost, !(f & (kRaw | kLitout)));
+  put(t.iflag, kIxoff, f & kTandem);
+  put(t.iflag, kIxany, !(f & kDecctq));
+}
+
+// sg_flags (TIOCSETP, TIOCSETN).
+void set_modes(DarwinTermios& t, uint32_t f) {
+  if (f & kRaw) {
+    t.iflag = kIgnbrk;
+    t.lflag &= ~(kEchoctl | kIsig | kIcanon | kIexten);
+  } else {
+    t.iflag = (t.iflag & ~kTranslate) | kBrkint | kIxon | kImaxbel;
+    t.lflag |= kIsig | kIexten | kEchoctl;
+    put(t.oflag, kOxtabs, f & kXtabs);
+    put(t.lflag, kIcanon, !(f & kCbreak));
+    put(t.iflag, kIcrnl, f & kCrmod);
+    put(t.oflag, kOnlcr, f & kCrmod);
+  }
+  put(t.lflag, kEcho, f & kEcho);
+  set_size(t, f);
+  const uint32_t parity = f & kAnyp;
+  put(t.iflag, kInpck, parity == kEvenp || parity == kOddp);
+  if (parity == kEvenp || parity == kOddp) put(t.cflag, kParodd, parity == kOddp);
+}
+
+// The local modes (TIOCLSET, TIOCLBIS, TIOCLBIC).
+void set_local_modes(DarwinTermios& t, uint32_t f) {
+  t.iflag &= ~kTranslate;
+  put(t.lflag, kEchoe, f & kCrtera);
+  put(t.lflag, kEchoke, f & kCrtkil);
+  put(t.lflag, kEchoprt, f & kPrtera);
+  put(t.lflag, kEchoctl, f & kCtlech);
+  put(t.cflag, kMdmbuf, f & kMdmbuf);
+  put(t.cflag, kHupcl, !(f & kNohang));
+  t.lflag = (t.lflag & ~uint64_t{kSame}) | (f & kSame);
+  set_size(t, f);
+}
+
+// sgttyb's speeds are the places of their rates in this table; another rate is the next one down.
+constexpr uint32_t kSpeeds[] = {0,    50,   75,   110,  134,  150,  200,   300,   600,
+                                1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600, 115200};
+uint8_t speed_code(uint64_t rate) {
+  if (!rate) return 0;
+  size_t i = std::size(kSpeeds) - 1;
+  while (i > 1 && kSpeeds[i] > rate) --i;
+  return static_cast<uint8_t>(i);
+}
+
+constexpr uint8_t kTchars[] = {8, 9, 12, 13, 0, 1};       // VINTR VQUIT VSTART VSTOP VEOF VEOL
+constexpr uint8_t kLtchars[] = {10, 11, 6, 15, 4, 14};    // VSUSP VDSUSP VREPRINT VDISCARD VWERASE VLNEXT
+}  // namespace old_tty
+
+// TIOCGETP and the rest of them; false if req is another request.
+// shortcut: XNU keeps the sg_flags bits termios has no place for (the delays) with the tty and
+// gives them back to TIOCLSET; here they are worked out from termios each time.
+bool do_ioctl_old_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
+  using namespace old_tty;
+  const bool set = req & 0x80000000u;
+  switch (req) {
+    case 0x40067408u: case 0x80067409u: case 0x8006740au:  // TIOCGETP, TIOCSETP, TIOCSETN
+    case 0x40067412u: case 0x80067411u:                    // TIOCGETC, TIOCSETC
+    case 0x40067474u: case 0x80067475u:                    // TIOCGLTC, TIOCSLTC
+    case 0x4004747cu: case 0x8004747du: case 0x8004747eu: case 0x8004747fu:  // TIOCLGET, TIOCLSET, TIOCLBIC, TIOCLBIS
+      break;
+    default: return false;
+  }
+  uint8_t b[6] = {};
+  const size_t size = (req >> 16) & 0x1fff;
+  struct termios lt{};
+  DarwinTermios t;
+  if (set && !copy_in(b, arg, size)) return *out = Sys::fail(d::EFAULT_), true;
+  if (tcgetattr(fd, &lt) != 0) return *out = Sys::fail(d::err(errno)), true;
+  termios_to_darwin(lt, &t);
+  const uint32_t flags = flags_of(t);
+  uint32_t local;
+  memcpy(&local, b, sizeof local);
+  switch (req) {
+    case 0x40067408u:  // struct sgttyb: ispeed, ospeed, erase, kill, flags
+      b[0] = speed_code(t.ispeed ? t.ispeed : t.ospeed);
+      b[1] = speed_code(t.ospeed);
+      b[2] = t.cc[3];
+      b[3] = t.cc[5];
+      memcpy(b + 4, &flags, 2);
+      break;
+    case 0x80067409u: case 0x8006740au: {
+      if (b[0] >= std::size(kSpeeds) || b[1] >= std::size(kSpeeds)) return *out = Sys::fail(d::EINVAL_), true;
+      if (b[0] != speed_code(t.ispeed)) t.ispeed = kSpeeds[b[0]];
+      if (b[1] != speed_code(t.ospeed)) t.ospeed = kSpeeds[b[1]];
+      t.cc[3] = b[2];
+      t.cc[5] = b[3];
+      uint16_t modes;
+      memcpy(&modes, b + 4, 2);
+      set_modes(t, (flags & 0xffff0000u) | modes);
+      break;
+    }
+    case 0x40067412u: case 0x40067474u:
+      for (int i = 0; i < 6; ++i) b[i] = t.cc[(req == 0x40067412u ? kTchars : kLtchars)[i]];
+      break;
+    case 0x80067411u: case 0x80067475u:
+      for (int i = 0; i < 6; ++i) t.cc[(req == 0x80067411u ? kTchars : kLtchars)[i]] = b[i];
+      if (req == 0x80067411u && b[5] == 0xff) t.cc[2] = 0xff;  // no t_brkc: no VEOL2 either
+      break;
+    case 0x4004747cu:
+      local = flags >> 16;
+      memcpy(b, &local, sizeof local);
+      break;
+    default:
+      local <<= 16;
+      if (req == 0x8004747eu) local = flags & ~local;
+      if (req == 0x8004747fu) local |= flags;
+      set_local_modes(t, (local & 0xffff0000u) | (flags & 0xffff));
+  }
+  if (!set) return *out = copy_out(arg, b, size) ? Sys::ok() : Sys::fail(d::EFAULT_), true;
+  termios_to_linux(t, &lt);
+  *out = host(tcsetattr(fd, req == 0x80067409u ? TCSAFLUSH : TCSANOW, &lt));
+  return true;
+}
+
 // The guest's /dev has no PTY slave nodes, but ttyname(3) finds a terminal
 // by scanning /dev for its device number, and shells glob /dev/tty*. After
 // the real entries, list the host's live PTY slaves as ttysNNN.
@@ -2335,6 +2502,46 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
       if (sig == 0 || sig >= 32) { *out = Sys::fail(d::EINVAL_); return true; }
       return plain(0x40045436, static_cast<unsigned long>(proc::darwin_signal_to_linux(static_cast<int>(sig))));
     }
+    case 0x20007402u: {  // TIOCHPCL: hang up on the last close
+      struct termios t{};
+      if (tcgetattr(fd, &t) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      t.c_cflag |= HUPCL;
+      *out = host(tcsetattr(fd, TCSANOW, &t));
+      return true;
+    }
+    case 0x20007481u: case 0x20007480u: {  // TIOCIXON, TIOCIXOFF (tcflow's TCION, TCIOFF)
+      // ttyunblock, ttyblock: with IXOFF set, the start or the stop character goes out.
+      struct termios t{};
+      if (tcgetattr(fd, &t) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      const cc_t ch = t.c_cc[req == 0x20007481u ? VSTART : VSTOP];
+      unsigned int ptn = 0;
+      // shortcut: asked of a pty's master it sends nothing (its writes are the tty's input).
+      if ((t.c_iflag & IXOFF) && ch && ioctl(fd, 0x80045430u, &ptn) != 0 && write(fd, &ch, 1) < 0)
+        ILOG(kMissing, "TIOCIXON/TIOCIXOFF: %s", strerror(errno));
+      *out = Sys::ok();
+      return true;
+    }
+    case 0x80047462u: case 0x20007463u: case 0x20007462u:  // TIOCCONS, TIOCSCONS, OTIOCCONS
+    case 0x80047457u: {                                    // TIOCSDRAINWAIT
+      const bool cons = req != 0x80047457u;
+      v = 1;
+      if ((req & 0x80000000u) && !int_in(&v)) { *out = Sys::fail(d::EFAULT_); return true; }
+      struct termios t{};
+      if (tcgetattr(fd, &t) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      // Root's: to become the console (0 stops being it), or to bound the wait for a drain.
+      // shortcut: root's request changes nothing, as no message goes to a console here and
+      // the host's wait for a drain has no bound; keep both if a daemon asks for either.
+      *out = (v || !cons) && proc::cred().euid ? Sys::fail(d::EPERM_) : Sys::ok();
+      return true;
+    }
+    case 0x40047456u: {  // TIOCGDRAINWAIT: no bound
+      if (struct termios t{}; tcgetattr(fd, &t) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      *out = copy_out(arg, &v, sizeof v) ? Sys::ok() : Sys::fail(d::EFAULT_);
+      return true;
+    }
+    case 0x20007451u: case 0x20007450u:  // TIOCREVOKE, TIOCREVOKECLEAR: the kernel's own (vn_ioctl)
+      *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_);
+      return true;
     case 0x40047463u: {  // TIOCGSID: the session's leader, as the guest knows it
       if (!arg || !vm::range_in_guest(arg, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
       if (!isatty(fd)) { *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_); return true; }
@@ -3653,6 +3860,34 @@ static bool ios_enosys(int n) {
   return false;
 }
 
+// The requests of a descriptor FSEVENTS_CLONE made (XNU bsd/vfs/vfs_fsevents.c
+// fseventsf_ioctl), which knows no others; false for the generic ones and for
+// FSEVENTS_GET_CURRENT_ID, answered with the rest. No event is ever written to one, so the
+// form asked for its events and the devices it leaves out are only checked.
+static bool fsevents_ioctl(int fd, uint32_t req, uint64_t arg, Sys* out) {
+  switch (req) {
+    case fsevents::kGetCurrentId:
+    case 0x20006601u: case 0x20006602u:                    // FIOCLEX, FIONCLEX
+    case 0x8004667eu: case 0x8004667du:                    // FIONBIO, FIOASYNC
+      return false;
+    case 0x20007365u: case 0x20007366u:                    // FSEVENTS_WANT_COMPACT_EVENTS, _EXTENDED_INFO
+      *out = Sys::ok();
+      return true;
+    case 0x800c7364u: {                                    // FSEVENTS_DEVICE_FILTER: a count, then dev_t *
+      uint32_t count;
+      uint64_t devices;
+      if (!copy_in(&count, arg, sizeof count) || !copy_in(&devices, arg + 4, sizeof devices)) *out = Sys::fail(d::EFAULT_);
+      else if (count > 256) *out = Sys::fail(d::EINVAL_);
+      else if (count && (!devices || !vm::range_in_guest(devices, count * 4))) *out = Sys::fail(d::EFAULT_);
+      else *out = Sys::ok();
+      return true;
+    }
+    default:  // FSEVENTS_UNMOUNT_PENDING_ACK too: no unmount waits for one
+      *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::EINVAL_);
+      return true;
+  }
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   if (compiled_out(n)) {
     post_sigsys_to_caller();
@@ -4355,6 +4590,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const uint32_t req = static_cast<uint32_t>(a[1]);
       const int fd = static_cast<int>(a[0]);
       if (req == avc::kVideoSurface) return send_video_surface(fd, a[2]);
+      // XNU's ioctl copies the argument in before it looks at the descriptor.
+      if (const uint32_t size = (req >> 16) & 0x1fff;
+          (req & 0x80000000u) && size && (!a[2] || !vm::range_in_guest(a[2], size)))
+        return Sys::fail(d::EFAULT_);
+      struct stat fd_stat{};
+      const bool is_socket = fstat(fd, &fd_stat) == 0 && S_ISSOCK(fd_stat.st_mode);
+      // A terminal's request of a socket goes to the socket's protocol, which knows none
+      // (soioctl): so isatty(3) of one fails with EOPNOTSUPP or ENXIO, not ENOTTY.
+      if (is_socket && ((req >> 8) & 0xff) == 't') return Sys::fail(net_unknown_ioctl(fd));
+      if (fsevents::watched(fd)) {
+        if (Sys res; fsevents_ioctl(fd, req, a[2], &res)) return res;
+      }
       if (req == 0x40487413u || req == 0x80487414u || req == 0x80487415u || req == 0x80487416u)
         return do_ioctl_termios(fd, req, a[2]);
       if (req == 0x4004741au || req == 0x8004741bu)  // TIOCGETD, TIOCSETD
@@ -4429,8 +4676,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       Sys net_res;
       if (do_ioctl_tty(fd, req, a[2], &net_res)) return net_res;
+      if (do_ioctl_old_tty(fd, req, a[2], &net_res)) return net_res;
       if (wifi::handle_ioctl(fd, req, a[2], &net_res)) return net_res;
       if (net_ioctl(fd, req, a[2], &net_res)) return net_res;
+      auto owner_fcntl = [&](int cmd, int owner) {  // F_GETOWN 5, F_SETOWN 6
+        const uint64_t args[] = {a[0], static_cast<uint64_t>(cmd), static_cast<uint32_t>(owner)};
+        return do_fcntl(args);
+      };
       switch (req) {
         case 0x800c6502u: {  // SIOCSKEVFILT: the kernel event socket's filter
           if (a[2] && vm::range_in_guest(a[2], 12)) {
@@ -4460,8 +4712,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           return copy_out(a[2], &id, sizeof id) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
         case 0x80187301u: {  // FSEVENTS_CLONE: struct fsevent_clone_args { list, n, depth, int32_t *fd }
-          uint64_t out_fd_ptr = 0;
-          if (!a[2] || a[2] > UINT64_MAX - 24 || !copy_in(&out_fd_ptr, a[2] + 16, sizeof out_fd_ptr))
+          struct { uint64_t list; int32_t count, depth; uint64_t out_fd; } args;
+          if (!copy_in(&args, a[2], sizeof args)) return Sys::fail(d::EFAULT_);
+          if (!S_ISCHR(fd_stat.st_mode)) break;  // the fsevents device's own
+          const uint64_t out_fd_ptr = args.out_fd;
+          if (args.count <= 0 || args.count > 4096) return Sys::fail(d::EINVAL_);
+          if (!args.list || !vm::range_in_guest(args.list, static_cast<size_t>(args.count)))
             return Sys::fail(d::EFAULT_);
           if (!out_fd_ptr) return Sys::fail(d::EINVAL_);
           int pfd[2];
@@ -4494,8 +4750,49 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (!on && (fl & O_NONBLOCK) && kevent::is_kqueue(fd)) return Sys::ok();
           return host(fcntl(fd, F_SETFL, on ? fl | O_NONBLOCK : fl & ~O_NONBLOCK));
         }
+        case 0x8004667du: {  // FIOASYNC: SIGIO to the owner when there is something to do
+          int on = 0;
+          if (!copy_in(&on, a[2], sizeof on)) return Sys::fail(d::EFAULT_);
+          shm::Hold hold(*g_status_lock);
+          const int fl = fcntl(fd, F_GETFL);
+          if (fl < 0) return Sys::fail(d::err(errno));
+          if (kevent::is_kqueue(fd)) return Sys::fail(d::ENOTTY_);
+          return host(fcntl(fd, F_SETFL, on ? fl | O_ASYNC : fl & ~O_ASYNC));
+        }
+        case 0x8004667cu:    // FIOSETOWN: fcntl's F_SETOWN, but for a process that is not there
+        case 0x4004667bu: {  // FIOGETOWN: XNU finds the owner, then copies nothing out
+          int owner = 0;
+          if (req == 0x4004667bu) {
+            const Sys r = owner_fcntl(5, 0);
+            return r.err ? r : Sys::ok();
+          }
+          if (!copy_in(&owner, a[2], sizeof owner)) return Sys::fail(d::EFAULT_);
+          if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
+          if (owner > 0 && !is_socket && !S_ISFIFO(fd_stat.st_mode) && proc::host_pid_of(owner) < 0)
+            return Sys::fail(d::ESRCH_);
+          return owner_fcntl(6, owner);
+        }
+        case 0x80047308u:    // SIOCSPGRP: a socket's owner, as F_SETOWN sets it
+        case 0x40047309u: {  // SIOCGPGRP
+          if (!is_socket) break;
+          int owner = 0;
+          if (req == 0x80047308u) {
+            if (!copy_in(&owner, a[2], sizeof owner)) return Sys::fail(d::EFAULT_);
+            return owner_fcntl(6, owner);
+          }
+          const Sys r = owner_fcntl(5, 0);
+          if (r.err) return r;
+          owner = static_cast<int>(r.v0);
+          return copy_out(a[2], &owner, sizeof owner) ? Sys::ok() : Sys::fail(d::EFAULT_);
+        }
         case 0x4004667fu: {  // FIONREAD
           int avail = 0;
+          if (struct stat img; (S_ISREG(fd_stat.st_mode) && !fd_is_disk(fd, &img)) || S_ISDIR(fd_stat.st_mode)) {
+            // vn_ioctl: a file's or a directory's size past the offset, held to an int.
+            const off_t at = lseek(fd, 0, SEEK_CUR);
+            avail = static_cast<int>(std::clamp<off_t>(fd_stat.st_size - std::max<off_t>(at, 0), 0, INT_MAX));
+            return copy_out(a[2], &avail, sizeof avail) ? Sys::ok() : Sys::fail(d::EFAULT_);
+          }
           if (ioctl(static_cast<int>(a[0]), 0x541B, &avail) != 0) return Sys::fail(d::err(errno));
           return copy_out(a[2], &avail, sizeof avail) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
@@ -4506,6 +4803,17 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != 0) break;
           const int at = kevent::at_oob_mark(fd);
           return copy_out(a[2], &at, sizeof at) ? Sys::ok() : Sys::fail(d::EFAULT_);
+        }
+        case 0xc0cc6504u: {  // SIOCGKEVVENDOR (struct kev_vendor_code: the code, a bundle's name)
+          // Kernel extensions register the names, and none is loaded here.
+          uint32_t filter[3];
+          if (!systm::event_filter_of(fd, filter)) break;
+          return Sys::fail(d::ENOENT_);
+        }
+        case 0x40044e02u: {  // CTLIOCGCOUNT: how many kernel controls there are
+          if (!is_socket) break;
+          const uint32_t count = systm::control_count();
+          return copy_out(a[2], &count, sizeof count) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
         case 0x20006601u:  // FIOCLEX
           return host(set_fd_flags(static_cast<int>(a[0]), FD_CLOEXEC));
@@ -4519,7 +4827,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       if (struct stat img; (static_cast<uint32_t>(a[1]) & 0xff00) == ('d' << 8) &&
                            fd_is_disk(static_cast<int>(a[0]), &img)) {
-        // <sys/disk.h>: the disk has 4096-byte blocks.
+        // <sys/disk.h>: the disk has 4096-byte blocks. What each request gives is
+        // IOStorageFamily's IOMediaBSDClient.cpp: mostly a property of the media or of the
+        // drivers above it, and 0 for one they do not have, as here.
         constexpr uint32_t kBlock = 4096;
         switch (static_cast<uint32_t>(a[1])) {
           case 0x40046418u:  // DKIOCGETBLOCKSIZE
@@ -4531,6 +4841,48 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           }
           case 0x20006416u:  // DKIOCSYNCHRONIZECACHE
             return host(fsync(static_cast<int>(a[0])));
+          case 0x80186416u: {  // DKIOCSYNCHRONIZE (dk_synchronize_t): a range, but all of it goes
+            uint32_t reserved = 0;
+            if (!copy_in(&reserved, a[2] + 20, sizeof reserved)) return Sys::fail(d::EFAULT_);
+            return reserved ? Sys::fail(d::EINVAL_) : host(fsync(fd));
+          }
+          case 0x40046417u:    // DKIOCISFORMATTED
+          case 0x4004641du: {  // DKIOCISWRITABLE
+            const uint32_t yes = 1;
+            return copy_out(a[2], &yes, sizeof yes) ? Sys::ok() : Sys::fail(d::EFAULT_);
+          }
+          case 0x4004641bu:    // DKIOCGETBSDUNIT: disk0
+          case 0x40046448u:    // DKIOCISVIRTUAL
+          case 0x4004644eu:    // DKIOCGETCOMMANDPOOLSIZE
+          case 0x40046456u:    // DKIOCGETENCRYPTIONTYPE
+          case 0x40046457u:    // DKIOCISLOWPOWERMODE
+          case 0x40046458u: {  // DKIOCGETIOMINSATURATIONBYTECOUNT
+            const uint32_t none = 0;
+            return copy_out(a[2], &none, sizeof none) ? Sys::ok() : Sys::fail(d::EFAULT_);
+          }
+          case 0x40086421u:    // DKIOCGETLOCATION: DK_LOCATION_INTERNAL
+          case 0x40086440u:    // DKIOCGETMAXBLOCKCOUNTREAD
+          case 0x40086441u:    // DKIOCGETMAXBLOCKCOUNTWRITE
+          case 0x40086442u:    // DKIOCGETMAXSEGMENTCOUNTREAD
+          case 0x40086443u:    // DKIOCGETMAXSEGMENTCOUNTWRITE
+          case 0x40086444u:    // DKIOCGETMAXSEGMENTBYTECOUNTREAD
+          case 0x40086445u:    // DKIOCGETMAXSEGMENTBYTECOUNTWRITE
+          case 0x40086446u:    // DKIOCGETMAXBYTECOUNTREAD
+          case 0x40086447u:    // DKIOCGETMAXBYTECOUNTWRITE
+          case 0x40086449u:    // DKIOCGETBASE: the image starts where the media does
+          case 0x4008644au:    // DKIOCGETMINSEGMENTALIGNMENTBYTECOUNT
+          case 0x4008644bu:    // DKIOCGETMAXSEGMENTADDRESSABLEBITCOUNT
+          case 0x4008645eu: {  // DKIOCGETMAXSWAPWRITE
+            const uint64_t none = 0;
+            return copy_out(a[2], &none, sizeof none) ? Sys::ok() : Sys::fail(d::EFAULT_);
+          }
+          case 0x20006415u:  // DKIOCEJECT and
+          case 0x2000641eu:  // DKIOCREQUESTIDLE are a whole disk's, and this is a partition
+            return Sys::fail(d::ENOTTY_);
+          case 0x80046418u:  // DKIOCSETBLOCKSIZE: the kernel's alone (vn_ioctl)
+            return Sys::fail(d::EPERM_);
+          case 0x40206450u:  // DKIOCGETERRORDESCRIPTION: no error to describe
+            return Sys::fail(d::EINVAL_);
           case 0x4004644cu: {  // DKIOCGETFEATURES: DK_FEATURE_UNMAP
             uint32_t features = 0x10;
             return copy_out(a[2], &features, sizeof features) ? Sys::ok() : Sys::fail(d::EFAULT_);
@@ -4563,7 +4915,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // not open is EBADF whatever is asked of it, and is nothing missing.
       if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
       ILOG(kMissing, "ioctl %#llx", (unsigned long long)a[1]);
-      return Sys::fail(d::ENOTTY_);
+      return Sys::fail(is_socket ? net_unknown_ioctl(fd) : d::ENOTTY_);
     }
 
     case B_mmap: return do_mmap(a);

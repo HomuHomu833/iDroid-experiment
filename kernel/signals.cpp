@@ -76,6 +76,10 @@ static constexpr int kDeliverableDarwinSigs[] = {
     31 /*SIGUSR2*/,
 };
 
+// The host's disposition for a signal the guest leaves at its default. SIGIO's is to be
+// ignored (XNU bsd/sys/signalvar.h sigprop), and to end the process on Linux.
+static sighandler_t host_default(int lsig) { return lsig == SIGIO ? SIG_IGN : SIG_DFL; }
+
 static bool is_deliverable_darwin_sig(int dsig) {
   for (int s : kDeliverableDarwinSigs)
     if (s == dsig) return true;
@@ -593,7 +597,7 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
           g_sigchld_caught.store(false, std::memory_order_release);
         }
         int lsig = proc::darwin_signal_to_linux(dsig);
-        if (lsig > 0) signal(lsig, SIG_DFL);
+        if (lsig > 0) signal(lsig, host_default(lsig));
       }
     }
     siginfo_t si_copy = g_pending_siginfo[dsig];
@@ -1953,7 +1957,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
           g_sigchld_autoreap.store(false, std::memory_order_release);
           g_sigchld_caught.store(false, std::memory_order_release);
         }
-        signal(sig, SIG_DFL);
+        signal(sig, host_default(sig));
       }
       g_sigact_lock.store(0, std::memory_order_release);
       if (act.handler > 1 && act.tramp) {
@@ -2180,6 +2184,7 @@ void probes_arm() {
 }
 
 void install_signal_handlers() {
+  signal(SIGIO, host_default(SIGIO));
   isa_compat::init();
   struct sigaction sa{};
   sa.sa_sigaction = reinterpret_cast<void (*)(int, siginfo_t*, void*)>(idroid_signal_entry);
@@ -2217,7 +2222,7 @@ int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
     if (old_act.handler == 0 && is_deliverable_darwin_sig(dsig)) {
       int lsig = proc::darwin_signal_to_linux(dsig);
       struct sigaction cur{};
-      if (lsig > 0 && sigaction(lsig, nullptr, &cur) == 0 && cur.sa_handler == SIG_IGN)
+      if (lsig > 0 && lsig != SIGIO && sigaction(lsig, nullptr, &cur) == 0 && cur.sa_handler == SIG_IGN)
         old_act.handler = 1;
     }
     if (nsa_addr) {
@@ -2251,7 +2256,7 @@ int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
               sigaction(lsig, &sa, nullptr);
             }
           } else if (new_act.handler == 0 || new_act.handler == 1) {
-            sa.sa_handler = (new_act.handler == 1) ? SIG_IGN : SIG_DFL;
+            sa.sa_handler = (new_act.handler == 1) ? SIG_IGN : host_default(lsig);
             sigaction(lsig, &sa, nullptr);
           } else if (new_act.tramp && vm::in_guest(new_act.tramp)) {
             // Do not set Linux SA_RESTART: caught signals must interrupt blocking host
@@ -2629,7 +2634,7 @@ void guest_signals_reset_default(uint32_t dmask) {
       g_sigchld_caught.store(false, std::memory_order_release);
     }
     int lsig = proc::darwin_signal_to_linux(dsig);
-    if (lsig > 0) signal(lsig, SIG_DFL);
+    if (lsig > 0) signal(lsig, host_default(lsig));
   }
 }
 
@@ -2668,7 +2673,7 @@ void guest_signals_on_exec(ThreadHost* th) {
         }
         if (is_deliverable_darwin_sig(dsig)) {
           int lsig = proc::darwin_signal_to_linux(dsig);
-          if (lsig > 0) signal(lsig, SIG_DFL);
+          if (lsig > 0) signal(lsig, host_default(lsig));
         }
       }
     }

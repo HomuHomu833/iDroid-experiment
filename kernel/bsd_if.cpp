@@ -10,6 +10,7 @@
 #include <net/if.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -467,6 +468,8 @@ Sys interface_list(uint64_t arg) {
 
 bool net_loopback(const sockaddr_storage& addr);
 bool net_multipath(int fd);
+int net_unknown_ioctl(int fd);
+bool net_has_peer(int fd);
 
 // An AF_MULTIPATH socket's dual-stack host socket names an IPv4 peer in IPv6: as IPv4 again.
 static void unmap_ipv4(sockaddr_storage& sa, socklen_t& len) {
@@ -535,11 +538,38 @@ bool net_en0_ipv4(uint32_t* addr, uint32_t* mask) {
   return info.addr != 0;
 }
 
+// SIOCGASSOCIDS64 and SIOCGCONNIDS64 (XNU bsd/netinet/in.c in_getassocids, in_getconnids): an
+// internet socket has no association, and one connection, 1, while it is connected. A
+// multipath one (mptcp_usrreq.c) then has association 1 too.
+static Sys connection_ids(int fd, bool associations, uint64_t arg) {
+  const bool multipath = net_multipath(fd);
+  const int unknown = net_unknown_ioctl(fd);
+  if (!multipath && unknown != d::ENXIO_) return Sys::fail(unknown);
+  struct { uint32_t aid, count; uint64_t ids; } req;  // struct so_cidreq64
+  if (!copy_in(&req, arg, sizeof req)) return Sys::fail(d::EFAULT_);
+  const uint32_t one = net_has_peer(fd);
+  if (associations) {  // struct so_aidreq64: the count comes first
+    const uint32_t id = multipath ? one : 0;
+    req.aid = id;
+    if (req.ids && !copy_out(req.ids, &id, sizeof id)) return Sys::fail(d::EFAULT_);
+  } else {
+    if (req.aid && req.aid != 0xffffffffu && !(multipath && req.aid == one)) return Sys::fail(d::EINVAL_);
+    req.count = one;
+    if (req.ids && (one || !multipath) && !copy_out(req.ids, &one, sizeof one)) return Sys::fail(d::EFAULT_);
+  }
+  return copy_out(arg, &req, sizeof req) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
 static int link_quality(bool lo) { return lo || net_if_info().addr || wifi::carplay_link() ? 100 : -2; }
 
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
   if (cmd == 0xc0407398u) {
     *out = connection_info(fd, arg);
+    return true;
+  }
+  if (cmd == 0xc0107396u || cmd == 0xc0107397u) {
+    if (struct stat st; fstat(fd, &st) != 0 || !S_ISSOCK(st.st_mode)) return false;
+    *out = connection_ids(fd, cmd == 0xc0107396u, arg);
     return true;
   }
   if ((cmd & 0xff00u) != ('i' << 8)) return false;

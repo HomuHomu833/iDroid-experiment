@@ -5262,6 +5262,27 @@ bool net_loopback(const sockaddr_storage& addr) { return loopback(addr); }
 
 bool net_multipath(int fd) { return is_multipath_fd(fd); }
 
+// What a socket's protocol says to a request it does not know (XNU's pru_control): an
+// internet one takes it for an interface's and has no interface, ENXIO (in_control,
+// in6_control); a system one says ENOTSUP (kev_control, ctl_ioctl); the rest, EOPNOTSUPP.
+int net_unknown_ioctl(int fd) {
+  int domain = 0;
+  socklen_t n = sizeof domain;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &n)) return d::err(errno);
+  if (is_multipath_fd(fd)) return d::EOPNOTSUPP_;
+  if (domain == AF_INET || domain == AF_INET6 || lo_bound_port(fd) >= 0) return d::ENXIO_;
+  const auto m = socket_meta(fd, false);
+  return is_inert_ctl(fd) || (m && m->kev.load(std::memory_order_acquire)) ? d::ENOTSUP_ : d::EOPNOTSUPP_;
+}
+
+bool net_has_peer(int fd) {
+  sockaddr_storage peer{};
+  socklen_t n = sizeof peer;
+  if (getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &n) == 0) return true;
+  const int port = lo_bound_port(fd);
+  return port >= 0 && g_lo_peers[port].load() != 0;
+}
+
 bool stale_carplay_socket(int fd) {
   if (!g_has_carplay_sockets.load(std::memory_order_acquire)) return false;
   auto meta = socket_meta(fd, false);
