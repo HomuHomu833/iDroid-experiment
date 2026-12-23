@@ -1687,10 +1687,11 @@ Sys do_fcntl(const uint64_t* a) {
     case 98:   // F_CHECK_LV
     case 103:  // F_ADDFILESIGS_INFO: F_ADDFILESIGS_RETURN, and the CDHash and its type
     case 104:  // F_ADDFILESUPPL
-      if (cmd == 97 && arg) {
+      if (cmd == 97) {
         // fsignatures_t.fs_file_start <- end of the signed range: say the whole file
         struct stat st;
-        if (fstat(fd, &st) == 0) memcpy(gp<uint8_t>(arg), &st.st_size, 8);
+        if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+        if (!copy_out(arg, &st.st_size, 8)) return Sys::fail(d::EFAULT_);
       }
       if (cmd == 103) {
         struct FSignatures {  // user_fsignatures_t from Darwin sys/fcntl.h
@@ -1877,9 +1878,8 @@ Sys do_fcntl(const uint64_t* a) {
       if (fl < 0) return host(fl);
       if ((fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
       if (cmd == 43) {
-        if (!vm::range_in_guest(arg, 8)) return Sys::fail(d::EFAULT_);
         int64_t size;
-        memcpy(&size, gp<uint8_t>(arg), 8);
+        if (!copy_in(&size, arg, sizeof size)) return Sys::fail(d::EFAULT_);
         // Growing a file without zero filling is root's only (the host zero fills anyway).
         if (proc::cred().euid) return Sys::fail(d::EACCES_);
         return host(ftruncate(fd, size));
@@ -1887,8 +1887,7 @@ Sys do_fcntl(const uint64_t* a) {
       // fstore_t: flags, posmode, offset, length, bytesalloc (out).
       struct FStore { uint32_t flags; int32_t posmode; int64_t offset, length, bytesalloc; } fs;
       static_assert(sizeof(FStore) == 32);
-      if (!vm::range_in_guest(arg, sizeof fs)) return Sys::fail(d::EFAULT_);
-      memcpy(&fs, gp<uint8_t>(arg), sizeof fs);
+      if (!copy_in(&fs, arg, sizeof fs)) return Sys::fail(d::EFAULT_);
       fs.bytesalloc = 0;
       if (fs.posmode == 3 ? fs.offset != 0 : fs.posmode == 4 ? fs.offset <= 0 : true)
         return Sys::fail(d::EINVAL_);
@@ -1903,7 +1902,8 @@ Sys do_fcntl(const uint64_t* a) {
           err = errno == EOPNOTSUPP ? d::ENOTSUP_ : d::err(errno);
         }
       }
-      memcpy(gp<uint8_t>(arg), &fs, sizeof fs);
+      // As XNU: the space stays allocated where the answer cannot be written.
+      if (!copy_out(arg, &fs, sizeof fs) && !err) err = d::EFAULT_;
       return err ? Sys::fail(err) : Sys::ok();
     }
     case 95:   // F_SETCONFINED: the fd stays in this process (no effect here)
@@ -2042,7 +2042,6 @@ void termios_to_linux(const DarwinTermios& dt, struct termios* lt) {
 }
 
 Sys do_ioctl_termios(int fd, uint32_t req, uint64_t arg) {
-  if (!arg || !vm::range_in_guest(arg, sizeof(DarwinTermios))) return Sys::fail(d::EFAULT_);
   struct termios lt{};
   if (tcgetattr(fd, &lt) != 0) return Sys::fail(d::err(errno));
   if (req == 0x40487413u) {  // TIOCGETA
@@ -2396,7 +2395,6 @@ int64_t dev_synth_entries(uint8_t* out, size_t cap, size_t* index, int* err) {
 // TIOCGETD and TIOCSETD: Darwin's TTYDISC (0) is Linux's N_TTY, the only line
 // discipline a host pty has. stty asks for it before changing terminal modes.
 Sys do_ioctl_ldisc(int fd, uint32_t req, uint64_t arg) {
-  if (!arg || !vm::range_in_guest(arg, 4)) return Sys::fail(d::EFAULT_);
   struct termios lt{};
   if (tcgetattr(fd, &lt) != 0) return Sys::fail(d::err(errno));
   if (req == 0x4004741au) {  // TIOCGETD
@@ -2433,23 +2431,14 @@ bool is_own_ctty(int fd) {
 
 bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
   auto plain = [&](unsigned long lreq, unsigned long larg) { *out = host(ioctl(fd, lreq, larg)); return true; };
-  auto int_in = [&](int* v) {
-    if (!arg || !vm::range_in_guest(arg, 4)) return false;
-    memcpy(v, gp<const void>(arg), 4);
-    return true;
-  };
+  auto int_in = [&](int* v) { return copy_in(v, arg, sizeof *v); };
   auto int_out = [&](unsigned long lreq) {
-    if (!arg || !vm::range_in_guest(arg, 4)) {
-      *out = Sys::fail(d::EFAULT_);
-      return true;
-    }
     int v = 0;
     if (ioctl(fd, lreq, &v) != 0) {
       *out = Sys::fail(d::err(errno));
       return true;
     }
-    memcpy(gp<void>(arg), &v, 4);
-    *out = Sys::ok();
+    *out = copy_out(arg, &v, sizeof v) ? Sys::ok() : Sys::fail(d::EFAULT_);
     return true;
   };
   int v = 0;
@@ -2543,7 +2532,6 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
       *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_);
       return true;
     case 0x40047463u: {  // TIOCGSID: the session's leader, as the guest knows it
-      if (!arg || !vm::range_in_guest(arg, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
       if (!isatty(fd)) { *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_); return true; }
       int32_t gsid = 0;
       if (pid_t hsid = 0; ioctl(fd, 0x5429, &hsid) == 0) {
@@ -2556,13 +2544,13 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
         *out = Sys::fail(errno == EACCES ? d::ENOTTY_ : d::err(errno));
         return true;
       }
-      memcpy(gp<void>(arg), &gsid, 4);
-      *out = Sys::ok();
+      *out = copy_out(arg, &gsid, sizeof gsid) ? Sys::ok() : Sys::fail(d::EFAULT_);
       return true;
     }
     case 0x80017472u: {  // TIOCSTI: another than root needs the tty open for reading
       // (EPERM) and as its controlling terminal (EACCES), as tty.c asks.
-      if (!arg || !vm::range_in_guest(arg, 1)) { *out = Sys::fail(d::EFAULT_); return true; }
+      char ch = 0;
+      if (!copy_in(&ch, arg, sizeof ch)) { *out = Sys::fail(d::EFAULT_); return true; }
       if (!isatty(fd)) { *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_); return true; }
       if (proc::cred().euid != 0) {
         if ((fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY) { *out = Sys::fail(d::EPERM_); return true; }
@@ -2570,8 +2558,7 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
       }
       // shortcut: a host that turned TIOCSTI off (Linux 6.2's dev.tty.legacy_tiocsti) says
       // EIO, which goes back as it is; there is no other way to put input in a tty.
-      char c = *gp<const char>(arg);
-      *out = host(ioctl(fd, 0x5412, &c));
+      *out = host(ioctl(fd, 0x5412, &ch));
       return true;
     }
     case 0x80047460u: {  // TIOCEXT (a pty's master): set or clear EXTPROC on its tty
@@ -2588,7 +2575,6 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
       return true;
     }
     case 0x4004667au: {  // FIODTYPE: the device's d_type (vfs_vnops.c): D_TTY 3, D_DISK 2
-      if (!arg || !vm::range_in_guest(arg, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
       struct stat st{};
       if (fstat(fd, &st) != 0) { *out = Sys::fail(d::err(errno)); return true; }
       int32_t type = 0;
@@ -2600,8 +2586,7 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
         *out = Sys::fail(d::ENOTTY_);  // not a device
         return true;
       }
-      memcpy(gp<void>(arg), &type, 4);
-      *out = Sys::ok();
+      *out = copy_out(arg, &type, sizeof type) ? Sys::ok() : Sys::fail(d::EFAULT_);
       return true;
     }
   }
@@ -3873,11 +3858,11 @@ static bool fsevents_ioctl(int fd, uint32_t req, uint64_t arg, Sys* out) {
       *out = Sys::ok();
       return true;
     case 0x800c7364u: {                                    // FSEVENTS_DEVICE_FILTER: a count, then dev_t *
-      uint32_t count;
+      uint32_t count, list[256];
       uint64_t devices;
       if (!copy_in(&count, arg, sizeof count) || !copy_in(&devices, arg + 4, sizeof devices)) *out = Sys::fail(d::EFAULT_);
       else if (count > 256) *out = Sys::fail(d::EINVAL_);
-      else if (count && (!devices || !vm::range_in_guest(devices, count * 4))) *out = Sys::fail(d::EFAULT_);
+      else if (count && !copy_in(list, devices, count * sizeof list[0])) *out = Sys::fail(d::EFAULT_);
       else *out = Sys::ok();
       return true;
     }
@@ -4591,8 +4576,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (req == avc::kVideoSurface) return send_video_surface(fd, a[2]);
       // XNU's ioctl copies the argument in before it looks at the descriptor.
       if (const uint32_t size = (req >> 16) & 0x1fff;
-          (req & 0x80000000u) && size && (!a[2] || !vm::range_in_guest(a[2], size)))
-        return Sys::fail(d::EFAULT_);
+          (req & 0x80000000u) && size) {
+        uint8_t given[0x1fff];
+        if (!copy_in(given, a[2], size)) return Sys::fail(d::EFAULT_);
+      }
       struct stat fd_stat{};
       const bool is_socket = fstat(fd, &fd_stat) == 0 && S_ISSOCK(fd_stat.st_mode);
       // A terminal's request of a socket goes to the socket's protocol, which knows none
@@ -4634,7 +4621,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x40045431u, &unlock));
       }
       if (req == 0x40807453u) {  // TIOCPTYGNAME: the slave's name, "/dev/ttysNNN"
-        if (!a[2]) return Sys::fail(d::EFAULT_);
         unsigned int ptn = 0;
         if (ioctl(fd, 0x80045430u, &ptn) != 0) {  // Linux TIOCGPTN: master only
           const int ioctl_err = errno;
@@ -4658,7 +4644,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (req == 0x20007461u)  // TIOCSCTTY -> Linux TIOCSCTTY
         return host(ioctl(fd, 0x540Eu, 0));
       if (req == 0x40047477u) {  // TIOCGPGRP -> Linux TIOCGPGRP (translate host -> guest pgid)
-        if (!a[2]) return Sys::fail(d::EFAULT_);
         pid_t hpgrp = 0;
         if (ioctl(fd, 0x540Fu, &hpgrp) != 0) return Sys::fail(d::err(errno));
         int32_t gpgrp = proc::guest_pgid_of_host(static_cast<int32_t>(hpgrp));
@@ -4684,11 +4669,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       };
       switch (req) {
         case 0x800c6502u: {  // SIOCSKEVFILT: the kernel event socket's filter
-          if (a[2] && vm::range_in_guest(a[2], 12)) {
-            uint32_t req[3];
-            memcpy(req, gp<void>(a[2]), sizeof req);
-            systm::event_filter(fd, req[0], req[1], req[2]);
-          }
+          uint32_t filter[3];
+          if (!copy_in(filter, a[2], sizeof filter)) return Sys::fail(d::EFAULT_);
+          systm::event_filter(fd, filter[0], filter[1], filter[2]);
           if (wifi::enabled() && wifi::set_kev_filter(fd, a[2], &net_res)) return net_res;
           return Sys::ok();
         }
@@ -4716,8 +4699,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (!S_ISCHR(fd_stat.st_mode)) break;  // the fsevents device's own
           const uint64_t out_fd_ptr = args.out_fd;
           if (args.count <= 0 || args.count > 4096) return Sys::fail(d::EINVAL_);
-          if (!args.list || !vm::range_in_guest(args.list, static_cast<size_t>(args.count)))
-            return Sys::fail(d::EFAULT_);
+          uint8_t events[4096];  // what to report of each kind: nothing is ever reported
+          if (!copy_in(events, args.list, static_cast<size_t>(args.count))) return Sys::fail(d::EFAULT_);
           if (!out_fd_ptr) return Sys::fail(d::EINVAL_);
           int pfd[2];
           if (pipe2(pfd, O_CLOEXEC) != 0) return Sys::fail(d::err(errno));

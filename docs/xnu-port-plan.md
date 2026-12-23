@@ -234,6 +234,9 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
     its caller asks to wait.
   - fsevents: a watcher's own requests, `EINVAL` for any other, and `FSEVENTS_CLONE` checks its
     list of events.
+  - Pointers: every copy of `ioctl` and `fcntl` in `bsd.cpp` is checked, so memory that is not
+    there or cannot be written is `EFAULT` and no crash. A request that only gives an answer
+    looks at its descriptor first (`EBADF`, `ENOTTY`), as on XNU.
   - Still open: `SIOCGCONNINFO`'s TCP data (`CIAUX_TCP`) and its answer for a socket not
     connected (`tests/guest/network.c` wants the error); `TIOCSTAT` (control-T's status line),
     `TIOCUCNTL`; `DKIOCGETPROVISIONSTATUS`, `DKIOCGETPHYSICALEXTENT`, `DKIOCGETFIRMWAREPATH`,

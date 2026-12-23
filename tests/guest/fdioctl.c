@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -286,6 +287,72 @@ static void disks(void) {
   close(disk);
 }
 
+static int ask_fcntl(int fd, int cmd, void* arg) {
+  errno = 0;
+  return fcntl(fd, cmd, arg) == -1 ? errno : 0;
+}
+
+// Memory that is not there, or cannot be written, is EFAULT and never a crash. A request that
+// only gives an answer looks at its descriptor first; one that takes an argument, last.
+static void pointers(int file) {
+  const size_t page = (size_t)getpagesize();
+  void* gone = mmap(NULL, page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  struct { uint32_t flags; int32_t mode; int64_t offset, length, got; }* fixed =
+      mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  char path[] = "/tmp/fdioctl-XXXXXX";
+  int tmp = mkstemp(path), p[2], device = open("/dev/fsevents", O_RDONLY), watcher = -1;
+  int null = open("/dev/null", O_RDWR), event = socket(32, SOCK_RAW, 1), master = posix_openpt(O_RDWR | O_NOCTTY);
+  grantpt(master);
+  unlockpt(master);
+  int tty = open(ptsname(master), O_RDWR | O_NOCTTY);
+  pipe(p);
+  puts("pointers");
+  fixed->mode = 3;  // F_PEOFPOSMODE
+  fixed->length = 4096;
+  mprotect(fixed, page, PROT_READ);
+  check("F_SETSIZE: EFAULT", ask_fcntl(tmp, 43, gone) == EFAULT);
+  check("F_PREALLOCATE: EFAULT", ask_fcntl(tmp, 42, gone) == EFAULT);
+  check("with an answer that cannot be written: EFAULT", ask_fcntl(tmp, 42, fixed) == EFAULT);
+  check("F_ADDFILESIGS_RETURN: EFAULT",
+        ask_fcntl(file, 97, gone) == EFAULT && ask_fcntl(file, 97, fixed) == EFAULT && ask_fcntl(file, 97, NULL) == EFAULT);
+  check("of a pipe: EBADF", ask_fcntl(p[0], 97, gone) == EBADF);
+
+  const unsigned long outq = REQ(OUT, 't', 115, 4), geta = REQ(OUT, 't', 19, 72), type = REQ(OUT, 'f', 122, 4);
+  check("TIOCOUTQ: EFAULT", ask(tty, outq, gone) == EFAULT && ask(tty, outq, fixed) == EFAULT);
+  check("FIODTYPE: EFAULT", ask(null, type, gone) == EFAULT && ask(null, type, fixed) == EFAULT);
+  check("TIOCFLUSH, TIOCPKT: EFAULT", ask(tty, REQ(IN, 't', 16, 4), gone) == EFAULT && ask(master, REQ(IN, 't', 112, 4), gone) == EFAULT);
+  check("an answer's descriptor comes first: EBADF",
+        ask(-1, outq, gone) == EBADF && ask(-1, geta, NULL) == EBADF && ask(-1, type, NULL) == EBADF);
+  check("and ENOTTY", ask(null, geta, NULL) == ENOTTY && ask(null, REQ(OUT, 't', 119, 4), NULL) == ENOTTY);
+  check("an argument comes before it: EFAULT", ask(-1, REQ(IN, 't', 16, 4), gone) == EFAULT && ask(-1, REQ(IN, 'z', 1, 4), gone) == EFAULT);
+  pid_t child = fork();
+  if (!child) {  // TIOCGSID and TIOCSTI want the caller's own terminal
+    setsid();
+    if (ask(tty, REQ(NONE, 't', 97, 0), NULL)) _exit(1);
+    if (ask(tty, REQ(OUT, 't', 99, 4), gone) != EFAULT || ask(tty, REQ(OUT, 't', 99, 4), fixed) != EFAULT) _exit(2);
+    _exit(ask(tty, REQ(IN, 't', 114, 1), gone) == EFAULT ? 0 : 3);
+  }
+  const int status = wait_status(child);
+  check("TIOCGSID, TIOCSTI: EFAULT", status == 0);
+  if (status) printf("(status %#x)\n", status);
+
+  check("SIOCSKEVFILT: EFAULT", ask(event, REQ(IN, 'e', 2, 12), gone) == EFAULT);
+  int8_t report = 1;
+  struct { void* list; int32_t count, depth; int32_t* fd; } clone = {gone, 1, 10, &watcher};
+  check("FSEVENTS_CLONE's list: EFAULT", ask(device, REQ(IN, 's', 1, 24), &clone) == EFAULT);
+  clone.list = &report;
+  ask(device, REQ(IN, 's', 1, 24), &clone);
+#pragma pack(push, 4)
+  struct { uint32_t count; void* devices; } filter = {1, gone};
+#pragma pack(pop)
+  check("FSEVENTS_DEVICE_FILTER's: EFAULT", ask(watcher, REQ(IN, 's', 100, 12), &filter) == EFAULT);
+  unlink(path);
+  int fds[] = {tmp, p[0], p[1], device, watcher, null, event, master, tty};
+  for (int i = 0; i < 9; ++i) close(fds[i]);
+  munmap(gone, page);
+  munmap(fixed, page);
+}
+
 int main(void) {
   int file = open("/usr/lib/dyld", O_RDONLY);
   owners(file);
@@ -294,6 +361,7 @@ int main(void) {
   terminals();
   events();
   disks();
+  pointers(file);
   close(file);
   puts(bad ? "FAILED" : "done");
   return bad != 0;
