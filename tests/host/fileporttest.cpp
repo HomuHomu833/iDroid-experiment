@@ -5,6 +5,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -17,6 +18,7 @@
 #include "../../kernel/ipc.h"
 #include "../../kernel/log.h"
 #include "../../kernel/shm.h"
+#include "../../kernel/vm.h"
 
 namespace idroid {
 // signals.cpp's: no thread here is being ended by thread_terminate.
@@ -39,6 +41,18 @@ void port_gone(uint32_t) {}
 namespace trap {
 void necp_duplicated(int, int, bool, bool) {}
 void net_fd_closed(int) {}
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!n) return true;
+  if (!vm::range_in_guest(src, n)) return false;
+  iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!n) return true;
+  if (!vm::range_in_guest(dst, n)) return false;
+  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
 }
 }  // namespace idroid
 

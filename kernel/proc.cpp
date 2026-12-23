@@ -98,13 +98,15 @@ pid_t fork_guest() {
   // IOSurface attach acquires its local lock before the GPU RAM lock.
   iosurface::before_fork();
   gpu::before_fork();
-  vm::before_fork();
   trap::codesign_before_fork();
   trap::open_before_fork();
   kevent::before_fork();
   sandbox::before_fork();
   probes_before_fork();
-  vm::share_before_fork();  // last: nothing fork_guest holds is taken under its lock
+  // Last, as nothing is taken under these two. A copy to or from the guest under any lock
+  // above can fault, and the handler takes the VM lock where it maps the page.
+  vm::before_fork();
+  vm::share_before_fork();
   pid_t child;
   int saved_errno;
   {
@@ -113,12 +115,12 @@ pid_t fork_guest() {
     saved_errno = errno;
   }
   vm::share_after_fork();
+  vm::after_fork();
   probes_after_fork();
   sandbox::after_fork(child == 0);
   kevent::after_fork(child == 0);
   trap::open_after_fork(child == 0);
   trap::codesign_after_fork(child == 0);
-  vm::after_fork();
   if (child == 0) {
     shm::reset_after_fork();
     bluetooth::audio::reset_after_fork();

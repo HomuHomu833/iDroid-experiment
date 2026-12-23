@@ -11,6 +11,7 @@
 #include <semaphore.h>
 #include <cerrno>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -132,6 +133,18 @@ std::atomic<unsigned> queries{0};
 int32_t audit_auid_of(int32_t asid) {
   ++queries;
   return asid == 100011 ? 71 : -1;
+}
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!n) return true;
+  if (!vm::range_in_guest(src, n)) return false;
+  iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!n) return true;
+  if (!vm::range_in_guest(dst, n)) return false;
+  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 }  // namespace trap
 namespace gpu {
@@ -4261,6 +4274,93 @@ int main(int argc, char** argv) {
     check(freed > 0 && ipc::port_allocate_task(ctp, 3, &back) == 0 && back != 0, "ports freed: a port again");
     for (uint32_t n : sets) ipc::port_destroy(me, n);
     ipc::task_destroy(child, cpid);
+  }
+
+  // Fault-safe guest memory checks for OOL copyin, port_construct, and port_get_attributes.
+  {
+    const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    uint8_t* mem = nullptr;
+    for (uint64_t hint : {vm::kGuestLo + (8ull << 20), vm::kGuestLo + (1ull << 32) + (8ull << 20),
+                          vm::kGuestLo + (1ull << 33) + (8ull << 20)}) {
+      void* p = mmap(reinterpret_cast<void*>(hint), 3 * pg, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+      if (p != MAP_FAILED) {
+        mem = static_cast<uint8_t*>(p);
+        break;
+      }
+    }
+    check(mem != nullptr, "ipc fault test pages mapped");
+    if (mem) {
+      uint8_t* noacc = mem;
+      uint8_t* ro = mem + pg;
+      uint8_t* rw = mem + 2 * pg;
+      // Seed valid uint32_t count = 1 into ro before making it read-only.
+      uint32_t one = 1;
+      memcpy(ro, &one, sizeof one);
+      check(mprotect(noacc, pg, PROT_NONE) == 0 && mprotect(ro, pg, PROT_READ) == 0,
+            "ipc fault test pages protected");
+      const uint64_t kNoAcc = reinterpret_cast<uint64_t>(noacc);
+      const uint64_t kRo = reinterpret_cast<uint64_t>(ro);
+      const uint64_t kRw = reinterpret_cast<uint64_t>(rw);
+
+      // port_construct with PROT_NONE options returns KERN_INVALID_ADDRESS (1).
+      int kr = 0;
+      check(ipc::port_construct(kNoAcc, 0, &kr) == 0 && kr == 1,
+            "port_construct PROT_NONE returns KERN_INVALID_ADDRESS");
+      uint32_t* rw_opts = reinterpret_cast<uint32_t*>(rw);
+      rw_opts[0] = 0x02 /*MPO_QLIMIT*/;
+      rw_opts[1] = 8;
+      uint32_t p = ipc::port_construct(kRw, 0, &kr);
+      check(p != 0 && kr == 0, "port_construct valid options succeeds");
+
+      // port_get_attributes with PROT_NONE/PROT_READ count_ptr or info returns KERN_INVALID_ADDRESS (1).
+      if (p) {
+        uint32_t cnt = 1, info[10] = {};
+        check(ipc::port_get_attributes(p, 1, reinterpret_cast<uint64_t>(info), kNoAcc) == 1,
+              "port_get_attributes PROT_NONE count_ptr returns KERN_INVALID_ADDRESS");
+        memset(rw + 64, 0, 40);
+        check(ipc::port_get_attributes(p, 1, kRw + 64, kRo) == 1 &&
+                  *reinterpret_cast<uint32_t*>(rw + 64) == 8,
+              "port_get_attributes PROT_READ count_ptr returns KERN_INVALID_ADDRESS after writing info");
+        memcpy(rw, &cnt, 4);
+        check(ipc::port_get_attributes(p, 1, kRo, kRw) == 1,
+              "port_get_attributes PROT_READ info returns KERN_INVALID_ADDRESS");
+        memcpy(rw, &cnt, 4);
+        check(ipc::port_get_attributes(p, 1, kRw + 64, kRw) == 0 &&
+                  *reinterpret_cast<uint32_t*>(rw + 64) == 8,
+              "port_get_attributes valid guest buffers return qlimit=8");
+
+        // OOL memory descriptor pointing to PROT_NONE page returns MACH_SEND_INVALID_MEMORY (0x1000000c).
+        uint8_t msg[24 + 4 + 16] = {};
+        uint32_t dcnt = 1, sz = 64;
+        uint64_t bad_addr = kNoAcc;
+        memcpy(msg + 24, &dcnt, 4);
+        memcpy(msg + 28, &bad_addr, 8);
+        msg[28 + 11] = 1;  // MACH_MSG_OOL_DESCRIPTOR
+        memcpy(msg + 28 + 12, &sz, 4);
+        ipc::MsgArgs a{};
+        a.buf = reinterpret_cast<uint64_t>(msg);
+        a.options = 1;  // MACH_SEND_MSG
+        a.bits = 0x80000000u | 20u /*MAKE_SEND*/;
+        a.send_size = sizeof msg;
+        a.remote = p;
+        trap::Ctx ctx{};
+        check(ipc::mach_msg(ctx, a) == 0x1000000c,
+              "mach_msg OOL memory PROT_NONE returns MACH_SEND_INVALID_MEMORY");
+
+        // OOL ports descriptor pointing to PROT_NONE page returns MACH_SEND_INVALID_MEMORY (0x1000000c).
+        uint32_t pcnt = 2;
+        msg[28 + 10] = 20;  // MAKE_SEND
+        msg[28 + 11] = 2;   // MACH_MSG_OOL_PORTS_DESCRIPTOR
+        memcpy(msg + 28 + 12, &pcnt, 4);
+        check(ipc::mach_msg(ctx, a) == 0x1000000c,
+              "mach_msg OOL ports PROT_NONE returns MACH_SEND_INVALID_MEMORY");
+
+        ipc::port_destroy(ipc::current_task(), p);
+      }
+
+      munmap(mem, 3 * pg);
+    }
   }
 
   if (failures) {

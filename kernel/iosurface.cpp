@@ -29,6 +29,7 @@
 #include "memobj.h"
 #include "path.h"
 #include "shm.h"
+#include "trap.h"
 #include "vm.h"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -761,6 +762,15 @@ void unpin_local(uint32_t id) {
       vm::release(g_local[i].addr, g_local[i].len);
       g_local.erase(g_local.begin() + static_cast<long>(i));
     }
+    return;
+  }
+}
+
+void undo_lock_write(uint32_t id) {
+  std::lock_guard<std::mutex> hold(g_local_lock);
+  for (auto& l : g_local) {
+    if (l.id != id) continue;
+    if (l.writers) --l.writers;
     return;
   }
 }
@@ -1628,14 +1638,20 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       if (p[2] && !vm::range_in_guest(p[2], 4)) return static_cast<uint32_t>(kIOReturnBadArgument);
       bool read_only = p[1] & 1;
       const Access access = read_only ? Access::Read : (index == 2 ? Access::LockWrite : Access::UnlockWrite);
-      SurfacePin pin(id, access);
-      const uint64_t addr = pin.state_addr;
-      if (!addr) return static_cast<uint32_t>(kIOReturnNotFound);
-      // A surface the GPU works on in place: its pixels hold what the GPU drew once the lock
-      // is given, and what a CPU writes under it the GPU reads at its next use.
-      if (index == 2 && word(addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
-      uint32_t seed = (index == 3 && !read_only) ? word(addr, kStSeed)->fetch_add(1) + 1 : word(addr, kStSeed)->load();
-      if (p[2]) memcpy(reinterpret_cast<void*>(p[2]), &seed, 4);
+      uint32_t seed = 0;
+      {
+        SurfacePin pin(id, access);
+        const uint64_t addr = pin.state_addr;
+        if (!addr) return static_cast<uint32_t>(kIOReturnNotFound);
+        // A surface the GPU works on in place: its pixels hold what the GPU drew once the lock
+        // is given, and what a CPU writes under it the GPU reads at its next use.
+        if (index == 2 && word(addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
+        seed = (index == 3 && !read_only) ? word(addr, kStSeed)->fetch_add(1) + 1 : word(addr, kStSeed)->load();
+      }
+      if (p[2] && !trap::copy_out(p[2], &seed, 4)) {
+        if (index == 2 && !read_only) undo_lock_write(id);
+        return static_cast<uint32_t>(kIOReturnBadArgument);
+      }
       return 0;
     }
     case 4: {

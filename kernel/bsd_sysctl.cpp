@@ -31,10 +31,10 @@
 #include "panel_clients.h"
 #include "loader.h"
 #include "log.h"
-#include "memobj.h"
 #include "path.h"
 #include "proc.h"
 #include "sensors.h"
+#include "signals.h"
 #include "sysctl_reply.h"
 #include "threads.h"
 #include "trap.h"
@@ -881,7 +881,7 @@ Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
   }
   if (!oldlenp) return Sys::ok();
   uint64_t cap;
-  memcpy(&cap, reinterpret_cast<void*>(oldlenp), 8);
+  if (!copy_in(&cap, oldlenp, 8)) return Sys::fail(d::EFAULT_);
   // XNU's sysctl_io_number: a 64-bit number read into an int when it fits in one
   // (getpagesize reads hw.pagesize that way).
   if (v.type == T::kI64 && oldp && cap == 4 && v.i == static_cast<int64_t>(i32v)) {
@@ -891,14 +891,14 @@ Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
   if (oldp) {
     if (cap < len && v.type != T::kStr) return Sys::fail(d::ENOMEM_);
     size_t n = cap < len ? cap : len;
-    memcpy(reinterpret_cast<void*>(oldp), src, n);
+    if (n && !copy_out(oldp, src, n)) return Sys::fail(d::EFAULT_);
     if (cap < len) {
-      memcpy(reinterpret_cast<void*>(oldlenp), &n, 8);
+      if (!copy_out(oldlenp, &n, 8)) return Sys::fail(d::EFAULT_);
       return Sys::fail(d::ENOMEM_);
     }
   }
   uint64_t l = len;
-  memcpy(reinterpret_cast<void*>(oldlenp), &l, 8);
+  if (!copy_out(oldlenp, &l, 8)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
 }
 
@@ -1052,33 +1052,38 @@ Dyn* dyn_find(const char* n, size_t len) {
 Sys dyn_read(const Dyn& dv, uint64_t oldp, uint64_t oldlenp) {
   if (!oldlenp) return Sys::ok();
   uint64_t cap;
-  memcpy(&cap, reinterpret_cast<void*>(oldlenp), 8);
+  if (!copy_in(&cap, oldlenp, 8)) return Sys::fail(d::EFAULT_);
   if (oldp) {
     if (cap < dv.len) return Sys::fail(d::ENOMEM_);
-    memcpy(reinterpret_cast<void*>(oldp), dv.val, dv.len);
+    if (dv.len && !copy_out(oldp, dv.val, dv.len)) return Sys::fail(d::EFAULT_);
   }
   uint64_t l = dv.len;
-  memcpy(reinterpret_cast<void*>(oldlenp), &l, 8);
+  if (!copy_out(oldlenp, &l, 8)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
 }
 
 }  // namespace
 
 // The guest's memory as XNU's copyin/copyout reach it: an address not mapped (writable, for
-// a write) is EFAULT for the caller, not a fault in ikernel. A copy-on-write snapshot is
-// write-protected until written (memobj::prepare_write).
-// Only the guest's range counts: ikernel's own memory is mapped in the same process.
+// a write) is EFAULT for the caller, not a fault in ikernel. Only the guest's range counts:
+// ikernel's own memory is mapped in the same process.
+// The bytes are copied in place, so a page that the guest's own access would have had made
+// ready is made ready here too, by the same fault handler: a cross-task mapping not touched
+// yet, a copy-on-write snapshot, memory being made shareable. The handler finds a guest
+// thread's block by its signal stack. ikernel's own threads (the kevent timer) have none,
+// so for them the host's kernel copies, which raises no fault and refuses such a page.
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!vm::range_in_guest(src, n)) return false;
+  if (self_thread()) return idroid_guest_write(dst, reinterpret_cast<const void*>(src), n) == 0;
   iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
   return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 
 bool copy_out(uint64_t dst, const void* src, size_t n) {
   if (!vm::range_in_guest(dst, n)) return false;
+  if (self_thread()) return idroid_guest_write(reinterpret_cast<void*>(dst), src, n) == 0;
   iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
-  auto write = [&] { return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n); };
-  return write() || (memobj::prepare_write(dst, n) && write());
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 
 namespace {
@@ -1270,16 +1275,22 @@ Sys kern_procargs2(int32_t pid, uint64_t oldp, uint64_t oldlenp, uint64_t newp) 
 
 // sysctl(int* name, u_int namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
 Sys sysctl(Ctx& c, const uint64_t* a) {
-  const int* name = reinterpret_cast<const int*>(a[0]);
+  constexpr unsigned kCtlMaxName = 12;
   unsigned n = static_cast<unsigned>(a[1]);
+  if (n > kCtlMaxName) return Sys::fail(d::EINVAL_);
+  int name[kCtlMaxName] = {};
+  if (n && (!a[0] || !copy_in(name, a[0], static_cast<size_t>(n) * sizeof(int))))
+    return Sys::fail(d::EFAULT_);
   if (n >= 2 && name[0] == 0 && name[1] == 3) {
     // sysctl.name2oid: newp = name, oldp = int[]
     auto reply_oid = [&](const void* oid, uint64_t size) {
       int e = sysctl_detail::write_oid_reply(a[2], a[3], oid, size, copy_in, copy_out);
       return e ? Sys::fail(e) : Sys::ok();
     };
-    const char* nm = reinterpret_cast<const char*>(a[4]);
-    size_t nl = a[5];
+    char nm[256] = {};
+    size_t nl = static_cast<size_t>(a[5]);
+    if (nl > sizeof nm) return Sys::fail(d::EINVAL_);
+    if (nl && (!a[4] || !copy_in(nm, a[4], nl))) return Sys::fail(d::EFAULT_);
     while (nl && nm[nl - 1] == 0) --nl;
     if (nl == sizeof(kProcCpuTypeName) - 1 && !memcmp(nm, kProcCpuTypeName, nl)) {
       return reply_oid(&kProcCpuType, sizeof kProcCpuType);
@@ -1343,8 +1354,11 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
   if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
     Dyn& dv = g_dyn[name[0] - kDynBase];
     if (a[4]) {
-      dv.len = static_cast<uint32_t>(a[5] < sizeof dv.val ? a[5] : sizeof dv.val);
-      memcpy(dv.val, reinterpret_cast<void*>(a[4]), dv.len);
+      uint32_t dlen = static_cast<uint32_t>(a[5] < sizeof dv.val ? a[5] : sizeof dv.val);
+      uint8_t tmp[sizeof dv.val];
+      if (dlen && !copy_in(tmp, a[4], dlen)) return Sys::fail(d::EFAULT_);
+      memcpy(dv.val, tmp, dlen);
+      dv.len = dlen;
       dv.set = true;
       return Sys::ok();
     }
@@ -1363,7 +1377,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       return kern_proc_list(name[2], n > 3 ? static_cast<uint32_t>(name[3]) : 0, a[2], a[3]);
     if (n == 2 && name[0] == 1 && name[1] == 14) {  // KERN_PROC with no selection
       ILOG(kMissing, "sysctl kern.proc %d", -1);
-      if (a[3]) { uint64_t z = 0; memcpy(reinterpret_cast<void*>(a[3]), &z, 8); }
+      if (a[3]) { uint64_t z = 0; if (!copy_out(a[3], &z, 8)) return Sys::fail(d::EFAULT_); }
       return Sys::ok();
     }
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
@@ -1376,7 +1390,11 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
 
 // sysctlbyname(const char* name, size_t namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
 Sys sysctlbyname(Ctx& c, const uint64_t* a) {
-  const char* nm = reinterpret_cast<const char*>(a[0]);
+  constexpr size_t kMaxName = 256;
+  const size_t nlen = static_cast<size_t>(a[1]);
+  if (nlen > kMaxName) return Sys::fail(d::ENAMETOOLONG_);
+  char nm[kMaxName + 1] = {};
+  if (nlen && (!a[0] || !copy_in(nm, a[0], nlen))) return Sys::fail(d::EFAULT_);
   if (a[1] == sizeof(kIfCountName) - 1 && !memcmp(nm, kIfCountName, a[1]))
     return net_mib(kIfCountOid, 5, a[2], a[3]);
   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
@@ -1393,14 +1411,17 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     if (other_platform(nm, a[1])) return Sys::fail(d::ENOENT_);
     Dyn* dv = dyn_find(nm, a[1]);
     if (a[4] && a[1] < sizeof g_dyn[0].name) {  // a write: remember it
+      uint32_t dlen = static_cast<uint32_t>(a[5] < sizeof dv->val ? a[5] : sizeof dv->val);
+      uint8_t tmp[sizeof dv->val];
+      if (dlen && !copy_in(tmp, a[4], dlen)) return Sys::fail(d::EFAULT_);
       if (!dv && g_ndyn < 64) {
         dv = &g_dyn[g_ndyn++];
         memcpy(dv->name, nm, a[1]);
         dv->name[a[1]] = 0;
       }
       if (dv) {
-        dv->len = static_cast<uint32_t>(a[5] < sizeof dv->val ? a[5] : sizeof dv->val);
-        memcpy(dv->val, reinterpret_cast<void*>(a[4]), dv->len);
+        memcpy(dv->val, tmp, dlen);
+        dv->len = dlen;
         dv->set = true;
       }
       ILOG(kMissing, "sysctlbyname %.*s set (kept)", static_cast<int>(a[1]), nm);

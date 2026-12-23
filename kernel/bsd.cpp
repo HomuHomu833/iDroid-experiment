@@ -2800,8 +2800,7 @@ Sys psynch_cvsignal(const uint64_t* a) {
   // mutex and sampled U without having reached FUTEX_WAIT yet.
   if (!vm::range_in_guest(a[0], 48)) return Sys::fail(d::EFAULT_);
   uint32_t bits = 0;
-  iovec local{&bits, sizeof bits}, remote{reinterpret_cast<void*>(a[0] + 12), sizeof bits};
-  if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != sizeof bits) return Sys::fail(d::EFAULT_);
+  if (!copy_in(&bits, a[0] + 12, sizeof bits)) return Sys::fail(d::EFAULT_);
   uint64_t u_addr = a[0] + (((bits >> 29) & 1) ? 24 : 32);
   if ((u_addr & 3) || !vm::range_in_guest(u_addr, 4)) return Sys::fail(d::EFAULT_);
   uint32_t* u = reinterpret_cast<uint32_t*>(u_addr);
@@ -4951,14 +4950,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (end < a[0] || hi < end) return Sys::fail(d::EINVAL_);
       uint64_t pages = (hi - lo) / vm::kPage;
       // The bytes go out as XNU's copyout would write them: memory of the guest's that is
-      // not there, or not writable, is the caller's EFAULT and no fault of ikernel's (a
-      // copy-on-write snapshot is write-protected until written: memobj::prepare_write).
-      auto copy_out = [](uint64_t dst, const uint8_t* src, size_t n) {
-        if (!vm::range_in_guest(dst, n)) return false;
-        iovec local{const_cast<uint8_t*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
-        auto write = [&] { return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n); };
-        return write() || (memobj::prepare_write(dst, n) && write());
-      };
+      // not there, or not writable, is the caller's EFAULT and no fault of ikernel's.
       uint8_t out[256];
       size_t filled = 0;
       uint64_t written = 0;

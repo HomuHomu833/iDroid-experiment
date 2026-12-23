@@ -6,9 +6,12 @@ import (
 	"bytes"
 	"encoding/hex"
 	"math"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/blacktop/go-plist"
@@ -384,7 +387,6 @@ func TestPruneMacSystemLibraryTreeStateMalformed(t *testing.T) {
 		pruneMacSystemLibraryTreeState(doc) // must not panic
 	}
 }
-
 // StorageKit's copyPhysicalStoresMediaWithDADisk: from a container's whole disk, its parent
 // (the container scheme), then that scheme's parents that are IOMedia: the partition. With
 // none, storagekitd retries every 100 ms. Volumes sit under their container's disk.
@@ -432,5 +434,198 @@ func TestMacAPFSPhysicalStores(t *testing.T) {
 	// The volumes keep the UUIDs they had as disk0s1sN (the Data volume was made with them).
 	if u, _ := byBSD["disk1s1"].props.get("UUID"); u != vStr(macVolumeUUID("disk0s1s1")) {
 		t.Errorf("System volume UUID %v changed", u)
+	}
+}
+
+func TestMacLaunchJobLost(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "System/Library/LaunchAgents")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.plist"), []byte("<?xml"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// Non-regular entries and non-.plist files must be ignored (and FIFOs must not block).
+	if err := os.Mkdir(filepath.Join(dir, "sub.plist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "zeros.bin"), make([]byte, 64), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	zeroTarget := filepath.Join(root, "zero-target.plist")
+	if err := os.WriteFile(zeroTarget, make([]byte, 64), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(zeroTarget, filepath.Join(dir, "link.plist")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe.plist"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if macLaunchJobLost(root) {
+		t.Fatal("intact job file and ignored non-regular/non-plist entries counted as lost")
+	}
+
+	// A 0-byte regular .plist is treated as lost.
+	emptyPlist := filepath.Join(dir, "empty.plist")
+	if err := os.WriteFile(emptyPlist, nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if !macLaunchJobLost(root) {
+		t.Fatal("an empty .plist job file is not seen")
+	}
+	if err := os.Remove(emptyPlist); err != nil {
+		t.Fatal(err)
+	}
+	if macLaunchJobLost(root) {
+		t.Fatal("after removing empty.plist, intact dir counted as lost")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "b.plist"), make([]byte, 530), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if !macLaunchJobLost(root) {
+		t.Fatal("a zero-filled job file is not seen")
+	}
+}
+
+// If a repair triggered by a lost job under a current stamp fails after removing
+// the damaged file, the stamp must already be gone so the next refresh rebuilds
+// any missing jobs instead of accepting the stale stamp.
+func TestRefreshMacLaunchdInvalidatesStampBeforeRebuild(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		"System/Library/xpc",
+		"System/Library/LaunchDaemons",
+		"System/Library/LaunchDaemons.orig",
+		"System/Library/LaunchAgents",
+		"usr/libexec",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "usr/libexec/testd"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "usr/libexec/finder"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	daemonJob := map[string]any{
+		"Label":            "com.example.testd",
+		"ProgramArguments": []string{"/usr/libexec/testd"},
+	}
+	daemonRaw, err := plist.Marshal(daemonJob, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentJob := map[string]any{
+		"Label":            "com.apple.Finder",
+		"ProgramArguments": []string{"/usr/libexec/finder"},
+	}
+	agentRaw, err := plist.Marshal(agentJob, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	cacheDoc := map[string]any{
+		"LaunchDaemons": map[string]any{
+			"/System/Library/LaunchDaemons/com.example.testd.plist": daemonJob,
+		},
+	}
+	cacheBytes, err := plist.Marshal(cacheDoc, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, cacheBytes, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath+".orig", cacheBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchDaemons.orig/com.example.testd.plist"), daemonRaw, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// Damaged (zero-filled) daemon plist under a current stamp.
+	if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchDaemons/com.example.testd.plist"), make([]byte, 530), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	stampPath := filepath.Join(root, "System/Library/xpc/.launchd.pruned")
+	if err := os.WriteFile(stampPath, []byte(macLaunchdPruneVersion), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	// Place a regular file at LaunchAgents.orig so pruning fails AFTER LaunchDaemons
+	// (and its zero-filled file) has already been wiped and recreated.
+	agentsOrig := filepath.Join(root, "System/Library/LaunchAgents.orig")
+	if err := os.WriteFile(agentsOrig, []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := refreshMacLaunchd(root); err == nil {
+		t.Fatal("refreshMacLaunchd succeeded despite LaunchAgents.orig being a regular file")
+	}
+	if macLaunchJobLost(root) {
+		t.Fatal("zero-filled daemon plist should already have been rebuilt before the failure")
+	}
+	if _, err := os.Stat(stampPath); !os.IsNotExist(err) {
+		t.Fatalf("stamp survived an interrupted rebuild (stat err = %v)", err)
+	}
+
+	// Restore LaunchAgents.orig and re-run: without the stamp, refreshMacLaunchd must
+	// rebuild the missing LaunchAgent and republish the stamp.
+	if err := os.Remove(agentsOrig); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(agentsOrig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsOrig, "com.apple.Finder.plist"), agentRaw, 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := refreshMacLaunchd(root); err != nil {
+		t.Fatalf("recovery refreshMacLaunchd failed: %v", err)
+	}
+	gotAgent, err := os.ReadFile(filepath.Join(root, "System/Library/LaunchAgents/com.apple.Finder.plist"))
+	if err != nil {
+		t.Fatalf("Finder LaunchAgent was not rebuilt on retry: %v", err)
+	}
+	if !bytes.Equal(gotAgent, agentRaw) {
+		t.Fatalf("rebuilt Finder LaunchAgent mismatch")
+	}
+	gotStamp, err := os.ReadFile(stampPath)
+	if err != nil || string(gotStamp) != macLaunchdPruneVersion {
+		t.Fatalf("stamp = %q (%v), want %q", gotStamp, err, macLaunchdPruneVersion)
+	}
+}
+
+func TestApplyMacLaunchdPruningPropagatesStampInvalidationError(t *testing.T) {
+	root := t.TempDir()
+	stampDir := filepath.Join(root, "System/Library/xpc/.launchd.pruned")
+	if err := os.MkdirAll(stampDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory at stampPath cannot be unlinked by os.Remove (even as root).
+	if err := os.WriteFile(filepath.Join(stampDir, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ldDir := filepath.Join(root, "System/Library/LaunchDaemons")
+	if err := os.MkdirAll(ldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(ldDir, "sentinel.plist")
+	if err := os.WriteFile(sentinel, []byte("<?xml"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := applyMacLaunchdPruning(root); err == nil {
+		t.Fatal("applyMacLaunchdPruning succeeded despite stamp invalidation error")
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("live launch job was touched despite stamp invalidation failure: %v", err)
 	}
 }

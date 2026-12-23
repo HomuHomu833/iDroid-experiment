@@ -8,7 +8,13 @@
 // access-control and invalid-pointer checks.
 // And the piece-by-piece answers of sysctl.name and sysctl.oidfmt (write_pieces), against
 // XNU's lengths for every short buffer.
+// And copy_in / copy_out themselves: every size at every alignment, and an access that
+// cannot be made, at each place in the copy.
 //   scripts/test-host.sh
+#include <signal.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -50,7 +56,6 @@ bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out
 bool start_time_of(int32_t, int64_t*, int32_t*) { return false; }
 }  // namespace idroid::proc
 
-bool idroid::memobj::prepare_write(uint64_t, uint64_t) { return false; }
 // What the entries table refers to, for the checks that look entries up by name.
 uint32_t idroid::loader::g_platform = 2;  // iOS
 char idroid::g_exe_path[1024];
@@ -82,6 +87,14 @@ idroid::mig::Kobj idroid::ipc::kobject_of(uint32_t name, uint64_t* data) {
   if (data) *data = 0;
   return name == 5 ? mig::Kobj::kTask : mig::Kobj::kNone;  // 5: a task port in these checks
 }
+// copy_in and copy_out copy in place on a guest's thread only.
+namespace idroid {
+static bool guest_thread = true;
+ThreadHost* self_thread() {
+  alignas(ThreadHost) static uint8_t block[sizeof(ThreadHost)];
+  return guest_thread ? reinterpret_cast<ThreadHost*>(block) : nullptr;
+}
+}  // namespace idroid
 
 namespace {
 
@@ -220,7 +233,7 @@ constexpr uint64_t kLenAddr = 0x20000;
 void check_procargs() {
   using namespace idroid;
   using trap::kern_procargs2;
-  // Let the real process_vm_readv/writev copy these test buffers, rather than
+  // Let the real copy_in/copy_out copy these test buffers, rather than
   // reserving a guest address range in this standalone host test.
   const uint64_t old_hi = vm::g_guest_hi;
   vm::g_guest_hi = UINT64_MAX;
@@ -342,7 +355,102 @@ void check_name_and_format() {
   }
 }
 
+// As kernel/signals.cpp: what the guest's own access would have had made ready is made ready
+// (here one page, once), and any other fault in the copy ends it.
+static uint8_t* g_late_page;
+static void fault_handler(int sig, siginfo_t* si, void* ctx) {
+  auto* uc = static_cast<ucontext_t*>(ctx);
+  const uint64_t pc = uc->uc_mcontext.pc;
+  const auto addr = reinterpret_cast<uint64_t>(si->si_addr), late = reinterpret_cast<uint64_t>(g_late_page);
+  if (late && addr >= late && addr < late + static_cast<uint64_t>(getpagesize())) {
+    mprotect(g_late_page, static_cast<size_t>(getpagesize()), PROT_READ | PROT_WRITE);
+    g_late_page = nullptr;
+    return;
+  }
+  if (pc >= reinterpret_cast<uint64_t>(idroid_guest_word_fault_lo) &&
+      pc < reinterpret_cast<uint64_t>(idroid_guest_word_fault_hi)) {
+    uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_guest_word_recover);
+    return;
+  }
+  signal(sig, SIG_DFL);
+}
+
+static void check_guest_copy() {
+  using namespace idroid;
+  const uint64_t old_hi = vm::g_guest_hi;
+  vm::g_guest_hi = UINT64_MAX;
+  const auto page = static_cast<size_t>(getpagesize());
+  // One page that can be written, one that can only be read, one that is not there.
+  auto* mem = static_cast<uint8_t*>(
+      mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  uint8_t local[80], back[80];
+  for (size_t i = 0; i < sizeof local; ++i) local[i] = static_cast<uint8_t>(i * 7 + 1);
+  bool exact = true;
+  for (size_t at = 0; at < 9; ++at) {
+    for (size_t n = 0; n <= 64; ++n) {
+      memset(mem, 0xa5, 128);
+      memset(back, 0xa5, sizeof back);
+      const auto guest = reinterpret_cast<uint64_t>(mem + 8 + at);
+      exact &= trap::copy_out(guest, local, n) && !memcmp(mem + 8 + at, local, n) && mem[7 + at] == 0xa5 &&
+               mem[8 + at + n] == 0xa5;
+      exact &= trap::copy_in(back + 1, guest, n) && !memcmp(back + 1, local, n) && back[0] == 0xa5 &&
+               back[1 + n] == 0xa5;
+    }
+  }
+  check(exact, "copy_in and copy_out move exactly the bytes asked for");
+
+  memset(mem + page, 0x5a, page);
+  mprotect(mem + page, page, PROT_READ);
+  mprotect(mem + 2 * page, page, PROT_NONE);
+  bool refused = true;
+  for (size_t n = 1; n <= 40; ++n) {
+    for (size_t inside = 0; inside < n; ++inside) {
+      const auto ro = reinterpret_cast<uint64_t>(mem + page - inside);
+      const auto none = reinterpret_cast<uint64_t>(mem + 2 * page - inside);
+      refused &= !trap::copy_out(ro, local, n) && !trap::copy_in(back, none, n);
+      refused &= trap::copy_in(back, ro, n);
+    }
+  }
+  check(refused, "a copy that reaches a page it may not touch fails");
+  check(mem[page] == 0x5a && mem[2 * page - 1] == 0x5a, "a read-only page keeps its bytes");
+
+  // The page is made ready by the fault, as a cross-task mapping not touched yet is.
+  const auto edge = reinterpret_cast<uint64_t>(mem + 2 * page - 5);
+  mprotect(mem + page, page, PROT_READ | PROT_WRITE);
+  g_late_page = mem + 2 * page;
+  check(trap::copy_out(edge, local, 21) && !g_late_page && !memcmp(mem + 2 * page - 5, local, 21),
+        "copy_out goes on where the fault handler makes the page ready");
+  mprotect(mem + 2 * page, page, PROT_NONE);
+  g_late_page = mem + 2 * page;
+  check(trap::copy_in(back, edge, 21) && !g_late_page && !memcmp(back, local, 21),
+        "copy_in goes on where the fault handler makes the page ready");
+
+  // ikernel's own threads have no signal stack to take a fault on: none may be raised.
+  guest_thread = false;
+  mprotect(mem + 2 * page, page, PROT_NONE);
+  g_late_page = mem + 2 * page;
+  memset(back, 0, sizeof back);
+  check(trap::copy_out(edge, local, 5) && trap::copy_in(back, edge, 5) && !memcmp(back, local, 5) &&
+            !trap::copy_out(edge, local, 21) && !trap::copy_in(back, edge, 21) && g_late_page,
+        "a thread without a guest copies, or fails, without a fault");
+  g_late_page = nullptr;
+  guest_thread = true;
+
+  vm::g_guest_hi = reinterpret_cast<uint64_t>(mem) + 16;
+  check(!trap::copy_in(back, reinterpret_cast<uint64_t>(mem) + 9, 8) &&
+            !trap::copy_out(reinterpret_cast<uint64_t>(mem) + 9, local, 8) &&
+            !trap::copy_in(back, vm::kGuestLo - 1, 1),
+        "a range past the guest's is refused");
+  munmap(mem, 3 * page);
+  vm::g_guest_hi = old_hi;
+}
+
 int main() {
+  struct sigaction sa{};
+  sa.sa_sigaction = fault_handler;
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+  sigaction(SIGSEGV, &sa, nullptr);
+  sigaction(SIGBUS, &sa, nullptr);
   auto make_copy_in = [](GuestMem* m) {
     return [m](void* dst, uint64_t src, size_t n) -> bool {
       if (m->fail_copy_in || src != kLenAddr || n != sizeof(uint64_t)) return false;
@@ -434,6 +542,7 @@ int main() {
     check(memcmp(m.oid_buf, oid, sizeof oid) == 0, "valid 5-word OID bytes match");
   }
 
+  check_guest_copy();
   check_procargs();
   check_tier2();
   check_chosen();

@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -922,12 +923,40 @@ func enableMacMenuBarHost(root string) error {
 	})
 }
 
+// removeAndSyncDir unlinks path and fsyncs its parent directory so the removal
+// reaches disk before subsequent mutations run.
+func removeAndSyncDir(path string) error {
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
 // applyMacLaunchdPruning prunes System launchd jobs, removes legacy desktop backdrop
 // helper artifacts on upgrade, and writes the prune version stamp only once all writes succeed.
 func applyMacLaunchdPruning(root string) error {
 	oldMask := syscall.Umask(0)
 	defer syscall.Umask(oldMask)
 
+	// Invalidate any existing stamp durably before modifying or removing live job
+	// directories: an interruption mid-rebuild must not leave a current stamp over
+	// missing or partially restored plists.
+	stampPath := filepath.Join(root, "System/Library/xpc/.launchd.pruned")
+	if err := removeAndSyncDir(stampPath); err != nil {
+		return err
+	}
 	if err := enableMacMenuBarHost(root); err != nil {
 		return err
 	}
@@ -943,7 +972,10 @@ func applyMacLaunchdPruning(root string) error {
 	if err := removeLegacyMacDesktopBackdrop(root); err != nil {
 		return err
 	}
-	stampPath := filepath.Join(root, "System/Library/xpc/.launchd.pruned")
+	// The job files above are plain writes: flush them before the stamp, or a phone that
+	// restarts on its own right after leaves them zero-filled under a current stamp, and
+	// launchd starts nothing past the boot tasks.
+	syscall.Sync()
 	if err := writeFileAtomic(stampPath, []byte(macLaunchdPruneVersion)); err != nil {
 		return err
 	}
@@ -1088,10 +1120,39 @@ func refreshMacLaunchd(root string) error {
 		return err
 	}
 	stampPath := filepath.Join(root, "System/Library/xpc/.launchd.pruned")
-	if b, err := os.ReadFile(stampPath); err == nil && string(b) == macLaunchdPruneVersion {
+	if b, err := os.ReadFile(stampPath); err == nil && string(b) == macLaunchdPruneVersion &&
+		!macLaunchJobLost(root) {
 		return nil
 	}
 	return applyMacLaunchdPruning(root)
+}
+
+// macLaunchJobLost reports a regular .plist job file that is empty or starts with zeros:
+// written by an fwprep that did not flush them before a crash. Pruning again makes them
+// anew from the .orig copies.
+func macLaunchJobLost(root string) bool {
+	for _, rel := range []string{
+		"System/Library/LaunchDaemons", "System/Library/LaunchAgents",
+		"Library/Apple/System/Library/LaunchDaemons", "Library/Apple/System/Library/LaunchAgents",
+	} {
+		entries, _ := os.ReadDir(filepath.Join(root, rel))
+		for _, e := range entries {
+			if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".plist") {
+				continue
+			}
+			f, err := os.Open(filepath.Join(root, rel, e.Name()))
+			if err != nil {
+				continue
+			}
+			head := make([]byte, 8)
+			n, err := f.Read(head)
+			f.Close()
+			if (n == 0 && err == io.EOF) || (n > 0 && bytes.Count(head[:n], []byte{0}) == n) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 const macInputJobKey = "/System/Library/LaunchAgents/dev.idroid.mac-input.plist"

@@ -330,6 +330,8 @@ idroid_guest_store32:
 // Copies n bytes into or out of guest memory. An access that cannot be made (unmapped
 // page, or a store to a write-protected one; CoW writes are retried by the signal handler)
 // faults inside [fault_lo, fault_hi), which signals.cpp redirects to recover (-1).
+// An aligned 2, 4 or 8 bytes is one load and one store, as XNU's copyin and copyout keep a
+// word whole: another guest thread never sees half a port name.
     .globl idroid_guest_write
     .type idroid_guest_write, %function
 idroid_guest_write:
@@ -341,10 +343,15 @@ idroid_guest_write:
     sub x2, x2, #8
     b.ne 1b
     b 3f
-2:  ldrb w3, [x1], #1
-    strb w3, [x0], #1
-    subs x2, x2, #1
-    b.ne 2b
+2:  tbz x2, #2, 4f
+    ldr w3, [x1], #4
+    str w3, [x0], #4
+4:  tbz x2, #1, 5f
+    ldrh w3, [x1], #2
+    strh w3, [x0], #2
+5:  tbz x2, #0, 3f
+    ldrb w3, [x1]
+    strb w3, [x0]
 3:  mov w0, #0
     ret
     .size idroid_guest_write, .-idroid_guest_write

@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/uio.h>
+#endif
 
 #include <atomic>
 #include <cerrno>
@@ -107,6 +110,20 @@ void release(uint64_t addr, uint64_t len) {
   munmap(reinterpret_cast<void*>(addr), len);
 }
 }  // namespace vm
+namespace trap {
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!vm::range_in_guest(dst, n)) return false;
+#ifdef __linux__
+  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+#else
+  (void)dst;
+  (void)src;
+  (void)n;
+  return false;
+#endif
+}
+}  // namespace trap
 namespace ipc {
 uint32_t g_next_port = 0;
 mig::Kobj kobject_of(uint32_t, uint64_t*) { return mig::Kobj::kNone; }
@@ -1749,6 +1766,17 @@ int main() {
                       !iosurface::trap(2, writer) && !iosurface::trap(3, writer) && published(ram_id) &&
                       !iosurface::trap(3, writer) && published(0),
                   "each export during a write refreshes the GPU until the last writer unlocks");
+            const size_t ro_pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+            void* ro_seed = mmap(nullptr, ro_pg, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (ro_seed != MAP_FAILED) {
+              const uint64_t saved_hi = vm::g_guest_hi;
+              vm::g_guest_hi = UINT64_MAX;
+              const uint64_t bad_writer[6] = {ram_id, 0, reinterpret_cast<uint64_t>(ro_seed)};
+              check(iosurface::trap(2, bad_writer) == 0xe00002c2u && published(0),
+                    "failed write lock with read-only seed* leaves no writer counted");
+              vm::g_guest_hi = saved_hi;
+              munmap(ro_seed, ro_pg);
+            }
           } else {
             check(false, "register surface for port export");
           }
@@ -2760,6 +2788,69 @@ int main() {
     p.plane_count = 1;
     p.planes[0] = {64, 2, 0, 100, 0, 4, 1, 1};  // stride short of a row
     check(!iosurface::layout(p), "a non-video plane with a short stride is still refused");
+  }
+
+  {
+    // Lock/unlock traps must copy the seed via trap::copy_out and return kIOReturnBadArgument
+    // instead of faulting on PROT_NONE or PROT_READ guest seed pointers.
+    const uint32_t kBadArg = 0xe00002c2u;
+    const char* base = getenv("TMPDIR");
+    if (!base) base = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+    snprintf(path::g_shm_dir, sizeof path::g_shm_dir, "%s/iosurface-seed-fault-%d", base, getpid());
+    mkdir(path::g_shm_dir, 0700);
+    iosurface::init();
+    iosurface::Props p{};
+    p.width = 4;
+    p.height = 4;
+    p.pixel_format = 0x42475241;  // 'BGRA'
+    p.bytes_per_row = 16;
+    p.alloc_size = 64;
+    std::vector<uint64_t> out;
+    std::vector<uint8_t> made;
+    check(iosurface::method(0, {}, "", &p, out, made) == 0 && made.size() >= 0x1c,
+          "create surface for seed copy_out fault tests");
+    if (made.size() >= 0x1c) {
+      uint32_t id = 0;
+      memcpy(&id, made.data() + 0x18, 4);
+      const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+      void* none_p = mmap(nullptr, pg, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      void* ro_p = mmap(nullptr, pg, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      void* rw_p = mmap(nullptr, pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      check(none_p != MAP_FAILED && ro_p != MAP_FAILED && rw_p != MAP_FAILED,
+            "allocate PROT_NONE/PROT_READ/PROT_WRITE seed pages");
+      if (none_p != MAP_FAILED && ro_p != MAP_FAILED && rw_p != MAP_FAILED) {
+        const uint64_t saved_hi = vm::g_guest_hi;
+        vm::g_guest_hi = UINT64_MAX;
+        auto* seed_rw = reinterpret_cast<uint32_t*>(rw_p);
+        *seed_rw = 0xdeadbeefu;
+
+        const uint64_t lock_none[6] = {id, 0, reinterpret_cast<uint64_t>(none_p)};
+        const uint64_t lock_ro[6] = {id, 0, reinterpret_cast<uint64_t>(ro_p)};
+        const uint64_t lock_rw[6] = {id, 0, reinterpret_cast<uint64_t>(seed_rw)};
+        const uint64_t unlock_none[6] = {id, 0, reinterpret_cast<uint64_t>(none_p)};
+        const uint64_t unlock_ro[6] = {id, 0, reinterpret_cast<uint64_t>(ro_p)};
+        const uint64_t unlock_rw[6] = {id, 0, reinterpret_cast<uint64_t>(seed_rw)};
+
+        check(iosurface::trap(2, lock_none) == kBadArg, "lock trap rejects PROT_NONE seed*");
+        check(iosurface::trap(2, lock_ro) == kBadArg, "lock trap rejects PROT_READ seed*");
+        check(iosurface::trap(3, unlock_none) == kBadArg, "unlock trap rejects PROT_NONE seed*");
+        check(iosurface::trap(3, unlock_ro) == kBadArg, "unlock trap rejects PROT_READ seed*");
+        check(iosurface::trap(2, lock_rw) == 0, "lock trap accepts writable seed*");
+        const uint32_t after_lock = *seed_rw;
+        check(after_lock != 0xdeadbeefu, "lock trap writes seed");
+        check(iosurface::trap(3, unlock_rw) == 0 && *seed_rw == after_lock + 1,
+              "unlock trap writes incremented seed");
+
+        vm::g_guest_hi = saved_hi;
+      }
+      if (none_p != MAP_FAILED) munmap(none_p, pg);
+      if (ro_p != MAP_FAILED) munmap(ro_p, pg);
+      if (rw_p != MAP_FAILED) munmap(rw_p, pg);
+      const uint64_t rel[6] = {id};
+      iosurface::trap(5, rel);
+      iosurface::trap(5, rel);
+    }
+    rmdir(path::g_shm_dir);
   }
 
   if (failures) {

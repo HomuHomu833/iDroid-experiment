@@ -1600,13 +1600,24 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         d.copy = raw[9];
         d.size = sz;
         if (sz) {
-          if (sender == Sender::kTask && !vm::range_in_guest(addr, sz)) {
-            m->ndesc = i;
-            destroy_msg(m);
-            return 0x1000000c;  // MACH_SEND_INVALID_MEMORY
+          if (sender == Sender::kTask) {
+            if (!vm::range_in_guest(addr, sz)) {
+              m->ndesc = i;
+              destroy_msg(m);
+              return 0x1000000c;  // MACH_SEND_INVALID_MEMORY
+            }
+            d.data = static_cast<uint8_t*>(shm::alloc_raw(sz));
+            if (!trap::copy_in(d.data, addr, sz)) {
+              shm::free(d.data);
+              d.data = nullptr;
+              m->ndesc = i;
+              destroy_msg(m);
+              return 0x1000000c;  // MACH_SEND_INVALID_MEMORY
+            }
+          } else {
+            d.data = static_cast<uint8_t*>(shm::alloc_raw(sz));
+            memcpy(d.data, reinterpret_cast<void*>(addr), sz);
           }
-          d.data = static_cast<uint8_t*>(shm::alloc_raw(sz));
-          memcpy(d.data, reinterpret_cast<void*>(addr), sz);
           if (d.dealloc) {
             if (deallocs) deallocs->add(addr, sz);
             else vm::deallocate(addr, sz);
@@ -1619,14 +1630,25 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         memcpy(&cnt, raw + 12, 4);
         d.dealloc = raw[8];
         d.count = cnt;
-        if (sender == Sender::kTask && cnt && !vm::range_in_guest(addr, uint64_t{cnt} * 4)) {
-          m->ndesc = i;
-          destroy_msg(m);
-          return 0x1000000c;  // MACH_SEND_INVALID_MEMORY
+        std::vector<uint32_t> staged_names;
+        const uint32_t* nm = reinterpret_cast<const uint32_t*>(addr);
+        if (sender == Sender::kTask && cnt) {
+          const uint64_t bytes = uint64_t{cnt} * 4;
+          if (!vm::range_in_guest(addr, bytes)) {
+            m->ndesc = i;
+            destroy_msg(m);
+            return 0x1000000c;  // MACH_SEND_INVALID_MEMORY
+          }
+          staged_names.resize(cnt);
+          if (!trap::copy_in(staged_names.data(), addr, bytes)) {
+            m->ndesc = i;
+            destroy_msg(m);
+            return 0x1000000c;  // MACH_SEND_INVALID_MEMORY
+          }
+          nm = staged_names.data();
         }
         d.ports = shm::make<uint32_t>(cnt ? cnt : 1);
         d.rights = shm::make<uint8_t>(cnt ? cnt : 1);
-        const uint32_t* nm = reinterpret_cast<const uint32_t*>(addr);
         for (uint32_t k = 0; k < cnt; ++k) {
           if (!copyin(nm[k], raw[10], &d.ports[k], &d.rights[k])) {
             // The names before this one were taken: they go with the message.
@@ -3673,17 +3695,13 @@ uint32_t port_construct(uint64_t options_ptr, uint64_t context, int* kr_out) {
   uint32_t flags = 0;
   uint32_t qlimit = kDefaultQlimit;
   if (options_ptr) {
-    if (!vm::range_in_guest(options_ptr, 4)) {
+    if (!trap::copy_in(&flags, options_ptr, 4)) {
       if (kr_out) *kr_out = 1;  // KERN_INVALID_ADDRESS
       return 0;
     }
-    memcpy(&flags, reinterpret_cast<void*>(options_ptr), 4);
-    if (flags & 0x02 /*MPO_QLIMIT*/) {
-      if (!vm::range_in_guest(options_ptr, 8)) {
-        if (kr_out) *kr_out = 1;  // KERN_INVALID_ADDRESS
-        return 0;
-      }
-      memcpy(&qlimit, reinterpret_cast<void*>(options_ptr + 4), 4);
+    if ((flags & 0x02 /*MPO_QLIMIT*/) && !trap::copy_in(&qlimit, options_ptr + 4, 4)) {
+      if (kr_out) *kr_out = 1;  // KERN_INVALID_ADDRESS
+      return 0;
     }
   }
   if ((flags & 0x02) && qlimit > kMaxQlimit) {
@@ -4316,29 +4334,29 @@ int port_request_notification_task(uint32_t task, uint32_t name, int32_t msgid, 
 }
 
 int port_get_attributes(uint32_t name, int32_t flavor, uint64_t info, uint64_t count_ptr) {
-  if (!vm::range_in_guest(count_ptr, 4)) return 1;  // KERN_INVALID_ADDRESS
-  IpcHold h;
-  Entry* e = entry(name);
-  if (!e) return 15;
-  uint32_t cnt;
-  memcpy(&cnt, reinterpret_cast<void*>(count_ptr), 4);
+  uint32_t cnt = 0;
+  if (!trap::copy_in(&cnt, count_ptr, 4)) return 1;  // KERN_INVALID_ADDRESS
   int32_t out[10] = {};
   uint32_t n = 1;
-  Port& p = g->ports[e->port == kDead ? 0 : e->port];
-  const int32_t ql = static_cast<int32_t>(e->port == kDead ? kDefaultQlimit : p.qlimit);
-  switch (flavor) {
-    case 1: out[0] = ql; break;
-    case 2:
-      out[0] = p.nsets > 0;  // mps_pset: whether a set contains it, not how many
-      out[1] = static_cast<int32_t>(p.seqno);
-      out[2] = static_cast<int32_t>(p.mscount); out[3] = ql; out[4] = static_cast<int32_t>(p.count);
-      out[6] = p.srights > 0; out[8] = static_cast<bool>(p.ns_notify); n = 10; break;
-    default: break;
+  {
+    IpcHold h;
+    Entry* e = entry(name);
+    if (!e) return 15;
+    Port& p = g->ports[e->port == kDead ? 0 : e->port];
+    const int32_t ql = static_cast<int32_t>(e->port == kDead ? kDefaultQlimit : p.qlimit);
+    switch (flavor) {
+      case 1: out[0] = ql; break;
+      case 2:
+        out[0] = p.nsets > 0;  // mps_pset: whether a set contains it, not how many
+        out[1] = static_cast<int32_t>(p.seqno);
+        out[2] = static_cast<int32_t>(p.mscount); out[3] = ql; out[4] = static_cast<int32_t>(p.count);
+        out[6] = p.srights > 0; out[8] = static_cast<bool>(p.ns_notify); n = 10; break;
+      default: break;
+    }
   }
   if (n > cnt) n = cnt;
-  if (n && !vm::range_in_guest(info, uint64_t{n} * 4)) return 1;  // KERN_INVALID_ADDRESS
-  if (n) memcpy(reinterpret_cast<void*>(info), out, n * 4);
-  memcpy(reinterpret_cast<void*>(count_ptr), &n, 4);
+  if (n && !trap::copy_out(info, out, uint64_t{n} * 4)) return 1;  // KERN_INVALID_ADDRESS
+  if (!trap::copy_out(count_ptr, &n, 4)) return 1;                 // KERN_INVALID_ADDRESS
   return 0;
 }
 

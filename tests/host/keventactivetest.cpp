@@ -24,6 +24,7 @@
 #include <ctime>
 #include <mutex>
 
+#include <sys/uio.h>
 #include "../../kernel/kevent.cpp"
 
 namespace idroid {
@@ -63,6 +64,18 @@ bool icmp_poll_err_is_readable(int) { return false; } int socket_event_error(int
 bool necp_has_route_watch() { return false; }
 void necp_route_event() {}
 void necp_route_tick() {}
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!n) return true;
+  if (!src) return false;
+  iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!n) return true;
+  if (!dst) return false;
+  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
 }  // namespace trap
 
 namespace proc {

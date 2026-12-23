@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -47,6 +48,18 @@ void logf(const char* fmt, ...) {
   fputc('\n', stderr);
   abort();
 }
+namespace trap {
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!vm::range_in_guest(src, n)) return false;
+  iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!vm::range_in_guest(dst, n)) return false;
+  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+}  // namespace trap
 }  // namespace idroid
 
 using namespace idroid;
@@ -442,6 +455,25 @@ int main() {
       }
       check_query("F_GETLK: no lock when nothing holds one", nullptr, fd, kGetlk,
                   DFlock{0, 0, 0, kRead, SEEK_SET}, {kUnlock, 0, 0, 0}, failures);
+      void* bad_page = mmap(reinterpret_cast<void*>(vm::kGuestLo + vm::kPage), vm::kPage, PROT_NONE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      void* ro_page = mmap(reinterpret_cast<void*>(vm::kGuestLo + 2 * vm::kPage), vm::kPage,
+                           PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      bool efault_ok = bad_page != MAP_FAILED && ro_page != MAP_FAILED &&
+                       vm::range_in_guest(reinterpret_cast<uint64_t>(bad_page), sizeof(DFlock)) &&
+                       vm::range_in_guest(reinterpret_cast<uint64_t>(ro_page), sizeof(DFlock));
+      if (efault_ok) {
+        DFlock valid_q{0, 0, 0, kRead, SEEK_SET};
+        memcpy(ro_page, &valid_q, sizeof valid_q);
+        efault_ok = mprotect(ro_page, vm::kPage, PROT_READ) == 0 &&
+                    trap::do_fcntl_lock(fd, kSetlk, reinterpret_cast<uint64_t>(bad_page)).err == darwin::EFAULT_ &&
+                    trap::do_fcntl_lock(fd, kGetlk, reinterpret_cast<uint64_t>(bad_page)).err == darwin::EFAULT_ &&
+                    trap::do_fcntl_lock(fd, kGetlk, reinterpret_cast<uint64_t>(ro_page)).err == darwin::EFAULT_;
+      }
+      if (bad_page != MAP_FAILED) munmap(bad_page, vm::kPage);
+      if (ro_page != MAP_FAILED) munmap(ro_page, vm::kPage);
+      printf("F_GETLK/F_SETLK EFAULT on bad/ro guest pages: %s\n", efault_ok ? "ok" : "FAILED");
+      if (!efault_ok) failures++;
       close(ofd);
     }
     if (fd >= 0) {

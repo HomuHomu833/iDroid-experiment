@@ -46,29 +46,12 @@ uint32_t new_port_name() { return ipc::port_allocate(1); }
 namespace idroid::trap {
 namespace {
 
-// Guest memory is copied in place, with the fault recovery of entry.S's guest helpers: these
-// traps are too frequent for the system calls of copy_in / copy_out. A pointer the guest left
-// unmapped (or read-only, for a write) fails the copy rather than faulting here; only the
-// guest's range counts, as ikernel's own memory is mapped in the same process.
-bool read_guest(void* dst, uint64_t src, size_t n) {
-  return vm::range_in_guest(src, n) && idroid_guest_write(dst, reinterpret_cast<const void*>(src), n) == 0;
-}
-bool write_guest(uint64_t dst, const void* src, size_t n) {
-  return vm::range_in_guest(dst, n) && idroid_guest_write(reinterpret_cast<void*>(dst), src, n) == 0;
-}
-
 template <typename T>
 bool put(uint64_t addr, T v) {
-  if constexpr (sizeof v == 4) {
-    // One store: another guest thread never sees half a port name.
-    return vm::range_in_guest(addr, 4) &&
-           idroid_guest_store32(reinterpret_cast<void*>(addr), static_cast<uint32_t>(v)) == 0;
-  } else {
-    return write_guest(addr, &v, sizeof v);
-  }
+  return copy_out(addr, &v, sizeof v);
 }
 template <typename T>
-bool get(uint64_t addr, T* v) { return read_guest(v, addr, sizeof *v); }
+bool get(uint64_t addr, T* v) { return copy_in(v, addr, sizeof *v); }
 
 int host_prot(uint64_t p) { return static_cast<int>(p & 7); }
 
@@ -99,13 +82,13 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
                                 : n            ? ipc::MACH_SEND_INVALID_DATA
                                                : ipc::MACH_SEND_MSG_TOO_SMALL;
     uint64_t v0[3];
-    if (!read_guest(v0, a[0], 24)) return bad_vector;
+    if (!copy_in(v0, a[0], 24)) return bad_vector;
     m.buf = v0[0];
     m.send_size = static_cast<uint32_t>(v0[2]);
     m.rcv_size = static_cast<uint32_t>(v0[2] >> 32);
     if (n > 1) {
       uint64_t v1[3];
-      if (!read_guest(v1, a[0] + 24, 24)) return bad_vector;
+      if (!copy_in(v1, a[0] + 24, 24)) return bad_vector;
       aux_rcv = v1[1] ? v1[1] : v1[0];
       if (static_cast<uint32_t>(v1[2] >> 32) < 8) aux_rcv = 0;
     }
@@ -341,7 +324,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       // call goes on without it (it only needs the buffer address).
       // A send of 28 bytes or more has the descriptor count after its header.
       uint32_t hdr[7];
-      if (read_guest(hdr, a[0], (m.options & 1) && m.send_size >= 28 ? 28 : 24)) {
+      if (copy_in(hdr, a[0], (m.options & 1) && m.send_size >= 28 ? 28 : 24)) {
         m.bits = hdr[0];
         m.remote = hdr[2];
         m.local = hdr[3];
@@ -362,7 +345,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
 
     case M_mach_timebase_info_trap: {
       uint32_t tb[2] = {commpage::kTimebaseNumer, commpage::kTimebaseDenom};
-      write_guest(a[0], tb, 8);  // as XNU, a failed write is ignored
+      copy_out(a[0], tb, 8);  // as XNU, a failed write is ignored
       return KERN_SUCCESS;
     }
     case M_clock_sleep_trap: {
@@ -504,7 +487,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       if (a[2] > 5120) return KERN_INVALID_ARGUMENT;
       // Copied in whole, once: all of it has to be readable, what the loop skips too.
       uint8_t recipes[5120];
-      if (a[2] && !read_guest(recipes, a[1], a[2])) return KERN_MEMORY_ERROR;
+      if (a[2] && !copy_in(recipes, a[1], a[2])) return KERN_MEMORY_ERROR;
       for (uint64_t off = 0; off + 16 <= a[2];) {
         uint32_t r[4];
         memcpy(r, recipes + off, 16);
