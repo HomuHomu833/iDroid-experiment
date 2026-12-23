@@ -744,6 +744,12 @@ int main() {
         failures++;
       }
     }
+    // What draws a Mac's plain-colour desktop is never asked for again, so it stays.
+    const char* colour = "/System/Library/ExtensionKit/Extensions/WallpaperGradientExtension.appex/Contents/MacOS/WallpaperGradientExtension";
+    if (proc::shed_tier(colour, 15, small) != -1 || proc::shed_tier(colour, 1, mac) != -1) {
+      printf("shed_tier(desktop colour): FAILED\n");
+      failures++;
+    }
     // A 16 GB host still keeps WebKit until 6%.
     if (proc::shed_tier(webkit, 8, big) != -1 || proc::shed_tier(webkit, 5, big) != 1) {
       printf("shed_tier(16 GB, WebKit at 8%% and 5%%): FAILED\n");
