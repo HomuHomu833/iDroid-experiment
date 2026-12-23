@@ -323,8 +323,8 @@ class ShedHistory {
   }
   // Whether path may be shed at now_ns.
   bool may_shed(const char* path, int64_t now_ns, bool severe) const;
-  // path was shed at now_ns.
-  void shed(const char* path, int64_t now_ns);
+  // path was shed at now_ns, and is left alone at least as long as one shed `again` times.
+  void shed(const char* path, int64_t now_ns, int again = 0);
 
  private:
   static constexpr int kCap = 512;  // more than the 320 a severe shortage sheds in 20 s

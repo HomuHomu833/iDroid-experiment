@@ -730,6 +730,13 @@ int main() {
       t += wait;
     }
 
+    // An idle daemon starts at the longest wait, and stays there however long it was spared.
+    hist = proc::ShedHistory{};
+    for (int64_t at : {0L, 640L, 5000L}) {
+      hist.shed("/usr/libexec/swcd", at * kSec, proc::ShedHistory::kMaxDoublings);
+      check_boundary("idle daemon", "/usr/libexec/swcd", at * kSec, 640 * kSec, false);
+    }
+
     // 6b. Boundary between doubling and reset at 2 * wait_ns on the exact nanosecond.
     hist = proc::ShedHistory{};
     const char* poster =

@@ -2245,7 +2245,7 @@ bool ShedHistory::may_shed(const char* path, int64_t now_ns, bool severe) const 
   return true;
 }
 
-void ShedHistory::shed(const char* path, int64_t now_ns) {
+void ShedHistory::shed(const char* path, int64_t now_ns, int again) {
   const uint64_t h = hash(path);
   Entry* to = &entries_[0];
   for (Entry& e : entries_) {
@@ -2255,12 +2255,13 @@ void ShedHistory::shed(const char* path, int64_t now_ns) {
       const int64_t since = now_ns - e.at_ns, wait = wait_ns(e.again);
       if (since >= 2 * wait) e.again = 0;
       else if (since >= wait) e.again = std::min(e.again + 1, kMaxDoublings);
+      e.again = std::max(e.again, again);
       e.at_ns = now_ns;
       return;
     }
     if (to->hash && (!e.hash || e.at_ns < to->at_ns)) to = &e;  // a free entry, or the oldest
   }
-  *to = {h, now_ns, 0};
+  *to = {h, now_ns, again};
 }
 
 namespace {
@@ -2370,7 +2371,9 @@ void shed_under_pressure() {
         continue;
       }
       ++killed;
-      history.shed(victims[i].path, now);
+      // launchd starts most daemons again within the minute: ended every 20 s, they cost more in
+      // launches than they give back. Once in the longest wait is enough.
+      history.shed(victims[i].path, now, victims[i].idle ? ShedHistory::kMaxDoublings : 0);
       logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB, free %ld)",
            victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb, free_kb);
     }
