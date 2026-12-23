@@ -86,6 +86,8 @@ int take_socket_error(int fd, bool peek = false);
 bool ended_socket_write(int fd, int err);
 bool socket_nosigpipe(int fd);  // SO_NOSIGPIPE
 bool set_socket_nosigpipe(int fd, bool on);
+void adopt_socket(int fd);  // a descriptor another process passed: the options it brought
+bool never_connected(int fd);
 ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, uint32_t offender_ip,
                                     uint32_t orig_dst_ip, const uint8_t* err_payload,
                                     size_t err_payload_len, bool peek, uint8_t* dst_buf,

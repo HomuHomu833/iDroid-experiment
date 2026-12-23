@@ -4,6 +4,7 @@
 // filt_soread_common, filt_sowrite_common, filt_sockev_common), and leaves it for the program's
 // next read, connect or getsockopt(SO_ERROR), which alone takes it. A write on such a connection
 // is EPIPE, with SIGPIPE but for SO_NOSIGPIPE, and leaves the error too (sosendcheck, soo_write).
+// So for send and sendmsg (sendit), and SO_NOSIGPIPE stays with a socket passed on.
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -204,7 +205,14 @@ static void on_pipe(int sig) {
 static int writes(int fd, int how) {
   struct iovec v = {"x", 1};
   errno = 0;
-  const long n = how == 0 ? write(fd, "x", 1) : how == 1 ? writev(fd, &v, 1) : send(fd, "x", 1, MSG_NOSIGNAL);
+  struct msghdr m = {0};
+  m.msg_iov = &v;
+  m.msg_iovlen = 1;
+  const long n = how == 0   ? write(fd, "x", 1)
+                 : how == 1 ? writev(fd, &v, 1)
+                 : how == 2 ? send(fd, "x", 1, MSG_NOSIGNAL)
+                 : how == 3 ? send(fd, "x", 1, 0)
+                            : sendmsg(fd, &m, 0);
   return n < 0 ? -errno : (int)n;
 }
 
@@ -261,6 +269,59 @@ static void no_signal(void) {
   close(l);
 }
 
+// The descriptor as another process gets it, over a local socket.
+static int passed(int fd) {
+  int s[2], got = -1;
+  char room[CMSG_SPACE(sizeof got)], byte = 'x';
+  struct iovec v = {&byte, 1};
+  struct msghdr m = {0};
+  socketpair(AF_UNIX, SOCK_STREAM, 0, s);
+  m.msg_iov = &v;
+  m.msg_iovlen = 1;
+  m.msg_control = room;
+  m.msg_controllen = sizeof room;
+  struct cmsghdr* c = CMSG_FIRSTHDR(&m);
+  c->cmsg_len = CMSG_LEN(sizeof fd);
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  memcpy(CMSG_DATA(c), &fd, sizeof fd);
+  if (sendmsg(s[0], &m, 0) == 1 && recvmsg(s[1], &m, 0) == 1 && (c = CMSG_FIRSTHDR(&m)))
+    memcpy(&got, CMSG_DATA(c), sizeof got);
+  close(s[0]);
+  close(s[1]);
+  close(fd);
+  return got;
+}
+
+static void sends(void) {
+  int s[2];
+  puts("send and sendmsg");
+  for (int quiet = 0; quiet < 2; ++quiet) {
+    socketpair(AF_UNIX, SOCK_STREAM, 0, s);
+    if (quiet) fcntl(s[1], F_SETNOSIGPIPE, 1);
+    s[1] = passed(s[1]);
+    check(quiet ? "a passed socket keeps SO_NOSIGPIPE" : "a passed socket has none of its own",
+          fcntl(s[1], F_GETNOSIGPIPE) == quiet);
+    close(s[0]);
+    pipes = 0;
+    check(quiet ? "  no SIGPIPE" : "  SIGPIPE for both",
+          writes(s[1], 3) == -EPIPE && writes(s[1], 4) == -EPIPE && pipes == (quiet ? 0 : 2));
+    check("  none with MSG_NOSIGNAL", writes(s[1], 2) == -EPIPE && pipes == (quiet ? 0 : 2));
+    close(s[1]);
+  }
+  const int fresh = socket(AF_INET, SOCK_STREAM, 0);
+  pipes = 0;
+  check("ENOTCONN before a connection, and no signal",
+        writes(fresh, 3) == -ENOTCONN && writes(fresh, 4) == -ENOTCONN && !pipes);
+  shutdown(fresh, SHUT_WR);
+  close(fresh);
+  if (!connected(s)) return;
+  shutdown(s[1], SHUT_WR);
+  check("EPIPE and SIGPIPE after shutdown", writes(s[1], 3) == -EPIPE && pipes == 1);
+  close(s[0]);
+  close(s[1]);
+}
+
 int main(void) {
   kq = kqueue();
   signal(SIGPIPE, on_pipe);
@@ -281,7 +342,11 @@ int main(void) {
   write_after(0, 1, "write with SO_NOSIGPIPE");
   write_after(1, 1, "writev with SO_NOSIGPIPE");
   write_after(2, 0, "send with MSG_NOSIGNAL");
+  write_after(3, 0, "send");
+  write_after(4, 0, "sendmsg");
+  write_after(3, 1, "send with SO_NOSIGPIPE");
   no_signal();
+  sends();
   printf("kqsockerr: %d failed\n", bad);
   if (!bad) puts("done");
   return bad != 0;

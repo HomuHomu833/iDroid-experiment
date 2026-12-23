@@ -3469,6 +3469,16 @@ static Sys write_result(int fd, Sys result, bool signals) {
   return Sys::fail(d::err(EPIPE));
 }
 
+// sendto's, sendmsg's and sendmsg_x's result (sendit, sosendcheck): EPIPE comes with SIGPIPE but
+// for SO_NOSIGPIPE and MSG_NOSIGNAL. The host's call is always made with its MSG_NOSIGNAL.
+static Sys send_result(int fd, Sys result, uint64_t flags) {
+  result = write_result(fd, result, false);
+  if (result.err != d::err(EPIPE)) return result;
+  if (never_connected(fd)) return Sys::fail(d::err(ENOTCONN));
+  if (!(flags & 0x80000 /*MSG_NOSIGNAL*/) && !socket_nosigpipe(fd)) raise(SIGPIPE);
+  return result;
+}
+
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
   if (!write) result = read_result(fd, result);
   if (result.err || !result.v0 || !identity::mac()) return result;
@@ -5489,9 +5499,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (net_call(n, a, &r)) {
         switch (n) {
           case B_sendto: case B_sendto_nocancel:
-            return transfer(a[0], true, write_result(static_cast<int>(a[0]), r, false), a[4], a[5]);
+            return transfer(a[0], true, send_result(static_cast<int>(a[0]), r, a[3]), a[4], a[5]);
           case B_sendmsg: case B_sendmsg_nocancel:
-            return transfer(a[0], true, write_result(static_cast<int>(a[0]), r, false));
+            return transfer(a[0], true, send_result(static_cast<int>(a[0]), r, a[2]));
+          case B_sendmsg_x: return send_result(static_cast<int>(a[0]), r, a[3]);
           case B_recvfrom: case B_recvfrom_nocancel: {
             if (a[3] & 2) return read_result(static_cast<int>(a[0]), r, true);  // MSG_PEEK
             uint64_t plen = (a[4] && a[5] && vm::range_in_guest(a[5], 4)) ? *gp<uint32_t>(a[5]) : 0;

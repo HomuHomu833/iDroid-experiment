@@ -2318,6 +2318,7 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
         set_inert_ctl(fds[i], false);
         set_local_dgram(fds[i], local_dgram_probe(fds[i]));
         meta_install_fresh(fds[i], false);
+        adopt_socket(fds[i]);
         if (received_fds) received_fds->push_back(fds[i]);
       }
       at = std::min(room, darwin_cmsg_align(clen) + at);
@@ -5400,7 +5401,30 @@ bool socket_nosigpipe(int fd) {
 bool set_socket_nosigpipe(int fd, bool on) {
   auto m = socket_meta(fd, true);
   if (m) m->nosigpipe.store(on, std::memory_order_relaxed);
+  // The option is the socket's, so it goes where the socket is passed. Linux has none like it;
+  // SO_RXQ_OVFL does nothing on a stream, and is kept with the socket.
+  // shortcut: a datagram socket loses the option when passed; it has no peer to be gone.
+  int type = 0, value = on;
+  socklen_t len = sizeof type;
+  if (m && !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) && type == SOCK_STREAM)
+    setsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL, &value, sizeof value);
   return m != nullptr;
+}
+
+void adopt_socket(int fd) {
+  int type = 0, on = 0;
+  socklen_t len = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_STREAM) return;
+  len = sizeof on;
+  if (getsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL, &on, &len) || !on) return;
+  if (auto m = socket_meta(fd, true)) m->nosigpipe.store(true, std::memory_order_relaxed);
+}
+
+// Linux answers EPIPE for a TCP socket with no connection yet, too. One that had a connection
+// has been shut down for reading as well (POLLRDHUP).
+bool never_connected(int fd) {
+  struct pollfd pf{fd, POLLRDHUP, 0};
+  return is_tcp(fd) && poll(&pf, 1, 0) == 1 && (pf.revents & POLLHUP) && !(pf.revents & POLLRDHUP);
 }
 
 // shortcut: kept for this process and its duplicates of the descriptor; another process that
