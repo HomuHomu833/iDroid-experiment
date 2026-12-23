@@ -62,6 +62,8 @@ enum : uint32_t {
 constexpr uint32_t NOTE_TRIGGER = 0x01000000;
 // EVFILT_READ, _EXCEPT: out-of-band data counts too (XNU bsd/sys/event.h)
 constexpr uint32_t NOTE_OOB = 0x2;
+// EVFILT_READ, _WRITE, _EXCEPT: data is the least to wake for (XNU bsd/sys/event.h)
+constexpr uint32_t NOTE_LOWAT = 0x1;
 // EVFILT_FS (XNU bsd/sys/mount.h)
 constexpr uint32_t VQ_MOUNT = 0x8, VQ_UNMOUNT = 0x10;
 
@@ -634,6 +636,16 @@ bool persistent_edge(uint16_t flags) {
   return (flags & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH)) == EV_CLEAR;
 }
 
+// The bytes a read or write note waits for: 1 or less is any (libdispatch asks for 1 always).
+int64_t low_water(const Kev& c) { return (c.fflags & NOTE_LOWAT) && c.data > 1 ? c.data : 1; }
+
+// A read note below its mark is on a descriptor that stays readable, so it takes a private
+// duplicate that tells of each arrival, whatever its flags. Only pipes and sockets look at the mark
+// (XNU sys_pipe.c, uipc_socket.c; tty.c does not).
+bool wants_arrivals(const Kev& c, mode_t mode) {
+  return is_read(c.filter) && low_water(c) > 1 && (S_ISSOCK(mode) || S_ISFIFO(mode));
+}
+
 constexpr int kEdgeFdMin = 900;
 uint64_t edge_generation;
 int arm_edge(int i, int fd, int op) {
@@ -813,6 +825,87 @@ void vnode_unwatch(int i) {
   inotify_rm_watch(g_vnode_fd, k.p_status);
 }
 
+// A pipe's buffer in XNU (sys_pipe.c choose_pipespace): 16 KB, and 64 KB once that is too small.
+constexpr int kPipeSize = 16384;
+
+// EVFILT_WRITE's data in XNU: the room left in the send buffer. Writers size their next
+// write by it (CFNetwork's socket streams, libdispatch's write sources), and 0 reads as a
+// full buffer although the descriptor is writable. Linux's SO_SNDBUF is twice what it
+// queues (the rest is bookkeeping); SIOCOUTQ is what is queued and not yet acknowledged.
+// One at least: epoll said there is room. Neither a socket nor a pipe: 0.
+int send_space(int fd) {
+  int buf = 0, queued = 0;
+  socklen_t len = sizeof buf;
+  if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, &len) == 0) {
+    buf /= 2;
+    if (ioctl(fd, TIOCOUTQ, &queued) != 0) queued = 0;
+  } else {
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode) || ioctl(fd, FIONREAD, &queued) != 0) return 0;
+    buf = queued <= kPipeSize ? kPipeSize : 4 * kPipeSize;
+  }
+  return std::max(buf - queued, 1);
+}
+
+// The bytes a read of the socket gives where FIONREAD says 0: Linux's ends at the out-of-band mark
+// even when the reader is there, and stays so after a recv(MSG_OOB).
+int peek_size(int fd) {
+  const ssize_t n = recv(fd, nullptr, INT_MAX, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
+  return n > 0 ? static_cast<int>(n) : 0;
+}
+
+// Whether a ready read or write note must still wait for its low water mark: filt_piperead_common,
+// filt_pipewrite_common, filt_soread_common, filt_sowrite_common. An end of file, an error,
+// out-of-band data and a connection to accept do not wait.
+// shortcut: a datagram socket's reader is woken by any datagram, as Linux tells the size of the first
+// alone; and a mark is held to a quarter of the host's receive buffer (half of XNU's, 8 KB for a
+// local socket), as the host's own bookkeeping may fill the rest and stop the sender below the mark.
+bool below_mark(const Knote& k) {
+  int64_t mark = low_water(k.kev);
+  if (mark <= 1 || k.vnode || !is_io(k.kev.filter)) return false;
+  const int fd = static_cast<int>(k.kev.ident);
+  const bool reading = is_read(k.kev.filter);
+  struct pollfd pf{fd, static_cast<short>(reading ? (POLLIN | POLLRDHUP | ((k.kev.fflags & NOTE_OOB) ? POLLPRI : 0)) : POLLOUT), 0};
+  if (poll(&pf, 1, 0) < 0 || (pf.revents & ~(POLLIN | POLLOUT))) return false;
+  int type = 0, domain = 0, buf = 0, there = 0;
+  socklen_t len = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0) {
+    if (reading && type != SOCK_STREAM) return false;
+    len = sizeof domain;
+    getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len);
+    len = sizeof buf;
+    if (getsockopt(fd, SOL_SOCKET, reading ? SO_RCVBUF : SO_SNDBUF, &buf, &len) != 0) return false;
+    mark = std::min<int64_t>(mark, reading ? buf / 4 : buf / 2);
+    if (domain == AF_UNIX) mark = std::min<int64_t>(mark, 8192);  // net.local.stream.recvspace
+  } else {
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode)) return false;
+    mark = std::min<int64_t>(mark, kPipeSize);
+  }
+  if (!reading) return !(pf.revents & POLLOUT) || send_space(fd) < mark;
+  if (ioctl(fd, FIONREAD, &there) != 0) return false;  // a listening socket
+  if (there == 0 && buf) there = peek_size(fd);
+  return there < mark;
+}
+
+void start_timer(uint64_t deadline);
+
+// Linux does not tell of more room on a descriptor that is writable already.
+// shortcut: looked at again every 20 ms while a write note is below its mark.
+uint64_t next_look() { return commpage::absolute_time() + ns_to_abs(20000000); }
+
+// Activates a ready read or write note, or leaves it to wait for its mark. g_lock held.
+void activate_io(int i) {
+  Knote& k = g_knotes[i];
+  if (!below_mark(k)) {
+    activate(i);
+  } else if (k.kev.filter == EVFILT_WRITE) {
+    k.deadline = next_look();
+    timer_list_add(i);
+    start_timer(k.deadline);
+  }
+}
+
 void* epoll_main(void*) {
   epoll_event evs[64];
   while (true) {
@@ -838,7 +931,7 @@ void* epoll_main(void*) {
         Knote& k = g_knotes[j];
         if (k.edge_fd < 0 || k.watch_key != evs[i].data.u64) continue;
         if (events & (EPOLLHUP | EPOLLRDHUP)) k.kev.flags |= EV_EOF;
-        activate(j);
+        activate_io(j);
         continue;
       }
       // With g_lock held, only the current knote changes its interest. Collect
@@ -873,7 +966,7 @@ void* epoll_main(void*) {
         } else if (is_read(k.kev.filter) ? (events & (EPOLLHUP | EPOLLRDHUP)) : (events & EPOLLHUP)) {
           k.kev.flags |= EV_EOF;
         }
-        activate(j);
+        activate_io(j);
       }
       set_epoll_events(fd, remaining);
     }
@@ -1039,7 +1132,17 @@ void* timer_main(void*) {
       for (int t = 0; t < g_ntimer_knotes; ++t) {
         int i = g_timer_knotes[t];
         Knote& k = g_knotes[i];
-        if (!k.used || k.kev.filter != EVFILT_TIMER || !k.deadline) continue;
+        if (!k.used || !k.deadline) continue;
+        if (k.kev.filter == EVFILT_WRITE) {  // activate_io: waits for its low water mark
+          if (k.deadline <= now) {
+            // A disabled note is looked at when it is enabled.
+            k.deadline = k.enabled && !k.active && below_mark(k) ? next_look() : 0;
+            if (!k.deadline && k.enabled && !k.active) activate(i);
+          }
+          if (k.deadline && k.deadline < next) next = k.deadline;
+          continue;
+        }
+        if (k.kev.filter != EVFILT_TIMER) continue;
         // Keep the first expiration pending even while disabled, but don't
         // wake for further periods until EV_ENABLE can deliver them.
         if (!k.enabled && k.fired) continue;
@@ -1260,7 +1363,12 @@ void kick_timers() {
 
 void epoll_arm(int i) {
   Knote& k = g_knotes[i];
-  if (k.edge_fd >= 0 || k.in_epoll || !epoll_events(k)) return;
+  if (k.edge_fd >= 0) {
+    // One that is level triggered, but for its mark (wants_arrivals): polled again.
+    if (!persistent_edge(k.kev.flags) && k.watch_key) arm_edge(i, k.edge_fd, EPOLL_CTL_MOD);
+    return;
+  }
+  if (k.in_epoll || !epoll_events(k)) return;
   // Linux polls a stream socket that was never connected as hung up (and writable). XNU's
   // read and write filters report nothing there (bsd/kern/uipc_socket.c, filt_soread_common and
   // filt_sowrite_common): Network.framework adds its filters before it connects, and an EV_EOF
@@ -1270,6 +1378,22 @@ void epoll_arm(int i) {
     return;
   k.in_epoll = true;
   update_epoll(static_cast<int>(k.kev.ident));
+}
+
+// Has timer_main look at the timers by `deadline`.
+void start_timer(uint64_t deadline) {
+  const uint64_t now_abs = commpage::absolute_time();
+  const uint64_t now_mono = mono_now_ns();
+  uint64_t want_ns = deadline > now_abs ? abs_to_ns(deadline - now_abs) : 0;
+  if (want_ns > 1000000000ull) want_ns = 1000000000ull;
+  const uint64_t want_mono = saturating_add(now_mono, want_ns);
+  if (!g_threads_started || deadline < g_timer_next_deadline ||
+      g_timer_next_deadline <= now_abs || want_mono < g_timer_wake_mono_ns ||
+      g_timer_wake_mono_ns <= now_mono) {
+    g_timer_next_deadline = deadline;
+    g_timer_wake_mono_ns = want_mono;
+    kick_timers();
+  }
 }
 
 void timer_set(int i) {
@@ -1304,20 +1428,7 @@ void timer_set(int i) {
   k.fired = 0;
   k.active = false;  // Discard an uncollected expiry of the previous timer.
   active_list_remove(i);
-  if (k.deadline) {
-    const uint64_t now_abs = commpage::absolute_time();
-    const uint64_t now_mono = mono_now_ns();
-    uint64_t want_ns = k.deadline > now_abs ? abs_to_ns(k.deadline - now_abs) : 0;
-    if (want_ns > 1000000000ull) want_ns = 1000000000ull;
-    const uint64_t want_mono = saturating_add(now_mono, want_ns);
-    if (!g_threads_started || k.deadline < g_timer_next_deadline ||
-        g_timer_next_deadline <= now_abs || want_mono < g_timer_wake_mono_ns ||
-        g_timer_wake_mono_ns <= now_mono) {
-      g_timer_next_deadline = k.deadline;
-      g_timer_wake_mono_ns = want_mono;
-      kick_timers();
-    }
-  }
+  if (k.deadline) start_timer(k.deadline);
 }
 
 int find(int kq, uint64_t ident, int16_t filter, uint64_t udata, bool udata_specific) {
@@ -1538,7 +1649,7 @@ int apply(int kq, const Kev& c) {
           if (c.filter != EVFILT_VNODE) vnode_post(i, 0);
           break;
         }
-        if (persistent_edge(c.flags)) {
+        if (persistent_edge(c.flags) || wants_arrivals(c, st.st_mode)) {
           int err = watch_edge(i);
           if (err) detach_knote(i);
           return err;
@@ -1612,16 +1723,28 @@ int apply(int kq, const Kev& c) {
   }
   // Modify an existing knote.
   Knote& k = g_knotes[i];
+  bool remarked = false;  // another low water mark
   // f_touch: what is asked for is the change's, whatever it is for; what already happened stays.
   if (is_io(c.filter) || c.filter == EVFILT_VNODE || c.filter == EVFILT_FS) {
     const bool moved = k.in_epoll && k.kev.fflags != c.fflags;
+    remarked = is_io(c.filter) && low_water(k.kev) != low_water(c);
     k.kev.fflags = c.fflags;
-    if (moved) update_epoll(static_cast<int>(c.ident));
+    if (is_io(c.filter)) k.kev.data = c.data;
+    struct stat st;
+    if (remarked && k.edge_fd < 0 && !k.vnode && !fstat(static_cast<int>(c.ident), &st) &&
+        wants_arrivals(c, st.st_mode)) {
+      const bool armed = k.in_epoll;
+      k.in_epoll = false;
+      if (armed) update_epoll(static_cast<int>(c.ident));
+      if (int err = watch_edge(i)) return err;
+    } else if (moved) {
+      update_epoll(static_cast<int>(c.ident));
+    }
   }
   // XNU samples readiness again on an explicit enable or re-add, even
   // after EV_CLEAR consumed the last edge. Re-poll only this filter's
   // duplicate and retire any event already in flight under the old token.
-  bool recheck = (c.flags & EV_ENABLE) || (k.enabled && (c.flags & EV_ADD));
+  bool recheck = remarked || (c.flags & EV_ENABLE) || (k.enabled && (c.flags & EV_ADD));
   if (recheck && !(c.flags & EV_DISABLE) && k.edge_fd >= 0 && k.watch_key && !k.active) {
     if (int err = arm_edge(i, k.edge_fd, EPOLL_CTL_MOD)) return err;
   }
@@ -1719,27 +1842,6 @@ bool wl_stale(const Kev& c) {
   return (cur & mask) != (c.ext[3] & mask);
 }
 
-// EVFILT_WRITE's data in XNU: the room left in the send buffer. Writers size their next
-// write by it (CFNetwork's socket streams, libdispatch's write sources), and 0 reads as a
-// full buffer although the descriptor is writable. Linux's SO_SNDBUF is twice what it
-// queues (the rest is bookkeeping); SIOCOUTQ is what is queued and not yet acknowledged.
-// One at least: epoll said there is room. Not a socket: 0, as before.
-int send_space(int fd) {
-  int buf = 0, queued = 0;
-  socklen_t len = sizeof buf;
-  if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, &len) != 0) return 0;
-  if (ioctl(fd, TIOCOUTQ, &queued) != 0) queued = 0;
-  int room = buf / 2 - queued;
-  return room > 0 ? room : 1;
-}
-
-// The bytes a read of the socket gives where FIONREAD says 0: Linux's ends at the out-of-band mark
-// even when the reader is there, and stays so after a recv(MSG_OOB).
-int peek_size(int fd) {
-  const ssize_t n = recv(fd, nullptr, INT_MAX, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
-  return n > 0 ? static_cast<int>(n) : 0;
-}
-
 // Called with g_lock held; may drop it to receive a message.
 void (*g_aio_taken)(uint64_t aiocb);  // post_aio's `taken`
 
@@ -1805,6 +1907,12 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         k.active = false;
         active_list_remove(i);
         epoll_arm(i);  // not delivered: still enabled, waits for the next readiness
+        return false;
+      }
+      if (below_mark(k)) {  // read since, or asked for more
+        k.active = false;
+        active_list_remove(i);
+        activate_io(i);
         return false;
       }
       int avail = 0;

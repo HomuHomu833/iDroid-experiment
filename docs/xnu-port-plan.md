@@ -708,7 +708,13 @@ is `EVFILT_READ` for sockets alone, and `NOTE_OOB` has either fire for out-of-ba
 tells every process of a disk image's volume mounted or unmounted (`proc::fs_changed`). Gaps:
 the free space notes (`VQ_LOWDISK` and the like) are APFS's own, which has no source, and are
 not posted; a `mount` that is only pretended posts nothing; the count of bytes past the
-out-of-band mark is 0 until the reader is at it; `NOTE_LOWAT` is not looked at.
+out-of-band mark is 0 until the reader is at it.
+
+`NOTE_LOWAT` holds a read or write note on a pipe or a socket until there is that much, held to
+the buffer's size (`tests/guest/kqlowat.c`, `kevent::below_mark`), and a pipe's write note tells
+the room there is. Gaps: any datagram wakes its reader, as Linux tells the size of the first one
+alone; a socket's read mark stops at half of XNU's most; more room to write is looked for every
+20 ms, as Linux does not tell of it.
 
 `kill(2)` asks `cansignal` (`proc::may_signal` answers it for the other calls that signal): init
 is refused even to root, others need a matching user, and `SIGCONT` passes within a session. A
