@@ -95,12 +95,18 @@ final class ExitReport {
                 + "\n" + p.getString("time", "") + "\n" + detail;
     }
 
+    // Older builds saved normal shutdowns and restarts. A stored zero, unlike a
+    // child's zero exit status, records a failure to launch the kernel.
+    static boolean storedFailure(int code) {
+        return code == 0 || !Kernel.expectedExit(code);
+    }
+
     static void preview(Activity a) {
         String id, text;
         synchronized (ExitReport.class) {
             SharedPreferences p = prefs(a);
             id = p.getString(KEY, null);
-            text = id == null ? null : format(a, p);
+            text = id != null && storedFailure(p.getInt("code", 0)) ? format(a, p) : null;
         }
         Dialogs.Builder dialog = Dialogs.builder(a).setTitle(R.string.exit_title)
                 .setNegativeButton(android.R.string.cancel, null);

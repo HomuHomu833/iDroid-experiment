@@ -50,6 +50,15 @@ final class MotionAxes {
     }
 
     /**
+     * Returns true for an exact identity attitude quaternion [w=±1, x=0, y=0, z=0].
+     * Qualcomm SEE HALs can emit (0, 0, 0, 1) as the first Game Rotation Vector sample
+     * right after cold-start activation before sensor fusion initializes.
+     */
+    static boolean isExactIdentityQuaternion(float[] q) {
+        return q[1] == 0f && q[2] == 0f && q[3] == 0f && (q[0] == 1f || q[0] == -1f);
+    }
+
+    /**
      * Remaps a unit attitude quaternion `q` (Android's [w, x, y, z] order, mapping natural
      * device vectors into world space) into screen-frame attitude `out` ([x, y, z, w] order,
      * as CoreMotion's CMQuaternion carries it): R_screen = R_device * R_z(-rotation).
@@ -285,13 +294,30 @@ final class MotionAxes {
         private final RateGate gate = new RateGate();
         private final float[] suppressedQ = new float[4], deferredQ = new float[4];
         private long lastAttitudeNs = -1, lastSentNs = -1, suppressedNs, deferredNs;
-        private boolean hasSuppressed, flushArmed, hasDeferred, coalesceArmed;
+        private boolean hasSuppressed, flushArmed, hasDeferred, coalesceArmed, dropInitialIdentity;
 
         MotionPacer(int us, RawAcceleration raw, Callback callback) {
+            this(us, raw, callback, false);
+        }
+
+        MotionPacer(int us, RawAcceleration raw, Callback callback, boolean dropInitialIdentity) {
             this.us = us;
             this.keepFresh = keepFresh(us);
             this.raw = raw;
             this.callback = callback;
+            this.dropInitialIdentity = dropInitialIdentity;
+        }
+
+        long lastAttitudeNs() {
+            return lastAttitudeNs;
+        }
+
+        boolean isDroppingInitialIdentity() {
+            return dropInitialIdentity;
+        }
+
+        void seedLastAttitudeNs(long ns) {
+            if (ns >= 0 && ns > lastAttitudeNs) lastAttitudeNs = ns;
         }
 
         boolean usesRaw() {
@@ -301,6 +327,10 @@ final class MotionAxes {
         void onAttitude(long ns, long nowNs, float[] quaternion, float g) {
             if (us == 0 || ns < 0 || (lastAttitudeNs >= 0 && ns <= lastAttitudeNs)) return;
             lastAttitudeNs = ns;
+            if (dropInitialIdentity) {
+                dropInitialIdentity = false;
+                if (isExactIdentityQuaternion(quaternion)) return;
+            }
             if (!gate.accept(ns, us)) {
                 if (!keepFresh || gate.sentTime() < 0 || ns + FRESH_NS <= nowNs) return;
                 suppressedNs = ns;

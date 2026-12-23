@@ -672,6 +672,91 @@ public final class MotionAxesTest {
               "cal mag registration failure with explicit 18 deg heading estimate uses estimate");
     }
 
+    private static void testColdStartIdentityAndHandoff() {
+        float[] idPos = {1f, 0f, 0f, 0f};
+        float[] idNeg = {-1f, 0f, 0f, 0f};
+        float[] tilted = {0.65f, 0.28f, 0.28f, 0.65f};
+        float[] noisy = {0.999999f, 0.001f, 0f, 0f};
+        check(MotionAxes.isExactIdentityQuaternion(idPos) &&
+              MotionAxes.isExactIdentityQuaternion(idNeg) &&
+              !MotionAxes.isExactIdentityQuaternion(tilted) &&
+              !MotionAxes.isExactIdentityQuaternion(noisy),
+              "isExactIdentityQuaternion matches only exact +/-identity");
+
+        final int[] emitted = {0};
+        final float[] lastW = {Float.NaN};
+        MotionAxes.MotionPacer.Callback cb = new MotionAxes.MotionPacer.Callback() {
+            @Override public void emit(long ns, float[] q, float[] rawAcceleration) {
+                emitted[0]++;
+                lastW[0] = q[0];
+            }
+            @Override public void scheduleFlush(long delayMs) { }
+            @Override public void cancelFlush() { }
+            @Override public void scheduleCoalesce(long delayMs) { }
+            @Override public void cancelCoalesce() { }
+        };
+
+        // Cold start drops a single leading identity sample, ignores its duplicate timestamp,
+        // then emits the next newer tilted attitude.
+        emitted[0] = 0; lastW[0] = Float.NaN;
+        MotionAxes.MotionPacer cold = new MotionAxes.MotionPacer(16_667, null, cb, true);
+        cold.onAttitude(100_000_000L, 100_000_000L, idPos, G);
+        boolean droppedFirst = emitted[0] == 0;
+        cold.onAttitude(100_000_000L, 100_000_000L, tilted, G);
+        boolean droppedDupTs = emitted[0] == 0;
+        cold.onAttitude(116_667_000L, 116_667_000L, tilted, G);
+        check(droppedFirst && droppedDupTs && emitted[0] == 1 && near(lastW[0], 0.65f),
+              "cold start drops single leading identity and duplicate ts, then emits next tilted sample");
+
+        // Two consecutive identity samples: drop the first, emit the second (truly flat phone).
+        emitted[0] = 0; lastW[0] = Float.NaN;
+        MotionAxes.MotionPacer flat = new MotionAxes.MotionPacer(16_667, null, cb, true);
+        flat.onAttitude(100_000_000L, 100_000_000L, idPos, G);
+        boolean flatDroppedFirst = emitted[0] == 0;
+        flat.onAttitude(116_667_000L, 116_667_000L, idPos, G);
+        check(flatDroppedFirst && emitted[0] == 1 && near(lastW[0], 1f),
+              "cold start drops only one leading identity so flat phone still emits");
+
+        // Non-identity first sample emits immediately and does not drop a later identity sample.
+        emitted[0] = 0; lastW[0] = Float.NaN;
+        MotionAxes.MotionPacer tiltedFirst = new MotionAxes.MotionPacer(16_667, null, cb, true);
+        tiltedFirst.onAttitude(100_000_000L, 100_000_000L, tilted, G);
+        boolean firstEmitted = emitted[0] == 1 && near(lastW[0], 0.65f);
+        tiltedFirst.onAttitude(116_667_000L, 116_667_000L, idPos, G);
+        check(firstEmitted && emitted[0] == 2 && near(lastW[0], 1f),
+              "cold start emits non-identity first sample and keeps later identity");
+
+        // Hot rate transition (dropInitialIdentity = false) emits leading identity without dropping.
+        emitted[0] = 0; lastW[0] = Float.NaN;
+        MotionAxes.MotionPacer hot = new MotionAxes.MotionPacer(200_000, null, cb, false);
+        hot.onAttitude(100_000_000L, 100_000_000L, idPos, G);
+        check(emitted[0] == 1 && near(lastW[0], 1f),
+              "hot transition does not drop leading identity quaternion");
+
+        // seedLastAttitudeNs drops overlapping samples with ns <= seed and emits ns > seed.
+        emitted[0] = 0; lastW[0] = Float.NaN;
+        MotionAxes.MotionPacer handoff = new MotionAxes.MotionPacer(200_000, null, cb, false);
+        handoff.seedLastAttitudeNs(500_000_000L);
+        handoff.onAttitude(400_000_000L, 400_000_000L, tilted, G);
+        handoff.onAttitude(500_000_000L, 500_000_000L, tilted, G);
+        boolean overlapDropped = emitted[0] == 0;
+        handoff.onAttitude(510_000_000L, 510_000_000L, tilted, G);
+        check(overlapDropped && emitted[0] == 1 && handoff.lastAttitudeNs() == 510_000_000L,
+              "seedLastAttitudeNs drops overlapping samples and accepts newer ones");
+
+        // Early rate change before the first attitude preserves pending identity filtering.
+        emitted[0] = 0; lastW[0] = Float.NaN;
+        MotionAxes.MotionPacer earlyPrev = new MotionAxes.MotionPacer(16_667, null, cb, true);
+        boolean pendingBefore = earlyPrev.lastAttitudeNs() == -1L && earlyPrev.isDroppingInitialIdentity();
+        MotionAxes.MotionPacer earlyNext = new MotionAxes.MotionPacer(200_000, null, cb,
+                earlyPrev.isDroppingInitialIdentity());
+        earlyNext.onAttitude(100_000_000L, 100_000_000L, idPos, G);
+        boolean earlyDroppedId = emitted[0] == 0 && !earlyNext.isDroppingInitialIdentity();
+        earlyNext.onAttitude(300_000_000L, 300_000_000L, tilted, G);
+        check(pendingBefore && earlyDroppedId && emitted[0] == 1 && near(lastW[0], 0.65f),
+              "early rate change before first attitude preserves pending identity filter");
+    }
+
     public static void main(String[] args) {
         testVectorRemap();
         testFlatFromGravity();
@@ -683,6 +768,7 @@ public final class MotionAxesTest {
         testQuaternionRemap();
         testEnuToNwuAndCompassHeading();
         testGnssCourseAndSpeedFilter();
+        testColdStartIdentityAndHandoff();
         if (failures > 0) {
             System.err.println(failures + " failed");
             System.exit(1);
