@@ -33,6 +33,7 @@
 #include "isa_compat.h"
 #include "torch.h"
 #include "wifi.h"
+#include "if_address.h"
 #include "if_settings.h"
 #include "commpage.h"
 #include "loader.h"
@@ -392,6 +393,7 @@ int main(int argc, char** argv) {
   sensors::init();  // the same for location fixes
   wifi::init();
   netif::init();
+  netif::init_addresses();
   torch::init();  // before the first fork: shared torch state and requests
   if (wifi_socket) wifi::enable();
   // Start host link listeners before the rest of kernel setup so Android providers

@@ -10,6 +10,7 @@
 #include "../../kernel/wifi.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/trap.h"
+#include "../../kernel/if_address.h"
 #include "../../kernel/if_settings.h"
 namespace idroid::wifi {
 CarPlayLink active;
@@ -27,6 +28,14 @@ uint32_t eflags(bool) { return 0; }
 bool link_quality(bool, int8_t*) { return false; }
 bool global_request(uint32_t, uint64_t, trap::Sys*) { return false; }
 bool request(uint32_t, uint64_t, bool, trap::Sys*) { return false; }
+std::vector<In4> ipv4(bool lo) {
+  const uint32_t ip = htonl(0x7f000001);
+  return lo ? std::vector<In4>{{ip, htonl(0xff000000), ip, ip}} : std::vector<In4>{};
+}
+std::vector<In6> ipv6(bool) { return {}; }
+trap::Sys ipv4_request(uint32_t, uint64_t, bool, const std::vector<In4>&) { return trap::Sys::ok(); }
+trap::Sys ipv6_request(uint32_t, uint64_t, bool, const std::vector<In6>&) { return trap::Sys::ok(); }
+void to_guest(void*) {}
 }
 namespace idroid::path { const char* root() { return "/"; } size_t root_len() { return 1; } }
 namespace idroid::trap {

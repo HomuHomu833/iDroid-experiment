@@ -1049,9 +1049,13 @@ void post_link_event(bool lo, uint32_t code, const int32_t* value) {
   data.who.if_family = lo ? 1 : 2;  // IFNET_FAMILY_LOOPBACK, _ETHERNET
   memcpy(data.who.if_name, lo ? "lo" : "en", 3);
   if (value) data.value = *value;
+  post_network_event(kKevSubclassDl, code, &data, value ? sizeof data : sizeof data.who);
+}
+
+void post_network_event(uint32_t subclass, uint32_t code, const void* data, uint32_t size) {
   {
     shm::Hold hold(g_shared->lock);
-    push_shared_event_locked(kKevClassNetwork, kKevSubclassDl, code, &data, value ? sizeof data : sizeof data.who);
+    push_shared_event_locked(kKevClassNetwork, subclass, code, data, size);
   }
   shm::futex_wake_all(&g_shared->event_seq);
 }
@@ -1469,9 +1473,13 @@ bool handle_ioctl(int /*fd*/, uint32_t cmd, uint64_t arg, Sys* out) {
   switch (cmd) {
     case 0x80206910u:  // SIOCSIFFLAGS
     case 0x8040691au:  // SIOCAIFADDR
-    case 0x8080691au:  // SIOCAIFADDR_IN6
+    case 0x8080691au: {  // SIOCAIFADDR_IN6
+      // en0's are Android's: said to be done. lo0's are the guest's own.
+      char name[16] = {};
+      if (trap::copy_in(name, arg, sizeof name) && strcmp(name, "en0")) return false;
       *out = Sys::ok();
       return true;
+    }
     default:
       return false;
   }

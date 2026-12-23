@@ -64,6 +64,8 @@ struct CarPlayLink {
 CarPlayLink carplay_link();
 // A link event (KEV_DL_SUBCLASS) of lo0 or en0 for every process's event sockets, with its value if it has one.
 void post_link_event(bool lo, uint32_t code, const int32_t* value = nullptr);
+// Any other network event (KEV_NETWORK_CLASS).
+void post_network_event(uint32_t subclass, uint32_t code, const void* data, uint32_t size);
 void set_bind_socket_path(const char* wifi_path);
 // Even a negative reply can follow an actual change to the network mark.
 enum class BindResult { kNotSent, kUnconfirmed, kConfirmed };

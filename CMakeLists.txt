@@ -44,6 +44,7 @@ add_executable(ikernel
   kernel/sysv_sem.cpp
   kernel/bsd_net.cpp
   kernel/bsd_if.cpp
+  kernel/if_address.cpp
   kernel/if_settings.cpp
   kernel/bsd_misc.cpp
   kernel/fileport.cpp

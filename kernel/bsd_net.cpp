@@ -44,6 +44,7 @@
 #include "gen/trap_names.inc"
 #include "identity.h"
 #include "kevent.h"
+#include "if_address.h"
 #include "if_settings.h"
 #include "log.h"
 #include "proc.h"
@@ -1848,6 +1849,13 @@ struct Address {
 
   sockaddr* ptr() { return reinterpret_cast<sockaddr*>(&storage); }
 
+  // The IPv4 address in an internet one, an IPv6 socket's mapped one too
+  static void* ipv4_part(void* sa) {
+    if (static_cast<sockaddr*>(sa)->sa_family == AF_INET) return &static_cast<sockaddr_in*>(sa)->sin_addr;
+    auto& ip = static_cast<sockaddr_in6*>(sa)->sin6_addr;
+    return IN6_IS_ADDR_V4MAPPED(&ip) ? &ip.s6_addr[12] : nullptr;
+  }
+
   // for_bind: the address a socket is bound to (a last symbolic link is not followed).
   int read(uint64_t addr, uint32_t size, bool for_bind = false) {
     if (size < 2) return d::EINVAL_;
@@ -1867,6 +1875,7 @@ struct Address {
     if (size < len) return d::EINVAL_;
     if (!copy_in(&storage, addr, len)) return d::EFAULT_;
     storage.ss_family = family;
+    if (void* ip = ipv4_part(&storage); ip && !netif::to_host(ip, for_bind)) return d::EADDRNOTAVAIL_;
     if (family == AF_INET6) {
       auto* sin6 = reinterpret_cast<sockaddr_in6*>(&storage);
       if (is_ipv6_link_scoped(sin6->sin6_addr.s6_addr)) {
@@ -1941,6 +1950,7 @@ struct Address {
     uint8_t tmp[sizeof(sockaddr_storage)] = {};
     socklen_t copy_len = std::min<socklen_t>(len, sizeof tmp);
     memcpy(tmp, &storage, copy_len);
+    if (void* ip = ipv4_part(tmp)) netif::to_guest(ip);
     tmp[0] = static_cast<uint8_t>(copy_len);
     tmp[1] = family;
     if (storage.ss_family == AF_INET6 && copy_len >= sizeof(sockaddr_in6)) {

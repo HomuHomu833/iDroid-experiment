@@ -88,7 +88,7 @@ static int interfaces(void) {
   memcpy(data, "en0", 3);
   bad |= ioctl(fd, 0xc02c6938ul, data) || data[16] != 0x20;
   if (mask) bad |= ioctl(fd, 0xc0206925ul, data) || memcmp(data + 20, &mask, 4);
-  bad |= ioctl(fd, 0xc0206922ul, data) != -1 || errno != EADDRNOTAVAIL;
+  bad |= ioctl(fd, 0xc0206922ul, data) != -1 || errno != EINVAL;
   bad |= ioctl(fd, 0xc0206950ul, data) || ioctl(fd, 0xc080696eul, data);
   bad |= ioctl(fd, 0xc030694cul, data) || data[16] != (1500 & 255) || data[44] != 64;
   close(fd);

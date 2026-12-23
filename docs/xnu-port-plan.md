@@ -460,8 +460,17 @@ QoS and L4S modes, network signature, NAT64 prefixes and the on/off settings, wi
 and errors, and the link events of those that have one. Event sockets hear them without the Wi-Fi
 bridge too. Shortcuts: an interface that is down only says so, as its traffic is Android's; with the
 Wi-Fi bridge on `wifi.cpp` still accepts en0's flags and addresses without keeping them; there are no
-cloners, so `ifconfig bridge0 create` is EINVAL. Not there: setting addresses (`SIOCAIFADDR`,
-`SIOCDIFADDR`, IPv6's), the link address, multicast membership by request.
+cloners, so `ifconfig bridge0 create` is EINVAL. Not there: the link address, multicast membership
+by request.
+
+Addresses are added to lo0 and en0 and removed again (`kernel/if_address.cpp`,
+`tests/guest/ifaddress.c`), IPv4's and IPv6's, with XNU's checks, their events and the interface
+lists; lo0 has `::1` and `fe80::1` too. The guest's programs reach each other at an added IPv4
+address: one of 127/8 is the host's already (and cannot be bound before it is added, as on XNU), any
+other stands for a 127.254.1.n that sockets never show. Shortcuts: an address Android gave en0 can
+be neither changed nor removed (EOPNOTSUPP); nothing outside the guest reaches an added one; an
+unbound client's peer sees 127.0.0.1; an added IPv6 address, and lo0's `fe80::1`, is listed but
+cannot be bound; routing sockets hear no `RTM_NEWADDR`; 64 addresses of each family an interface.
 
 `netstat -s`, `-m`, `-i` and `-a` of both systems run to their end (`tests/guest/netstats.c`): the
 statistics of each protocol have XNU's sizes, names and numbers, and are 0, as Android shows an app
@@ -822,7 +831,7 @@ The interface requests `ifconfig` and `configd` make answer for lo0 and en0 as a
 (`tests/guest/ifioctl.c`, `net_ioctl`): settings nothing changed are 0, there are no agents, NAT64
 prefixes or network signature, and what neither interface has is `EOPNOTSUPP`, as is a request no
 interface knows (it was `ENOTTY`; configd's source tells neither from other failures). Settings are
-root's to change, `EPERM` for others; root's changes still do nothing but fail. Not answered:
+root's to change, `EPERM` for others. Not answered:
 `SIOCGIFLINKPARAMS`, `SIOCGIFQUEUESTATS`, `SIOCGIFNEXUS`, `SIOCGIFLLADDR`, `SIOCGIFOPPORTUNISTIC`,
 `SIOCGIFGETRTREFCNT`, network agents' data.
 

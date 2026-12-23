@@ -28,6 +28,7 @@
 #include "fileport.h"
 #include "gpu.h"
 #include "identity.h"
+#include "if_address.h"
 #include "ipc.h"
 #include "kevent.h"
 #include "loader.h"
@@ -408,6 +409,7 @@ bool pcb_records(int fd, int proto, uint64_t handle, uint64_t gen, int32_t pid, 
       auto& in = reinterpret_cast<const sockaddr_in&>(a);
       port = in.sin_port;
       memcpy(&addr[3], &in.sin_addr, 4);
+      netif::to_guest(&addr[3]);
     } else if (a.ss_family == AF_INET6) {
       auto& in6 = reinterpret_cast<const sockaddr_in6&>(a);
       port = in6.sin6_port;

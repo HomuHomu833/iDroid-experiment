@@ -181,6 +181,8 @@ namespace idroid::netif {  // nothing set
 int32_t mtu(bool lo) { return lo ? 16384 : 1500; }
 uint32_t eflags(bool) { return 0; }
 uint32_t xflags(bool) { return 0; }
+bool to_host(void*, bool) { return true; }
+void to_guest(void*) {}
 }
 namespace idroid::trap {
 static int pending_receiver = -1;

@@ -20,6 +20,7 @@
 
 #include "darwin.h"
 #include "device_id.h"
+#include "if_address.h"
 #include "if_settings.h"
 #include "log.h"
 #include "path.h"
@@ -148,13 +149,9 @@ void put_sin(uint8_t* dst, uint32_t ip) {
 
 constexpr uint16_t kEn0Index = 4;
 
-struct In6Addr {
-  uint8_t addr[16], mask[16];
-};
-
 // The IPv6 addresses of the host interface behind en0.
-std::vector<In6Addr> en0_ipv6() {
-  std::vector<In6Addr> found;
+std::vector<netif::In6> en0_ipv6() {
+  std::vector<netif::In6> found;
   const uint32_t host = net_guest_ifindex_to_host(kEn0Index);
   char name[IF_NAMESIZE];
   if (host <= 1 || !if_indextoname(host, name)) return found;
@@ -163,13 +160,39 @@ std::vector<In6Addr> en0_ipv6() {
   for (auto* i = list; i; i = i->ifa_next) {
     if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET6 || !i->ifa_netmask || strcmp(i->ifa_name, name))
       continue;
-    In6Addr a;
+    netif::In6 a;
     memcpy(a.addr, &reinterpret_cast<sockaddr_in6*>(i->ifa_addr)->sin6_addr, 16);
     memcpy(a.mask, &reinterpret_cast<sockaddr_in6*>(i->ifa_netmask)->sin6_addr, 16);
     found.push_back(a);
   }
   freeifaddrs(list);
   return found;
+}
+
+// en0's IPv4 addresses that are Android's. When a scoped Wireless CarPlay Wi-Fi link is active
+// beside cellular, its address comes first so CoreUtils SocketGetInterfaceInfo matches sockets
+// bound to wlan0, while preserving the default route's address for cellular sockets.
+std::vector<netif::In4> en0_ipv4(const NetIfInfo& info) {
+  std::vector<netif::In4> found;
+  auto add = [&](uint32_t addr, uint32_t mask) {
+    found.push_back({addr, mask, mask == UINT32_MAX ? addr : addr | ~mask, addr});
+  };
+  const auto link = wifi::carplay_link();
+  if (link) add(link.local, link.mask);
+  if (info.addr && info.addr != link.local) add(info.addr, info.mask);
+  return found;
+}
+
+// Those of an interface, with what the guest added.
+std::vector<netif::In4> all_ipv4(bool lo, const NetIfInfo& info) {
+  std::vector<netif::In4> all = lo ? std::vector<netif::In4>{} : en0_ipv4(info);
+  for (const netif::In4& a : netif::ipv4(lo)) all.push_back(a);
+  return all;
+}
+std::vector<netif::In6> all_ipv6(bool lo) {
+  std::vector<netif::In6> all = lo ? std::vector<netif::In6>{} : en0_ipv6();
+  for (const netif::In6& a : netif::ipv6(lo)) all.push_back(a);
+  return all;
 }
 
 // Darwin sockaddr_in6 (28 bytes).
@@ -209,13 +232,11 @@ void interface_stats(uint8_t* data, bool wide, bool loopback) {
 Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlenp) {
   if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
   const NetIfInfo info = net_if_info();
-  const auto link = wifi::carplay_link();
   const uint8_t* en0_mac = device_id::mac_wifi();
-  const std::vector<In6Addr> en0_v6 = (af == 0 || af == 30) ? en0_ipv6() : std::vector<In6Addr>{};
 
   std::vector<uint8_t> out;
   out.reserve(512);
-  auto append_ipv4_addr = [&](uint16_t index, uint32_t ip_be, uint32_t mask_be, bool has_brd) {
+  auto append_ipv4_addr = [&](uint16_t index, uint32_t ip_be, uint32_t mask_be, uint32_t brd_be) {
     // RTM_NEWADDR: ifa_msghdr then its sockaddrs in RTA bit order.
     // configd reads the destination on loopback as well as the broadcast
     // address on Ethernet. Both occupy the RTA_BRD slot in RTM_NEWADDR.
@@ -234,11 +255,10 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
     memcpy(a + 12, &index, 2);
     put_sin(a + 20, mask_be);
     put_sin(a + 36, ip_be);
-    put_sin(a + 52, has_brd ? ip_be | ~mask_be : ip_be);
+    put_sin(a + 52, brd_be);
   };
   auto append_if = [&](uint16_t index, const char* ifname, uint8_t iftype, int32_t flags,
-                       uint32_t mtu, const uint8_t* mac, uint8_t mac_len, bool has_ipv4,
-                       uint32_t ip_be, uint32_t mask_be, bool has_brd) {
+                       uint32_t mtu, const uint8_t* mac, uint8_t mac_len) {
     if (idx_filter && idx_filter != index) return;
     // Darwin arm64 ABI: if_msghdr (112B) or if_msghdr2 (160B) followed by 24B sockaddr_dl.
     const bool v2 = (op == 6);
@@ -277,22 +297,14 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
     if (mac && mac_len) memcpy(sdl + 8 + nlen, mac, mac_len);
 
     if (af == 0 || af == 2) {  // AF_UNSPEC or AF_INET
-      // When a scoped Wireless CarPlay Wi-Fi link is active beside cellular, expose its
-      // IPv4 address on en0 first so CoreUtils SocketGetInterfaceInfo matches sockets bound
-      // to wlan0, while preserving the default route's address for cellular sockets.
-      if (index == kEn0Index && link) {
-        append_ipv4_addr(index, link.local, link.mask, link.mask != UINT32_MAX);
-        if (has_ipv4 && ip_be != link.local) append_ipv4_addr(index, ip_be, mask_be, has_brd);
-      } else if (has_ipv4) {
-        append_ipv4_addr(index, ip_be, mask_be, has_brd);
-      }
+      for (const auto& v4 : all_ipv4(index != kEn0Index, info)) append_ipv4_addr(index, v4.addr, v4.mask, v4.broadcast);
     }
     // en0's IPv6 addresses are the host interface's: guest sockets use them as their
     // source, and callers look a socket's local address up here (CoreUtils'
-    // SocketGetInterfaceInfo, for AirPlay). Link-local ones carry en0's scope, as
+    // SocketGetInterfaceInfo, for AirPlay). Link-local ones carry the interface's scope, as
     // getsockname reports them.
-    if (index == kEn0Index && (af == 0 || af == 30)) {
-      for (const auto& v6 : en0_v6) {
+    if (af == 0 || af == 30) {
+      for (const auto& v6 : all_ipv6(index != kEn0Index)) {
         constexpr size_t amsg_len = 20 + 2 * 28;
         size_t abase = out.size();
         out.resize(abase + amsg_len, 0);
@@ -305,15 +317,13 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
         memcpy(a + 4, &aaddrs, 4);
         memcpy(a + 12, &index, 2);
         put_sin6(a + 20, v6.mask, 0);
-        put_sin6(a + 48, v6.addr, v6.addr[0] == 0xfe && (v6.addr[1] & 0xc0) == 0x80 ? kEn0Index : 0);
+        put_sin6(a + 48, v6.addr, v6.addr[0] == 0xfe && (v6.addr[1] & 0xc0) == 0x80 ? index : 0);
       }
     }
   };
 
-  append_if(1, "lo0", 0x18 /* IFT_LOOP */, lo0_flags(), netif::mtu(true), nullptr, 0, true,
-            htonl(0x7f000001u), htonl(0xff000000u), false);
-  append_if(4, "en0", 0x06 /* IFT_ETHER */, en0_flags(info), netif::mtu(false), en0_mac, 6,
-            info.addr != 0, info.addr, info.mask, info.mask != UINT32_MAX);
+  append_if(1, "lo0", 0x18 /* IFT_LOOP */, lo0_flags(), netif::mtu(true), nullptr, 0);
+  append_if(4, "en0", 0x06 /* IFT_ETHER */, en0_flags(info), netif::mtu(false), en0_mac, 6);
 
   return read_blob(out.data(), out.size(), oldp, oldlenp);
 }
@@ -455,26 +465,17 @@ Sys interface_list(uint64_t arg) {
   if (!copy_in(&conf, arg, sizeof conf)) return Sys::fail(d::EFAULT_);
   if (conf.size < 0) return Sys::fail(d::EINVAL_);
   NetIfInfo en = net_if_info();
-  const auto link = wifi::carplay_link();
-  uint8_t entries[3][32] = {};
-  int count = 0;
-  memcpy(entries[count], "lo0", 3);
-  put_sin(entries[count] + 16, htonl(0x7f000001));
-  count++;
-  if (link) {
-    memcpy(entries[count], "en0", 3);
-    put_sin(entries[count] + 16, link.local);
-    count++;
-  }
-  if (en.addr && en.addr != link.local) {
-    memcpy(entries[count], "en0", 3);
-    put_sin(entries[count] + 16, en.addr);
-    count++;
-  }
-  int32_t len = count * 32;
+  std::vector<uint8_t> entries;
+  for (const bool lo : {true, false})
+    for (const auto& v4 : all_ipv4(lo, en)) {
+      entries.resize(entries.size() + 32);
+      memcpy(&entries.back() - 31, lo ? "lo0" : "en0", 3);
+      put_sin(&entries.back() - 15, v4.addr);
+    }
+  int32_t len = static_cast<int32_t>(entries.size());
   if (conf.buf) {
     len = std::min(len, conf.size / 32 * 32);
-    if (len && !copy_out(conf.buf, entries, len)) return Sys::fail(d::EFAULT_);
+    if (len && !copy_out(conf.buf, entries.data(), len)) return Sys::fail(d::EFAULT_);
   }
   return copy_out(arg, &len, sizeof len) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
@@ -533,6 +534,7 @@ Sys connection_info(int fd, uint64_t arg) {
   auto address = [](sockaddr_storage& sa, socklen_t size, uint64_t ptr, uint32_t& len) {
     auto* bytes = reinterpret_cast<uint8_t*>(&sa);
     uint8_t family = sa.ss_family == AF_INET ? 2 : 30;
+    if (family == 2) netif::to_guest(bytes + 4);
     bytes[0] = static_cast<uint8_t>(size);
     bytes[1] = family;
     if (ptr && len && !copy_out(ptr, bytes, std::min(size, len))) return false;
@@ -576,6 +578,12 @@ static Sys connection_ids(int fd, bool associations, uint64_t arg) {
 static int link_quality(bool lo) {
   if (int8_t set; netif::link_quality(lo, &set)) return set;
   return lo || net_if_info().addr || wifi::carplay_link() ? 100 : -2;
+}
+
+static bool ipv6_socket(int fd) {
+  int domain = 0;
+  socklen_t size = sizeof domain;
+  return !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &size) && domain == AF_INET6;
 }
 
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
@@ -636,12 +644,6 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     }
     case 0xc0206989u:  // SIOCGIFGETRTREFCNT: the routes NET_RT_DUMP lists
       return answer(uint32_t{!lo && net_if_info().has_default});
-    case 0xc0206922u: {  // SIOCGIFDSTADDR: Ethernet is not point-to-point
-      if (!lo) { *out = Sys::fail(d::EADDRNOTAVAIL_); return true; }
-      uint8_t sa[16];
-      put_sin(sa, htonl(0x7f000001));
-      return answer(sa);
-    }
     case 0xc030694cu: {  // SIOCGIFINFO_IN6, in6_ondireq (bsd/netinet6/nd6.h)
       struct NdInfo {
         uint32_t link_mtu, max_mtu, base_reachable, reachable, retrans, flags;
@@ -652,9 +654,34 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
       uint32_t link = static_cast<uint32_t>(mtu);
       return answer(NdInfo{link, link, 30000, 30000, 1000, 1, 0, 64, 0, 0, 0});
     }
-    // SIOCGIFAFLAG_IN6 (in6_ifreq): the addresses listed for en0 are the host's usable
-    // ones, none tentative, duplicated or detached.
-    case 0xc1206949u: return answer(int32_t{0});
+    // The addresses: IPv6's by an IPv6 socket, IPv4's by any other (in_control, in6_control).
+    case 0xc0206921u:  // SIOCGIFADDR
+    case 0xc0206922u:  // SIOCGIFDSTADDR
+    case 0xc0206923u:  // SIOCGIFBRDADDR
+    case 0xc0206925u:  // SIOCGIFNETMASK
+    case 0x8020690cu:  // SIOCSIFADDR
+    case 0x8020690eu:  // SIOCSIFDSTADDR
+    case 0x80206913u:  // SIOCSIFBRDADDR
+    case 0x80206916u:  // SIOCSIFNETMASK
+    case 0x80206919u:  // SIOCDIFADDR
+    case 0x8040691au:  // SIOCAIFADDR
+      *out = ipv6_socket(fd) ? Sys::fail(d::EINVAL_)
+                             : netif::ipv4_request(cmd, arg, lo, lo ? std::vector<netif::In4>{} : en0_ipv4(net_if_info()));
+      return true;
+    case 0x8120690cu:  // SIOCSIFADDR_IN6
+    case 0x8120690eu:  // SIOCSIFDSTADDR_IN6
+    case 0x81206916u:  // SIOCSIFNETMASK_IN6
+    case 0x81206919u:  // SIOCDIFADDR_IN6
+    case 0x8080691au:  // SIOCAIFADDR_IN6_64
+    case 0xc1206921u:  // SIOCGIFADDR_IN6
+    case 0xc1206922u:  // SIOCGIFDSTADDR_IN6
+    case 0xc1206925u:  // SIOCGIFNETMASK_IN6
+    case 0xc1206949u:  // SIOCGIFAFLAG_IN6
+    case 0xc1206951u:  // SIOCGIFALIFETIME_IN6
+    case 0xc1206952u:  // SIOCSIFALIFETIME_IN6
+      *out = ipv6_socket(fd) ? netif::ipv6_request(cmd, arg, lo, lo ? std::vector<netif::In6>{} : en0_ipv6())
+                             : Sys::fail(d::EOPNOTSUPP_);
+      return true;
     // The host already owns protocol attachment and autoconfiguration.
     // Acknowledge configd's setup requests only for these two interfaces.
     case 0xc0206950u:  // SIOCPROTOATTACH
@@ -665,22 +692,6 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
       uint8_t request[128];
       *out = copy_in(request, arg, (cmd >> 16) & 0x1fff) ? Sys::ok() : Sys::fail(d::EFAULT_);
       return true;
-    }
-    case 0xc0206921u:  // SIOCGIFADDR
-    case 0xc0206923u:  // SIOCGIFBRDADDR
-    case 0xc0206925u: {  // SIOCGIFNETMASK
-      NetIfInfo info = lo ? NetIfInfo{htonl(0x7f000001), htonl(0xff000000), 0} : net_if_info();
-      if (auto link = wifi::carplay_link(); !lo && link) {
-        info.addr = link.local;
-        info.mask = link.mask;
-      }
-      if (!info.addr || (lo && cmd == 0xc0206923u)) {
-        *out = Sys::fail(d::EADDRNOTAVAIL_);
-        return true;
-      }
-      uint8_t sa[16];
-      put_sin(sa, cmd == 0xc0206925u ? info.mask : cmd == 0xc0206923u ? info.addr | ~info.mask : info.addr);
-      return answer(sa);
     }
     case 0xc0206933u: return answer(mtu);  // SIOCGIFMTU
     case 0xc0206944u: {  // SIOCGIFDEVMTU
