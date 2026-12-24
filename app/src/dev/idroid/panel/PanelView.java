@@ -97,6 +97,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final boolean homeView;
     private final boolean watch;
     private final boolean mac;
+    /** What the pen means here: an Apple Pencil on an iPad, a mouse on an iPhone or a Mac (PenState). */
+    private final PenState pen;
+    /** pen.mouse() and pen.pencil(), read on every sample. */
+    private final boolean penMouse;
+    private final boolean pencil;
     private static final float WATCH_FILL = 0.70f;
     static final float WATCH_CORNER = 0.2f;
     private volatile float pixelScale;  // this screen's pixels for one of the panel's
@@ -360,6 +365,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         watch = device == Device.WATCH;
         homeView = device == Device.HOMEVIEW;
         mac = device == Device.MAC;
+        // The iPad takes an Apple Pencil; the iPhone and the Mac take none, so a mouse.
+        pen = new PenState(device == Device.PAD ? PenState.Target.PENCIL
+                : device == Device.PHONE || mac ? PenState.Target.MOUSE : PenState.Target.NONE);
+        penMouse = pen.mouse();
+        pencil = pen.pencil();
         int slop = ViewConfiguration.get(context).getScaledTouchSlop();
         remote = device == Device.TV ? new TvRemote(slop) : null;
         menuBar = mac ? new MacMenuBar(device.home(context), slop, this::sendDirect) : null;
@@ -974,7 +984,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (link == null) return;
         mouseHasLast = false;
         mouseSplashPress = false;
-        if (mouseButtons != 0) {
+        if (pen.reset() | mouseButtons != 0) {  // a pen's right click lets go too
             mouseButtons = 0;
             link.pointer(now, 0, 0, 0f, 0f);
         }
@@ -1961,6 +1971,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         // A press that began on the splash stays suppressed when the connection opens.
         if (connection == 0) mouseSplashPress = false;
         stylusPointerId = -1;
+        pen.reset();  // a pen's stroke or click was the last connection's
         java.util.Arrays.fill(pointerOfFinger, -1);
         rim.reset();  // a finger held was the last connection's: its slot may be another's now
         backFinger = -1;
@@ -2317,7 +2328,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** Routes physical mouse and PC trackpad MotionEvents in macOS mode to host pointer/scroll packets. */
     boolean handleMouseEvent(MotionEvent e, int viewW, int viewH, boolean fromExternal) {
-        if (!mac || link == null || !isMouseEvent(e)) return false;
+        if (!mac || link == null || !(isMouseEvent(e) || penMouse(e))) return false;
         int action = e.getActionMasked();
         if (touchMode == MacTouchMode.MOUSE) {
             if (action != MotionEvent.ACTION_HOVER_EXIT) {
@@ -2380,14 +2391,70 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         if (action == MotionEvent.ACTION_CANCEL) {
             mouseHasLast = false;
+            if (penMouse(e)) penButtons(e);  // the pen's stroke ends here too (PenState.tip)
             if (mouseButtons != 0) {
                 mouseButtons = 0;
                 link.pointer(timeOf(e), 0, 0, 0f, 0f);
             }
             return true;
         }
-        updateMousePointer(e, viewW, viewH, fromExternal, mouseButtonMask(e));
+        if (penMouse(e)) penButtonClick(e, action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE);
+        updateMousePointer(e, viewW, viewH, fromExternal, penMouse(e) ? penButtons(e) : mouseButtonMask(e));
         return true;
+    }
+
+    /** A pen over a system that takes no Apple Pencil, as a mouse (penMouse). */
+    private boolean penMouse(MotionEvent e) {
+        return penMouse && e.getPointerCount() > 0 && isStylus(e, 0);
+    }
+
+    /** The pen's button, on either of Android's two stylus buttons. */
+    private static boolean penButton(MotionEvent e) {
+        return (e.getButtonState() & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY)) != 0;
+    }
+
+    /** A Mac's pen as a mouse's buttons, while its tip is down (PenState.tip); its pointer is the first. */
+    private int penButtons(MotionEvent e) {
+        int id = e.getPointerId(0);
+        PenState.Tip tip;
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: tip = PenState.Tip.DOWN; break;
+            case MotionEvent.ACTION_MOVE: tip = PenState.Tip.MOVE; break;
+            case MotionEvent.ACTION_UP: tip = PenState.Tip.UP; break;
+            case MotionEvent.ACTION_CANCEL: tip = PenState.Tip.CANCEL; break;
+            case MotionEvent.ACTION_POINTER_DOWN: tip = PenState.Tip.OTHER_DOWN; break;
+            case MotionEvent.ACTION_POINTER_UP:  // the pen's own lift, or another contact's
+                tip = e.getActionIndex() == 0 ? PenState.Tip.UP : PenState.Tip.OTHER_UP;
+                break;
+            default: return 0;
+        }
+        return pen.tip(tip, id, penButton(e));
+    }
+
+    /**
+     * iOS's pointer to where the pen is over the panel (an absolute position, turned as touches
+     * are), with `buttons` held: an iPhone's pointer follows a hovering pen as it does a mouse.
+     */
+    private void penPointer(MotionEvent e, int i, int buttons) {
+        float px = e.getX(i), py = e.getY(i);
+        if (!Float.isFinite(px) || !Float.isFinite(py)) return;
+        float u, v;
+        int q;
+        synchronized (lock) {
+            float sw = screen.width(), sh = screen.height();
+            if (sw <= 0f || sh <= 0f) return;
+            u = clamp01((px - screen.left) / sw);
+            v = clamp01((py - screen.top) / sh);
+            q = quarterTurns & 3;
+        }
+        float x, y;
+        switch (q) {
+            case 1:  x = 1f - v; y = u;      break;
+            case 2:  x = 1f - u; y = 1f - v; break;
+            case 3:  x = v;      y = 1f - u; break;
+            default: x = u;      y = v;      break;
+        }
+        link.pointer(timeOf(e), buttons, PanelLink.POINTER_ABSOLUTE, x, y);
     }
 
     private void updateMousePointer(MotionEvent e, int viewW, int viewH, boolean fromExternal, int buttons) {
@@ -2414,6 +2481,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     public boolean onGenericMotionEvent(MotionEvent e) {
         if (!watch && !mac && Mouse.motion(e)) return mouseEvent(e, false);
         int action = e.getActionMasked();
+        if ((pencil || penMouse) && e.getPointerCount() > 0 && isStylus(e, 0)
+                && (action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE)) {
+            penButtonClick(e, false);  // the pen's button, clicked or held (penButtonClick)
+            return true;
+        }
         if (action == MotionEvent.ACTION_SCROLL
                 || action == MotionEvent.ACTION_HOVER_ENTER
                 || action == MotionEvent.ACTION_HOVER_MOVE
@@ -2473,11 +2545,34 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             stylusY = y;
         }
         if (e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER) flags |= PanelLink.STYLUS_FLAG_ERASER;
-        int buttons = e.getButtonState();
-        if ((buttons & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY)) != 0) {
-            flags |= PanelLink.STYLUS_FLAG_BARREL;
-        }
+        // The pen's button is no barrel: a Pencil 2 has none, and its click is the double-tap (penButtonClick).
+        penButtonClick(e, touching);
         link.stylus(nanos, phase, flags, x, y, clampedPressure, tiltFromVerticalRad, azimuthRad);
+    }
+
+    /** A sample of the pen's button, the tip touching or not: its click is penClicked (PenState.button). */
+    private void penButtonClick(MotionEvent e, boolean touching) {
+        if (link != null && pen.button(e.getEventTime(), penButton(e), touching)) penClicked(e);
+    }
+
+    /** A click of the pen's button, as PenState.click says: the Pencil's double-tap, or a right click where the pen hovers. */
+    private void penClicked(MotionEvent e) {
+        switch (pen.click()) {
+            case PENCIL_TAP:
+                link.stylus(timeOf(e), PanelLink.STYLUS_PENCIL_TAP, 0, stylusX, stylusY, 0f, 0f, 0f);
+                break;
+            case RIGHT_CLICK:
+                if (mac) {
+                    updateMousePointer(e, getWidth(), getHeight(), false, PenState.RIGHT);
+                    updateMousePointer(e, getWidth(), getHeight(), false, 0);
+                } else {
+                    penPointer(e, 0, PenState.RIGHT);
+                    penPointer(e, 0, 0);
+                }
+                break;
+            default:
+                break;
+        }
     }
 
     @Override
@@ -2494,6 +2589,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         MotionEvent on = back == null ? e : MotionEvent.obtain(e);
         if (back != null) on.transform(back);
         try {
+            if (penMouse) {  // an iPhone: the hovering pen moves iOS's pointer
+                penAsMouse(on);
+                penButtonClick(on, false);
+                int action = on.getActionMasked();
+                if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE)
+                    penPointer(on, 0, 0);
+                return true;
+            }
             switch (on.getActionMasked()) {
                 case MotionEvent.ACTION_HOVER_ENTER:
                     sendStylusSample(timeOf(on), PanelLink.STYLUS_HOVER_ENTER, true, false, on, 0, -1);
@@ -2529,6 +2632,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             return true;
         }
         if (!watch && !mac && Mouse.motion(e)) return mouseEvent(e, false);
+        if (penMouse && !mac && e.getPointerCount() > 0 && isStylus(e, 0)) {  // an iPhone's pen: its button's clicks
+            penAsMouse(e);
+            int pa = e.getActionMasked();
+            penButtonClick(e, pa == MotionEvent.ACTION_DOWN || pa == MotionEvent.ACTION_MOVE);
+        }
         // Each sample of a touch as the screen reports it, not gathered into Android's frames:
         // a frame's batch is handed over as the frame begins, so every move waited for the next
         // frame before iOS could have it, up to a whole refresh, and iOS's own beat found the
@@ -2557,9 +2665,25 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     // ---- mice ----
 
     private final MouseState mice = new MouseState(this);
+    /** An iPhone's pen as a mouse of its own (MouseState.Device.pen), from its first use, or null. */
+    private MouseState.Device penDevice;
+
+    /** iOS on an iPhone draws a pointer only for a connected mouse: the pen joins as one when first used. */
+    private void penAsMouse(MotionEvent e) {
+        if (!penMouse || mac || (penDevice != null && penDevice.id == e.getDeviceId())) return;
+        android.view.InputDevice d = e.getDevice();
+        if (d == null) return;
+        penDevice = MouseState.Device.pen(d.getId(), d.getVendorId(), d.getProductId(), d.getDescriptor(), d.getName());
+        mouseDevicesChanged();
+    }
 
     void mouseDevicesChanged() {
-        mice.devicesChanged(Mouse.devices());
+        java.util.List<MouseState.Device> devices = Mouse.devices();
+        if (penDevice != null) {  // the pen as a mouse while it is there (penAsMouse)
+            if (android.view.InputDevice.getDevice(penDevice.id) == null) penDevice = null;
+            else devices.add(penDevice);
+        }
+        mice.devicesChanged(devices);
         updateMouseCapture();
     }
 
@@ -2596,7 +2720,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean mouseEvent(MotionEvent e, boolean captured) {
         if (!mice.active()) return true;
         int slot = mouseSlot(e.getDeviceId());
-        if (slot >= 0) Mouse.samples(mice, slot, e, captured, link.panelOrientation);
+        if (slot >= 0) Mouse.samples(mice, slot, e, captured);
         return true;
     }
 
@@ -2687,7 +2811,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
-                if (!mac && isStylus(e, i)) {
+                if (penMouse && isStylus(e, i) && pen.strokeBegins(e.getPointerId(i), penButton(e))) {
+                    penPointer(e, i, PenState.RIGHT);  // a right click where the pen is, held to its end
+                } else if (!penMouse && isStylus(e, i)) {
                     int pid = e.getPointerId(i);
                     if (stylusPointerId >= 0 && stylusPointerId != pid) {
                         link.stylus(timeOf(e), PanelLink.STYLUS_CANCEL, 0, stylusX, stylusY, 0f, 0f, 0f);
@@ -2708,7 +2834,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     boolean last = h == e.getHistorySize();
                     long at = last ? timeOf(e) : timeOf(e, h);
                     for (int i = 0; i < e.getPointerCount(); ++i) {
-                        if (!mac && isStylus(e, i)) {
+                        if (pen.rightStroke(e.getPointerId(i))) {
+                            if (last) penPointer(e, i, PenState.RIGHT);
+                            continue;
+                        }
+                        if (!penMouse && isStylus(e, i)) {
                             if (stylusPointerId >= 0 && e.getPointerId(i) == stylusPointerId) {
                                 sendStylusSample(at, PanelLink.STYLUS_MOVE, true, true, e, i, last ? -1 : h);
                             }
@@ -2727,7 +2857,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 int i = e.getActionIndex();
                 // Palm rejection can cancel just this pointer while the others keep drawing.
                 boolean canceled = (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
-                if (!mac && isStylus(e, i)) {
+                if (pen.strokeEnds(e.getPointerId(i))) {
+                    penPointer(e, i, 0);
+                } else if (!penMouse && isStylus(e, i)) {
                     if (stylusPointerId >= 0 && e.getPointerId(i) == stylusPointerId) {
                         int phase = canceled ? PanelLink.STYLUS_CANCEL : PanelLink.STYLUS_UP;
                         sendStylusSample(timeOf(e), phase, false, false, e, i, -1);
@@ -2749,7 +2881,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             case MotionEvent.ACTION_CANCEL:
                 for (int i = 0; i < e.getPointerCount(); ++i) {
-                    if (!mac && isStylus(e, i)) {
+                    if (pen.strokeEnds(e.getPointerId(i))) {
+                        penPointer(e, i, 0);
+                        continue;
+                    }
+                    if (!penMouse && isStylus(e, i)) {
                         if (stylusPointerId >= 0 && e.getPointerId(i) == stylusPointerId) {
                             sendStylusSample(timeOf(e), PanelLink.STYLUS_CANCEL, false, false, e, i, -1);
                             stylusPointerId = -1;

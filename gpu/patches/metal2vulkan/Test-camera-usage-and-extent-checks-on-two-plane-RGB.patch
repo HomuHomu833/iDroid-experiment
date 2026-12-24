@@ -22,10 +22,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 188 insertions(+)
 
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 63affc2cd3394f77b8334bcce17f17b17b3addec..e895dfcd329dfc72b1b5f27528c32ff387652985 100644
+index 225bcdf0affaf22dc64d274209a7d50705cdedc1..dfae73cb177f2c9b5b76210db0c4035a073c2de4 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1166,6 +1166,7 @@ labels! {
+@@ -1516,6 +1516,7 @@ labels! {
      YcbcrPlanesMake = "ycbcr_planes_make",
      YcbcrPlanesNearestHalves = "ycbcr_planes_nearest_halves",
      YcbcrPlanesProbe = "ycbcr_planes_probe",
@@ -34,10 +34,10 @@ index 63affc2cd3394f77b8334bcce17f17b17b3addec..e895dfcd329dfc72b1b5f27528c32ff3
      YcbcrPlanesRenderTarget = "ycbcr_planes_render_target",
      YcbcrPlanesUnrendered = "ycbcr_planes_unrendered",
 diff --git a/crates/metal2vulkan-runtime/src/tests/ycbcr_planes.rs b/crates/metal2vulkan-runtime/src/tests/ycbcr_planes.rs
-index cf94d4fd532705d95187c2ca07adf987b950dc3e..133b04b0845a0da70635c1a6eb65df0bf4c43ac8 100644
+index 012a23c1f683b1336c0ba671d125e23ab73e321d..57ee28538af5e25c94b13f443cbc6fb806307f91 100644
 --- a/crates/metal2vulkan-runtime/src/tests/ycbcr_planes.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/ycbcr_planes.rs
-@@ -1224,4 +1224,191 @@ mod on_device {
+@@ -1528,4 +1528,191 @@ mod on_device {
          let d = chroma.descriptor();
          (d.width, d.height)
      }

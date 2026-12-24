@@ -63,6 +63,12 @@ int main(void) {
         mach_port_allocate_name(self, MACH_PORT_RIGHT_RECEIVE, NAME_A) == KERN_SUCCESS);
   check("allocate_name: the name taken KERN_NAME_EXISTS",
         mach_port_allocate_name(self, MACH_PORT_RIGHT_RECEIVE, NAME_A) == KERN_NAME_EXISTS);
+  check("allocate_name: the entry under another generation's name KERN_FAILURE",
+        mach_port_allocate_name(self, MACH_PORT_RIGHT_RECEIVE, NAME_A ^ 4) == KERN_FAILURE);
+  mach_port_t other = (NAME_C + 0x100) ^ 4;
+  check("allocate_name: any generation may be asked for, and the name keeps it",
+        mach_port_allocate_name(self, MACH_PORT_RIGHT_RECEIVE, other) == KERN_SUCCESS &&
+            mach_port_mod_refs(self, other, MACH_PORT_RIGHT_RECEIVE, -1) == KERN_SUCCESS);
   check("allocate_name: MACH_PORT_NULL KERN_INVALID_VALUE",
         mach_port_allocate_name(self, MACH_PORT_RIGHT_RECEIVE, MACH_PORT_NULL) == KERN_INVALID_VALUE);
   check("allocate_name: an unknown right KERN_INVALID_VALUE", mach_port_allocate_name(self, 9, NAME_B) == KERN_INVALID_VALUE);

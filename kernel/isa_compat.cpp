@@ -24,6 +24,7 @@
 #include "pacga.h"
 #include "plain_forms.h"
 #include "signals.h"
+#include "trap.h"
 #include "vm.h"
 
 namespace idroid::isa_compat {
@@ -171,7 +172,7 @@ bool rewrite_page(uint64_t pc) {
     const uint64_t hi = r.hi < page_end ? r.hi : page_end;
     if (lo >= hi) continue;
     const size_t count = (hi - lo) / 4;
-    memcpy(words, reinterpret_cast<const void*>(lo), count * 4);
+    if (!trap::copy_in(words, lo, count * 4)) continue;
     bool changed = false;
     for (size_t k = 0; k < count; ++k)
       if (const uint32_t p = plain_forms::plain_form(words[k], l)) words[k] = p, changed = true;
@@ -187,7 +188,8 @@ bool rewritten_meanwhile(uint64_t pc) {
   const auto l = lacks();
   if (!l.address_pac && !l.rcpc && !l.cntpct) return false;
   Hold hold(g_ranges_lock);
-  return g_ranges.contains(pc) && plain_forms::is_plain(*reinterpret_cast<const uint32_t*>(pc));
+  uint32_t insn = 0;
+  return g_ranges.contains(pc) && trap::copy_in(&insn, pc, sizeof insn) && plain_forms::is_plain(insn);
 }
 
 // The cache already contains unsigned addresses and ikernel disables guest
@@ -457,7 +459,7 @@ void forget_all() {
 bool emulate(ucontext_t* uc) {
   auto& m = uc->uc_mcontext;
   uint32_t insn;
-  memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
+  if (!trap::copy_in(&insn, m.pc, sizeof insn)) return false;
   // Before the feature flags: a host that has all of JSCVT, PAuth and RCpc still traps these.
   const uint32_t op = insn & 0xffffffe0u;
   if (op == 0xd53be020u) {  // mrs xN, CNTPCT_EL0

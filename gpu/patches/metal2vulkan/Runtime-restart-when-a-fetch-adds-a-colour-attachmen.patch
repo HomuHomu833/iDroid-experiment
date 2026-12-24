@@ -22,18 +22,18 @@ Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/counters.rs   |   5 +-
- crates/metal2vulkan-runtime/src/render.rs     |  27 +--
- .../src/render_encoder.rs                     |  50 ++++--
+ crates/metal2vulkan-runtime/src/render.rs     |  10 ++
+ .../src/render_encoder.rs                     |  32 +++-
  .../metal2vulkan-runtime/src/tests/fetch.rs   | 169 ++++++++++++++++--
- .../src/tests/indirect.rs                     |   2 +-
+ .../src/tests/indirect.rs                     |   1 +
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
- 6 files changed, 208 insertions(+), 46 deletions(-)
+ 6 files changed, 196 insertions(+), 22 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index 768a32f215e13b179f8c6482eb5d15497c22b8e8..d850f7ed926e440db0afcf21a2833b3c764e05bb 100644
+index b322df7c344c839b51010b4262b87457e0c0a885..2bd3014358bcf96e270812a8cb2873a07baf0608 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -5119,8 +5119,9 @@ pub struct Metrics {
+@@ -5390,8 +5390,9 @@ pub struct Metrics {
      /// kernel. No Metal counterpart: a Metal render encoder is one pass.
      pub rendering_interrupts: u64,
      /// Restarts skipped before a split framebuffer fetch: an earlier split in the same
@@ -46,70 +46,45 @@ index 768a32f215e13b179f8c6482eb5d15497c22b8e8..d850f7ed926e440db0afcf21a2833b3c
      /// Mesh draws refused because an object or mesh threadgroup was within Metal's maximum for its
      /// stage and past the state's on this device, which the stage's Vulkan limits hold
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 5dfa167ccf6e47629b106ea445c1bfbdc8164b4c..d03b09d8bae20408bd89f97b531db397d2124d36 100644
+index d5edc4ad1ebb2ce5a80ea59791ce6066e1ca9448..62ec82ff5f4993476af74fb1b4a67c82150f759b 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -401,11 +401,10 @@ pub(crate) struct Draws {
-     /// `RGB10A8_2P_XR10` attachment whose plane the pass renders in the feedback layout
-     /// (`crate::render_encoder`).
-     pub(crate) planes_fetched: Vec<u32>,
--    /// The colours of `fetched` the fragment function reads through its input attachment where
--    /// the word a draw pushes for it says so (`StageInterface::in_place_colors`), sorted: on a
--    /// device without the attachment feedback loop, a draw reads such a colour in place where the
--    /// pass renders it as its own input (`crate::render_pass::own_input`).
--    pub(crate) in_place_colors: Vec<u32>,
-+    /// Bit i for each colour i of `fetched` the fragment function can read through its input
-+    /// attachment (`StageInterface::in_place_colors`). A draw reads such a colour in place
-+    /// where the pass renders it as its own input (`crate::render_pass::own_input`).
-+    pub(crate) in_place_colors: u8,
+@@ -578,6 +578,8 @@ pub(crate) struct Draws {
+     /// shader-blended colours (which may appear here without `fetched`), where the pass renders
+     /// each colour as its own input (`crate::render_pass::own_input`).
+     pub(crate) in_place_colors: Vec<u32>,
++    /// The same colours by bit, for the split draw's restart decision.
++    pub(crate) fetch_mask: u8,
      /// The slots of `own_pixel` whose texel reads read the input attachment of the colour their
      /// resource ID's word names where it says so (`StageInterface::in_place_textures`), sorted: on
      /// a device without the attachment feedback loop, a draw reads such a slot's texture in place
-@@ -1988,20 +1987,22 @@ fn draws(
-     let divided = (pipeline.vertex_input.bindings.iter()).any(|binding| binding.divisor != 1);
-     let reads_front_facing = fragment_reads_front_facing(&pipeline.stages);
-     // Only a fragment stage states them.
--    let mut own_pixel: Vec<u32> = (pipeline.stages.iter())
--        .flat_map(|stage| stage.own_pixel_textures.iter().copied())
--        .collect();
--    own_pixel.sort_unstable();
--    own_pixel.dedup();
-     let sorted = |of: fn(&metal2vulkan::pipeline::StageModule) -> &Vec<u32>| {
-         let mut all: Vec<u32> = (pipeline.stages.iter()).flat_map(of).copied().collect();
-         all.sort_unstable();
-         all.dedup();
+@@ -2294,6 +2296,13 @@ fn draws(
          all
      };
--    let in_place_colors = sorted(|stage| &stage.in_place_colors);
-+    let own_pixel = sorted(|stage| &stage.own_pixel_textures);
-     let in_place_textures = sorted(|stage| &stage.in_place_textures);
-     queried.sort_unstable();
+     let in_place_colors = sorted(|stage| &stage.in_place_colors);
 +    const { assert!(metal2vulkan::pipeline::IN_PLACE_COLORS <= u8::BITS) }
-+    let mut in_place_colors = 0;
-+    for &color in pipeline.stages.iter().flat_map(|s| &s.in_place_colors) {
-+        in_place_colors |= 1u8
++    let mut fetch_mask = 0;
++    for &color in &in_place_colors {
++        fetch_mask |= 1u8
 +            .checked_shl(color)
 +            .ok_or_else(|| draw_input(DrawInputCause::PushField))?;
 +    }
+     let in_place_textures = sorted(|stage| &stage.in_place_textures);
+     queried.sort_unstable();
      fetched.sort_unstable();
-     fetched.dedup();
-     planes_fetched.sort_unstable();
-@@ -4327,7 +4328,9 @@ impl RenderPipelineState {
-     /// fragment textures.
-     pub fn uses_own_inputs(&self) -> bool {
-         let draws = &self.inner.compiled.draws;
--        !draws.fetched.is_empty() || self.inner.compiled.needs_own_inputs() || !draws.in_place_colors.is_empty()
-+        !draws.fetched.is_empty()
-+            || self.inner.compiled.needs_own_inputs()
-+            || draws.in_place_colors != 0
-     }
- 
-     /// `maxTotalThreadsPerObjectThreadgroup`: a mesh state's object stage's maximum by Metal's
+@@ -2338,6 +2347,7 @@ fn draws(
+         fetched,
+         planes_fetched,
+         in_place_colors,
++        fetch_mask,
+         in_place_textures,
+         arrays,
+         bicubic,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 470349c3e3e5e18409fac244c3362b1b571a0076..a8d5ea519f71e83a641d5648a7edbf37c90a8e0f 100644
+index c85cfc5c678df7993750cbfab51d7e6636413fef..0da7f196115736d1b5c2a56e3b21e4ded9887c6e 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1213,6 +1213,9 @@ pub struct RenderCommandEncoder {
+@@ -1616,6 +1616,9 @@ pub struct RenderCommandEncoder {
      /// Scissor cells an ordinary draw may have written since the last split restart.
      /// Until the first split, every cell requires a restart.
      fetch_hazards: u32,
@@ -119,15 +94,15 @@ index 470349c3e3e5e18409fac244c3362b1b571a0076..a8d5ea519f71e83a641d5648a7edbf37
      /// A whole fetch can follow the last fetch using just the in-pass barrier.
      /// A disjoint split leaves earlier ordinary writes pending for a whole fetch.
      fetch_tail: bool,
-@@ -1343,6 +1346,7 @@ impl CommandBuffer {
-                     in_place_first_pending: true,
-                     in_place_unflagged: false,
-                     fetch_hazards: FETCH_RESTART,
-+                    fetch_colors: 0,
-                     fetch_tail: false,
-                     drew_here: false,
-                     inputs: None,
-@@ -3507,7 +3511,8 @@ impl RenderCommandEncoder {
+@@ -1777,6 +1780,7 @@ impl CommandBuffer {
+             cleared: 0,
+             in_place_first_pending: true,
+             fetch_hazards: FETCH_RESTART,
++            fetch_colors: 0,
+             fetch_tail: false,
+             drew_here: false,
+             misses_unflagged,
+@@ -4412,7 +4416,8 @@ impl RenderCommandEncoder {
      ///
      /// The in-pass barrier orders each split piece after earlier pieces. An intervening
      /// ordinary draw needs a restart if it may have written a pixel this fetch reads.
@@ -137,24 +112,7 @@ index 470349c3e3e5e18409fac244c3362b1b571a0076..a8d5ea519f71e83a641d5648a7edbf37
      ///
      /// A framebuffer-fetch draw with nothing to split restarts too where an ordinary draw came
      /// before it in this rendering instance: on Adreno 750 the in-pass barrier alone does not
-@@ -4775,8 +4780,7 @@ impl RenderCommandEncoder {
-         // Restart before the draw to store and reload the attachments. On Adreno 750 this
-         // avoids black edges on in-place reads, without copying attachments per piece.
-         // Skip draws whose shaders can observe the split or whose results prevent it.
--        if self.can_upgrade_own_inputs
--            && (!draws.in_place_colors.is_empty() || !draws.fetched.is_empty())
-+        if self.can_upgrade_own_inputs && (draws.in_place_colors != 0 || !draws.fetched.is_empty())
-         {
-             self.ensure_own_inputs(true)?;
-         }
-@@ -4789,12 +4793,18 @@ impl RenderCommandEncoder {
-             && !self.core.raster_order
-             && self.pass.samples == vk::SampleCountFlags::TYPE_1
-             && !self.results.open()
--            && (!draws.in_place_colors.is_empty() || !draws.fetched.is_empty())
-+            && (draws.in_place_colors != 0 || !draws.fetched.is_empty())
-             && draws.planes_fetched.is_empty()
-             && !draws.patches
+@@ -5896,6 +5901,12 @@ impl RenderCommandEncoder {
              && !draws.reads_primitive_id
              && !draws.writes_memory
              && draws.stencil_bit.is_none();
@@ -162,12 +120,12 @@ index 470349c3e3e5e18409fac244c3362b1b571a0076..a8d5ea519f71e83a641d5648a7edbf37
 +        // a pressed button. On Adreno 750 an in-pass barrier can leave the first read
 +        // of colour 1 stale, even after a clear. Only skip restarts for colours the
 +        // preceding fetch read too, including across disjoint ordinary draws.
-+        let fetch_colors = draws.in_place_colors;
++        let fetch_colors = draws.fetch_mask;
 +        let adds_color = fetch_colors & !self.fetch_colors != 0;
          // The instances of one draw overlap as its triangles do (Core Animation clears, fills and
          // blits a path's coverage with instanced strips that read it in place): one instance a
          // draw, in Metal's order. Each keeps its own `[[instance_id]]`, which counts from the base
-@@ -4852,7 +4862,11 @@ impl RenderCommandEncoder {
+@@ -5953,7 +5964,11 @@ impl RenderCommandEncoder {
              _ => None,
          });
          if let Some([count, base]) = instances.filter(|_| split_instances || pieces.is_some()) {
@@ -180,7 +138,7 @@ index 470349c3e3e5e18409fac244c3362b1b571a0076..a8d5ea519f71e83a641d5648a7edbf37
              let saved = self.winding;
              let (n, step, width) = pieces.unwrap_or((1, 0, 0));
              for instance in 0..count {
-@@ -4916,9 +4930,13 @@ impl RenderCommandEncoder {
+@@ -6017,9 +6032,13 @@ impl RenderCommandEncoder {
          let [instance_count, base_instance] = instances.unwrap_or([1, 0]);
          // A draw of nothing records nothing once it is checked, so it restarts nothing either.
          let empty = count == Some(0) || instance_count == 0;
@@ -197,69 +155,21 @@ index 470349c3e3e5e18409fac244c3362b1b571a0076..a8d5ea519f71e83a641d5648a7edbf37
              self.order_fetch_split(FETCH_RESTART)?;
          }
          let Some(state) = &self.pipeline else {
-@@ -5053,7 +5071,7 @@ impl RenderCommandEncoder {
-         // what the earlier draws left out of date in the shadow.
-         if (!draws.fetched.is_empty()
-             || (self.own_inputs()
--                && (!draws.in_place_colors.is_empty() || !draws.in_place_textures.is_empty())))
-+                && (draws.in_place_colors != 0 || !draws.in_place_textures.is_empty())))
-             && self.drew
-         {
-             self.pixel_owed = true;
-@@ -5154,7 +5172,7 @@ impl RenderCommandEncoder {
-         let track_ordinary = fetch_hazards != FETCH_RESTART
-             && !writes_memory
-             && draws.fetched.is_empty()
--            && draws.in_place_colors.is_empty()
-+            && draws.in_place_colors == 0
-             && draws.planes_fetched.is_empty()
-             && matches!(call, Call::Direct { .. } | Call::Indexed { .. })
-             && self.pixel_regions()
-@@ -5166,7 +5184,7 @@ impl RenderCommandEncoder {
-         let strides = draws.strides;
-         let planes = draws.planes;
-         let inputs = draws.inputs && own_inputs;
--        let in_place_colors = !draws.in_place_colors.is_empty();
-+        let in_place_colors = draws.in_place_colors != 0;
-         let building = (self.building.as_deref())
-             .expect("an encoder holds its command buffer's recording until it ends");
-         // An execution's shape and its preprocess region, before anything is recorded.
-@@ -5365,6 +5383,9 @@ impl RenderCommandEncoder {
-         // A pipeline that reads no input attachment takes no rasterization-order flag
-         // (`crate::render`); a later read of what it wrote pays the in-pass barrier.
-         self.in_place_unflagged |= own_inputs && !inputs;
+@@ -6630,6 +6649,9 @@ impl RenderCommandEncoder {
+         }
+         self.wrote |= writes_memory;
+         (self.drew, self.pass_drew, self.drew_here) = (true, true, true);
 +        if separate_fetches {
 +            self.fetch_colors = fetch_colors;
 +        }
          self.fetch_tail = separate_fetches && !split_piece;
          let (bind, first) =
              building.bind_graphics(&self.core, pipeline, (strides, self.core.feedback_loop));
-@@ -6224,10 +6245,7 @@ impl RenderCommandEncoder {
-                     && target.stand_in.is_none()
-                     && target.attachment.aspects == vk::ImageAspectFlags::COLOR
-                     && draws.planes_fetched.binary_search(&color).is_err());
--            if in_place_pass
--                && draws.in_place_colors.binary_search(&color).is_ok()
--                && in_place_emulation
--            {
-+            if in_place_pass && draws.in_place_colors & (1 << color) != 0 && in_place_emulation {
-                 const { assert!(crate::pass::MAX_COLOR_ATTACHMENTS <= u8::BITS as usize) }
-                 found.in_place.colors |= 1 << color;
-                 continue;
-@@ -6368,7 +6386,7 @@ impl RenderCommandEncoder {
-         let draws = &compiled.draws;
-         if !draws.fetched.is_empty()
-             || compiled.needs_own_inputs()
--            || !draws.in_place_colors.is_empty()
-+            || draws.in_place_colors != 0
-             || (executes && draws.inputs)
-         {
-             return true;
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index bc99df2028b3fdc553b3ba78c601f17276e3ae7a..89f20f90178b8c23331b2fbbdc884200687af252 100644
+index e3fde8522bc8f5840f52d79aab6f133ae1d83880..57705106f8f399bb8aca27fd9f40ebe9142a8164 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-@@ -667,8 +667,18 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
+@@ -681,8 +681,18 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
    ret <4 x i32> %all
  }
  
@@ -279,7 +189,7 @@ index bc99df2028b3fdc553b3ba78c601f17276e3ae7a..89f20f90178b8c23331b2fbbdc884200
  !air.version = !{!12}
  !air.language_version = !{!13}
  !air.compile_options = !{!14}
-@@ -690,7 +700,14 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
+@@ -704,7 +714,14 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
  !15 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"uint4"}
  !16 = !{ptr @strip_plain, !8, !17}
  !17 = !{!18}
@@ -295,7 +205,7 @@ index bc99df2028b3fdc553b3ba78c601f17276e3ae7a..89f20f90178b8c23331b2fbbdc884200
          ) {
              Ok(bitcode) => bitcode,
              Err(AssembleError::Missing(why)) => {
-@@ -794,6 +811,20 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
+@@ -808,6 +825,20 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
          });
      }
  
@@ -316,7 +226,7 @@ index bc99df2028b3fdc553b3ba78c601f17276e3ae7a..89f20f90178b8c23331b2fbbdc884200
      /// Single-triangle strips, which are recorded whole, as Core Animation blits a path's
      /// coverage where its clip leaves one: after an ordinary draw over the same pixels one
      /// restarts the rendering, as a split draw does, and reads what that draw wrote. One after
-@@ -877,19 +908,7 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
+@@ -891,19 +922,7 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
                  let mut encoder = command
                      .render_command_encoder(&pass)
                      .expect("a render encoder");
@@ -337,7 +247,7 @@ index bc99df2028b3fdc553b3ba78c601f17276e3ae7a..89f20f90178b8c23331b2fbbdc884200
                  for &(fetches, [vertices, instances], base) in draws {
                      encoder
                          .set_render_pipeline_state(if fetches { &fetch } else { &plain })
-@@ -937,6 +956,126 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
+@@ -951,6 +970,126 @@ define <4 x i32> @strip_plain(i32 %instance) memory(none) {
          });
      }
  
@@ -465,23 +375,22 @@ index bc99df2028b3fdc553b3ba78c601f17276e3ae7a..89f20f90178b8c23331b2fbbdc884200
      /// shadow, then writes over the same pixels before the split draw restarts the render pass.
      #[test]
 diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-index 029e3b7878e10cf660582fd16e8613239c3a43ef..a3a977b1e5925cd16f626a6ea132bcbe3eade537 100644
+index ef804d3a7eb1d5970f652402cd4d4b1ecfd7dd49..0b7f22f35d0d306f646509b846a0b11039e0d845 100644
 --- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-@@ -105,7 +105,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
-         own_pixel: Vec::new(),
+@@ -128,6 +128,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
          fetched: Vec::new(),
          planes_fetched: Vec::new(),
--        in_place_colors: Vec::new(),
-+        in_place_colors: 0,
+         in_place_colors: Vec::new(),
++        fetch_mask: 0,
          in_place_textures: Vec::new(),
          arrays: 0,
          bicubic: Vec::new(),
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 09124e26073cf7f355b31a41176e096fa2a2fab8..19d082473e9c82ff3b761af9c6f70d8446e2f345 100644
+index 0a8373c17948cbb4336d9084067c808327506643..8108968095a21aecf63a74e19ebff3107021399c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -515,6 +515,7 @@ labels! {
+@@ -625,6 +625,7 @@ labels! {
      FetchInstancedStrip = "instanced_strip_fetch",
      FetchWholeStrip = "whole_strip_fetch",
      FetchScissors = "fetch_scissors",

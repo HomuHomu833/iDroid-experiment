@@ -121,7 +121,7 @@ final class MacApps {
 
     static int unpack(File tool, File home, String name) {
         try {
-            Process p = new ProcessBuilder(tool.getPath(), "mac-apps", home.getPath(), name)
+            Process p = new ProcessBuilder(Pin.wrap(tool.getPath(), "mac-apps", home.getPath(), name))
                     .redirectErrorStream(true).start();
             String status;
             try (BufferedReader in = new BufferedReader(

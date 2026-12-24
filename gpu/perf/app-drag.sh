@@ -10,17 +10,12 @@ esac
 adb shell -T sh -s "${1:-home}" <<'ANDROID' | awk '
 # SurfaceFlinger keeps a short rolling history. Only count new presentations.
 $1 == "battery" { printf "Battery temperature %.1f C\n", $2 / 10 }
-$1 == "before" { cutoff = $2 }
-$1 == "present" && $2 > cutoff && $2 < 9e18 {
-    if (last && $2 > last) {
-        gap = ($2 - last) / 1e6
-        sum += gap
-        # Insertion sort for the percentiles (at most 127 intervals).
-        i = ++samples
-        while (i > 1 && gaps[i-1] > gap) { gaps[i] = gaps[i-1]; i-- }
-        gaps[i] = gap
-    }
-    last = $2
+$1 == "before" || $1 == "present" {
+    # Ignore empty slots and unsignalled fences in either snapshot.
+    for (i = 2; i <= 4; i++) if ($i <= 0 || $i >= 9223372036854775807) next
+    if ($1 == "before" && $3 > cutoff) cutoff = $3
+    if (!($4 in first) || $3 < first[$4]) first[$4] = $3
+    next
 }
 /the display: [0-9]+ frames to the app in/ {
     if (++intervals == 1) next
@@ -54,6 +49,23 @@ $1 == "present" && $2 > cutoff && $2 < 9e18 {
 END {
     if (intervals < 3) { print "Too few display samples" > "/dev/stderr"; exit 1 }
     printf "\n%d frames in %.2f s, %.1f FPS delivered to the app\n", frames, seconds, frames / seconds
+    # As in present.py, take the earliest presentation of each buffer across both
+    # snapshots, then sort the distinct refreshes after the pre-drag cutoff.
+    for (ready in first) {
+        shown = first[ready]
+        if (shown <= cutoff || seen[shown]++) continue
+        i = ++count
+        while (i > 1 && times[i-1] > shown) { times[i] = times[i-1]; i-- }
+        times[i] = shown
+    }
+    for (j = 2; j <= count; j++) {
+        gap = (times[j] - times[j-1]) / 1e6
+        sum += gap
+        # Insertion sort for the percentiles (at most 127 intervals).
+        i = ++samples
+        while (i > 1 && gaps[i-1] > gap) { gaps[i] = gaps[i-1]; i-- }
+        gaps[i] = gap
+    }
     if (samples > 1) {
         median = gaps[int((samples+1)/2)]
         if (samples % 2 == 0) median = (median + gaps[samples/2+1])/2
@@ -86,16 +98,15 @@ if [ "$1" = widgets ]; then
 fi
 dumpsys battery | awk '$1 == "temperature:" {print "battery", $2}'
 layer=$(dumpsys SurfaceFlinger --list | grep -oE 'iDroid panel#[0-9]+' | head -1)
-if [ -n "$layer" ]; then
-    dumpsys SurfaceFlinger --latency "$layer" | awk 'NF == 3 && $2 > max && $2 < 9e18 {max=$2} END {printf "before %.0f\n", max}'
-fi
+latency() {
+    dumpsys SurfaceFlinger --latency "$layer" | awk -v tag="$1" 'NF == 3 {print tag, $1, $2, $3}'
+}
+if [ -n "$layer" ]; then latency before; fi
 start=$(log stat -c %s)
 for i in 1 2 3 4 5 6; do
     drag "$right" "$left"
     drag "$left" "$right"
 done
 log tail -c +$((start + 1))
-if [ -n "$layer" ]; then
-    dumpsys SurfaceFlinger --latency "$layer" | awk 'NF == 3 {print "present", $2}'
-fi
+if [ -n "$layer" ]; then latency present; fi
 ANDROID

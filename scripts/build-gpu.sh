@@ -55,9 +55,9 @@ build_lib() {
             NM="$NDK_BIN/llvm-nm" \
             RANLIB="$NDK_BIN/llvm-ranlib" &&
         cargo rustc --release --target $T -p reims-vgpu-c --lib --crate-type cdylib \
-            --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so &&
+            --no-default-features -- -C link-arg=-Wl,-soname,libreims_vgpu.so &&
         cargo build --release --target $T -p reims-vgpu-c -p reims-vgpu-vulkan \
-            --no-default-features --features reims-vgpu-c/vulkan --bin reims-vgpu-compile)
+            --no-default-features --bin reims-vgpu-compile)
     rm -rf "$DIST/include/kext"
     mkdir -p "$DIST/lib" "$DIST/bin" "$DIST/include/kext"
     cp "$RVG/target/$T/release/libreims_vgpu_c.so" "$DIST/lib/libreims_vgpu.so"
@@ -198,7 +198,7 @@ build_bundle() {
       RgfxReplyReader RgfxLibraryKey RgfxCompletionThread RgfxFunctionConstants RgfxBinaryArchiveFile
       RgfxAirArguments RgfxKnownPipelines RgfxSlabs RgfxIcbSlotTable RgfxLibraryStream
       RgfxMetallibWriter RgfxGLLowering RgfxClMode RgfxLog RgfxFilePages RgfxMemoryShadow RgfxFiles
-      RgfxVideoDriver RgfxVideoH264 RgfxVideoH265"
+      RgfxVideoDriver RgfxVideoH264 RgfxVideoH265 RgfxMpsCaller"
     compile() { # source, extra flags
         local src=$1 name
         name=$(basename "${src%.*}")

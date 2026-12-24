@@ -1017,8 +1017,9 @@ final class Gpu {
     private static boolean installTvBundle(Context c, File watch, File to) throws IOException, InterruptedException {
         if (!installBundle(c, WATCH_BUNDLE, watch)) return false;
         File output = new File(watch.getParentFile(), "tv-graphics.log");
-        Process p = new ProcessBuilder(c.getApplicationInfo().nativeLibraryDir + "/libfwprep.so", "tv-graphics",
-                watch.getPath(), to.getPath())
+        Process p = new ProcessBuilder(Pin.wrap(
+                c.getApplicationInfo().nativeLibraryDir + "/libfwprep.so", "tv-graphics",
+                watch.getPath(), to.getPath()))
                 .redirectErrorStream(true)
                 .redirectOutput(output)
                 .start();

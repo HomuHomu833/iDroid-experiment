@@ -25,7 +25,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  4 files changed, 47 insertions(+), 4 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/Cargo.toml b/crates/reims-vgpu-vulkan/Cargo.toml
-index 6de7cf8ff2e6dbe34f58860ca74472a39f12d7b0..f64610c155a9597a6b392d271539109ad08383c2 100644
+index fe6d5455ffeddcbca63931afc6dfb7e0288ee55c..2eb83dbd3a654f9e2fc05116d41b5fd01b926b88 100644
 --- a/crates/reims-vgpu-vulkan/Cargo.toml
 +++ b/crates/reims-vgpu-vulkan/Cargo.toml
 @@ -10,6 +10,8 @@ license.workspace = true
@@ -38,10 +38,10 @@ index 6de7cf8ff2e6dbe34f58860ca74472a39f12d7b0..f64610c155a9597a6b392d271539109a
  [dependencies]
  # core (`core`): its locks (`core::sync`), and the guest's physical ranges as bytes (`core::host`).
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 6c71b2841685c2ee350bfbbbe416702c401e977f..73c3fe45f443ba24edff091d066dad9148f04a7f 100644
+index 73251fb0e243e0d9c3d67faec79110430577b1f9..3cd2121172fb32cbb9e4db739ba8856680c5df40 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-@@ -800,7 +800,7 @@ mod tests {
+@@ -803,7 +803,7 @@ mod tests {
          }
          let metrics = lines("rtmetrics");
          assert!(!metrics.is_empty(), "{text}");
@@ -51,10 +51,10 @@ index 6c71b2841685c2ee350bfbbbe416702c401e977f..73c3fe45f443ba24edff091d066dad91
          assert_eq!(counts.len(), metrics.len(), "{text}");
          assert!(
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 6905920a5afe5390980e81504cf4d3765090bbae..211ddda02d3c7e1eecca290d1be0c28eab6dd727 100644
+index cc340e3987b437f0f1806ab17c457cc6404ab7de..d1bab935cc6f6e320ea8d500c3a6b8783dcc5a75 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -322,7 +322,9 @@ fn trace_metrics(now: u64) {
+@@ -344,7 +344,9 @@ fn trace_metrics(now: u64) {
      // of them that waited first for a `vkQueueSubmit2` call inside the driver; the states' main
      // pipelines their finishes made and the finishes' nanoseconds; and the first-use waits for a
      // main pipeline no finish had made, their nanoseconds and the longest. A value added goes at
@@ -65,7 +65,7 @@ index 6905920a5afe5390980e81504cf4d3765090bbae..211ddda02d3c7e1eecca290d1be0c28e
      trace::event_at(
          now,
          "rtmetrics",
-@@ -345,6 +347,13 @@ fn trace_metrics(now: u64) {
+@@ -367,6 +369,13 @@ fn trace_metrics(now: u64) {
              m.first_use_unfinished_waits,
              m.first_use_unfinished_wait_nanos,
              m.first_use_unfinished_wait_max_nanos,
@@ -80,10 +80,10 @@ index 6905920a5afe5390980e81504cf4d3765090bbae..211ddda02d3c7e1eecca290d1be0c28e
      );
      trace::event_at(now, "rtcounts", &counts(&m));
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index fcd4fbc51eef8688d008de4928b41b5cc37152ce..d312b3b80d3a3c686adbe88242f767d9bfb6c5a4 100644
+index 8a7b321ccf946438ec75b3276992d7798e16c45d..6da6d327e5434ae083d0ada70a3d2929737f5086 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1049,6 +1049,12 @@ pub const SHARED_INVALIDATED_BYTES_CODE: &str = "rt-shared-invalidated-bytes";
+@@ -1110,6 +1110,12 @@ pub const SHARED_INVALIDATED_BYTES_CODE: &str = "rt-shared-invalidated-bytes";
  /// work goes on as after a success.
  pub const SHARED_COHERENCE_FAILURES_CODE: &str = "rt-shared-coherence-failures";
  
@@ -96,18 +96,18 @@ index fcd4fbc51eef8688d008de4928b41b5cc37152ce..d312b3b80d3a3c686adbe88242f767d9
  /// The code of rt's makes of a texture in place over host memory that copied the bytes under it
  /// out and back, each counted once its wait returned (`Metrics::restoring_makes`), an amount on
  /// the counts line ([`fold_metrics`]; the module's docs, "Its restoring makes' waits").
-@@ -1516,8 +1522,8 @@ const UNKEPT_KIND_METRICS: usize = 16;
- /// scheduling, the waits' sum and the segments held for an event by their hold, the submissions
+@@ -1603,8 +1609,8 @@ const UNKEPT_KIND_METRICS: usize = 16;
  /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
- /// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
--/// runs and the dispatches that reached rows.
--const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 137;
-+/// runs and the dispatches that reached rows, and the coherence calls' wall time.
-+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 139;
+ /// copy-ins and those draws took for rows, the rows' contents, their time, those no dispatch
+ /// runs and the dispatches that reached rows, and the imports held and rt's submissions that
+-/// settled them.
+-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 144;
++/// settled them, and the coherence calls' wall time.
++const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 146;
  
  /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
  /// a device was made.
-@@ -2183,6 +2189,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
+@@ -2295,6 +2301,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
          (SHARED_INVALIDATES_CODE, m.shared_invalidates),
          (SHARED_INVALIDATED_BYTES_CODE, m.shared_invalidated_bytes),
          (SHARED_COHERENCE_FAILURES_CODE, m.shared_coherence_failures),
@@ -116,7 +116,7 @@ index fcd4fbc51eef8688d008de4928b41b5cc37152ce..d312b3b80d3a3c686adbe88242f767d9
          (RESTORING_MAKES_CODE, m.restoring_makes),
          (RESTORING_MAKE_DRAIN_NS_CODE, m.restoring_make_drain_nanos),
          (RESTORING_MAKE_WAIT_NS_CODE, m.restoring_make_wait_nanos),
-@@ -5370,6 +5378,30 @@ mod tests {
+@@ -5471,6 +5479,30 @@ mod tests {
          assert_eq!(count() - before, 6_800_000);
      }
  

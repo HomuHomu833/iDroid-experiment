@@ -157,7 +157,11 @@ int resolve_stat(const char* guest, bool follow_last, char* host_out, struct sta
                  bool* have_st, const char* base_guest = nullptr);
 
 // Resolved host paths. After link fails, return the Linux errno or zero for
-// a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS).
+// a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS),
+// /private/var/jb backups, or same-directory target-derived `.tmp` staged
+// publication. The staged `.tmp` copy fallback assumes the source file is
+// complete and will be discarded; filename matching does not make subsequent
+// writes through the source visible through the destination.
 // unlink_file follows unlink(2)'s return convention.
 int link_fallback(const char* src, const char* dst, int error);
 int unlink_file(const char* name);

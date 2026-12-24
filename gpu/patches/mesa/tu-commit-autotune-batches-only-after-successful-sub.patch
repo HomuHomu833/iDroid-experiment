@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lancy <i@lancy.me>
+Date: Wed, 23 Dec 2026 12:32:09 +0000
+Subject: [PATCH] tu: commit autotune batches only after successful submission
+
+Moving a one-time command buffer batch before submission succeeds leaves the next attempt with an empty pointer. Reserve the fence command stream first and transfer batches on success under the submit mutex. Cancel the reservation on failure and skip absent batches in both scans.
+
+Upstream-Status: Pending
+Generated-by: LLM
+Signed-off-by: Lancy <i@lancy.me>
+---
+ src/freedreno/vulkan/tu_autotune.cc | 24 ++++++++++++++++++------
+ src/freedreno/vulkan/tu_autotune.h  | 11 ++++++++++-
+ src/freedreno/vulkan/tu_queue.cc    |  3 +++
+ 3 files changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index ce8927f3efe71cd9ca2a4eab3891342c214c7deb..71ec215a7988c6ec81784ae3a9b2885cf2bffdd9 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1664,7 +1664,7 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+    bool has_results = false;
+    for (uint32_t i = 0; i < cmd_buffer_count; i++) {
+       auto &batch = cmd_buffers[i]->autotune_ctx.batch;
+-      if (batch->requires_processing()) {
++      if (batch && batch->requires_processing()) {
+          has_results = true;
+          break;
+       }
+@@ -1672,14 +1672,28 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+    if (!has_results)
+       return nullptr; /* No results to process, return early. */
+ 
+-   /* Generate a new fence and the CS for it. */
++   /* Reserve the fence CS, but leave the batches on the command buffers.
++    * A failed queue submission can be retried with the very same buffers.
++    */
++   return get_cs_for_fence(next_fence);
++}
++
++void
++tu_autotune::finish_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count, VkResult result)
++{
++   if (result != VK_SUCCESS) {
++      /* No GPU write will retire a rejected submission's fence. */
++      for (auto &entry : submission_entries)
++         entry.cancel(next_fence);
++      return;
++   }
++
+    const uint32_t new_fence = next_fence++;
+-   auto fence_cs = get_cs_for_fence(new_fence);
+    for (uint32_t i = 0; i < cmd_buffer_count; i++) {
+       /* Transfer the entries from the command buffers to the active queue. */
+       struct tu_cmd_buffer *cmdbuf = cmd_buffers[i];
+       auto &batch = cmdbuf->autotune_ctx.batch;
+-      if (!batch->requires_processing())
++      if (!batch || !batch->requires_processing())
+          continue;
+ 
+       batch->assign_fence(new_fence);
+@@ -1692,8 +1706,6 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+          active_batches.push_back(batch);
+       }
+    }
+-
+-   return fence_cs;
+ }
+ 
+ tu_autotune::tu_autotune(struct tu_device *device, VkResult &result)
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index 15a19013c051a1c4cdb52b6c39dd903693fce775..a90b1c803f23ac368f269a6316fe4d2cb3b489fd 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -62,7 +62,7 @@ struct tu_autotune {
+    struct tu_suballocator suballoc;
+    std::mutex suballoc_mutex;
+ 
+-   /* The next value to assign to tu6_global::autotune_fence, this is incremented during on_submit. */
++   /* The next value to assign to tu6_global::autotune_fence, incremented only after a successful submit. */
+    uint32_t next_fence = 1;
+ 
+    /* A wrapper around a CS which sets the global autotune fence to a certain fence value, this allows for ergonomically
+@@ -91,6 +91,12 @@ struct tu_autotune {
+ 
+       /* If the CS is free, returns the CS which will write out the specified fence value. Otherwise, returns nullptr. */
+       struct tu_cs *try_get_cs(uint32_t new_fence);
++
++      void cancel(uint32_t rejected_fence)
++      {
++         if (fence == rejected_fence)
++            fence = 0;
++      }
+    };
+ 
+    /* Unified pool for submission CSes.
+@@ -357,6 +363,9 @@ struct tu_autotune {
+     */
+    struct tu_cs *on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count);
+ 
++   /* Pair a non-null on_submit result with this call under the same submit mutex. */
++   void finish_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count, VkResult result);
++
+    /** Preemption Latency Tracking API **/
+ 
+    uint32_t get_switch_away_amble_size() const;
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 87f9195356d9606eb63acb981b6645c9ddd0db41..c48b85191148774991abd392e595f67f9942593e 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -566,6 +566,9 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+                       vk_submit->signals, vk_submit->signal_count,
+                       u_trace_submission_data);
+ 
++   if (autotune_cs)
++      device->autotune->finish_submit(cmd_buffers, cmdbuf_count, result);
++
+    if (result != VK_SUCCESS) {
+       mtx_unlock(&device->submit_mutex);
+       goto out;

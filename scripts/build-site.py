@@ -488,6 +488,9 @@ def main():
     ap.add_argument("--save-releases", help="write GitHub's releases to this file")
     args = ap.parse_args()
     out = output(args.out)
+    for flag, path in (("--releases", args.releases), ("--save-releases", args.save_releases)):
+        if path and Path(path).resolve().is_relative_to(out):
+            fail(f"{flag} {path} must be outside --out {out}")
 
     if args.releases:
         try:

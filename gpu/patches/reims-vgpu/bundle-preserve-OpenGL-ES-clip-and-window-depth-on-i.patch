@@ -5,6 +5,7 @@ Subject: [PATCH] bundle: preserve OpenGL ES clip and window depth on iOS
 
 Upstream-Status: Pending
 Signed-off-by: LiangKam <lweijin87@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/src/RgfxCommandObjects.mm        | 47 ++++++++---
  guest/bundle/src/RgfxGLLowering.cpp           | 79 ++++++++++++++++++-
@@ -17,7 +18,7 @@ Signed-off-by: LiangKam <lweijin87@gmail.com>
  create mode 100644 guest/bundle/src/RgfxGLViewports.hpp
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 8b227a8d42185fb076e700c2e97fdb6eea60eb76..29112b41f2be0112d458c04ede9d452e274b5119 100644
+index 1ecc9d17bc4be709b9a4befe6cbc0c1cc18c6b67..779e49a7ef5cf92348ef16b5ba841a63f5b23cd1 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
 @@ -56,6 +56,7 @@
@@ -28,7 +29,7 @@ index 8b227a8d42185fb076e700c2e97fdb6eea60eb76..29112b41f2be0112d458c04ede9d452e
  #import "RgfxComputePipelineState.h"
  #import "RgfxEvent.h"
  #import "RgfxFence.h"
-@@ -4360,6 +4361,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+@@ -4593,6 +4594,8 @@ - (void)useInternalResidencySets:(const id<MTLResidencySet> _Nonnull[_Nonnull])r
  #pragma clang attribute push(__attribute__((objc_externally_retained)), apply_to = objc_method)
  
  @implementation RgfxRenderCommandEncoder {
@@ -37,7 +38,7 @@ index 8b227a8d42185fb076e700c2e97fdb6eea60eb76..29112b41f2be0112d458c04ede9d452e
  	RgfxEncoder *_enc; // borrowed: the command buffer's encoder, or the segment below
  	// A parallel pass's sub-encoder's own stream, which the pass joins into its command buffer's
  	// at its end (RgfxEncoder::SegmentOf); null for an encoder of its own pass.
-@@ -4536,9 +4539,37 @@ RGFX_LOG_UNRECOGNIZED
+@@ -4786,9 +4789,37 @@ - (void)endEncoding
  
  // --- state -------------------------------------------------------------------
  
@@ -75,7 +76,7 @@ index 8b227a8d42185fb076e700c2e97fdb6eea60eb76..29112b41f2be0112d458c04ede9d452e
  		_pipeline = pipelineState;
  		if ([(id)pipelineState isKindOfClass:[RgfxRenderPipelineState class]])
  			_air = [(RgfxRenderPipelineState *)pipelineState rgfxStageArguments];
-@@ -4574,21 +4605,13 @@ RGFX_LOG_UNRECOGNIZED
+@@ -4824,21 +4855,13 @@ - (void)setAlphaTestReferenceValue:(float)value
  
  - (void)setViewport:(MTLViewport)viewport
  {
@@ -265,10 +266,10 @@ index 0000000000000000000000000000000000000000..6039b9c024df37c2dec1a4a468a7c40d
 +	}
 +};
 diff --git a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
-index 0caf9ab79d3ce3c38bee4242f308a0b42914947e..cf988b2c4849656907c8bb5a550aa6874cecd26f 100644
+index 61e7c268390189099984cc06378b7b46d28927b8..fd5730ffa6c0772e76770a572615e8ae5444c750 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
-@@ -842,6 +842,9 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
+@@ -860,6 +860,9 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
  	                                                    serializer:[self serializer]
  	                                                         known:[self knownPipelines]
  	                                                         error:error];
@@ -291,7 +292,7 @@ index 0b7deea17ce7ab26439328ccc9848fbf17d88d0b..332a783db28733f8afc7e9374c1ba4cd
  /// Creates a render pipeline state from `descriptor`, mapping it into
  /// RgfxRenderPipelineParams and serialising an RGFX_CMD_RENDER_PIPELINE_CREATE.
 diff --git a/guest/bundle/tests/gl_tests.mm b/guest/bundle/tests/gl_tests.mm
-index 7f2c78327d5a0bb8f0e01daefa9b4c6648858a6d..37e22c22150df7d94bde074fa3fddb47fc9a3f33 100644
+index eb4b034f133ca9f779e5292307572f03d9bf8a42..84e3bd0785bc9f0cf2a6a603255b7511038d060c 100644
 --- a/guest/bundle/tests/gl_tests.mm
 +++ b/guest/bundle/tests/gl_tests.mm
 @@ -52,6 +52,7 @@
@@ -302,7 +303,7 @@ index 7f2c78327d5a0bb8f0e01daefa9b4c6648858a6d..37e22c22150df7d94bde074fa3fddb47
  #include "RgfxLibraryKey.hpp"
  #include "RgfxMetallibWriter.hpp"
  #include "rgfx_test_ring.hpp" // CHECK, g_checks
-@@ -940,6 +941,67 @@ void test_reflection_answers_return_data()
+@@ -977,6 +978,67 @@ void test_reflection_answers_return_data()
  
  void test_stage_metadata_normalized()
  {

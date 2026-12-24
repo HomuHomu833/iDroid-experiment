@@ -112,6 +112,7 @@ final class Locales {
 
     private static void run(List<String> cmd, ProcessBuilder.Redirect log) {
         try {
+            Pin.wrap(cmd);  // S20: off the M5 cores (#1961)
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(log)

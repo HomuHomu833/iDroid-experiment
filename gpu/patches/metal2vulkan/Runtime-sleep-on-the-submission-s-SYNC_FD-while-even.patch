@@ -19,15 +19,16 @@ launches: m2v-complete from 13.4% to 3.7% of a core and from about
 
 Upstream-Status: Pending
 Signed-off-by: hadobedo <34556645+hadobedo@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/complete.rs | 23 +++++++++++----------
  1 file changed, 12 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/complete.rs b/crates/metal2vulkan-runtime/src/complete.rs
-index d5a91b0d8db45c2b4930e162f587cf644717750b..a52321f510d92fb282b878a7fd61a906d48a4e1e 100644
+index 7a7efc28ac63668192ba16dcdfc8c5c97f3ccdc8..e78e012f1c1bb0b0d6daac49f22b628c47172b20 100644
 --- a/crates/metal2vulkan-runtime/src/complete.rs
 +++ b/crates/metal2vulkan-runtime/src/complete.rs
-@@ -1413,18 +1413,19 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1539,18 +1539,19 @@ pub(crate) fn run(core: Arc<Core>) {
          };
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          state.waits_for.clone_from(&values);

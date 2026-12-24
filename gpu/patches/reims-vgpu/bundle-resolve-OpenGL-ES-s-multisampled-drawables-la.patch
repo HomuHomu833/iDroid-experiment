@@ -18,6 +18,7 @@ into the target bottom up where inverted.
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: gru <109289031+sillygru@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/src/RgfxCommandObjects.mm  | 83 +++++++++++++++++++++++++
  guest/bundle/src/RgfxRotatedSurface.h   |  5 ++
@@ -26,10 +27,10 @@ Signed-off-by: gru <109289031+sillygru@users.noreply.github.com>
  4 files changed, 138 insertions(+), 5 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 5b48b8bfc73bf68cb146441ef3fea793e3e65432..3cd89a1f85e08333b6f2ddc07e0e71243ad1040b 100644
+index adc5e6547df7ac4f1a6528f9f11bb67949d1b40b..acc5ba3393ce328fa9d66fbbb3c0a1ffba42ddf0 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -1816,6 +1816,9 @@ - (void)rgfxTakeStopped;
+@@ -1916,6 +1916,9 @@ - (RgfxEncoderInfo *)rgfxNewEncoderInfo;
  // command buffer vends them.
  @interface RgfxRenderCommandEncoder ()
  @property(nonatomic, strong) MTLRenderPassDescriptor *rgfxRotatedStores;
@@ -39,7 +40,7 @@ index 5b48b8bfc73bf68cb146441ef3fea793e3e65432..3cd89a1f85e08333b6f2ddc07e0e7124
  @property(nonatomic, strong) RgfxSeparateDepthStencil *rgfxSeparateDepthStencil;
  // At a draw: each stage's bound textures over IOSurfaces its function writes, as written. Direct:
  // a draw calls it with no message.
-@@ -2234,6 +2237,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2369,6 +2372,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
  	const bool programmed = fillSamplePositions(renderPassDescriptor, &positions);
  	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
  		return nil;
@@ -47,7 +48,7 @@ index 5b48b8bfc73bf68cb146441ef3fea793e3e65432..3cd89a1f85e08333b6f2ddc07e0e7124
  	MTLRenderPassDescriptor *stores = nil;
  	if (rotate)
  		renderPassDescriptor = rgfxRotatedPrepare(self, renderPassDescriptor, &stores);
-@@ -2261,6 +2265,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2397,6 +2401,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
  		enc.rgfxRotatedStores = stores;
  	if (dsStores != nil)
  		enc.rgfxSeparateDepthStencil = dsStores;
@@ -55,7 +56,7 @@ index 5b48b8bfc73bf68cb146441ef3fea793e3e65432..3cd89a1f85e08333b6f2ddc07e0e7124
  	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
  	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot] begin:YES];
  	return enc;
-@@ -4424,6 +4429,10 @@ @implementation RgfxRenderCommandEncoder {
+@@ -4658,6 +4663,10 @@ @implementation RgfxRenderCommandEncoder {
  	// index:, where `_restartSet` (else their index type's all-ones index, as before any call).
  	BOOL _restartSet;
  	NSUInteger _restartIndex;
@@ -66,7 +67,7 @@ index 5b48b8bfc73bf68cb146441ef3fea793e3e65432..3cd89a1f85e08333b6f2ddc07e0e7124
  }
  
  - (void)rgfxNoteDrawWrites
-@@ -4563,10 +4572,78 @@ - (void)endEncoding
+@@ -4812,11 +4821,79 @@ - (void)endEncoding
  			[(RgfxCmdBuffer *)_commandBufferHold rgfxNoteAttachmentTransferFailure];
  		_rgfxSeparateDepthStencil = nil;
  	}
@@ -84,6 +85,7 @@ index 5b48b8bfc73bf68cb146441ef3fea793e3e65432..3cd89a1f85e08333b6f2ddc07e0e7124
 +		}
 +	}
  	// Last: the buffer may go with it, and its RgfxEncoder with it.
+ 	_commandBuffer = nil;
  	_commandBufferHold = nil;
  }
  
@@ -145,7 +147,7 @@ index 5b48b8bfc73bf68cb146441ef3fea793e3e65432..3cd89a1f85e08333b6f2ddc07e0e7124
  // --- state -------------------------------------------------------------------
  
  - (void)rgfxApplyViewports
-@@ -4722,6 +4799,12 @@ - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colo
+@@ -4972,6 +5049,12 @@ - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colo
  {
  	if (_rgfxRotatedStores != nil && colorAttachmentIndex < 8)
  		_rgfxRotatedStores.colorAttachments[colorAttachmentIndex].storeAction = storeAction;
@@ -250,10 +252,10 @@ index 600c3f4cd9b9cc61641eb6595971869b47fb0dc6..ff59a494ddae120a481b430c293ff859
 +		turnInto(buffer, into, target, yInvert ? 4 : 0, @"RGFX store late resolve");
 +}
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index a2bdf243449df6fde609a16b09e8e052143f2f65..9b3e8fc620734bb1c8636273f49a8f777de481f1 100644
+index ce41d1db2b8e09a7cc7ebf2c4242d8dd122c2c14..27a524c7470092bf2f6df855e5ac026a981e1257 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
-@@ -1779,8 +1779,8 @@ isMemorylessRender metal NO, as Metal's IOAccel render encoder, MTLIOAccelRender
+@@ -1784,8 +1784,8 @@ isMemorylessRender metal NO, as Metal's IOAccel render encoder, MTLIOAccelRender
  resetTileCondition absent %spi-neither
  setAlphaTestReferenceValue: implemented
  setClipPlane:p2:p3:p4:atIndex: absent %spi-neither

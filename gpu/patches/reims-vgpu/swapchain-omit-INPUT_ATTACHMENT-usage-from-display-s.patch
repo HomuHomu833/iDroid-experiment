@@ -22,12 +22,13 @@ Adreno activates adreno_two_subpasses (empty subpass 0 + BY_REGION dependency
 
 Upstream-Status: Pending
 Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-vulkan/src/swapchain.rs | 29 +++++++++++------------
  1 file changed, 14 insertions(+), 15 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/swapchain.rs b/crates/reims-vgpu-vulkan/src/swapchain.rs
-index d09a6de9270118971ef45ac74a9205735d30283e..4043d45da796ae970e17797cc81f2262ef82a508 100644
+index 46956dae0a6a1948bb3cec28a88a15b18f5b5af1..7d723e7929f52713b338085e7bbb265a7494658f 100644
 --- a/crates/reims-vgpu-vulkan/src/swapchain.rs
 +++ b/crates/reims-vgpu-vulkan/src/swapchain.rs
 @@ -17,9 +17,10 @@
@@ -44,7 +45,7 @@ index d09a6de9270118971ef45ac74a9205735d30283e..4043d45da796ae970e17797cc81f2262
  //!
  //! **Present mode.** Never one that tears, and never one that makes the guest wait: MAILBOX
  //! where the surface offers it, with at least four images, so that taking an image rarely waits
-@@ -168,14 +169,12 @@ pub(crate) fn format_name(format: vk::Format) -> &'static str {
+@@ -169,14 +170,12 @@ pub(crate) fn format_name(format: vk::Format) -> &'static str {
      }
  }
  /// The usages a swapchain asks its images for, of those the surface supports ([`image_usage`]):
@@ -61,7 +62,7 @@ index d09a6de9270118971ef45ac74a9205735d30283e..4043d45da796ae970e17797cc81f2262
  );
  
  /// The lock every call into the window system runs under (the module doc).
-@@ -451,8 +450,7 @@ pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+@@ -495,8 +494,7 @@ pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
  }
  
  /// The usage of the images of a swapchain over a surface of `caps`: those of [`USAGE`] the
@@ -71,7 +72,7 @@ index d09a6de9270118971ef45ac74a9205735d30283e..4043d45da796ae970e17797cc81f2262
  pub(crate) fn image_usage(caps: &vk::SurfaceCapabilitiesKHR) -> vk::ImageUsageFlags {
      caps.supported_usage_flags & USAGE
  }
-@@ -560,10 +558,11 @@ mod tests {
+@@ -604,10 +602,11 @@ mod tests {
          assert_eq!(taken(&[]), None);
      }
  
@@ -86,7 +87,7 @@ index d09a6de9270118971ef45ac74a9205735d30283e..4043d45da796ae970e17797cc81f2262
          use vk::ImageUsageFlags as U;
          // The usage taken of a surface listing `listed`, as bits: ash builds its flags without
          // `Debug`.
-@@ -577,11 +576,11 @@ mod tests {
+@@ -621,11 +620,11 @@ mod tests {
          let plain = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED;
          let input = U::INPUT_ATTACHMENT;
          assert_eq!(taken(plain), plain.as_raw());

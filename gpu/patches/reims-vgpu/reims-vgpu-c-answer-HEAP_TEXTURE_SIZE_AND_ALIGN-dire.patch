@@ -17,12 +17,12 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  4 files changed, 162 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index d13036ae8e8c471fb2fd830d938735d3759819a4..4ac2533852ce6779a945d73b31f9dab166c21036 100644
+index d62b9c4dfd033386846e214546b13a0e5a8c95f6..75b04f8b8dee3c1faf8f77c0728f58ade5cf79f2 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1559,6 +1559,23 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
-                                             const uint8_t *data,
-                                             size_t len);
+@@ -1661,6 +1661,23 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
+                                             char *why,
+                                             size_t why_length);
  
 +// Answers a wire `HEAP_TEXTURE_SIZE_AND_ALIGN` message (`msg` of `msg_len` bytes) directly on
 +// the GPU device without posting onto ring 0, writing the `RgfxSizeAndAlign` reply into
@@ -45,10 +45,10 @@ index d13036ae8e8c471fb2fd830d938735d3759819a4..4ac2533852ce6779a945d73b31f9dab1
  // table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
  // Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 9afe4bec69cc31415f35df2768a105e6e27bc9e2..2f9c9469d5c905951a103f1af3bc812e4f7b2ea3 100644
+index 0c917abc4a488ee0ef0d43c1ebb872b4d369f782..97e4b08b955d9e1653570d5ffafbc73447a81d97 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -1665,5 +1665,50 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
+@@ -1834,5 +1834,50 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
      })
  }
  
@@ -100,10 +100,10 @@ index 9afe4bec69cc31415f35df2768a105e6e27bc9e2..2f9c9469d5c905951a103f1af3bc812e
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
-index e15514ef445a165f9b34a705c2f4402b51635039..0e9ae8d4eabc602e2f4a9d0d6578033d90d2c679 100644
+index 7405e3e0995bfa76e4231933a4773a7bb40b01b5..a41e20cd039ccf1107a0feb3da6e4133276fae5c 100644
 --- a/crates/reims-vgpu-c/src/graphics/tests.rs
 +++ b/crates/reims-vgpu-c/src/graphics/tests.rs
-@@ -1213,3 +1213,81 @@ fn a_stop_request_is_asked_only_of_a_guest_that_took_it() {
+@@ -1304,3 +1304,81 @@ fn a_stop_request_is_asked_only_of_a_guest_that_took_it() {
          rvg_graphics_device_release(device);
      }
  }
@@ -186,10 +186,10 @@ index e15514ef445a165f9b34a705c2f4402b51635039..0e9ae8d4eabc602e2f4a9d0d6578033d
 +    }
 +}
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index d1ce3d2265318b1e79738e42a142eb164b7c3bd1..c70fb9b2fbd73a49add53c1f800124731d334fa4 100644
+index 5819fc9c53bfab1f01c5391eb4ba8db52ca7a191..50341720b6fa4fda44d4f536f5e5bb5f2c8f991c 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -118,7 +118,7 @@ use reims_vgpu_graphics::wire::{
+@@ -124,7 +124,7 @@ use reims_vgpu_graphics::wire::{
      RgfxHeapOverPages, RgfxIcbState, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun,
      RgfxPipelineAnswersQuery, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
      RgfxRateMapAnswer, RgfxRateMapState, RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName,
@@ -198,7 +198,7 @@ index d1ce3d2265318b1e79738e42a142eb164b7c3bd1..c70fb9b2fbd73a49add53c1f80012473
  };
  use reims_vgpu_graphics::{
      CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
-@@ -1725,6 +1725,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1805,6 +1805,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
          self.pool.as_ref().map(Pool::range)
      }
  
@@ -223,6 +223,6 @@ index d1ce3d2265318b1e79738e42a142eb164b7c3bd1..c70fb9b2fbd73a49add53c1f80012473
 +        })
 +    }
 +
-     /// Asks for at least `length` more bytes of the guest's Shared pool now, as the guest's own
-     /// ask does: the pool's taker takes a block, and the pool's thread asks the host to map it
-     /// ([`GraphicsCallbacks::pool_add`]). Waits for nothing and calls back never.
+     /// Tests: asks for a piece of `length` bytes, as the pool's headroom does ([`Pool::grow`]).
+     #[cfg(any(test, feature = "testkit"))]
+     pub fn pool_grow(&self, length: u64) {

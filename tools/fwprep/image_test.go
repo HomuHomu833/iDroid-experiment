@@ -49,15 +49,65 @@ func TestInstallEntries(t *testing.T) {
 	}
 }
 
+// The System volume's links decide where a cryptex goes, but not out of the root.
+func TestCryptexStaysInRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name, link, at string
+		ok             bool
+	}{
+		{"no link", "", "private/preboot/Cryptexes/OS", true},
+		{"a link in the root", "System/Volumes/Preboot", "System/Volumes/Preboot/Cryptexes/OS", true},
+		{"a link out of it", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "private"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(root, "private/preboot")
+			if tc.link != "" {
+				if err := os.MkdirAll(filepath.Join(root, tc.link), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../"+tc.link, link); err != nil {
+					t.Fatal(err)
+				}
+			} else if !tc.ok {
+				if err := os.Symlink(outside, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := mkdirInRoot(root, filepath.Join(root, "private/preboot/Cryptexes/OS"))
+			if (err == nil) != tc.ok {
+				t.Error(err)
+			}
+			if tc.ok {
+				if st, err := os.Stat(filepath.Join(root, tc.at)); err != nil || !st.IsDir() {
+					t.Error("no directory at", tc.at, err)
+				}
+			}
+			if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+				t.Errorf("outside the root: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 // A small volume exercises the worker ordering without any firmware fixtures.
 type testVolume struct {
 	dirs  map[uint64][]apfs.Entry
 	files map[uint64]*apfs.File
+	links map[uint64]string
 }
 
 func (v testVolume) ReadDirID(id uint64) ([]apfs.Entry, error) { return v.dirs[id], nil }
-func (v testVolume) Readlink(id uint64) (string, error)        { return "first", nil }
-func (v testVolume) OpenFileID(id uint64) (*apfs.File, error)  { return v.files[id], nil }
+func (v testVolume) Readlink(id uint64) (string, error) {
+	if t, ok := v.links[id]; ok {
+		return t, nil
+	}
+	return "first", nil
+}
+func (v testVolume) OpenFileID(id uint64) (*apfs.File, error) { return v.files[id], nil }
 
 // A subcache can finish before the main file. Its rebase is not idempotent,
 // and only the final patch step knows which UUID's patches to apply.
@@ -269,5 +319,155 @@ func TestExtractPreservesSetuidAndSetgid(t *testing.T) {
 	}
 	if uid, gid := binary.LittleEndian.Uint32(owner[0:4]), binary.LittleEndian.Uint32(owner[4:8]); uid != 0 || gid != 80 {
 		t.Fatalf("owner xattr = %d:%d, want 0:80", uid, gid)
+	}
+}
+
+// Where names differ only in case to the volume but not to the host, a link can meet a folder
+// whose files are still queued: they must not follow it.
+func TestExtractLinkDoesNotReplaceDirectory(t *testing.T) {
+	outside, dest := t.TempDir(), t.TempDir()
+	v := testVolume{
+		dirs: map[uint64][]apfs.Entry{
+			1: {{ID: 3, Name: "x", Type: uint16(types.DT_DIR)}},
+			2: {{ID: 4, Name: "x", Type: uint16(types.DT_LNK)}},
+			3: {{ID: 5, Name: "file", Type: uint16(types.DT_REG)}},
+		},
+		links: map[uint64]string{4: outside},
+		files: map[uint64]*apfs.File{3: {Mode: 0o755}, 5: {Mode: 0o644}},
+	}
+	e := &extractor{jobs: make(chan fileJob, 1), first: map[uint64]*fileTarget{}}
+	if err := e.dir(v, 1, dest, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.dir(v, 2, dest, "", nil); err == nil {
+		t.Error("a link replaced a directory")
+	}
+	if err := e.unpack(v, make([]byte, 64), <-e.jobs); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "file")); err == nil {
+		t.Error("wrote through the link")
+	}
+}
+
+func TestExtractAPFSSafety(t *testing.T) {
+	outside := t.TempDir()
+	outsideFile := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(outsideFile, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	makeExtractor := func() *extractor {
+		return &extractor{
+			jobs:  make(chan fileJob, 16),
+			first: map[uint64]*fileTarget{},
+		}
+	}
+
+	// 1. Cyclic directories fail cleanly instead of recursing infinitely.
+	cyclic := testVolume{
+		dirs: map[uint64][]apfs.Entry{
+			1: {{ID: 2, Name: "a", Type: uint16(types.DT_DIR)}},
+			2: {{ID: 1, Name: "back", Type: uint16(types.DT_DIR)}},
+		},
+		files: map[uint64]*apfs.File{
+			2: {Mode: 0o755},
+		},
+	}
+	stop := make(chan struct{})
+	if err := makeExtractor().dir(cyclic, 1, t.TempDir(), "", stop); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("expected cycle error, got %v", err)
+	}
+
+	// 2. Empty entry name is rejected.
+	emptyName := testVolume{
+		dirs: map[uint64][]apfs.Entry{
+			1: {{ID: 2, Name: "", Type: uint16(types.DT_REG)}},
+		},
+	}
+	if err := makeExtractor().dir(emptyName, 1, t.TempDir(), "", stop); err == nil || !strings.Contains(err.Error(), "unsafe name") {
+		t.Fatalf("expected unsafe name error, got %v", err)
+	}
+
+	// 3. Duplicate sibling name (symlink followed by folder) is skipped, preventing escape.
+	dup := testVolume{
+		dirs: map[uint64][]apfs.Entry{
+			1: {
+				{ID: 2, Name: "escape", Type: uint16(types.DT_LNK)},
+				{ID: 3, Name: "escape", Type: uint16(types.DT_DIR)},
+			},
+			3: {{ID: 4, Name: "pwned.txt", Type: uint16(types.DT_REG)}},
+		},
+		links: map[uint64]string{2: outside},
+		files: map[uint64]*apfs.File{
+			3: {Mode: 0o755},
+			4: {Mode: 0o644, ReaderAt: strings.NewReader("bad"), Size: 3},
+		},
+	}
+	dest := t.TempDir()
+	dupExt := makeExtractor()
+	if err := dupExt.dir(dup, 1, dest, "", stop); err != nil {
+		t.Fatalf("duplicate sibling dir failed unexpectedly: %v", err)
+	}
+	close(dupExt.jobs)
+	queued := 0
+	for job := range dupExt.jobs {
+		queued++
+		_ = dupExt.unpack(dup, make([]byte, 64), job)
+	}
+	if queued != 0 {
+		t.Fatalf("duplicate sibling dir queued %d file job(s), want 0", queued)
+	}
+	if target, err := os.Readlink(filepath.Join(dest, "escape")); err != nil || target != outside {
+		t.Fatalf("first symlink sibling changed: target=%q err=%v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "pwned.txt")); err == nil {
+		t.Fatal("duplicate sibling folder wrote outside destination through symlink")
+	}
+
+	// 4. Pre-existing directory symlink on disk fails mkdir with "not a directory".
+	destSym := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(destSym, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	symVol := testVolume{
+		dirs: map[uint64][]apfs.Entry{
+			1: {{ID: 2, Name: "sub", Type: uint16(types.DT_DIR)}},
+			2: {{ID: 3, Name: "pwned.txt", Type: uint16(types.DT_REG)}},
+		},
+		files: map[uint64]*apfs.File{
+			2: {Mode: 0o755},
+			3: {Mode: 0o644, ReaderAt: strings.NewReader("bad"), Size: 3},
+		},
+	}
+	if err := makeExtractor().dir(symVol, 1, destSym, "", stop); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("expected not a directory error, got %v", err)
+	}
+
+	// 5. Pre-existing file symlink on disk is refused via O_NOFOLLOW.
+	linkPath := filepath.Join(t.TempDir(), "filelink")
+	if err := os.Symlink(outsideFile, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	fileVol := testVolume{
+		files: map[uint64]*apfs.File{
+			1: {Mode: 0o644, ReaderAt: strings.NewReader("overwrite"), Size: 9},
+		},
+	}
+	if err := makeExtractor().file(fileVol, make([]byte, 64), 1, linkPath); err == nil {
+		t.Fatal("expected O_NOFOLLOW error when writing over symlink")
+	}
+	if got, err := os.ReadFile(outsideFile); err != nil || string(got) != "original" {
+		t.Fatalf("outsideFile modified: %q, %v", got, err)
+	}
+
+	// 6. Negative file size is rejected cleanly.
+	negVol := testVolume{
+		files: map[uint64]*apfs.File{
+			1: {Mode: 0o644, ReaderAt: strings.NewReader(""), Size: -1},
+		},
+	}
+	if err := makeExtractor().file(negVol, make([]byte, 64), 1, filepath.Join(t.TempDir(), "neg")); err == nil {
+		t.Fatal("expected error for negative APFS file size")
 	}
 }

@@ -97,6 +97,7 @@ public final class FirmwareRangeTest {
         if (!FirmwareRange.sameArchive("bytes 10999934464-10999999999/11000000000", SIZE, tailFrom, SIZE - 1)
                 || !FirmwareRange.sameArchive("Bytes 50-79/*", SIZE, 50, 79)
                 || !FirmwareRange.sameArchive("bytes 50-79/11000000000", SIZE, 50, 79)
+                || FirmwareRange.sameArchive("bytes 50-79/80", SIZE, 50, 79)
                 || FirmwareRange.sameArchive("bytes 50-79/12000000000", SIZE, 50, 79)
                 || FirmwareRange.sameArchive("bytes 10999934464-10999950000/10999950001", SIZE, tailFrom, SIZE - 1))
             throw new AssertionError("archive length or range");
@@ -106,6 +107,11 @@ public final class FirmwareRangeTest {
         retry("bytes 0-29/*, bytes 50-79/*");
         retry("bytes 51-80/11000000000");
         retry("bytes 50-78/11000000000");
+        // An invalid response cannot establish a change of archive, even with a different total.
+        retry("bytes 50-79/79");
+        retry("bytes 50-79/60");
+        retry("bytes 79-50/120");
+        retry("bytes 50-99999999999999999999/120");
         retry("bytes 50-79/unknown");
         retry("bytes 50-79/99999999999999999999");
 

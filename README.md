@@ -167,6 +167,15 @@ For the iPhone system pointer, enable **Settings → Accessibility → Touch →
 in iOS. **Pointer Style** controls automatic hiding. **Always Show Menu** controls the
 floating menu button.
 
+### Stylus
+
+An Android stylus such as the S Pen is an Apple Pencil on the iPad, with pressure, tilt,
+hovering and the eraser. A click of the pen's button is the Pencil's double-tap (in Notes,
+for example, it switches to the eraser and back). The iPhone and the Mac take no Apple Pencil,
+so there the pen is a mouse: hovering moves the pointer, the tip taps (the Mac's left
+button), and a click of the pen's button, or the tip with the button held, is a right click. The iPhone shows its
+pointer only with AssistiveTouch on, as for a mouse.
+
 ### Game controllers
 
 Connect up to four controllers to Android before boot or while iOS is running.

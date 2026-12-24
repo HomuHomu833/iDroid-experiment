@@ -25,6 +25,9 @@ static void trapped(int sig) { (void)sig; siglongjmp(on_trap, 1); }
 // Runs one PACGA on each core this process may use. In a child, which may move between the cores
 // and take SIGILL as it likes: the instruction is there to run only if the core has it. One
 // thread for all of them, and nothing here but what a child of a process with threads may call.
+// "May use" is the affinity inherited: a parent pinned off the cores that fault (taskset 3f
+// keeps the Exynos 990's M5 cores out, tiann/iDroid#1961) keeps the probe off them too, as the
+// sched_setaffinity below would otherwise set the child to any online core.
 static int ask_cores(struct answer* got) {
   pid_t pid = fork();
   if (pid == 0) {
@@ -36,7 +39,11 @@ static int ask_cores(struct answer* got) {
     sigemptyset(&ill);
     sigaddset(&ill, SIGILL);
     sigprocmask(SIG_UNBLOCK, &ill, 0);
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) _exit(1);  // unknown: ask nothing
     for (int cpu = 0; cpu < kCores; ++cpu) {
+      if (!CPU_ISSET(cpu, &allowed)) continue;
       cpu_set_t one;
       CPU_ZERO(&one);
       CPU_SET(cpu, &one);

@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #include <fcntl.h>
 #include <sys/attr.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -60,6 +61,16 @@ int main(void) {
     devid("/usr/lib/dyld", ATTR_CMN_ERROR, FSOPT_PACK_INVAL_ATTRS, &a);
     check((a.returned.commonattr & ATTR_CMN_ERROR) && a.dev == 0 && a.more[0] == (uint32_t)st.st_dev,
           "error attribute packed with FSOPT_PACK_INVAL_ATTRS");
+
+    // fwprep backs both container nodes with the same sparse file. Neither
+    // descriptor should look like a regular file to Darwin's FIODTYPE.
+    const char* disks[] = {"/dev/disk0s1", "/dev/rdisk0s1"};
+    for (int i = 0; i < 2; ++i) {
+      int fd = open(disks[i], O_RDONLY);
+      int type = -1;
+      check(fd >= 0 && ioctl(fd, FIODTYPE, &type) == 0 && type == 2, disks[i]);  // D_DISK
+      if (fd >= 0) close(fd);
+    }
 
     NSFileManager* fm = [NSFileManager defaultManager];
     NSURL* dir = [NSURL fileURLWithPath:@"/System/Library/FeatureFlags/Domain" isDirectory:YES];

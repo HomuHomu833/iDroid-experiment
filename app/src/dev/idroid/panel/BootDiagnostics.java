@@ -60,7 +60,7 @@ final class BootDiagnostics {
     }
 
     private static String seconds(long stamp, long base) {
-        return stamp < 0 ? "—" : String.format("%.1f s", Math.max(0, stamp - base) / 1000.0);
+        return stamp < 0 ? "—" : String.format(java.util.Locale.ROOT, "%.1f s", Math.max(0, stamp - base) / 1000.0);
     }
 
     private static SharedPreferences history(Context c) {

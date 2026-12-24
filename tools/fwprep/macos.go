@@ -37,6 +37,34 @@ func macVolumeUUID(bsd string) string {
 	return fmt.Sprintf("DAC0%04X-0000-4000-8000-%012X", sum>>16, sum&0xFFFF)
 }
 
+// macTrackpadService builds the built-in pointer HID service for macOS so hidd's
+// IOHIDPointerScrollFilter binds System Settings -> Trackpad -> Tracking speed
+// (HIDTrackpadAcceleration) and trackpad scroll scaling to it.
+func macTrackpadService(id *ids) *regNode {
+	element := func(page, usage uint64, relative bool) value {
+		return vDict{{"UsagePage", vNum(page)}, {"Usage", vNum(usage)}, {"IsRelative", vBool(relative)}}
+	}
+	pointer := vArray{element(1, 0x30, true), element(1, 0x31, true)} // X, Y
+	for button := uint64(1); button <= 5; button++ {
+		pointer = append(pointer, element(9, button, false))
+	}
+	scroll := vArray{element(1, 0x38, true), element(0x0C, 0x238, true)}
+	return hidService(id, "pointer", "Apple Internal Trackpad", 0x01, 0x02, vDict{
+		{"DeviceUsagePairs", vArray{
+			vDict{{"DeviceUsagePage", vNum(1)}, {"DeviceUsage", vNum(2)}},
+			vDict{{"DeviceUsagePage", vNum(1)}, {"DeviceUsage", vNum(1)}}}},
+		{"RelativePointer", vDict{{"Elements", pointer}}},
+		{"Scroll", vDict{{"Elements", scroll}}},
+		{"SupportedHIDEventMask", vNum(1<<17 | 1<<6)}, // pointer and scroll
+		{"HIDPointerButtonCount", vU32(5)},
+		{"HIDPointerAccelerationType", vStr("HIDTrackpadAcceleration")},
+		{"HIDScrollAccelerationType", vStr("HIDTrackpadScrollAcceleration")},
+		// IOHIDEventService's default resolutions in 16.16 fixed point.
+		{"HIDPointerResolution", vU32(400 << 16)},
+		{"HIDScrollResolution", vU32(9 << 16)},
+	})
+}
+
 // buildMacRegistry builds the IOKit registry for an Apple Silicon Mac firmware.
 // Display TimingElements and IOFBTransform are written with default geometry and synced at
 // boot by ikernel (kernel/iokit.cpp:sync_display_timing) to match --panel and --refresh.
@@ -212,6 +240,9 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 	// Each volume its own device number: disk1s1 is 1,4 and the next volumes count on from there.
 	// uuidKey is the name a volume had before the APFS disks were synthesized (disk0s1s1): its
 	// UUID stays the one the Data volume was made with.
+	// System and Data share VolGroupUUID so macOS volume-group lookups (e.g. Install.framework's
+	// IFDiskManager) map firmlinked Data paths (/Applications, /Library) back to "/".
+	bootVolGroupUUID := macVolumeUUID("disk0s1s1")
 	nextMinor := uint64(4)
 	volume := func(bsd, uuidKey, role, name string, writable, sealed bool, snapshot string) *regNode {
 		minor := nextMinor
@@ -231,6 +262,9 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 			{"Whole", vBool(false)}, {"Leaf", vBool(true)}, {"Removable", vBool(false)},
 			{"Ejectable", vBool(false)}, {"Encrypted", vBool(false)}, {"Size", vNum(64 << 30)},
 			{"Preferred Block Size", vNum(4096)}, {"Open", vBool(true)}, {"Status", vStr("Online")},
+		}
+		if role == "System" || role == "Data" {
+			props = append(props, kv{"VolGroupUUID", vStr(bootVolGroupUUID)})
 		}
 		var kids []*regNode
 		if snapshot != "" {
@@ -257,7 +291,7 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 			{"UUID", vStr("DAC00000-0000-4000-8000-0000000000C0")},
 		},
 		children: []*regNode{
-			volume("disk1s1", "disk0s1s1", "System", "Macintosh HD", false, true, "com.apple.os.update-0000000000000000"),
+			volume("disk1s1", "disk0s1s1", "System", "Macintosh HD", false, true, ""),
 			volume("disk1s2", "disk0s1s2", "Data", "Data", true, false, ""),
 			volume("disk1s3", "disk0s1s3", "Preboot", "Preboot", true, false, ""),
 			volume("disk1s4", "disk0s1s4", "VM", "VM", true, false, ""),
@@ -350,7 +384,7 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 	// HID services: desktop keyboard (0x01/0x06), trackpad pointer (0x01/0x02), consumer buttons (0x0C/0x01).
 	services = append(services,
 		hidService(id, "keyboard", "Apple Internal Keyboard", 0x01, 0x06, nil),
-		hidService(id, "pointer", "Apple Internal Trackpad", 0x01, 0x02, nil),
+		macTrackpadService(id),
 		hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil),
 		hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04,
 			vDict{{"DisplayIntegrated", vBool(true)}, {"displayUUID", vStr(displayUUID)}}),
@@ -808,7 +842,8 @@ var macCoreAgents = map[string]bool{
 // Cloud, Siri/AI, and hardware-only agents that consume gigabytes of RAM or
 // crash-loop in the guest even when poked on demand.
 // com.apple.chronod is deliberately absent: it is required by WidgetKit and lives in
-// macCoreAgents above.
+// macCoreAgents above. Photos uses photolibraryd to open and create its library,
+// and its widget uses photoanalysisd. Keep their Mach services on demand.
 var macDisabledAgents = map[string]bool{
 	"dev.idroid.macos.desktop":                               true,
 	"com.apple.Siri":                                         true,
@@ -851,9 +886,7 @@ var macDisabledAgents = map[string]bool{
 	"com.apple.transparencyd":                                true,
 	"com.apple.ScreenTimeAgent":                              true,
 	"com.apple.knowledge-agent":                              true,
-	"com.apple.photoanalysisd":                               true,
 	"com.apple.mediaanalysisd":                               true,
-	"com.apple.photolibraryd":                                true,
 	"com.apple.askpermissiond":                               true,
 	"com.apple.AskPermissionUI":                              true,
 	"com.apple.assistant_cdmd":                               true,
@@ -906,7 +939,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-15\n"
+const macLaunchdPruneVersion = "mac-16\n"
 
 // enableMacMenuBarHost enables the macOS 27 MenuBarAgent.  Its LaunchAgent carries a
 // feature-flag Disabled condition for MenuBarQFA; with the flag off launchd keeps the job
@@ -2431,6 +2464,23 @@ func preferMacLoginJPEG(root string) error {
 	return os.Rename(heic, backup)
 }
 
+// Photos and photolibraryd both link Data/Pictures to ~/Pictures. A dangling
+// link prevents the default library from being created and the Photos widget
+// exits before providing a timeline. Leave existing entries, including links,
+// alone. Photos itself owns the library inside the directory.
+func ensureMacPictures(root string) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	err = r.Mkdir(filepath.Join("Users", macDefaultUser, "Pictures"), 0o700)
+	if os.IsExist(err) {
+		return nil
+	}
+	return err
+}
+
 // prepareMacOSData initializes a macOS root extracted from an IPSW so it boots directly to the
 // macOS LoginWindow and Aqua desktop for user "darwin" (password "darwin").
 func prepareMacOSData(root string) error {
@@ -2490,6 +2540,9 @@ func prepareMacOSData(root string) error {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			return err
 		}
+	}
+	if err := ensureMacPictures(root); err != nil {
+		return err
 	}
 	if _, err := ensureDeviceIdentity(root); err != nil {
 		return fmt.Errorf("device identity: %w", err)

@@ -45,10 +45,10 @@ index b4bc2144eb40a27212f4a63cbc3cf9ef5d1f0c97..f06fc57388561cc5c84839be95d2e25d
                  } else {
                      // SAFETY: a handler of this signature, as its flags say.
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 7d34bea7e812c1ccbc44ba22424d6229f2d5346c..a40090d376ce6315501dd79c3cc14d176d32da1e 100644
+index 22fddd92b8db47c23e66c74086d1c2c7bd0dcd94..235088135f5024c4168a0b7b244a228f3cc75964 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -2022,6 +2022,20 @@ fn target(
+@@ -2297,6 +2297,20 @@ fn target(
      resolve: Option<Box<Resolve>>,
  ) -> Result<Target, Error> {
      let (load, store) = ops(load, store)?;

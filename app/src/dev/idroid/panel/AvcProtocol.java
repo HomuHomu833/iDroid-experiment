@@ -17,6 +17,14 @@ final class AvcProtocol {
         return 0x80 | (avc ? AVC : 0) | (hevcMain && hevcMain10P010 ? HEVC : 0);
     }
 
+    /** Clamps a requested encoder bitrate into a codec's advertised [min, max] range. */
+    static int clampBitrate(int requested, int min, int max) {
+        if (max <= 0 || min > max) return requested;
+        if (requested < min) return min;
+        if (requested > max) return max;
+        return requested;
+    }
+
     static final int MAX_SAMPLE = 4 * 1024 * 1024;
     private static final int MAX_PENDING = 64;
     private static final byte[] VIDEO_Y = videoLevels(235);

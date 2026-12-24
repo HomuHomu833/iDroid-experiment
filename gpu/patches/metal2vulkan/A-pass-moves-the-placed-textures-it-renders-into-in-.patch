@@ -26,88 +26,116 @@ pixel is as before.
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: 茗菡 <zheyzxm@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/command.rs    | 17 +++++++++++----
- .../src/render_encoder.rs                     | 21 ++++++++++++++++---
- 2 files changed, 31 insertions(+), 7 deletions(-)
+ crates/metal2vulkan-runtime/src/command.rs    | 18 ++++++++--
+ .../src/render_encoder.rs                     | 36 ++++++++++++++++---
+ 2 files changed, 47 insertions(+), 7 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index ff3298674c9e7a57ba837c811ee606c0df5612b1..4d652292aa0a6b403f8780724b1af42eae3aa238 100644
+index da73aa048ed4b6b6b9d817adb3474bc6f48f9cc8..7a4ad2cd773b0cd374a8b8bcbe9c0288f39db84d 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -2136,12 +2136,21 @@ impl Building {
-         &mut self,
-         uses: impl Iterator<Item = (Option<&'a Arc<Placement>>, Access)>,
-     ) -> Result<(), Error> {
+@@ -2640,13 +2640,25 @@ impl Building {
+     where
+         I: Iterator<Item = (Option<&'a Arc<Placement>>, Access)>,
+     {
+-        if self.owed_all && self.unordered.is_memory() {
 +        let moves = self.pass_places(uses)?;
 +        self.record_moves(&moves)
 +    }
 +
-+    /// As [`places`](Self::places), but the moves are the caller's to record before its command: a
-+    /// render pass's of what it renders into, which go in its first barrier.
-+    pub(crate) fn pass_places<'a>(
++    /// Like [`places`](Self::places), leaving the moves for a render pass's first barrier.
++    pub(crate) fn pass_places<'a, I>(
 +        &mut self,
-+        uses: impl Iterator<Item = (Option<&'a Arc<Placement>>, Access)>,
-+    ) -> Result<Vec<vk::ImageMemoryBarrier2<'static>>, Error> {
-         let uses = crate::alias::uses(uses);
--        if uses.is_empty() {
--            return Ok(());
-+        match uses.is_empty() {
-+            true => Ok(Vec::new()),
-+            false => self.aliases(&uses, false),
++        uses: impl Fn() -> I,
++    ) -> Result<Vec<vk::ImageMemoryBarrier2<'static>>, Error>
++    where
++        I: Iterator<Item = (Option<&'a Arc<Placement>>, Access)>,
++    {
++        if self.owed_all && !self.unordered.unseen.textures_alone() {
+             self.reached_looking();
          }
--        let moves = self.aliases(&uses, false)?;
+         let number = self.number();
+         let linked = self.heap_uses(uses());
+         if linked.is_empty() {
+-            return Ok(());
++            return Ok(Vec::new());
+         }
+         let moves = self.aliases(&linked, false)?;
+         // A buffer's write over a texture's: the barrier before it, which the two writes owe,
+@@ -2659,7 +2671,7 @@ impl Building {
+         if self.number() != number {
+             self.heap_uses_moved(uses());
+         }
 -        self.record_moves(&moves)
++        Ok(moves)
      }
  
      /// Records `moves` ([`aliases`](Self::aliases)) before the next command, outside a rendering.
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index d8011e8482dc998c11410b5a385e4878c8643d4d..a4443046e6bc34fd1a3f431d1b64b58fab3c602b 100644
+index e8f475b5967e534ead4d14e1c626329f3d7f4116..e5683f8e4885637458ad9451977bdf26dbffee14 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1586,12 +1586,17 @@ fn begin(
-         unsafe { building.lend_buffer(buffer) }
-     });
+@@ -2049,12 +2049,23 @@ fn begin(
      // Heap textures it renders into that an alias's write left stale move from undefined first
--    // (`crate::alias`).
-+    // (`crate::alias`): in the pass's first barrier, or, where that one moves attachments out of
-+    // the layout these come home to, in one before it.
+     // (`crate::alias`).
+     building.opens_look();
 +    let mut unaliased = Vec::new();
      if building.aliased() {
-         let places = (pass.targets().map(|t| &t.texture))
-             .chain(resolves().map(|r| &r.texture))
-             .map(|texture| (TextureObject::object(texture).placement(), Access::Write));
--        building.places(places)?;
-+        unaliased = building.pass_places(places)?;
-+        if pass.targets().any(|t| t.moves()) || resolves().any(|r| r.moves()) {
+-        building.places(|| {
++        unaliased = building.pass_places(|| {
+             (pass.targets().map(|t| &t.texture))
+                 .chain(resolves().map(|r| &r.texture))
+                 .map(|texture| (TextureObject::object(texture).placement(), Access::Write))
+         })?;
++        // A pass with its own layout changes or loads must take the
++        // placements home before moving or reading them again.
++        if planes_in
++            || wider_clear
++            || pass.stands_in
++            || pass.targets().any(|t| t.moves())
++            || resolves().any(|r| r.moves())
++        {
 +            building.record_moves(&std::mem::take(&mut unaliased))?;
 +        }
      }
      // Of the copies in the begin records, those into an image its load writes whole, counted
      // (`Metrics::over_copies_before_clears`): none, `Reached::Whole` taking none.
-@@ -1684,6 +1689,15 @@ fn begin(
-     building.overs_after(overs_after(), false);
-     building.count(Metric::Passes);
-     let earlier = [memory_barrier(reach)];
-+    // What the pass renders into is its attachments' alone in it, so these reach no more of it
-+    // than the rest of the barrier does.
-+    for _ in &unaliased {
-+        building.count(Metric::HeapMoves);
+@@ -2077,6 +2088,10 @@ fn begin(
+         && matches!(building.unseen().pass(owed), Reach::Fragments)
+         && !pass.targets().any(|t| t.moves())
+         && !resolves().any(|r| r.moves());
++    if !unaliased.is_empty() {
++        // Image dependencies alone do not cover the aliases.
++        building.unordered().broad();
 +    }
-+    away.extend(unaliased.into_iter().map(|m| {
-+        m.dst_stage_mask(earlier[0].dst_stage_mask)
-+            .dst_access_mask(earlier[0].dst_access_mask)
-+    }));
-     let device = &core.device;
-     // A pass that opens its command buffer and moves no attachment needs no first barrier: each
-     // earlier command buffer on the queue ended with one that orders it before every later
-@@ -1691,7 +1705,8 @@ fn begin(
-     if !(opens && away.is_empty()) {
-         // SAFETY: the command buffer records outside any render pass and keeps each attachment's
-         // texture until it retires; each attachment is in its home layout between commands,
--        // which the barrier moves to the layout the pass names.
-+        // which the barrier moves to the layout the pass names, or leaves it in as it moves the
-+        // image from undefined.
-         unsafe {
-             device.cmd_pipeline_barrier2(
-                 command,
+     // The pass's first barrier, recorded below or before its first draw, reaches every command
+     // where they may have written any memory.
+     if !fragments && building.unordered().is_memory() {
+@@ -2130,9 +2145,22 @@ fn begin(
+         };
+         trace.render(&core.device, command, pass, descriptor);
+     }
+-    if fragments {
+-        building.order_to(command, &[], Metric::PassStartBarriers, Reach::Fragments);
+-        building.unordered().unseen.narrowed();
++    if fragments || !unaliased.is_empty() {
++        let reach = if fragments {
++            Reach::Fragments
++        } else {
++            Reach::Commands
++        };
++        let earlier = memory_barrier(reach);
++        for m in &mut unaliased {
++            building.count(Metric::HeapMoves);
++            m.dst_stage_mask = earlier.dst_stage_mask;
++            m.dst_access_mask = earlier.dst_access_mask;
++        }
++        building.order_to(command, &unaliased, Metric::PassStartBarriers, reach);
++        if fragments {
++            building.unordered().unseen.narrowed();
++        }
+         return Ok(Opened {
+             command,
+             visibility,

@@ -32,22 +32,23 @@ its marker is written and cleared inside the admitted entry, so a clean exit nev
 Upstream-Status: Inappropriate [iDroid's app data directory and replay trigger]
 Signed-off-by: gru <109289031+sillygru@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-vulkan/src/os.rs            |   8 +
- crates/reims-vgpu/src/graphics.rs             | 213 +++++-
+ crates/reims-vgpu/src/graphics.rs             | 215 +++++-
  crates/reims-vgpu/src/graphics/compile.rs     |   6 +
- .../reims-vgpu/src/graphics/decode/library.rs |  46 ++
+ .../reims-vgpu/src/graphics/decode/library.rs |  62 +-
  crates/reims-vgpu/src/graphics/decode/mod.rs  |  17 +-
  .../src/graphics/decode/pipeline_key.rs       |  52 +-
  crates/reims-vgpu/src/graphics/precompile.rs  | 706 ++++++++++++++++++
- 7 files changed, 1037 insertions(+), 11 deletions(-)
+ 7 files changed, 1053 insertions(+), 13 deletions(-)
  create mode 100644 crates/reims-vgpu/src/graphics/precompile.rs
 
 diff --git a/crates/reims-vgpu-vulkan/src/os.rs b/crates/reims-vgpu-vulkan/src/os.rs
-index 1bd32e2ae79f348b58f20016c0d310d7b0ba7e5f..5c18c27f10b760f1170b5d75e31abcaf26f80ca3 100644
+index 304db188e25a442e55bb7e551a24eedd52064591..0ca8e8700b54588bbd375e01f9aa2268893b7fba 100644
 --- a/crates/reims-vgpu-vulkan/src/os.rs
 +++ b/crates/reims-vgpu-vulkan/src/os.rs
-@@ -87,6 +87,14 @@ pub fn ask_wake_slice() {}
+@@ -93,6 +93,14 @@ pub fn ask_wake_slice() {}
  /// no request for a thread's CPU slice.
  #[cfg(not(any(target_os = "linux", target_os = "android")))]
  pub fn keep_kernel_slice() {}
@@ -63,10 +64,10 @@ index 1bd32e2ae79f348b58f20016c0d310d7b0ba7e5f..5c18c27f10b760f1170b5d75e31abcaf
  /// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
  /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d6301f167 100644
+index 50341720b6fa4fda44d4f536f5e5bb5f2c8f991c..1c873c22c864d44548b53e0a64a4f29bcf1bbc1e 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -61,6 +61,7 @@ use std::collections::HashMap;
+@@ -64,6 +64,7 @@ use std::collections::HashMap;
  use std::marker::PhantomData;
  use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
  use std::sync::{Arc, OnceLock, Weak};
@@ -74,7 +75,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
  
  use metal2vulkan_runtime::host_time;
  use parking_lot::lock_api::ArcRwLockReadGuard;
-@@ -213,6 +214,7 @@ mod gather;
+@@ -225,6 +226,7 @@ mod gather;
  mod guest_drivers;
  #[cfg(any(any(target_os = "linux", target_os = "android"), windows))]
  mod nvidia;
@@ -82,7 +83,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
  mod present;
  mod read;
  mod rt_window;
-@@ -233,6 +235,29 @@ mod vt;
+@@ -245,6 +247,29 @@ mod vt;
  mod vt_encode;
  mod walks;
  
@@ -112,7 +113,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
  pub(crate) use video_choice::rt_graphics_video;
  
  pub use decode::{GraphicsVideo, GraphicsVideoSession, PlanePages, VideoDecode, VideoPlane};
-@@ -1488,6 +1513,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1551,6 +1576,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                      create_waits::CreateWaits::new(Box::new(move || clock.clock().now_mono()))
                  },
              });
@@ -120,7 +121,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
              let cursors: Vec<Arc<HostCursor>> = (0..count)
                  .map(|display| {
                      let (glyph, show, moved) = display_cursor(&config.callbacks, display);
-@@ -5605,9 +5631,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6187,9 +6213,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              let decoder = self
                  .decoders
                  .sender(Some(sender_context(poster, message)), Sinks::default());
@@ -138,7 +139,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
              // One the bundle posted unanswered stands refused: its draws are dropped, and the
              // command buffers that name it run the rest and fail with Metal's invalid-resource
              // error (`decode::refused`). Under the reset gate, as every store is.
-@@ -5620,7 +5651,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6202,7 +6233,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              }
              prepared
          });
@@ -147,7 +148,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
              Ok(prepared) => prepared,
              Err(e) => {
                  let (ty, seqno, obj_id) = message_identity(message);
-@@ -5651,12 +5682,177 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6233,12 +6264,179 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          if let Err(compile) = self.pool.submit_described(
              of,
              what,
@@ -290,7 +291,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
 +            }
 +            let bytes = precompile::blob(key).ok_or("no bytes kept")?;
 +            let id = take_id();
-+            let job = decoder.prepare_library_bytes(id, bytes, Some(*key));
++            let job = decoder.prepare_library_bytes(id, 0, bytes, Some(*key));
 +            let made =
 +                refusing(|| make_library::<P>(&self.device, &job)).map_err(|r| r.to_string())?;
 +            let status = {
@@ -313,10 +314,12 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
 +        let (compiled, _) = stage::making(|| compile_refusing::<P>(&self.device, job));
 +        // As `store_made`: a handle whose finish failed is kept, and its draws make what it left
 +        // at their encode, so it is no warm pipeline.
-+        let outcome = match (compiled.is_made(), compiled.is_made() && compiled.finish(0)) {
-+            (false, _) => Replayed::Unmade,
-+            (true, false) => Replayed::Unfinished,
-+            (true, true) => Replayed::Made,
++        let outcome = if compiled.is_refused() {
++            Replayed::Unmade
++        } else if compiled.finish(0) {
++            Replayed::Made
++        } else {
++            Replayed::Unfinished
 +        };
 +        let _carried = self.reset_gate.read();
 +        decoder.finish_pipeline_if(compiled, None, || true);
@@ -326,7 +329,7 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
      /// Compiles a prepared pipeline create, pending under `ticket`, under a library
      /// entry, with no lock held, and settles it ([`Self::settle`]).
      ///
-@@ -6444,7 +6640,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -7054,7 +7252,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          entry::run(|_| {
              let (obj_id, seqno) = (job.obj_id, job.seqno);
              let made = match refusing(|| make_library::<P>(&self.device, &job)) {
@@ -341,10 +344,10 @@ index c70fb9b2fbd73a49add53c1f800124731d334fa4..c60fe9b79af67eb723c523b417845b6d
              };
              let reason = made.refusal().map(str::to_owned);
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
-index a821dd399f1331e09d5de067df7f5f88c7dc65e5..05f809ba880d638f12018f0b2ad31f9063a83213 100644
+index 00114734862a5cd36cb630df9f0e45016a57bd5f..381a1cb2f9672eba97298117c5719da4010ea0c5 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
 +++ b/crates/reims-vgpu/src/graphics/compile.rs
-@@ -680,6 +680,12 @@ impl CompilePool {
+@@ -866,6 +866,12 @@ impl CompilePool {
          self.threads.max(1)
      }
  
@@ -358,27 +361,27 @@ index a821dd399f1331e09d5de067df7f5f88c7dc65e5..05f809ba880d638f12018f0b2ad31f90
      /// none.
      pub(crate) fn submit(&self, of: CompileOf, job: CompileJob) -> Result<(), CompileJob> {
 diff --git a/crates/reims-vgpu/src/graphics/decode/library.rs b/crates/reims-vgpu/src/graphics/decode/library.rs
-index 9fedac3ebbf559ab9e6115edf2b6e13c693d2d9a..8337c3de159df539569e52b1df3ce569789e8b57 100644
+index 6e557f0bd30e7566d31c5db3f9ba7ea5492ceec7..7709a50a30feed781e3a137b48708711f678f24b 100644
 --- a/crates/reims-vgpu/src/graphics/decode/library.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/library.rs
-@@ -341,6 +341,8 @@ impl<P: Platform> LibraryCache<P> {
- pub(crate) struct LibrarySlot<P: Platform> {
-     made: Mutex<Option<Option<P::Library>>>,
+@@ -349,6 +349,8 @@ pub(crate) struct LibrarySlot<P: Platform> {
      done: Condvar,
+     /// The library's record, where records are kept ([`super::record`]).
+     record: Option<Arc<Record<P>>>,
 +    /// The key the host vouches for, set before `made` where the make made a library under one.
 +    key: Mutex<Option<LibraryKey>>,
  }
  
  impl<P: Platform> LibrarySlot<P> {
-@@ -348,6 +350,7 @@ impl<P: Platform> LibrarySlot<P> {
-         Arc::new(LibrarySlot {
+@@ -357,6 +359,7 @@ impl<P: Platform> LibrarySlot<P> {
              made: Mutex::new(None),
              done: Condvar::new(),
+             record,
 +            key: Mutex::new(None),
          })
      }
  
-@@ -356,6 +359,13 @@ impl<P: Platform> LibrarySlot<P> {
+@@ -365,6 +368,13 @@ impl<P: Platform> LibrarySlot<P> {
          self.done.notify_all();
      }
  
@@ -392,7 +395,7 @@ index 9fedac3ebbf559ab9e6115edf2b6e13c693d2d9a..8337c3de159df539569e52b1df3ce569
      /// The library once it is made; `None` where the platform refused it.
      pub(crate) fn wait(&self) -> Option<P::Library> {
          let began = reims_vgpu_vulkan::core::long_waits::begin();
-@@ -372,6 +382,24 @@ impl<P: Platform> LibrarySlot<P> {
+@@ -381,6 +391,24 @@ impl<P: Platform> LibrarySlot<P> {
      }
  }
  
@@ -417,7 +420,7 @@ index 9fedac3ebbf559ab9e6115edf2b6e13c693d2d9a..8337c3de159df539569e52b1df3ce569
  /// A library a pipeline create names: in the table, or being made.
  pub(crate) enum LibraryRef<P: Platform> {
      Ready(P::Library),
-@@ -438,6 +466,11 @@ pub(crate) struct MadeLibrary<P: Platform> {
+@@ -447,6 +475,11 @@ pub(crate) struct MadeLibrary<P: Platform> {
  }
  
  impl<P: Platform> MadeLibrary<P> {
@@ -429,7 +432,7 @@ index 9fedac3ebbf559ab9e6115edf2b6e13c693d2d9a..8337c3de159df539569e52b1df3ce569
      /// A make that raised or was refused, for `reason`: no library.
      pub(crate) fn refused(job: LibraryJob<P>, reason: impl Into<String>) -> Self {
          MadeLibrary {
-@@ -622,6 +655,16 @@ impl<P: Platform> Libraries<P> {
+@@ -671,6 +704,16 @@ impl<P: Platform> Libraries<P> {
          self.cached.get(&obj_id).copied()
      }
  
@@ -446,7 +449,42 @@ index 9fedac3ebbf559ab9e6115edf2b6e13c693d2d9a..8337c3de159df539569e52b1df3ce569
      /// Forgets what these keep of library `obj_id`: its make, which is cancelled, its chunks, and
      /// the cache entry it named.
      fn forget(&mut self, obj_id: u64) {
-@@ -807,6 +850,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -743,20 +786,32 @@ impl<P: Platform> GraphicsDecoder<P> {
+             }
+             _ => return refused(DecodeError::Malformed, None),
+         };
++        LibraryStart::Make(self.prepare_library_bytes(obj_id, seqno, bytes, guest_key))
++    }
++
++    /// A guest create or a replay from the precompile store, with the same
++    /// identity, reset guard and recording lifetime in either case.
++    pub(crate) fn prepare_library_bytes(
++        &self,
++        obj_id: u64,
++        seqno: u64,
++        bytes: Vec<u8>,
++        guest_key: Option<LibraryKey>,
++    ) -> LibraryJob<P> {
+         let slot = LibrarySlot::new(self.library_record(obj_id));
+         let resets = {
+             let mut libraries = self.shared.libraries.lock();
+             libraries.making.insert(obj_id, Arc::clone(&slot));
+             libraries.resets
+         };
+-        LibraryStart::Make(LibraryJob {
++        LibraryJob {
+             obj_id,
+             seqno,
+             bytes,
+             guest_key,
+             slot,
+             resets,
+-        })
++        }
+     }
+ 
+     /// Library `obj_id` of a suspended guest, `library` made again from its bytes, stored as its
+@@ -881,6 +936,9 @@ impl<P: Platform> GraphicsDecoder<P> {
      /// device was reset since its create was prepared: the rebooted guest's lookups then miss, as
      /// on a new device. Its `COMPLETE` status.
      pub(crate) fn finish_library(&self, made: MadeLibrary<P>) -> u32 {
@@ -457,10 +495,10 @@ index 9fedac3ebbf559ab9e6115edf2b6e13c693d2d9a..8337c3de159df539569e52b1df3ce569
          let mut libraries = self.shared.libraries.lock();
          let live =
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 5f8f5790381f2990adb93c622c3ab4ba42b2f18b..b81caf59fe6e05c565a8db6e7f909032a3a6d15b 100644
+index cec829d85f13c063da5a7360679df2dcf9733c63..139492ada9df9fd557c26fe90d26e90c373e698c 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -273,10 +273,13 @@ pub(crate) use library::tests::{metallib as test_metallib, sha as test_sha};
+@@ -282,10 +282,13 @@ pub(crate) use library::tests::{metallib as test_metallib, sha as test_sha};
  pub(crate) use library::verified_key as test_key;
  #[cfg(test)]
  pub(crate) use library::whole_key as test_whole_key;
@@ -475,8 +513,8 @@ index 5f8f5790381f2990adb93c622c3ab4ba42b2f18b..b81caf59fe6e05c565a8db6e7f909032
  use sequencer::Sequencer;
  pub(crate) use sequencer::Ticket;
  #[cfg(test)]
-@@ -6920,6 +6923,18 @@ impl<P: Platform> GraphicsDecoder<P> {
-         pipeline_key::pipeline_key(message, |id| libraries.key_of(id))
+@@ -7188,6 +7191,18 @@ impl<P: Platform> GraphicsDecoder<P> {
+         })
      }
  
 +    /// [`precompile_form`] of `message`, its libraries as the device holds them now: by key, or by
@@ -491,9 +529,9 @@ index 5f8f5790381f2990adb93c622c3ab4ba42b2f18b..b81caf59fe6e05c565a8db6e7f909032
 +        precompile_form(message, |id| libraries.kept_as(id))
 +    }
 +
-     /// The key of the function `name`, specialised by `constants`, of library `library`
-     /// ([`describe::function_key`]): by the content key the device holds the library under,
-     /// where it holds one.
+     /// The key of pipeline create `message` ([`pipeline_key::pipeline_key`]): of the libraries it
+     /// names, each by the content key the device holds it under, where it holds every one so.
+     fn pipeline_key(&self, message: &[u8]) -> Option<PipelineKey> {
 diff --git a/crates/reims-vgpu/src/graphics/decode/pipeline_key.rs b/crates/reims-vgpu/src/graphics/decode/pipeline_key.rs
 index 5b3e1ea419a71d8550f4765b09b707ce4af25498..f3837193e7be4e0ad72bcf005e7ed80f909d58b0 100644
 --- a/crates/reims-vgpu/src/graphics/decode/pipeline_key.rs

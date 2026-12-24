@@ -208,7 +208,7 @@ final class GuestFiles {
         File extractLog = new File(home, "fwprep-cryptex.log");
         try {
             cryptexesDir.mkdirs();
-            Process p = new ProcessBuilder(fwprep.getPath(), "extract", dmg.getPath(), staging.getPath())
+            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "extract", dmg.getPath(), staging.getPath()))
                     .redirectErrorStream(true)
                     .redirectOutput(extractLog)
                     .start();
@@ -334,8 +334,8 @@ final class GuestFiles {
                 || !inventory.isFile()) {
             return null;
         }
-        ProcessBuilder camera = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
-                provider.getPath(), inventory.getPath());
+        ProcessBuilder camera = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "camera", root.getPath(),
+                provider.getPath(), inventory.getPath()));
         if (microphone) camera.command().add("-microphone");
         return camera;
     }
@@ -422,6 +422,7 @@ final class GuestFiles {
         java.util.List<String> cmd = new java.util.ArrayList<>(
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
         if (tree.exists()) cmd.add(tree.getPath());
+        Pin.wrap(cmd);  // S20: off the M5 cores (#1961)
         try {
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
@@ -491,6 +492,7 @@ final class GuestFiles {
                 command.add("-lockscreen");
                 command.add(lockScreen);
             }
+            Pin.wrap(command);  // S20: off the M5 cores (#1961)
             Process p = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))

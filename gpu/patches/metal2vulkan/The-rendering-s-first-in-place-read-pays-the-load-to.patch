@@ -13,49 +13,106 @@ iDroid: f0847dc
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../metal2vulkan-runtime/src/render_encoder.rs   | 10 +++++++---
- .../src/tests/vertex_attachment_reads.rs         | 16 ++++++++++------
- .../metal2vulkan-runtime/src/tests/visibility.rs | 13 +++++++------
- 3 files changed, 24 insertions(+), 15 deletions(-)
+ .../metal2vulkan-runtime/src/render_encoder.rs |  8 +++++++-
+ crates/metal2vulkan-runtime/src/tests/draw.rs  |  4 ++--
+ .../src/tests/in_place_reads.rs                |  6 ++++--
+ .../src/tests/vertex_attachment_reads.rs       | 18 ++++++++++--------
+ .../src/tests/visibility.rs                    |  7 +++----
+ 5 files changed, 26 insertions(+), 17 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index f1b5178acc0b6ae24828b1aa6a01e6e7c78985f0..6d652c3b275b07e62f114a0d729f33521c534a15 100644
+index 11e1cf6fd048f831cc00c395c2a02e9c1c15167b..7bb6c2e4f70d12bf4f41a14ec9af64900db3c100 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3281,6 +3281,10 @@ impl RenderCommandEncoder {
-     ///
-     /// Err: as [`pixel_ordered`](Self::pixel_ordered).
-     fn in_place_ordered(&mut self) -> Result<(), Error> {
-+        // The first draw can read the attachment's load. Begin the rendering before
-+        // making that dependency explicit for tiled drivers.
-+        self.rendering();
-+        self.pixel_owed |= !self.drew;
-         self.pixel_ordered(vk::AccessFlags2::INPUT_ATTACHMENT_READ)?;
-         self.building().count(Metric::AttachmentInPlaceReads);
-         Ok(())
-@@ -3343,9 +3347,9 @@ impl RenderCommandEncoder {
-         let dependency = vk::DependencyInfo::default()
-             .dependency_flags(vk::DependencyFlags::BY_REGION)
-             .memory_barriers(&barrier);
--        // SAFETY: the command buffer is inside the pass's rendering: an earlier draw, which a
--        // memory barrier or a colour read followed, began it, and nothing ended it since without
--        // beginning it again. In a render pass object's subpass, its dependency on itself has these
-+        // SAFETY: the command buffer is inside the pass's rendering. The first input
-+        // attachment read begins it even if no draw preceded it. A later read follows a draw
-+        // and nothing ended the rendering since without beginning it again. In a render pass object's subpass, its dependency on itself has these
-         // scopes, by region (`VUID-vkCmdPipelineBarrier2-None-07889`). In a dynamic rendering the
-         // device enabled `dynamicRenderingLocalRead` (`VUID-vkCmdPipelineBarrier2-None-09553`,
-         // `-None-09586`), both stages are framebuffer-space stages (`-srcStageMask-09556`,
+@@ -1592,6 +1592,9 @@ pub struct RenderCommandEncoder {
+     /// form, with no by-region barrier inside the rendering since: the next draw that reads one of
+     /// them in place records that barrier first too.
+     cleared: u8,
++    /// The first input attachment read in each rendering follows a by-region
++    /// barrier even after a load. A restart also loads the colours.
++    in_place_first_pending: bool,
+     /// The pass is of the own inputs form on a driver whose ordered reads miss what a pipeline
+     /// without the rasterization-order blend flag wrote (`Core::misses_unflagged`):
+     /// [`unflagged`](Self::unflagged) is kept, 0 in every other pass.
+@@ -1760,6 +1763,7 @@ impl CommandBuffer {
+             in_place: InPlace::default(),
+             pixel_owed: false,
+             cleared: 0,
++            in_place_first_pending: true,
+             misses_unflagged,
+             unflagged: 0,
+             read_alone: 0,
+@@ -6080,7 +6084,8 @@ impl RenderCommandEncoder {
+         // earlier fragment, and through the attachment itself, which the load goes before, so none
+         // goes before it.
+         if self.in_place.reads() && !self.core.tile_image_color_read {
+-            let clear = self.in_place.reads_any(self.cleared);
++            let clear = self.in_place_first_pending || self.in_place.reads_any(self.cleared);
++            self.in_place_first_pending = false;
+             if clear
+                 || !self.core.raster_order
+                 || self.misses_unflagged && self.in_place.reads_any(self.unflagged)
+@@ -8129,6 +8134,7 @@ impl RenderCommandEncoder {
+         // barriers of its own.
+         unsafe { self.pass.begin(&core.device, self.command, true) };
+         self.unflagged = 0;
++        self.in_place_first_pending = true;
+         self.wrote = false;
+         recorded
+     }
+diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
+index 9ecd63c33b34565fbddac6b7da7631a7cf57e340..345113e519a5bcfed77dc84acba07268cae22b1e 100644
+--- a/crates/metal2vulkan-runtime/src/tests/draw.rs
++++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
+@@ -4940,10 +4940,10 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+                         ),
+                         (
+                             u64::from(in_place),
+-                            u64::from(in_place && clears && !switched)
++                            u64::from(in_place)
+                         ),
+                         "{name} {case}: the draw's read in place, and the barriers inside the \
+-                         rendering, one after a clear in the same rendering"
++                         rendering, one before the first in-place read"
+                     );
+                     println!(
+                         "attachment_clear: {name}: {case}: the loop {looped}, in place {in_place}, \
+diff --git a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
+index 54ab7e2c81b6b257d520cf5086de92696cbfb1cb..4c05acc338595ccd0de45699b9f32b875daa6285 100644
+--- a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
++++ b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
+@@ -61,7 +61,9 @@ mod on_device {
+     /// in a single subpass can miss blue even with a by-region barrier before every read.
+     /// Exercise the input attachment reads row on every device. A plain draw takes one
+     /// subpass. The first read changes the rendering's form once, and the next 1,023 stay
+-    /// in the same rendering. Check every pixel, the restart and the empty final subpass.
++    /// in the same rendering. The restart loads the colour and the first read
++    /// needs a barrier even on a device that orders the later reads.
++    /// Check every pixel, the restart and the empty final subpass.
+     #[test]
+     fn each_pixel_reads_the_colour_drawn_inside_its_scissor() {
+         const WIDTH: u32 = 32;
+@@ -157,7 +159,7 @@ mod on_device {
+                 assert_eq!(reads, u64::from(WIDTH * WIDTH), "{name}");
+                 assert_eq!(
+                     barriers,
+-                    if orders(&device) { 0 } else { reads - 1 },
++                    if orders(&device) { 1 } else { reads },
+                     "{name}"
+                 );
+                 assert_eq!(wrong, 0, "{name}: the read after the write at each pixel");
 diff --git a/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs b/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs
-index 9a1fe58160d838dcd37df6735548a234e09ba4f1..d6996d88050b9ed1edfe6acabfe6e07976571dd6 100644
+index 8219a72a742dd85d95f6e28f69ddfa956b24fdf7..f40f305db9c94230ec319217c0d82bd99940eada 100644
 --- a/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/vertex_attachment_reads.rs
-@@ -124,9 +124,9 @@ mod on_device {
+@@ -124,11 +124,9 @@ mod on_device {
      /// (`Metrics::attachment_loop_reads` 2). Without the loop the vertex function's reads go
      /// through the image's shadow, each reading draw copying the whole texture for it; the
      /// fragment function's reads of its own pixel go in place where the pass is of the own inputs
 -    /// form, the second after one in-pass barrier (`Metrics::attachment_in_place_reads`,
--    /// `Metrics::in_pass_barriers`), else through the shadow too, with no in-pass barrier. Each
+-    /// `Metrics::in_pass_barriers`), or none where the reading pipeline orders its reads after
+-    /// earlier draws (`floor::Capabilities::raster_order`), else through the shadow too, with no
+-    /// in-pass barrier. Each
 -    /// device prints its counts.
 +    /// form. Each reading draw is first after a load, one at the start and one after the shadow
 +    /// copy restarts the rendering. Each input attachment read needs a load-to-read barrier.
@@ -63,7 +120,7 @@ index 9a1fe58160d838dcd37df6735548a234e09ba4f1..d6996d88050b9ed1edfe6acabfe6e079
      #[test]
      fn every_device_orders_a_vertex_read_after_a_memory_barrier_by_ending_the_rendering() {
          let Some(library) = library(&engine_dir().join("var_reads.ll")) else {
-@@ -249,11 +249,15 @@ mod on_device {
+@@ -251,11 +249,15 @@ mod on_device {
                      "{name}: rendering interrupts, in-pass barriers and reads through the loop"
                  ),
                  false => {
@@ -74,58 +131,36 @@ index 9a1fe58160d838dcd37df6735548a234e09ba4f1..d6996d88050b9ed1edfe6acabfe6e079
 +                    };
                      assert_eq!(
                          (in_pass, loop_reads),
--                        (u64::from(in_place > 0), 0),
+-                        (u64::from(in_place > 0 && !device.core().raster_order), 0),
 -                        "{name}: in-pass barriers, one where the fragment function reads in \
--                         place, and reads through the loop"
+-                         place and its pipeline orders no read, and reads through the loop"
 +                        (barriers, 0),
 +                        "{name}: load-to-read barriers and reads through the loop"
                      );
                      assert!(
                          whole > 0,
 diff --git a/crates/metal2vulkan-runtime/src/tests/visibility.rs b/crates/metal2vulkan-runtime/src/tests/visibility.rs
-index 8398b4e426db64a3c8001c68b4c63e8d6e3fb613..7990906132d4d7f7f66383225e3d58c4b54ce778 100644
+index 36992930e94c640e9b74c2852fa14e1d71be8654..bed8e45a9c8536220d8403e4a994d8bd53d7bfc4 100644
 --- a/crates/metal2vulkan-runtime/src/tests/visibility.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/visibility.rs
-@@ -685,8 +685,8 @@ mod on_device {
+@@ -685,9 +685,8 @@ mod on_device {
      /// texture, which ends the rendering first (a move to the feedback layout, or a copy into the
      /// attachment's shadow), splits the query, and its samples count in the mode's word with the
      /// draw's before it (128); after the next mode set the same read ends the rendering, if at
 -    /// all, before its query begins (64). A read in place, on a device without the loop whose
--    /// target takes the input usage, ends nothing, so it splits no query.
+-    /// target takes the input usage, ends no rendering, but the barrier inside it that orders the
+-    /// pass's clear before the first such read splits the query too; the second owes none.
 +    /// all, before its query begins (64). In place the first read's load-to-read barrier
 +    /// also splits the counting query, without ending the rendering.
      #[test]
      fn every_device_counts_an_attachment_read_while_a_mode_counts() {
          let Some(library) = examples() else {
-@@ -730,10 +730,10 @@ mod on_device {
-             e.end_encoding();
-             run(name, &command_buffer);
-             let splits = counters.metrics().visibility_queries_split - before;
--            assert_eq!(splits, u64::from(!in_place), "{name}: the queries split");
-+            assert_eq!(splits, 1, "{name}: the queries split");
+@@ -734,7 +733,7 @@ mod on_device {
+             assert_eq!(splits, 1, "{name}: the queries split");
              assert_eq!(words(&visibility, 2), [128, 64], "{name}: the words");
              match in_place {
--                true => println!("{name}: an attachment read in place while a mode counted"),
+-                true => println!("{name}: a clear's barrier split a mode's query, both counted"),
 +                true => println!("{name}: the first in-place read's barrier split the query"),
                  false => println!("{name}: an attachment read split a mode's query, both counted"),
              }
          });
-@@ -750,7 +750,8 @@ mod on_device {
-     /// word is nonzero, as a sample passed before the barrier, and holds 64, the count the runtime
-     /// writes. The queries split, and the by-region barriers: through the loop, 3 (the first read's
-     /// move ends the rendering, the `Counting` mode's second read's barrier splits, and the
--    /// `Boolean` mode's second read's) and 3; in place, 2 and 3 (the first read owes no barrier);
-+    /// `Boolean` mode's second read's) and 3. In place, 3 and 4: the first read's load-to-read
-+    /// barrier also splits the query. The remaining case is a read
-     /// through a copy, 3 (each read's copy ends the rendering while a query counts, the `Boolean`
-     /// mode's first read's before its query begins) and 0. Neither mode's first read after a mode
-     /// set splits a query, as none has begun.
-@@ -801,7 +802,7 @@ mod on_device {
-             let after = counters.metrics();
-             let want = match (looped, in_place) {
-                 (true, _) => (3, 3),
--                (false, true) => (2, 3),
-+                (false, true) => (3, 4),
-                 (false, false) => (3, 0),
-             };
-             assert_eq!(

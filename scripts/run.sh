@@ -24,6 +24,20 @@
 set -e
 cd "$(dirname "$0")/.."
 . scripts/device.sh
+
+# adb shell and dsh take command strings. Quote each word separately,
+# closing the single quotes around any literal apostrophe.
+quote_args() {
+  for arg do
+    printf " '"
+    while [ "${arg#*\'}" != "$arg" ]; do
+      printf '%s' "${arg%%\'*}" "'\\''"
+      arg=${arg#*\'}
+    done
+    printf "%s'" "$arg"
+  done
+}
+
 # HID queue tests need a real panel. Give each its own kernel, scratch and loopback port
 # on every target; never stop another system or prepare its Data volume for this test.
 case " $* " in
@@ -39,7 +53,7 @@ case " $* " in
     dsh "test -e '$D/root/sbin/launchd' && mkdir -p '$run' '$D/root/usr/local/bin'"
     dput build/android/ikernel "$run/ikernel"
     dput "build/guest/$testname" "$D/root/usr/local/bin/$testname"
-    dsh "IDROID_PANEL_BIND=127.0.0.1 '$run/ikernel' --root '$D/root' --scratch '$run' --panel-port $port $* $port"
+    dsh "IDROID_PANEL_BIND=127.0.0.1 '$run/ikernel' --root '$D/root' --scratch '$run' --panel-port $port$(quote_args "$@") $port"
     exit ;;
 esac
 if [ "${IDROID_TARGET:-shell}" = app ]; then
@@ -53,7 +67,7 @@ if [ "${IDROID_TARGET:-shell}" = app ]; then
   else
     dstop $DEV/ikernel  # what an earlier run left running
   fi
-  adb shell "$AS $DEV/ikernel --root $D/root --scratch $DEV/run --panel-port 0 $*"
+  adb shell "$AS $DEV/ikernel --root $D/root --scratch $DEV/run --panel-port 0$(quote_args "$@")"
   exit
 fi
 if [ "${IDROID_TARGET:-shell}" = local ]; then
@@ -92,4 +106,4 @@ if [ "${IDROID_PREPARE:-}" != skip ]; then
 else
   adb shell "sh $D/kill-guests.sh" || true
 fi
-adb shell "$D/ikernel --root $D/root $*"
+adb shell "$D/ikernel --root $D/root$(quote_args "$@")"

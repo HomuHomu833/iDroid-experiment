@@ -9,7 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // aaHeader makes an entry's header of the fields given, in order.
@@ -224,5 +227,178 @@ func TestPBZReaderClose(t *testing.T) {
 	r.Close()
 	if _, ok := <-r.blocks; ok {
 		t.Error("still reading")
+	}
+}
+
+func TestArchiveLargeBlobSkipFailsOnShortStream(t *testing.T) {
+	bigBlob := append([]byte("DATC"), 0, 0, 0, 0, 0, 0, 0, 0x80) // 1 << 63 little-endian
+	var stream []byte
+	stream = append(stream, aaHeader("YAA1", aaUint("TYP", 1, 'F'), aaString("PAT", "huge"), bigBlob)...)
+	stream = append(stream, aaFile("YAA1", "after", 0o644, []byte("ok"))...)
+
+	a := newAAReader(bytes.NewReader(stream))
+	if _, err := a.Next(); err != nil {
+		t.Fatalf("first entry: %v", err)
+	}
+	if _, err := a.Next(); err == nil {
+		t.Fatal("expected error skipping truncated 1<<63 blob")
+	}
+}
+
+// A link in the place of a folder, whose mode is set last: not on what the link points to.
+func TestOTALinkDoesNotReplaceDirectory(t *testing.T) {
+	dir := aaHeader("YAA1", aaUint("TYP", 1, 'D'), aaString("PAT", "x"), aaUint("MOD", 2, 0o777))
+	for _, tc := range []struct{ name, path, links string }{
+		{"symbolic link", "x", ""},
+		{"links.txt", "link", "=link\n+x\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outside := filepath.Join(t.TempDir(), "outside")
+			if err := os.Mkdir(outside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := aaHeader("YAA1", aaUint("TYP", 1, 'L'), aaString("PAT", tc.path), aaString("LNK", outside))
+			w := &otaWriter{dest: t.TempDir(), sem: make(chan struct{}, 1)}
+			err := w.payload(bytes.NewReader(pbzStored('m', append(slices.Clone(dir), link...), 1024)))
+			if err == nil {
+				err = w.links([]byte(tc.links))
+			}
+			if err == nil {
+				t.Error("a link replaced a directory")
+				err = w.finish()
+			}
+			if st, serr := os.Stat(outside); serr != nil {
+				t.Fatal(serr)
+			} else if st.Mode().Perm() != 0o700 {
+				t.Errorf("a directory outside is now %v (%v)", st.Mode(), err)
+			}
+		})
+	}
+}
+
+// A cache file is mapped while the entries after it are read: a link in its place by then is not
+// followed.
+func TestOTACacheFileReplacedByLink(t *testing.T) {
+	cache := make([]byte, 0x400)
+	copy(cache, "dyld_v1  arm64e")
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, cache, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := make(chan struct{})
+	w := &otaWriter{dest: t.TempDir(), sem: make(chan struct{}, 1), otaOptions: otaOptions{afterWrite: func(p string) error {
+		<-linked
+		return mapFile(p, func(b []byte) error {
+			b[0x200] = 1
+			return nil
+		})
+	}}}
+	entries := append(aaFile("YAA1", "x", 0o644, cache),
+		aaHeader("YAA1", aaUint("TYP", 1, 'L'), aaString("PAT", "x"), aaString("LNK", outside))...)
+	err := w.payload(bytes.NewReader(pbzStored('m', entries, 1024)))
+	close(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.wait(); err == nil {
+		t.Error("mapped a file through a link")
+	}
+	if b, err := os.ReadFile(outside); err != nil || !bytes.Equal(b, cache) {
+		t.Errorf("a file outside changed (%v)", err)
+	}
+}
+
+func TestOTAPayloadRejectsSymlinkEscapes(t *testing.T) {
+	if _, err := safeRel("."); err == nil {
+		t.Error("safeRel(\".\") passed")
+	}
+
+	outside := t.TempDir()
+	outsideFile := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(outsideFile, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(entries ...[]byte) (string, error) {
+		dest := t.TempDir()
+		w := &otaWriter{dest: dest, sem: make(chan struct{}, 2)}
+		err := w.payload(bytes.NewReader(pbzStored('m', bytes.Join(entries, nil), 1024)))
+		return dest, err
+	}
+
+	linkDir := aaHeader("YAA1", aaUint("TYP", 1, 'L'), aaString("PAT", "escape"), aaString("LNK", outside))
+	collidingDir := aaHeader("YAA1", aaUint("TYP", 1, 'D'), aaString("PAT", "escape"), aaUint("MOD", 2, 0o755))
+	if _, err := run(linkDir, collidingDir); err == nil {
+		t.Error("expected error for directory colliding with symlink")
+	}
+
+	fileThroughLink := aaFile("YAA1", "escape/pwned", 0o644, []byte("bad"))
+	if _, err := run(linkDir, fileThroughLink); err == nil {
+		t.Error("expected error for file under symlink parent")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "pwned")); err == nil {
+		t.Error("created escape/pwned outside destination")
+	}
+
+	linkFile := aaHeader("YAA1", aaUint("TYP", 1, 'L'), aaString("PAT", "filelink"), aaString("LNK", outsideFile))
+	overwriteFile := aaFile("YAA1", "filelink", 0o644, []byte("pwned"))
+	if _, err := run(linkFile, overwriteFile); err == nil {
+		t.Error("expected error overwriting symlink with O_NOFOLLOW")
+	}
+	if got, err := os.ReadFile(outsideFile); err != nil || string(got) != "original" {
+		t.Errorf("outsideFile modified: %q, %v", got, err)
+	}
+
+	dest := t.TempDir()
+	w := &otaWriter{dest: dest, sem: make(chan struct{}, 2)}
+	okPayload := bytes.Join([][]byte{
+		aaFile("YAA1", "src", 0o644, []byte("data")),
+		linkDir,
+	}, nil)
+	if err := w.payload(bytes.NewReader(pbzStored('m', okPayload, 1024))); err != nil {
+		t.Fatalf("setup payload: %v", err)
+	}
+	if err := w.links([]byte("=src\n+escape/link\n")); err == nil {
+		t.Error("expected error for link under symlink parent")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "link")); err == nil {
+		t.Error("created hard link escape/link outside destination")
+	}
+}
+
+func TestExtractOTAWaitsAfterWriteOnEarlyError(t *testing.T) {
+	// Payload writes one valid file (spawning afterWrite) and then fails on an unsafe path.
+	payload := aaHeader("YAA1", aaUint("TYP", 1, 'D'), aaString("PAT", "usr"), aaUint("MOD", 2, 0o755))
+	payload = append(payload, aaFile("YAA1", "usr/a", 0o644, []byte("hello"))...)
+	payload = append(payload, aaFile("YAA1", "../escape", 0o644, []byte("bad"))...)
+
+	var inner, outer []byte
+	inner = append(inner, aaFile("AA01", "AssetData/payloadv2/payload.000", 0o644, pbzStored('m', payload, 1024))...)
+	outer = append(outer, aaHeader("AA01", aaUint("YOP", 1, 'M'), aaString("LBL", "main"))...)
+	outer = append(outer, aaHeader("AA01", aaUint("YOP", 1, 'E'), aaBlobField("DAT", uint32(len(inner))))...)
+	outer = append(outer, inner...)
+
+	im := &image{path: "bad.aea", source: bytes.NewReader(outer), size: int64(len(outer))}
+	var started, finished atomic.Bool
+	opts := otaOptions{
+		afterWrite: func(p string) error {
+			started.Store(true)
+			time.Sleep(50 * time.Millisecond)
+			if _, err := os.ReadFile(p); err != nil {
+				return err
+			}
+			finished.Store(true)
+			return nil
+		},
+	}
+	err := extractOTA(im, "", "", filepath.Join(t.TempDir(), "root"), opts, nil)
+	if err == nil {
+		t.Fatal("expected error from unsafe path in payload")
+	}
+	if !started.Load() {
+		t.Fatal("afterWrite never started")
+	}
+	if !finished.Load() {
+		t.Fatal("extractOTA returned while afterWrite goroutine was still running")
 	}
 }

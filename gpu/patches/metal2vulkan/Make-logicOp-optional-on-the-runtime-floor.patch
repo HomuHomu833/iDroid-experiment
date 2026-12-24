@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ruri Meiko <chandoralong@gmail.com>
+Date: Sat, 12 Dec 2026 09:19:56 +0700
+Subject: [PATCH] Make logicOp optional on the runtime floor
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The runtime already treats dualSrcBlend as optional. Enable logicOp
+only when offered, so devices without either feature can still run
+pipelines whose logic operation is Copy or NoOp. Keep the combined
+Mali-G720 and Immortalis-G925 floor test.
+
+Based on Melih Şahin Yıldız's tiann/iDroid#590.
+
+Co-authored-by: Melih Şahin Yıldız <51778131+lechixy@users.noreply.github.com>
+Upstream-Status: Pending
+Signed-off-by: Ruri Meiko <chandoralong@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/README.md         | 11 +++++-
+ crates/metal2vulkan-runtime/src/floor.rs      | 13 ++++---
+ .../metal2vulkan-runtime/src/tests/floor.rs   | 36 ++++++++++++++++---
+ .../profiles/runtime-floor.json               |  1 -
+ .../regen_device_profiles.py                  |  2 +-
+ 5 files changed, 51 insertions(+), 12 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 8a1c97c74ef145d9e614cca67c29e6fc549b207a..bc5b541b29f09c94f7012bf30d3a7a08b37c8ba0 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -10160,7 +10160,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+ | `robustImageAccess` | `VkPhysicalDeviceVulkan13Features` | an image write or atomic out of range dropped and a read out of range zero, with no guard in the shader |
+ | `independentBlend` | `VkPhysicalDeviceFeatures` | each color attachment of a render pipeline blended by its own state, as Metal's are |
+ | `fragmentStoresAndAtomics` | `VkPhysicalDeviceFeatures` | a fragment function's writes and atomics on device memory |
+-| `logicOp` | `VkPhysicalDeviceFeatures` | a render pipeline's logic operation (private render state), the device's own; without it the state is refused (Known gaps of render encoders) |
+ | `bresenhamLines` | `VkPhysicalDeviceLineRasterizationFeaturesEXT` | a line drawn by Metal's rule, the pixels whose diamond it exits (`VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT`), where Vulkan's default rule is the device's own: the rectangle of the line's width on a device whose `strictLines` is set (lavapipe, NVIDIA's driver); Vulkan 1.4 requires it |
+ | `fullDrawIndexUint32` | `VkPhysicalDeviceFeatures` | an indexed draw's 32-bit indices past `2^24 - 1`; Vulkan 1.4 and Roadmap 2022 require it |
+ | `imageCubeArray` | `VkPhysicalDeviceFeatures` | a cube array texture and a view as one, a cube array image view; Vulkan 1.4 and Roadmap 2022 require it |
+@@ -10325,6 +10324,16 @@ creation enables it; elsewhere the translator refuses the function at creation
+ |---|---|---|
+ | `vertexPipelineStoresAndAtomics` | `VkPhysicalDeviceFeatures` | a vertex or post-tessellation vertex function's writes and atomics on device memory |
+ 
++### Logic operations
++
++A render pipeline's logic operation (private render state) is the device's own where it reports
++the feature below. Elsewhere the translator takes `Copy` and `NoOp`, which need no operation, and
++refuses a pipeline of any other operation (Known gaps of render encoders).
++
++| Logic-operation feature | Structure | Used for |
++|---|---|---|
++| `logicOp` | `VkPhysicalDeviceFeatures` | a render pipeline's logic operation (private render state), the device's own |
++
+ ### Quad control
+ 
+ A fragment function whose group operations read, combine or count other lanes has one form: its
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index 0a52f226b6443ce5321506ce20eddc2d1191515c..61bff6932d02b18760e383b0f1a3be940af6cc11 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -872,11 +872,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+     // whose `strictLines` is set (lavapipe, NVIDIA's driver). Vulkan 1.4 requires it of every
+     // device.
+     feature!(line_rasterization.bresenham_lines => BresenhamLines),
+-    // A render pipeline's logic operation (private render state), the device's own `logicOp`. A
+-    // device without it would compute the operation in the fragment function, which needs
+-    // fragment interlock or raster-order attachment access, neither in the floor. Every floor
+-    // driver reports it.
+-    feature!(core.logic_op => LogicOp),
+     // An indexed draw's 32-bit indices past `2^24 - 1`, which Metal draws. Vulkan 1.4 and
+     // Roadmap 2022 require it of every device.
+     feature!(core.full_draw_index_uint32 => FullDrawIndexUint32),
+@@ -1005,6 +1000,12 @@ pub(crate) const OPTIONAL: &[Feature] = &[
+     feature!(robustness2.null_descriptor => NullDescriptor),
+ ];
+ 
++/// The feature device creation enables where the device reports it, for a render pipeline's logic
++/// operation (private render state), the device's own `logicOp`. On a device without it the
++/// translator takes `Copy` and `NoOp`, which need no operation, and refuses a pipeline of any
++/// other operation (`pipeline::private_state`). No answer chooses a second form.
++pub(crate) const LOGIC_OPS: &[Feature] = &[feature!(core.logic_op => LogicOp)];
++
+ /// The features of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): its layout, its
+ /// enable as dynamic state, and local reads inside a dynamic rendering, whose by-region barrier
+ /// orders a read through the loop at the fragment's own pixel, enabled where the device lists the
+@@ -1250,6 +1251,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+     PORTABILITY,
+     PORTABILITY_STATED,
+     OPTIONAL,
++    LOGIC_OPS,
+     ATTACHMENT_READS,
+     RASTER_ORDER,
+     STEP_RATES,
+@@ -2165,6 +2167,7 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+         features.vulkan12.buffer_device_address_capture_replay = vk::TRUE;
+     }
+     for feature in (OPTIONAL.iter().chain(PORTABILITY_STATED))
++        .chain(LOGIC_OPS)
+         .chain(STEP_RATES)
+         .chain(MIN_LOD_CLAMPS)
+         .chain(FILL_MODES)
+diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
+index 6488994a572874e3dfd19017052140ff9074f56d..81739656c356fe419d83a5cc16a779bc4b218465 100644
+--- a/crates/metal2vulkan-runtime/src/tests/floor.rs
++++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
+@@ -10,8 +10,8 @@ use crate::floor::{
+     ATTACHMENT_READS, ATTACHMENT_READ_EXTENSIONS, BARYCENTRICS, BARYCENTRIC_EXTENSIONS,
+     BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS, CALIBRATED_TIMESTAMP_EXTENSIONS, CLIP_DISTANCES,
+     DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS,
+-    INDIRECT_DRAWS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS,
+-    MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS,
++    INDIRECT_DRAWS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, LOGIC_OPS, MEMORY_FLAG_NAMES,
++    MIN_LOD_CLAMPS, MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS,
+     PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY,
+     QUAD_CONTROL, REQUIRED, RING_MEMORY, SHARED_MEMORY, STEP_RATES, TESS_POINT_SIZES,
+     TILE_IMAGE_EXTENSIONS, TIMESTAMP_BITS, TIME_DOMAINS, UNIFIED_LAYOUTS,
+@@ -603,7 +603,7 @@ fn each_missing_feature_is_named() {
+     const V13: &str = "VkPhysicalDeviceVulkan13Features";
+     const CORE: &str = "VkPhysicalDeviceFeatures";
+     type Clear = fn(&mut Features);
+-    let cases: [(Clear, Missing); 59] = [
++    let cases: [(Clear, Missing); 58] = [
+         (
+             |f| f.vulkan12.buffer_device_address = vk::FALSE,
+             feature(V12, "bufferDeviceAddress"),
+@@ -828,7 +828,6 @@ fn each_missing_feature_is_named() {
+             |f| f.core.shader_image_gather_extended = vk::FALSE,
+             feature(CORE, "shaderImageGatherExtended"),
+         ),
+-        (|f| f.core.logic_op = vk::FALSE, feature(CORE, "logicOp")),
+         (
+             |f| f.core.full_draw_index_uint32 = vk::FALSE,
+             feature(CORE, "fullDrawIndexUint32"),
+@@ -877,6 +876,31 @@ fn each_missing_feature_is_named() {
+     }
+ }
+ 
++/// A Mali-G720- or Immortalis-G925-shaped device (lacking `logicOp` and `dualSrcBlend`) is above
++/// the floor, with both left off: the translator refuses only the pipelines that need them.
++#[test]
++fn a_device_without_logic_operations_or_dual_source_blends_is_above_the_floor() {
++    use metal2vulkan::device::VkFeature;
++    let mut device = at_the_floor();
++    device.features.core.logic_op = vk::FALSE;
++    device.features.core.dual_src_blend = vk::FALSE;
++    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
++    assert_eq!(capabilities.features.core.logic_op, vk::FALSE);
++    assert_eq!(capabilities.features.core.dual_src_blend, vk::FALSE);
++    let enabled = crate::floor::shader_enables(&capabilities);
++    assert!(!enabled.features.contains(&VkFeature::LogicOp));
++    assert!(!enabled.features.contains(&VkFeature::DualSrcBlend));
++    // The minimum profile no longer reports dual source.
++    device.features.core.logic_op = vk::TRUE;
++    device.features.core.dual_src_blend = vk::TRUE;
++    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
++    assert_eq!(capabilities.features.core.logic_op, vk::TRUE);
++    assert_eq!(capabilities.features.core.dual_src_blend, vk::TRUE);
++    let enabled = crate::floor::shader_enables(&capabilities);
++    assert!(enabled.features.contains(&VkFeature::LogicOp));
++    assert!(enabled.features.contains(&VkFeature::DualSrcBlend));
++}
++
+ #[test]
+ fn native_nulls_need_no_occupancy_descriptor() {
+     let mut device = at_the_floor();
+@@ -2590,6 +2614,10 @@ fn the_readme_states_the_floor() {
+             ["Extended-dynamic-state feature", "Structure", "Used for"],
+             EXTENDED_DYNAMIC_STATE,
+         ),
++        (
++            ["Logic-operation feature", "Structure", "Used for"],
++            LOGIC_OPS,
++        ),
+         (
+             ["Mesh-stage feature", "Structure", "Used for"],
+             crate::floor::MESH_STAGES,
+diff --git a/crates/metal2vulkan-validation/profiles/runtime-floor.json b/crates/metal2vulkan-validation/profiles/runtime-floor.json
+index 77153580747ec678be0e369a6c5d5cf59cc882f7..3ea28113e74d3b19cbb9414021d0cb96876206a1 100644
+--- a/crates/metal2vulkan-validation/profiles/runtime-floor.json
++++ b/crates/metal2vulkan-validation/profiles/runtime-floor.json
+@@ -1132,7 +1132,6 @@
+           "shaderInt16": true,
+           "independentBlend": true,
+           "fragmentStoresAndAtomics": true,
+-          "logicOp": true,
+           "fullDrawIndexUint32": true,
+           "imageCubeArray": true,
+           "depthBiasClamp": true,
+diff --git a/scripts/regen-device-profiles/regen_device_profiles.py b/scripts/regen-device-profiles/regen_device_profiles.py
+index 9c9b5e019c7e9bd3272681cb9147855f134462ca..29f60e1fd5b6afd9c397b326d2c756e44b9a9aba 100755
+--- a/scripts/regen-device-profiles/regen_device_profiles.py
++++ b/scripts/regen-device-profiles/regen_device_profiles.py
+@@ -111,7 +111,7 @@ RUNTIME_FLOOR = {
+             "shaderStorageImageArrayDynamicIndexing", "shaderStorageImageWriteWithoutFormat",
+             "shaderStorageImageExtendedFormats", "samplerAnisotropy",
+             "shaderImageGatherExtended", "shaderInt16", "independentBlend",
+-            "fragmentStoresAndAtomics", "logicOp", "fullDrawIndexUint32", "imageCubeArray",
++            "fragmentStoresAndAtomics", "fullDrawIndexUint32", "imageCubeArray",
+             "depthBiasClamp", "drawIndirectFirstInstance", "depthClamp",
+             "tessellationShader", "largePoints",
+             "sampleRateShading",

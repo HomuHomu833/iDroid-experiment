@@ -28,14 +28,15 @@ T* make(size_t count = 1) { return static_cast<T*>(alloc(sizeof(T) * count)); }
 // A futex lock that works across processes (shared, not private, futexes). The word
 // holds the owner's thread id: if a process dies holding the lock (SIGKILL from launchd,
 // a crash inside the kernel), a locker that has waited a while finds the owner gone and
-// takes it. (Not Linux's robust futex list: Android's seccomp filter for app processes
-// rejects set_robust_list.)
+// takes it. The upper half of the word is when that thread read its id, which tells it from
+// a later thread given the same id. (Not Linux's robust futex list: Android's seccomp
+// filter for app processes rejects set_robust_list.)
 class Lock {
  public:
   void lock();
   void unlock();
 
-  std::atomic<uint32_t> s_{0};
+  std::atomic<uint64_t> s_{0};
 };
 
 struct Hold {

@@ -25,7 +25,10 @@ public final class CameraProfileTest {
             if (!provider.getParentFile().mkdirs() || !provider.createNewFile()) throw new AssertionError();
             for (JSONObject failed : new JSONObject[]{null, new JSONObject()}) {
                 ProcessBuilder off = GuestFiles.cameraCommand(tool, root, provider, inventory, failed, false);
-                if (off == null || !off.command().equals(on.command().subList(0, 5))
+                // The microphone flag is the last argument; a taskset prefix in front of it (an
+                // M5 device, tiann/iDroid#1961) must not change what the two commands share.
+                java.util.List<String> onCommand = on.command();
+                if (off == null || !off.command().equals(onCommand.subList(0, onCommand.size() - 1))
                         || !Arrays.equals(saved, Files.readAllBytes(inventory.toPath())))
                     throw new AssertionError("lost cached lenses or retained input");
             }

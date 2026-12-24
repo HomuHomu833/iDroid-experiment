@@ -1,0 +1,11 @@
+/dev/null: type 2
+/dev/zero: type 2
+/dev/random: type 0
+/dev/urandom: type 0
+/usr/lib/dyld: errno 25
+pipe: errno 25
+socket: errno 102
+pty master: type 3
+pty slave: type 3
+closed descriptor: errno 9
+end: reached

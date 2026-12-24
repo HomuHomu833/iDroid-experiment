@@ -517,6 +517,42 @@ static void test_seatbelt_rules() {
         !Profile::parse("(version 1) (deny default) (allow file-write* (literal"));
 }
 
+static void test_macos_sip_protected_paths() {
+  check("XProtect.meta.plist under /Library/Apple is SIP-protected",
+        sb::is_macos_sip_protected_path(
+            "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Resources/XProtect.meta.plist"));
+  check("/Library/Apple itself is SIP-protected", sb::is_macos_sip_protected_path("/Library/Apple"));
+  check("/System/Volumes/Data/Library/Apple is SIP-protected",
+        sb::is_macos_sip_protected_path("/System/Volumes/Data/Library/Apple/System/Library/CoreServices/XProtect.bundle"));
+  check("/private/var/protected/xprotect is SIP-protected",
+        sb::is_macos_sip_protected_path("/private/var/protected/xprotect/XProtect.bundle"));
+  check("/var/protected/xprotect is SIP-protected",
+        sb::is_macos_sip_protected_path("/var/protected/xprotect/XProtect.bundle"));
+  check("/System/Volumes/Data/private/var/protected/xprotect is SIP-protected",
+        sb::is_macos_sip_protected_path("/System/Volumes/Data/private/var/protected/xprotect"));
+  check("/System/Volumes/Data/var/protected/xprotect is SIP-protected",
+        sb::is_macos_sip_protected_path("/System/Volumes/Data/var/protected/xprotect/XProtect.bundle"));
+  check("/Library/./Apple normalized is SIP-protected",
+        sb::is_macos_sip_protected_path("/Library/./Apple/XProtect.meta.plist"));
+  check("/Library/Preferences/../Apple traversal is SIP-protected",
+        sb::is_macos_sip_protected_path("/Library/Preferences/../Apple/XProtect.meta.plist"));
+  check("/System/Volumes/Data//Library/Apple/ is SIP-protected",
+        sb::is_macos_sip_protected_path("/System/Volumes/Data//Library/Apple/"));
+  check("/private/var/protected/other is not SIP-protected",
+        !sb::is_macos_sip_protected_path("/private/var/protected/other"));
+  check("/Library/ApplePie sibling is not SIP-protected", !sb::is_macos_sip_protected_path("/Library/ApplePie"));
+  check("/Library/Preferences is not SIP-protected", !sb::is_macos_sip_protected_path("/Library/Preferences"));
+  check("/Users/darwin/Downloads is not SIP-protected",
+        !sb::is_macos_sip_protected_path("/Users/darwin/Downloads/zoomusInstallerFull.pkg"));
+  check("/Applications is not SIP-protected", !sb::is_macos_sip_protected_path("/Applications/zoom.us.app"));
+  check("SIP write denied on macOS",
+        sb::should_deny_macos_sip_write(true, "/Library/Apple/System/Library/CoreServices/XProtect.bundle", true));
+  check("SIP read allowed on macOS",
+        !sb::should_deny_macos_sip_write(true, "/Library/Apple/System/Library/CoreServices/XProtect.bundle", false));
+  check("SIP write not denied off macOS",
+        !sb::should_deny_macos_sip_write(false, "/Library/Apple/System/Library/CoreServices/XProtect.bundle", true));
+}
+
 int main() {
   auto cls = [](const char* c) { return sb::sandbox_profile_class(c, strlen(c)); };
   check("Shortcuts profile vault class", cls("shortcuts_sandbox_profile"));
@@ -531,6 +567,7 @@ int main() {
   test_extension_table_and_policy();
   test_container_manager_auth();
   test_seatbelt_rules();
+  test_macos_sip_protected_paths();
   printf(failures ? "FAILED\n" : "done\n");
   return failures != 0;
 }

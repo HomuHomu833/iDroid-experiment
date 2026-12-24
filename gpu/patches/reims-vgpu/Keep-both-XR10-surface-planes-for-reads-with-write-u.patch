@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sun, 20 Dec 2026 15:23:08 -0800
+Subject: [PATCH] Keep both XR10 surface planes for reads with write usage
+
+The runtime accepts Unknown and ShaderWrite usage at texture creation.
+Keep iDroid's reads and renders on the same two-plane path as explicit
+ShaderRead, including views. A write-only or atomic texture still uses
+its shape. Upstream tracks the spans separately, including any gap.
+
+Signed-off-by: Everett <everettjf@live.com>
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../src/rt_platform/buffer.rs                 | 30 ++++++++-----------
+ .../src/graphics/decode/surface_shapes.rs     | 26 +++++++++-------
+ 2 files changed, 27 insertions(+), 29 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index efa293411f097aefb1f3541acf72c75b21015f58..ce6efdb82bda03e10128da18fc9e7184b0738a86 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -3908,8 +3908,8 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+ /// its offset and pitch, and elsewhere rt's counted copy (`rt-over-copies` and its cause's
+ /// `rt-over-copies-<cause>`, `super::device`): on the RTX 2080 and 3090 (NVIDIA 620.70.06),
+ /// whose linear images render neither plane's format, both planes of a render target are copied
+-/// (metal2vulkan's README, measured). rt refuses shader-write usage, Metal's unknown usage among
+-/// it, as its gap `TextureOverBuffer` (`rt-refused-gap`), and a view of the texture in another
++/// (metal2vulkan's README, measured). rt accepts unknown and shader-write usage at creation.
++/// A shader cannot write through a slot. It refuses a view of the texture in another
+ /// pixel format that shaders read or a pass renders as its gap `TextureView` of `SecondPlane`; a
+ /// view in its own format takes both planes (metal2vulkan 37fb6b7e91). Its sRGB twin,
+ /// `RGB10A8_2P_XR10_sRGB` (551), is `None`: rt holds that format raw and makes no texture of it
+@@ -5170,9 +5170,8 @@ mod tests {
+     /// the buffer's. The two-plane XR10 format
+     /// (`RGB10A8_2P_XR10`) over plane 0 of a `'b3a8'` surface's two planes is rt's texture over
+     /// both, of render-target and shader-read usage (0x5), the guest's: it answers its
+-    /// descriptor, and a copy out of it moves plane 0's colour words; of shader-write usage
+-    /// (0x3) and Metal's unknown usage (0) it is rt's gap `TextureOverBuffer`, counted; over
+-    /// plane 1 it is unbuilt, counted.
++    /// descriptor, and a copy out of it moves plane 0's colour words. Shader-write,
++    /// unknown and legacy shader-read usage also succeed. Plane 1 stays unbuilt.
+     #[test]
+     fn textures_over_surface_planes_on_vulkan() {
+         use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
+@@ -5490,20 +5489,15 @@ mod tests {
+             plane_0,
+             "plane 0's colour words"
+         );
+-        // Shader-write usage, and Metal's unknown usage, which takes it, are rt's gap; over plane
+-        // 1 the texture is unbuilt.
+-        let (gap, named) = (RtRefusal::Gap.code(), "TextureOverBuffer");
+-        let gaps = || crate::rt_platform::diag::gaps_named(named);
+-        let before = (counted(gap), gaps(), counted(unbuilt));
+-        assert!(over(xr10(0x3), plane(0, 32, Some(b3a8))).is_none());
+-        assert!(over(xr10(0x0), plane(0, 32, Some(b3a8))).is_none());
+-        assert_eq!(
+-            (counted(gap), gaps(), counted(unbuilt)),
+-            (before.0 + 2, before.1 + 2, before.2),
+-            "shader write and unknown usage: rt's gap"
+-        );
++        let before = counted(unbuilt);
++        for usage in [0x3, 0, 0x8] {
++            let texture = over(xr10(usage), plane(0, 32, Some(b3a8)))
++                .unwrap_or_else(|| panic!("XR10 usage {usage:#x}"));
++            assert_eq!(texture.pixel_format(), 550);
++        }
++        assert_eq!(counted(unbuilt), before);
+         assert!(over(xr10(0x5), plane(1, 160, Some(b3a8))).is_none());
+-        assert_eq!(counted(unbuilt), before.2 + 1, "over plane 1: unbuilt");
++        assert_eq!(counted(unbuilt), before + 1, "over plane 1: unbuilt");
+     }
+ 
+     /// `YCBCR8_420_2P` (500) over an 8-bit 4:2:0 surface, `'420v'` or `'420f'`, takes the
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
+index 889f7ebd6180c8fb3f6a452317f464ef184731f8..7a9565aff331767c9e440cd4f955e1024b6a7468 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
+@@ -569,8 +569,8 @@ pub(super) fn move_usage(image_format: u64, usage: u64, formats: &[u64]) -> Opti
+ 
+ /// The bytes of plane 1 that a read or a render of a surface's `RGB10A8_2P_XR10` reaches.
+ /// Over plane 0 the platform makes both planes over the buffer, an alpha byte a texel
+-/// in the second. It takes 0x8 alone as ShaderRead. Storage textures, including those
+-/// of Unknown usage, keep their shapes as the runtime refuses them over the buffer.
++/// in the second. It takes 0x8 alone as ShaderRead. Keep the alpha for Unknown and for read or render
++/// usage combined with ShaderWrite. A write-only or atomic texture keeps its shape.
+ pub(super) fn xr10_alpha(
+     m: &RgfxTextureFromIOSurface,
+     plane: &super::SurfacePlane,
+@@ -578,8 +578,8 @@ pub(super) fn xr10_alpha(
+     let usage = u64::from(m.desc.usage);
+     if m.desc.pixel_format != 550
+         || plane.plane != 0
+-        || takes_storage(m)
+-        || (usage != 8 && usage & PLAIN_USAGE == 0)
++        || usage & TEXTURE_USAGE_ATOMIC != 0
++        || (!matches!(usage, 0 | 8) && usage & PLAIN_USAGE == 0)
+     {
+         return None;
+     }
+@@ -845,10 +845,10 @@ mod tests {
+             (8, 0, both, true),
+             (0x15, 0, both, true),
+             (0x10005, 0, both, true),
+-            (0, 0, both, false),
++            (0, 0, both, true),
+             (2, 0, both, false),
+-            (3, 0, both, false),
+-            (7, 0, both, false),
++            (3, 0, both, true),
++            (7, 0, both, true),
+             (0x25, 0, both, false),
+             (5, 1, both, false),
+             (5, 0, None, false),
+@@ -946,11 +946,13 @@ mod tests {
+ 
+     /// Each two-plane XR10 texture the per-shape form makes over the buffer with its alpha bytes
+     /// is counted ([`XR10_BOTH_PLANES`]), usage 0x8 alone among them; one over plane 1, or of
+-    /// storage usage, which takes its shape, is not.
++    /// write-only usage, which takes its shape, is not.
+     #[test]
+     fn an_xr10_surface_texture_over_both_planes_is_counted() {
+         let both = Some((2048, 128));
+-        for (usage, plane, counted) in [(5, 0, 1), (8, 0, 1), (5, 1, 0), (3, 0, 0)] {
++        for (usage, plane, counted) in
++            [(5, 0, 1), (8, 0, 1), (5, 1, 0), (3, 0, 1), (0, 0, 1), (2, 0, 0)]
++        {
+             let mut r = shaped();
+             let before = crate::platform::counted(XR10_BOTH_PLANES);
+             let message = xr10(usage, plane, both);
+@@ -962,7 +964,7 @@ mod tests {
+ 
+     /// A view in its own format of a two-plane XR10 texture over the buffer, and one of that
+     /// view, are counted ([`XR10_BOTH_PLANES_VIEWS`]); a view in its own format of the
+-    /// texture's shape, where its storage usage took one, is not.
++    /// texture's shape, where write-only usage took one, is not.
+     #[test]
+     fn an_xr10_surface_texture_s_own_format_views_are_counted() {
+         use reims_vgpu_graphics::wire::{RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxTextureView};
+@@ -982,7 +984,9 @@ mod tests {
+         let both = Some((2048, 128));
+         for (usage, views, counted) in [
+             (5, [(31, 30, 550), (32, 31, 550)], 2),
+-            (3, [(31, 30, 550), (32, 31, 550)], 0),
++            (0, [(31, 30, 550), (32, 31, 550)], 2),
++            (3, [(31, 30, 550), (32, 31, 550)], 2),
++            (2, [(31, 30, 550), (32, 31, 550)], 0),
+         ] {
+             let mut r = shaped();
+             let message = xr10(usage, 0, both);

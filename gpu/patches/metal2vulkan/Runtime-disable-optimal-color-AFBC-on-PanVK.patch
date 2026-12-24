@@ -18,7 +18,7 @@ disables AFBC alone while preserving CRC and U-interleaved tiling. Devices
 without VK_EXT_image_compression_control keep the existing STORAGE probe.
 
 Update driver_bugs tests for the new MESA_PANVK row and bump RUNTIME_VERSION
-from 2653 to 2654.
+from 2705 to 2706.
 
 Upstream-Status: Pending
 Signed-off-by: LensusCode <lensus499@gmail.com>
@@ -26,18 +26,18 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/device.rs     | 48 +++++++++++++++++--
  .../metal2vulkan-runtime/src/driver_bugs.rs   | 10 ++++
- .../src/tests/driver_bugs.rs                  | 22 +++++----
+ .../src/tests/driver_bugs.rs                  | 20 +++++---
  crates/metal2vulkan-runtime/src/texture.rs    | 47 ++++++++++--------
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- 5 files changed, 94 insertions(+), 35 deletions(-)
+ 5 files changed, 94 insertions(+), 33 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index df294b95078cf5e7837f033aabc194976f8ab67e..92f1248ef57ab4e9b9866cebf9ad7da27e801d39 100644
+index 79ec853b3116f2d858668d04a9e305ac97f27f0c..c6d186da7aa078405807f3500642ae812135b3cd 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -358,8 +358,13 @@ pub(crate) struct Core {
-     /// (`texture::explicit_image`).
-     pub(crate) linear_plane_pitch: bool,
+@@ -376,8 +376,13 @@ pub(crate) struct Core {
+     /// (`crate::texture::contents`).
+     pub(crate) multisample_stencil_copy: bool,
      /// `DriverBug::OptimalColorAfbc` applies to this device's driver: 2D single-sample colour
 -    /// `OPTIMAL` images probe `EXTENDED_USAGE | MUTABLE_FORMAT | STORAGE` to keep them off AFBC.
 +    /// `OPTIMAL` images opt out of AFBC (via `VK_EXT_image_compression_control` when supported,
@@ -50,7 +50,7 @@ index df294b95078cf5e7837f033aabc194976f8ab67e..92f1248ef57ab4e9b9866cebf9ad7da2
      /// `DriverBug::DeclaredSharedHeapCoherence` applies to this device's driver: keep full cache
      /// maintenance for runtime-allocated Shared heaps declared via `use_heap`.
      pub(crate) keep_declared_shared_heap_coherence: bool,
-@@ -1047,7 +1052,41 @@ impl Device {
+@@ -1171,7 +1176,41 @@ impl Device {
                  &options.extensions,
              )
          };
@@ -93,10 +93,10 @@ index df294b95078cf5e7837f033aabc194976f8ab67e..92f1248ef57ab4e9b9866cebf9ad7da2
          let mut info = vk::DeviceCreateInfo::default()
              .queue_create_infos(std::slice::from_ref(&queue_info))
              .enabled_extension_names(&pointers)
-@@ -1350,9 +1389,8 @@ impl Device {
-             pipeline_libraries: capabilities.pipeline_libraries,
-             linear_plane_pitch: (capabilities.driver_bugs)
-                 .contains(&crate::floor::DriverBug::LinearPlanePitch),
+@@ -1510,9 +1549,8 @@ impl Device {
+             linear_plane_pitch: (capabilities.driver_bugs).contains(&DriverBug::LinearPlanePitch),
+             multisample_stencil_copy: (capabilities.driver_bugs)
+                 .contains(&DriverBug::MultisampleStencilCopy),
 -            avoid_optimal_color_afbc: capabilities
 -                .driver_bugs
 -                .contains(&floor::DriverBug::OptimalColorAfbc),
@@ -106,10 +106,10 @@ index df294b95078cf5e7837f033aabc194976f8ab67e..92f1248ef57ab4e9b9866cebf9ad7da2
                  .driver_bugs
                  .contains(&floor::DriverBug::DeclaredSharedHeapCoherence),
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 73c119efdb9b777c8cda37318f0affd8c26cdfff..cbcff3eed1cd7c1f6c577f23fecf1601fa5acb23 100644
+index 01a231bed2c0a97a2e7345ab400ea02679da8859..7aa720d3c823cb6cd78210babd6f563b257dcad4 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -139,6 +139,16 @@ const ROWS: &[Row] = rows! {
+@@ -255,6 +255,16 @@ const ROWS: &[Row] = rows! {
      // 0x0c401000 driverVersion without this bug, so exclude only those verified driverInfo strings
      // while keeping the workaround active on every other 0x0c401000 build and when driverInfo is
      // absent.
@@ -127,29 +127,18 @@ index 73c119efdb9b777c8cda37318f0affd8c26cdfff..cbcff3eed1cd7c1f6c577f23fecf1601
          bug: DriverBug::OptimalColorAfbc,
          driver: vk::DriverId::ARM_PROPRIETARY,
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 1dcea9ef13ab57e79201cd5e7cc98ab036df496e..fb6394a38ffdc0a67d783ddc7811d032131adfe4 100644
+index ebafc418e75f2e8aca93a4e6e8ad937a23bc8cc5..8a716ce2a7534d37b02960532f1512b1d59b2308 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-@@ -25,9 +25,7 @@ const AMDVLK_2025_Q2_1: u32 = (2 << 22) | 349;
- /// `VK_MAKE_VERSION(26, 3, 2)`.
- const MESA_26_3_2: u32 = vk::make_api_version(0, 26, 3, 2);
- 
--/// The rows a driver of ID `driver` holds at every version: the pipeline-library row on AMD's
--/// open-source (AMDVLK) and proprietary drivers, the linear plane pitch row on RADV, none
--/// elsewhere.
-+/// The open-ended rows that apply to `driver` at every version.
- fn rows_of(driver: vk::DriverId) -> &'static [DriverBug] {
-     match driver {
-         vk::DriverId::MESA_LLVMPIPE => &[DriverBug::BlockingSyncFdExport],
-@@ -35,6 +33,7 @@ fn rows_of(driver: vk::DriverId) -> &'static [DriverBug] {
-             &[DriverBug::PipelineLibraries]
-         }
-         vk::DriverId::MESA_RADV => &[DriverBug::LinearPlanePitch],
+@@ -76,6 +76,7 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+         ],
+         vk::DriverId::QUALCOMM_PROPRIETARY => &[DriverBug::RasterOrderWrites],
+         MESA_KOSMICKRISP => &[DriverBug::IndirectPatchInstances],
 +        vk::DriverId::MESA_PANVK => &[DriverBug::OptimalColorAfbc],
          _ => &[],
      }
  }
-@@ -66,6 +65,7 @@ fn each_row_applies_to_its_own_driver_alone() {
+@@ -134,6 +135,7 @@ fn each_row_applies_to_its_own_driver_alone() {
          vk::DriverId::AMD_OPEN_SOURCE,
          vk::DriverId::MESA_RADV,
          vk::DriverId::AMD_PROPRIETARY,
@@ -157,16 +146,18 @@ index 1dcea9ef13ab57e79201cd5e7cc98ab036df496e..fb6394a38ffdc0a67d783ddc7811d032
      ];
      for version in versions {
          for driver in named
-@@ -165,7 +165,7 @@ fn mali_optimal_color_afbc_bug_range() {
+@@ -237,8 +239,8 @@ fn mali_optimal_color_afbc_bug_range() {
      }
      assert_eq!(applying_to(mali, 0x0c40_1001, b""), Vec::<DriverBug>::new());
      assert_eq!(
 -        applying_to(vk::DriverId::MESA_PANVK, 0x0c40_1000, b""),
+-        Vec::<DriverBug>::new()
 +        applying_to(vk::DriverId::QUALCOMM_PROPRIETARY, 0x0c40_1000, b""),
-         Vec::<DriverBug>::new()
++        vec![DriverBug::RasterOrderWrites]
      );
  }
-@@ -191,10 +191,8 @@ fn mali_declared_shared_heap_coherence_bug_range() {
+ 
+@@ -263,10 +265,8 @@ fn mali_declared_shared_heap_coherence_bug_range() {
          );
      }
      assert_eq!(applying_to(mali, 0x0c40_1001, b""), Vec::<DriverBug>::new());
@@ -179,16 +170,16 @@ index 1dcea9ef13ab57e79201cd5e7cc98ab036df496e..fb6394a38ffdc0a67d783ddc7811d032
  }
  
  /// `applying` reads `vulkan12.driver_info` as NUL-terminated bytes without requiring valid UTF-8,
-@@ -271,7 +269,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
- 
- /// Every device of the cfg's kind holds the rows of its driver: the pipeline-library row and no
- /// graphics pipeline libraries on AMD's XGL drivers, the linear plane pitch row on RADV,
--/// and both Mali workarounds on affected r49p1 builds.
-+/// the AFBC row on PanVK, and both Mali workarounds on affected r49p1 builds.
+@@ -347,7 +347,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
+ /// where it names NVIDIA's proprietary driver or Intel's for Windows, the raster-order writes row
+ /// where it names Qualcomm's, the input attachment reads row there from 512.800.64,
+ /// the drawless resolve row there from 512.842.3, the indirect
+-/// patch instances row where it names KosmicKrisp, both Mali workarounds on affected r49p1 builds, and no row elsewhere. Its capabilities line is
++/// patch instances row where it names KosmicKrisp, the PanVK AFBC row, both Mali workarounds on affected r49p1 builds, and no row elsewhere. Its capabilities line is
+ /// printed, for the leg's log.
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  #[test]
- fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
-@@ -324,3 +322,9 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
+@@ -406,3 +406,9 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
          );
      }
  }
@@ -199,10 +190,10 @@ index 1dcea9ef13ab57e79201cd5e7cc98ab036df496e..fb6394a38ffdc0a67d783ddc7811d032
 +    assert_eq!(bugs, vec![DriverBug::OptimalColorAfbc]);
 +}
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index f4911cda5117550838a67d23648fea6a6b18bd51..1bf87bab4dd9e47fdd68bcdeb01ff79fa82ae175 100644
+index b7bb43e0cb8ffad456f3bbb9264d697ccb48ece2..66bf89a56a22e3d79a29d7a961e00bad55f1dc91 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -6900,35 +6900,42 @@ impl Made {
+@@ -7361,35 +7361,42 @@ impl Made {
      ) -> Result<Objects, Unmade> {
          let device = &core.device;
          let mut list = plan.format_list();
@@ -266,15 +257,15 @@ index f4911cda5117550838a67d23648fea6a6b18bd51..1bf87bab4dd9e47fdd68bcdeb01ff79f
          }
          let mut external = vk::ExternalMemoryImageCreateInfo::default();
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 65d4a2cbfe551703e96c5926388f7b307639f883..68ee9c91778c9629467ce9a6a65f52fe2ec8abea 100644
+index 7e987ff095f08b65254711f1d73936d60dde37dd..01b014a0428091a01d522e0c76a0bf86487752ed 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 641;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2653;
-+pub const RUNTIME_VERSION: u32 = 2654;
+-pub const RUNTIME_VERSION: u32 = 2705;
++pub const RUNTIME_VERSION: u32 = 2706;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

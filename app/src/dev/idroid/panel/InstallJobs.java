@@ -86,11 +86,21 @@ final class InstallJobs {
             if (!job.id.endsWith(uuid)) continue;
             if (published(job.id) || !("queued".equals(job.stage) || "unpacking".equals(job.stage)
                     || "interrupted".equals(job.stage) || "waiting".equals(job.stage))) return null;
-            deletePart(new File(inbox, job.id + ".part"));
+            discardStaging(job, new File(inbox, job.id + ".part"));
             return new Job(job.id, job.name);
         }
         return new Job(newId(UUID.fromString(uuid)), key.length() == REQUEST_LENGTH
                 ? file.getName() : key.substring(REQUEST_LENGTH + 1));
+    }
+
+    private void discardStaging(Job job, File part) throws IOException {
+        // Only .part distinguishes an unpublished waiting job from a retired one
+        // without a receipt. Keep it until the job is durably resumable.
+        if ("waiting".equals(job.stage)) {
+            clearPart(part); // Free space for the status write without losing the marker.
+            save(job, "interrupted", "");
+        }
+        deletePart(part);
     }
 
     static final class Job {
@@ -253,7 +263,7 @@ final class InstallJobs {
                 j.stage = row[2];
                 j.detail = row[3];
                 if ("waiting".equals(j.stage)) {
-                    boolean pending = new File(inbox, id + ".part").isDirectory() || published(id);
+                    boolean pending = isPartDirectory(new File(inbox, id + ".part")) || published(id);
                     String[] receipt = read(new File(results, id)).split("\n", 2);
                     if (receipt.length == 2) {
                         j.stage = receipt[0];
@@ -282,11 +292,11 @@ final class InstallJobs {
         for (Job j : list()) {
             File part = new File(inbox, j.id + ".part");
             if ("queued".equals(j.stage) || "unpacking".equals(j.stage) ||
-                    ("waiting".equals(j.stage) && part.isDirectory())) {
+                    ("waiting".equals(j.stage) && isPartDirectory(part))) {
                 if (published(j.id)) save(j, "waiting", "");
                 else {
-                    deletePart(part);
-                    save(j, "interrupted", "");
+                    discardStaging(j, part);
+                    if (!"interrupted".equals(j.stage)) save(j, "interrupted", "");
                 }
             }
             if (canTrim && j.finished() && ++keep > 32 && !published(j.id)
@@ -302,11 +312,18 @@ final class InstallJobs {
         }
     }
 
+    private static boolean isPartDirectory(File f) {
+        return Files.isDirectory(f.toPath(), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static void clearPart(File f) {
+        if (!isPartDirectory(f)) return;
+        File[] children = f.listFiles();
+        if (children != null) for (File ch : children) deletePart(ch);
+    }
+
     static void deletePart(File f) {
-        if (Files.isDirectory(f.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            File[] children = f.listFiles();
-            if (children != null) for (File ch : children) deletePart(ch);
-        }
+        clearPart(f);
         f.delete();
     }
 }

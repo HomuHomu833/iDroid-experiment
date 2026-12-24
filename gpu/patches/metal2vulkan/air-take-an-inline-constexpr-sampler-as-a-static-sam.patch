@@ -24,6 +24,7 @@ Correction: FengQiuFQ, Next #228 follow-up 9c1ef0ea90cf5f295d10e422183beafbfa276
 Upstream-Status: Pending
 Signed-off-by: nitestarzz <22902272+nitestarzz@users.noreply.github.com>
 Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/canon/inline_sampler.rs               | 300 ++++++++++++++++++
  crates/metal2vulkan-air/src/canon/mod.rs      |  10 +-
@@ -337,10 +338,10 @@ index 0000000000000000000000000000000000000000..61b68f6afaed76a471f8bec11ade5b99
 +    }
 +}
 diff --git a/crates/metal2vulkan-air/src/canon/mod.rs b/crates/metal2vulkan-air/src/canon/mod.rs
-index 66f049cc9a49ac35f162b27d080ad8b6f6d2598b..a07d6d39f2c6262176df1645983152fc3379f121 100644
+index b3a214ae3e60a6033d79c3ca585ff045909d41c7..dbbcdddf6e5dda500f3a845221008c9652ca1414 100644
 --- a/crates/metal2vulkan-air/src/canon/mod.rs
 +++ b/crates/metal2vulkan-air/src/canon/mod.rs
-@@ -133,6 +133,7 @@ mod generic;
+@@ -136,6 +136,7 @@ mod generic;
  mod global_binding;
  mod global_builtin;
  mod inline;
@@ -348,7 +349,7 @@ index 66f049cc9a49ac35f162b27d080ad8b6f6d2598b..a07d6d39f2c6262176df1645983152fc
  mod interface;
  mod legacy_matrix;
  mod link;
-@@ -505,6 +506,8 @@ pub fn specialize_dynamic(
+@@ -494,6 +495,8 @@ pub fn specialize_dynamic(
          abi.reaches_function_tables(ep),
          m,
      )?;
@@ -357,7 +358,7 @@ index 66f049cc9a49ac35f162b27d080ad8b6f6d2598b..a07d6d39f2c6262176df1645983152fc
      fc::bind(
          &parts.types,
          &mut parts.consts,
-@@ -867,7 +870,12 @@ pub fn specialize_dynamic(
+@@ -864,7 +867,12 @@ pub fn specialize_dynamic(
      let kept = |&StaticSampler { global, state }: &StaticSampler| {
          Some((pruned.gmap.get(global.index()).copied().flatten()?, state))
      };

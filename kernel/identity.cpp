@@ -5,10 +5,12 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <initializer_list>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "path.h"
 
@@ -16,14 +18,19 @@ namespace idroid::identity {
 namespace {
 
 Identity g_id;
+char g_root_machine[32] = "iPhone14,7";
 bool g_loaded = false;
+bool g_model_overridden = false;
 unsigned g_scale = 3;
 
 void set(char* dst, size_t cap, const char* v) { snprintf(dst, cap, "%s", v); }
 
 void apply(const char* k, const char* v) {
   if (!*v) return;
-  if (!strcmp(k, "machine")) set(g_id.machine, sizeof g_id.machine, v);
+  if (!strcmp(k, "machine")) {
+    set(g_id.machine, sizeof g_id.machine, v);
+    set(g_root_machine, sizeof g_root_machine, v);
+  }
   else if (!strcmp(k, "board")) set(g_id.board, sizeof g_id.board, v);
   else if (!strcmp(k, "target_type")) set(g_id.target_type, sizeof g_id.target_type, v);
   else if (!strcmp(k, "hostname")) set(g_id.hostname, sizeof g_id.hostname, v);
@@ -67,6 +74,78 @@ const Identity& get() {
 
 unsigned display_scale() { return g_scale; }
 
+bool configure_device_model(const char* model) {
+  if (!model || !ios()) return false;
+  const char* prefix = nullptr;
+  if (!strncmp(model, "iPhone", 6)) prefix = "iPhone";
+  else if (!strncmp(model, "iPad", 4)) prefix = "iPad";
+  else if (!strncmp(model, "iPod", 4)) prefix = "iPod";
+  else return false;
+  const char* rest = model + strlen(prefix);
+  unsigned major = 0, minor = 0;
+  if (sscanf(rest, "%2u,%2u", &major, &minor) != 2) return false;
+  if (major < 1 || major > 99 || minor < 1 || minor > 99) return false;
+  char canon[32];
+  snprintf(canon, sizeof canon, "%s%u,%u", prefix, major, minor);
+  if (strcmp(model, canon) != 0) return false;
+  set(g_id.machine, sizeof g_id.machine, canon);
+  g_model_overridden = true;
+  return true;
+}
+
+bool model_overridden() { return g_model_overridden; }
+
+bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, bool dynamic_island) {
+  if (!root || !ios()) return false;
+  std::string d(root);
+  while (d.size() > 1 && d.back() == '/') d.pop_back();
+  size_t slash = d.find_last_of('/');
+  if (slash != std::string::npos) d.resize(slash ? slash : 1);
+  else d = ".";
+  const std::string marker = (d == "/" ? "" : d) + "/display-mode";
+  const std::string cache = std::string(root) +
+      "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"
+      "/Library/Caches/com.apple.MobileGestalt.plist";
+
+  char last[96] = {};
+  bool had_marker = false;
+  if (FILE* f = fopen(marker.c_str(), "r")) {
+    had_marker = true;
+    if (!fgets(last, sizeof last, f)) last[0] = 0;
+    fclose(f);
+  }
+
+  // Ordinary iPad boots have no display-mode marker: leave their cache untouched unless an
+  // override is active or an earlier override marker must be cleared.
+  if (!phone() && !model_overridden()) {
+    if (!had_marker) return false;
+    if (unlink(cache.c_str()) == 0 || errno == ENOENT) {
+      unlink(marker.c_str());
+      return true;
+    }
+    return false;
+  }
+
+  char mode[96];
+  if (!model_overridden()) {
+    snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(),
+             dynamic_island ? " island" : "");
+  } else {
+    snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v2\n", width, height, display_scale(),
+             dynamic_island ? " island" : "", get().machine);
+  }
+  if (!had_marker || strcmp(last, mode) != 0) {
+    if (unlink(cache.c_str()) == 0 || errno == ENOENT) {
+      if (FILE* f = fopen(marker.c_str(), "w")) {
+        fputs(mode, f);
+        fclose(f);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 bool configure_display(const char* spec) {
   if (!phone()) return false;
   // PhoneDisplay rounds to even points from the stock aspect through 21:9, or 22.5:9
@@ -90,14 +169,15 @@ bool configure_display(const char* spec) {
   return false;
 }
 
-bool phone() { return strncmp(get().machine, "iPhone", 6) == 0; }
-bool homeview() { return strcmp(get().machine, "HomeAccessory17,1") == 0; }
+bool phone() { get(); return strncmp(g_root_machine, "iPhone", 6) == 0; }
+bool homeview() { get(); return strcmp(g_root_machine, "HomeAccessory17,1") == 0; }
 bool tv() {
-  return strncmp(get().machine, "AppleTV", 7) == 0 || homeview();
+  get();
+  return strncmp(g_root_machine, "AppleTV", 7) == 0 || homeview();
 }
-bool watch() { return strncmp(get().machine, "Watch", 5) == 0; }
-bool mac() { return strncmp(get().machine, "Mac", 3) == 0; }
+bool watch() { get(); return strncmp(g_root_machine, "Watch", 5) == 0; }
+bool mac() { get(); return strncmp(g_root_machine, "Mac", 3) == 0; }
 
-bool ios() { return phone() || strncmp(get().machine, "iPad", 4) == 0; }
+bool ios() { return phone() || strncmp(g_root_machine, "iPad", 4) == 0; }
 
 }  // namespace idroid::identity

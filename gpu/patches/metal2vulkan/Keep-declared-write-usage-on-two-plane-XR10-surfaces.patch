@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sun, 20 Dec 2026 16:44:03 -0800
+Subject: [PATCH] Keep declared write usage on two-plane XR10 surfaces
+
+The upstream runtime shares the alpha plane through same-format views
+(#119) and handles feedback reads (77ed8be83). Use its surface constructor
+also for unknown and mixed read/write usage, as required by reims-vgpu.
+Keep shader writes through a texture slot unsupported. Verify that refused
+writes leave both planes intact, check reads and nested views and exercise
+private and surface-backed four-colour fetches. Bump RUNTIME_VERSION for
+the additional accepted surface descriptors.
+
+Signed-off-by: Everett <everettjf@live.com>
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/README.md         |   7 +-
+ .../src/tests/storage_element.rs              |  36 +++-
+ .../src/tests/two_plane_targets.rs            | 161 +++++++++++-------
+ crates/metal2vulkan-runtime/src/texture.rs    |  36 ++--
+ crates/metal2vulkan/src/cache/mod.rs          |   2 +-
+ 5 files changed, 163 insertions(+), 79 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index e0700e8f2aa249d2bf9f5e6ec74a30cdd6b77d1e..e87fe78725f7b4ee34366fda24a08d37daa09ce6 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -4846,8 +4846,11 @@ all stores needed by the resumed rendering. Visibility queries and late stores k
+   that a kernel read, a pass cleared and a draw blended into, where the RX 7900 XTX lays both
+   planes in place and copies nothing. A view in the same format shares the surface's two
+   planes, including their copies where needed. A view in another format that shaders read or
+-  a pass renders is `Gap::TextureView` of `SecondPlane`. `ShaderWrite` usage is
+-  `Gap::TextureOverBuffer`.
++  a pass renders is `Gap::TextureView` of `SecondPlane`. A texture made with
++  `ShaderWrite` or unknown usage keeps that usage. Reads and rendering still reach both
++  planes. Metal on an M4 Pro can also write both planes from a kernel. The runtime has
++  no storage element for that write. A dispatch that writes through a texture slot
++  returns `Gap::StorageElement` of `Absent` and leaves the surface unchanged.
+ - A two-plane surface whose rows are not at the device's linear pitch is copied: the 3840 x 2160
+   `444f` surface of `YCBCR8_444_2P` a consumer's walk met, rows 4,096 and 8,192 bytes apart, is
+   copied for `Pitch` on every device measured (llvmpipe, RX 7900 XTX, Radeon 780M, RX 550,
+diff --git a/crates/metal2vulkan-runtime/src/tests/storage_element.rs b/crates/metal2vulkan-runtime/src/tests/storage_element.rs
+index d5e7d25bb5b5811fe2ed18c2679e4161cf3d8445..51fa143ace6fd633e0683028042aa05f65c3b492 100644
+--- a/crates/metal2vulkan-runtime/src/tests/storage_element.rs
++++ b/crates/metal2vulkan-runtime/src/tests/storage_element.rs
+@@ -189,8 +189,8 @@ pub(crate) mod on_device {
+     ) {
+         use crate::tests::chroma_pairs::on_device::buffer_of;
+         let _grant = device
+-            .grant_indices(IndexClass::Texture, 2, 4)
+-            .expect("four textures");
++            .grant_indices(IndexClass::Texture, 2, 8)
++            .expect("eight textures");
+         let write = state(device, library, "rrp_sw_write_f");
+         let mut bytes = [83; 192];
+         bytes[128..130].copy_from_slice(&[96, 160]);
+@@ -200,6 +200,17 @@ pub(crate) mod on_device {
+         let rgb = [160.0, 83.0, 96.0, 255.0].map(|x| x / 255.0);
+         let every =
+             TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE | TextureUsage::RENDER_TARGET;
++        // A b3a8 surface has a colour word and one alpha byte per texel.
++        // Metal can write both from a kernel (M4 Pro, macOS 27.2.1).
++        // The runtime has no storage element for that write.
++        let xr = PixelFormat::RGB10A82PXR10;
++        let mut words = [0u8; 256];
++        let code = (894u32 << 20) | (639 << 10) | 384;
++        words[..4].copy_from_slice(&code.to_le_bytes());
++        words[128] = 85;
++        let second = buffer_of(name, device, MemoryClass::Shared, &words);
++        let value = Some([1., 0.5, 0., 85. / 255.]);
++        let rw = TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE;
+         for (index, pf, want, usage) in [
+             (2, PixelFormat::YCBCR84202P, Some(converted), every),
+             (3, PixelFormat::RGB84202P, Some(rgb), every),
+@@ -210,9 +221,14 @@ pub(crate) mod on_device {
+                 TextureUsage::SHADER_WRITE,
+             ),
+             (5, PixelFormat::RGB84202P, None, TextureUsage::SHADER_WRITE),
++            (6, xr, value, TextureUsage::UNKNOWN),
++            (7, xr, value, rw),
++            (8, xr, value, every),
++            (9, xr, None, TextureUsage::SHADER_WRITE),
+         ] {
+             let mut d = TextureDescriptor::new(TextureType::Type2D, pf, 2, 2);
+             d.usage = usage;
++            let surface = if pf == xr { &second } else { &surface };
+             let texture = surface
+                 .new_ycbcr_texture(&d, Some(index), [(0, 64), (128, 64)], conversion)
+                 .unwrap_or_else(|e| panic!("{name}: {pf:?} of {usage:?}: {e}"));
+@@ -222,7 +238,16 @@ pub(crate) mod on_device {
+                 let got = out.contents().expect("a Shared buffer");
+                 // SAFETY: the 256-byte Shared buffer is alive and the dispatch finished.
+                 let got = unsafe { got.cast::<[f32; 4]>().as_ptr().read() };
+-                assert_eq!(got, want, "{name}: {pf:?} read");
++                if pf == xr {
++                    assert!(
++                        got.into_iter()
++                            .zip(want)
++                            .all(|(g, w)| (g - w).abs() <= 1e-6),
++                        "{name}: {pf:?} read {got:?}, expected {want:?}"
++                    );
++                } else {
++                    assert_eq!(got, want, "{name}: {pf:?} read");
++                }
+             }
+             let answer = dispatch(device, &write, &texture, out);
+             assert!(
+@@ -238,6 +263,11 @@ pub(crate) mod on_device {
+                 "{name}: {pf:?} of {usage:?}: {answer:?}"
+             );
+         }
++        let ptr = second.contents().expect("a Shared buffer");
++        // SAFETY: the 256-byte Shared buffer is alive and all commands finished.
++        let got = unsafe { ptr.cast::<[u8; 256]>().as_ptr().read() };
++        assert_eq!(got, words, "{name}: the refused writes changed the surface");
++        println!("{name}: XR10 surface reads and four refused writes, both planes unchanged");
+     }
+ 
+     /// Two kernels over the argument buffer at buffer 0, whose one member is a texture's 8-byte
+diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b22ae5f7f0 100644
+--- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
++++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+@@ -1274,6 +1274,8 @@ mod on_device {
+     /// texture and first view go. A kernel reads the surface's alpha bytes through it. A clear
+     /// through it reaches both planes, including where each needs a copy, and where the view
+     /// has render-target usage alone, which a kernel reads all the same where [`reads_unasked`].
++    /// Declaring shader writes or leaving the usage unknown still lets the
++    /// pass render both planes. The view answers the original usage.
+     #[test]
+     fn every_device_reads_and_renders_both_planes_through_a_surface_s_own_format_view() {
+         let Some(reads) = library(&engine_dir().join("fpv_swizzled_reads.ll")) else {
+@@ -1284,10 +1286,18 @@ mod on_device {
+             .collect();
+         let cleared = codes(CLEAR.map(|v| through_half(v as f32)));
+         each_device(Label::TwoPlaneSurfaceView, |name, _, device| {
+-            let _textures = (device.grant_indices(IndexClass::Texture, 1, 12))
++            let _textures = (device.grant_indices(IndexClass::Texture, 1, 30))
+                 .unwrap_or_else(|e| panic!("{name}: {e}"));
+             let queue = device.new_command_queue(1).expect("a queue");
+-            for (usage, base) in [(TARGET, 0), (TextureUsage::RENDER_TARGET, 6)] {
++            let render = TextureUsage::RENDER_TARGET;
++            let write = TextureUsage::SHADER_WRITE;
++            for (usage, base) in [
++                (TARGET, 0),
++                (render, 6),
++                (TextureUsage::UNKNOWN, 12),
++                (TARGET | write, 18),
++                (render | write, 24),
++            ] {
+                 for (index, apart) in FORMS {
+                     let first = base + index;
+                     let (buffer, original, at, rows) =
+@@ -1304,8 +1314,16 @@ mod on_device {
+                     };
+                     let parent = view(&original, first + 2);
+                     let child = view(&parent, first + 4);
+-                    let readable =
+-                        usage.contains(TextureUsage::SHADER_READ) || reads_unasked(&device, apart);
++                    for texture in [&original, &parent, &child] {
++                        assert_eq!(
++                            texture.descriptor().usage,
++                            usage,
++                            "{name}: the declared usage"
++                        );
++                    }
++                    let readable = usage.is_empty()
++                        || usage.contains(TextureUsage::SHADER_READ)
++                        || reads_unasked(&device, apart);
+                     assert_eq!(parent.two_plane(), readable, "{name}: the view's element");
+                     assert_eq!(child.two_plane(), readable, "{name}: its view's element");
+                     drop((original, parent));
+@@ -1329,6 +1347,7 @@ mod on_device {
+                     }
+                 }
+             }
++            println!("{name}: both planes through two views of each surface, five usages at both pitches");
+         });
+     }
+ 
+@@ -1665,68 +1684,92 @@ mod on_device {
+             let state = state(name, &device, &d);
+             let _textures = (device.grant_indices(IndexClass::Texture, 1, 2))
+                 .unwrap_or_else(|e| panic!("{name}: {e}"));
+-            let color0 = target(&device, 1);
+-            let usage = TextureUsage::RENDER_TARGET;
+-            let c1 = texture(&device, PixelFormat::RGBA16Float, usage);
+-            let c2 = texture(&device, PixelFormat::R32Float, usage);
+-            let c3 = texture(&device, PixelFormat::RGBA8Unorm, usage);
+-            let colors = [Some(&color0), Some(&c1), Some(&c2), Some(&c3)];
+-            let queue = device.new_command_queue(4).expect("a queue");
+-            let counters = device.counters();
++            for (surface_backed, view) in
++                [(false, false), (false, true), (true, false), (true, true)]
++            {
++                let mut backing = None;
++                let color0 = if surface_backed {
++                    let (buffer, texture, at, rows) =
++                        surface_texture(name, &device, TextureUsage::RENDER_TARGET, (1, true));
++                    backing = Some((buffer, at, rows));
++                    texture
++                } else {
++                    target(&device, 1)
++                };
++                let color0 = if view {
++                    color0
++                        .new_texture_view(TWO, TextureType::Type2D, 0..1, 0..1, Some(2))
++                        .unwrap_or_else(|e| panic!("{name}: {e}"))
++                } else {
++                    color0
++                };
++                let usage = TextureUsage::RENDER_TARGET;
++                let c1 = texture(&device, PixelFormat::RGBA16Float, usage);
++                let c2 = texture(&device, PixelFormat::R32Float, usage);
++                let c3 = texture(&device, PixelFormat::RGBA8Unorm, usage);
++                let colors = [Some(&color0), Some(&c1), Some(&c2), Some(&c3)];
++                let queue = device.new_command_queue(4).expect("a queue");
++                let counters = device.counters();
+ 
+-            for (case, same_pass_clear) in [("load-pass", false), ("clear-pass", true)] {
+-                let before = counters.metrics();
+-                if !same_pass_clear {
+-                    let cb = queue.command_buffer().expect("a clear command buffer");
+-                    let encoder = cb
+-                        .render_command_encoder(&pass(&colors, Some(CLEAR)))
+-                        .unwrap_or_else(|e| panic!("{name} {case} clear: {e}"));
++                for (case, same_pass_clear) in [("load-pass", false), ("clear-pass", true)] {
++                    let before = counters.metrics();
++                    if !same_pass_clear {
++                        let cb = queue.command_buffer().expect("a clear command buffer");
++                        let encoder = cb
++                            .render_command_encoder(&pass(&colors, Some(CLEAR)))
++                            .unwrap_or_else(|e| panic!("{name} {case} clear: {e}"));
++                        encoder.end_encoding();
++                        run(name, &cb);
++                    }
++                    let cb = queue.command_buffer().expect("a draw command buffer");
++                    let clear = same_pass_clear.then_some(CLEAR);
++                    let mut encoder = cb
++                        .render_command_encoder(&pass(&colors, clear))
++                        .unwrap_or_else(|e| panic!("{name} {case}: {e}"));
++                    encoder
++                        .set_render_pipeline_state(&state)
++                        .unwrap_or_else(|e| panic!("{name} {case}: {e}"));
++                    encoder
++                        .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
++                        .unwrap_or_else(|e| panic!("{name} {case} draw: {e}"));
+                     encoder.end_encoding();
+                     run(name, &cb);
+-                }
+-                let cb = queue.command_buffer().expect("a draw command buffer");
+-                let clear = same_pass_clear.then_some(CLEAR);
+-                let mut encoder = cb
+-                    .render_command_encoder(&pass(&colors, clear))
+-                    .unwrap_or_else(|e| panic!("{name} {case}: {e}"));
+-                encoder
+-                    .set_render_pipeline_state(&state)
+-                    .unwrap_or_else(|e| panic!("{name} {case}: {e}"));
+-                encoder
+-                    .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
+-                    .unwrap_or_else(|e| panic!("{name} {case} draw: {e}"));
+-                encoder.end_encoding();
+-                run(name, &cb);
+-                let after = counters.metrics();
+-                assert!(
+-                    after.attachment_loop_reads > before.attachment_loop_reads,
+-                    "{name} {case}: expected feedback-loop fallback draw"
+-                );
+-
+-                let words = read(&color0, 4);
+-                let bytes = plane_bytes(name, &device, &reads, &color0);
+-                for (i, &byte) in bytes.iter().enumerate() {
+-                    let (x, y) = (i as u32 % SIDE, i as u32 / SIDE);
+-                    let (color, top) = word(&words, i);
+-                    assert_eq!(top, 0, "{name} {case}: high bits at ({x}, {y})");
+-                    let got = (color, u32::from(byte));
+-                    let want = codes([
+-                        (x as f32 + 0.5 + r) * 0.5,
+-                        (y as f32 + 0.5 + g) * 0.5,
+-                        (1.0 + b) * 0.5,
+-                        (alpha_in - 0.5) * 0.5,
+-                    ]);
++                    let after = counters.metrics();
+                     assert!(
+-                        near(got, want),
+-                        "{name} {case}: ({x}, {y}): {got:?} vs {want:?}"
++                        after.attachment_loop_reads > before.attachment_loop_reads,
++                        "{name} {case}: expected feedback-loop fallback draw"
+                     );
++
++                    let (words, bytes) = match &backing {
++                        Some((buffer, at, rows)) => surface_planes(buffer, *at, *rows),
++                        None => (
++                            read(&color0, 4),
++                            plane_bytes(name, &device, &reads, &color0),
++                        ),
++                    };
++                    for (i, &byte) in bytes.iter().enumerate() {
++                        let (x, y) = (i as u32 % SIDE, i as u32 / SIDE);
++                        let (color, top) = word(&words, i);
++                        assert_eq!(top, 0, "{name} {case}: high bits at ({x}, {y})");
++                        let got = (color, u32::from(byte));
++                        let want = codes([
++                            (x as f32 + 0.5 + r) * 0.5,
++                            (y as f32 + 0.5 + g) * 0.5,
++                            (1.0 + b) * 0.5,
++                            (alpha_in - 0.5) * 0.5,
++                        ]);
++                        assert!(
++                            near(got, want),
++                            "{name} {case}: ({x}, {y}): {got:?} vs {want:?}"
++                        );
++                    }
+                 }
++                println!(
++                    "two_plane_four_color_fetch: {name}: surface={surface_backed}, view={view}, render_pass_inputs={}, both planes exact",
++                    device.core().render_pass_inputs
++                );
+             }
+-            println!(
+-                "two_plane_four_color_fetch: {name}: render_pass_inputs={}, both planes exact",
+-                device.core().render_pass_inputs
+-            );
+-            drop((color0, c1, c2, c3, state, queue));
++            drop(state);
+         });
+     }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index c626d5157775c778ecdd380f0df238664b424305..acc849a396f9dc09648735a0db42ee2e454596ed 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -12042,8 +12042,11 @@ impl Buffer {
+     /// [`DrawKind::FetchedAttachment`](crate::DrawKind::FetchedAttachment). A pass renders the
+     /// texture's colour words and its alpha plane, as two colour attachments, into the buffer's
+     /// bytes (or the copies' images, which go back to them).
+-    /// Its copies move its colour words alone, as Metal's do. A view in its own format reads and
+-    /// renders both planes. One that shaders read or a pass renders in another format is
++    /// Its copies move its colour words alone, as Metal's do. It keeps the requested usage,
++    /// including `ShaderWrite` and Metal's unknown usage. A shader write through a texture
++    /// slot is [`Gap::StorageElement`] at dispatch. The runtime has no storage element for
++    /// both planes. A view in its own format reads and renders both planes.
++    /// One that shaders read or a pass renders in another format is
+     /// [`Gap::TextureView`] of [`TextureViewKind::SecondPlane`].
+     ///
+     /// Err: [`Gap::TextureFormat`] for a format not held as its planes;
+@@ -12053,10 +12056,9 @@ impl Buffer {
+     /// [`Gap::YCbCrPlanes`] on a device whose limits hold no second-plane array
+     /// (`DeviceProfile::second_planes`) and for a swizzle other than each channel's own. Also
+     /// [`Gap::TextureOverBuffer`] for a texture
+-    /// other than 2D of one level, sample and slice, and for `RGB10A8_2P_XR10` with `ShaderWrite`
+-    /// usage (Metal's unknown usage included); for `RGB10A8_2P_XR10`, what [`Device::new_texture`]
+-    /// answers of a texture of the format ([`Gap::TwoPlaneUse`] among them); and what
+-    /// [`Buffer::new_texture`] answers of either plane's texture.
++    /// other than 2D of one level, sample and slice. For `RGB10A8_2P_XR10`, also what
++    /// [`Device::new_texture`] answers of a texture of the format ([`Gap::TwoPlaneUse`] among
++    /// them) and what [`Buffer::new_texture`] answers of either plane's texture.
+     pub fn new_ycbcr_texture(
+         &self,
+         descriptor: &TextureDescriptor,
+@@ -12196,18 +12198,16 @@ impl Buffer {
+     /// ([`TextureInner::alpha_plane`]). Each is the image [`Buffer::new_texture`] makes over the
+     /// buffer, in place where the device's linear image takes it and the counted copy elsewhere.
+     ///
+-    /// Err: [`Gap::TextureOverBuffer`] for shader-write usage (Metal's unknown usage included) and
+-    /// for a texture other than 2D of one level, sample and slice; what [`Device::new_texture`]
+-    /// answers of a texture of the format, and [`Buffer::new_texture`] of either plane's.
++    /// Err: [`Gap::TextureOverBuffer`] for a texture other than 2D of one level, sample and
++    /// slice. Also what [`Device::new_texture`] answers of a texture of the format, and
++    /// [`Buffer::new_texture`] of either plane's.
+     fn over_two_planes(
+         &self,
+         d: &TextureDescriptor,
+         index: Option<u32>,
+         planes: [(u64, u64); 2],
+     ) -> Result<Texture, Error> {
+-        let taken = usage_taken(d);
+-        if taken.contains(TextureUsage::SHADER_WRITE)
+-            || d.texture_type != TextureType::Type2D
++        if d.texture_type != TextureType::Type2D
+             || d.mipmap_level_count != 1
+             || d.sample_count != 1
+             || d.array_length != 1
+@@ -12218,11 +12218,19 @@ impl Buffer {
+         }
+         let device = self.device();
+         // The texture's own refusals come before its alpha plane is made.
+-        let (shape, plan, _) = device.prepare(d)?;
++        let (shape, plan, taken) = device.prepare(d)?;
+         plane_read(d, &plan)?;
++        // Keep the texture's usage. The alpha plane serves reads and rendering.
++        // Even a write-only texture checks both planes' layout. Give the internal
++        // texture a read usage, as for chroma above. Empty would mean every usage.
++        let uses = taken & (TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET);
+         let alpha = TextureDescriptor {
+             pixel_format: PixelFormat::R8Unorm,
+-            usage: taken & (TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET),
++            usage: if uses.is_empty() {
++                TextureUsage::SHADER_READ
++            } else {
++                uses
++            },
+             swizzle: TextureSwizzleChannels::DEFAULT,
+             ..*d
+         };
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index c9acf7b2697371c5101fdbca26cf65f813874b1f..fe31d87060d23ad53d76a6488038b396343823b9 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2707;
++pub const RUNTIME_VERSION: u32 = 2708;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

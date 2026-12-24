@@ -21,10 +21,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  3 files changed, 77 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 5018a4087fd74494cb049271257abc1695919482..3fe0b5065a6595cfca6278cb8f656b15ce853cef 100644
+index af38cb8cb5d0baaca5319da9ec3b08611b66d680..c040ecd0cce6b1602b0435501f0bbd15db44f07e 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -997,6 +997,28 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
+@@ -1049,6 +1049,28 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
  /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
  pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
  
@@ -53,7 +53,7 @@ index 5018a4087fd74494cb049271257abc1695919482..3fe0b5065a6595cfca6278cb8f656b15
  /// The feature device creation enables where the device reports it, for a vertex or
  /// post-tessellation vertex function's `[[clip_distance]]` and the render encoder's depth-range
  /// folding twin; the translator refuses clip distances on a device without it and the encoder
-@@ -1902,6 +1924,11 @@ unsafe fn query(
+@@ -2061,6 +2083,11 @@ unsafe fn query(
  
  /// Decides from what [`query`] read.
  pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
@@ -65,7 +65,7 @@ index 5018a4087fd74494cb049271257abc1695919482..3fe0b5065a6595cfca6278cb8f656b15
      if device.version < VERSION {
          return Err(BelowFloor {
              missing: vec![Missing::Version(device.version)],
-@@ -1927,7 +1954,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -2086,7 +2113,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
      for feature in REQUIRED.iter().chain(portability) {
          if *(feature.field)(&mut reported) == vk::TRUE {
              *(feature.field)(&mut features) = vk::TRUE;
@@ -74,7 +74,7 @@ index 5018a4087fd74494cb049271257abc1695919482..3fe0b5065a6595cfca6278cb8f656b15
              missing.push(Missing::Feature {
                  structure: feature.structure,
                  member: vulkan_name(feature.member),
-@@ -1935,6 +1962,11 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -2094,6 +2121,11 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
          }
      }
      for (name, value, needed) in limits(device) {
@@ -87,10 +87,10 @@ index 5018a4087fd74494cb049271257abc1695919482..3fe0b5065a6595cfca6278cb8f656b15
              missing.push(Missing::Limit {
                  name,
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 87a1c5c19051b1df83668a3efd25084c20dfe118..e24c23be337f23586ca498f950aafd1a7695a4e6 100644
+index 190784e476062a92b7ffcc07deb3e6380eadee61..4ce186ddafe754444520a584629a55554b64f68e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
-@@ -480,6 +480,44 @@ fn a_device_at_the_floor_is_above_it() {
+@@ -550,6 +550,44 @@ fn a_device_at_the_floor_is_above_it() {
      );
  }
  
@@ -136,7 +136,7 @@ index 87a1c5c19051b1df83668a3efd25084c20dfe118..e24c23be337f23586ca498f950aafd1a
  fn each_missing_feature_is_named() {
      const V11: &str = "VkPhysicalDeviceVulkan11Features";
 diff --git a/crates/metal2vulkan-runtime/src/tests/one_path.rs b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-index f23cb7d99fe3b1e1326982ac556a2871a23a937b..b48446e3747adcfd6efc1e37775fa6b83e712533 100644
+index 72edaba957a391f1cc783d452f623fb93c66b61c..08d158f6232a5f4201db36fca281295645e74b40 100644
 --- a/crates/metal2vulkan-runtime/src/tests/one_path.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/one_path.rs
 @@ -83,6 +83,12 @@ const DEVICE_TYPE: &[&str] = &["device_type", "deviceType"];

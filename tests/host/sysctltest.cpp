@@ -478,12 +478,55 @@ static void check_guest_copy() {
   vm::g_guest_hi = old_hi;
 }
 
+static void test_hw_optional_features() {
+  using namespace idroid::trap;
+  const uint64_t old_hi = idroid::vm::g_guest_hi;
+  idroid::vm::g_guest_hi = UINT64_MAX;
+  struct Case {
+    const char* name;
+    int32_t expected;
+  };
+  auto hwcap = [](unsigned long bit) { return getauxval(AT_HWCAP) & bit ? 1 : 0; };
+  const Case cases[] = {
+      {"hw.optional.AdvSIMD", 1},
+      {"hw.optional.AdvSIMD_HPFPCvt", hwcap(HWCAP_ASIMDHP)},
+      {"hw.optional.arm.FEAT_AES", hwcap(HWCAP_AES)},
+      {"hw.optional.arm.FEAT_PMULL", hwcap(HWCAP_PMULL)},
+      {"hw.optional.arm.FEAT_SHA1", hwcap(HWCAP_SHA1)},
+      {"hw.optional.arm.FEAT_SHA256", hwcap(HWCAP_SHA2)},
+      {"hw.optional.arm.FEAT_CRC32", hwcap(HWCAP_CRC32)},
+      {"hw.optional.arm.FEAT_RDM", hwcap(HWCAP_ASIMDRDM)},
+  };
+  // Exercise an 8-byte int64_t buffer (as .NET's cpufeatures.c passes to sysctlbyname)
+  // as well as a 4-byte int32_t buffer, and verify the returned length is 4 bytes.
+  for (const auto& tc : cases) {
+    const Entry* e = by_name(tc.name, strlen(tc.name));
+    char what[96];
+    snprintf(what, sizeof what, "%s exists and matches host HWCAP", tc.name);
+    if (!e) {
+      check(false, what);
+      continue;
+    }
+    int64_t v64 = 0;
+    uint64_t len = sizeof v64;
+    auto r1 = read_value(*e, reinterpret_cast<uint64_t>(&v64), reinterpret_cast<uint64_t>(&len));
+    int32_t v32 = -1;
+    uint64_t len32 = sizeof v32;
+    auto r2 = read_value(*e, reinterpret_cast<uint64_t>(&v32), reinterpret_cast<uint64_t>(&len32));
+    check(!r1.err && len == 4 && v64 == tc.expected &&
+              !r2.err && len32 == 4 && v32 == tc.expected,
+          what);
+  }
+  idroid::vm::g_guest_hi = old_hi;
+}
+
 int main() {
   struct sigaction sa{};
   sa.sa_sigaction = fault_handler;
   sa.sa_flags = SA_SIGINFO | SA_NODEFER;
   sigaction(SIGSEGV, &sa, nullptr);
   sigaction(SIGBUS, &sa, nullptr);
+  test_hw_optional_features();
   auto make_copy_in = [](GuestMem* m) {
     return [m](void* dst, uint64_t src, size_t n) -> bool {
       if (m->fail_copy_in || src != kLenAddr || n != sizeof(uint64_t)) return false;

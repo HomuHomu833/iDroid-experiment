@@ -11,15 +11,16 @@ Content-Transfer-Encoding: 8bit
 Signed-off-by: 枫秋秋秋秋秋 <cnmsgkqing@hotmail.com>
 Upstream-Status: Pending
 Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/rt_platform/render.rs                 | 93 +++++++++++++++++++
  1 file changed, 93 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index 60204195ceb9e60ec17ea67e0039bc2e422a5cb2..2bf0b11e70c7b5eb28ce9ce5e3a7b619f13a4205 100644
+index 220d773f638363e0cbba1a6990cb6374db30fe05..2789a74538b753737f20fe80f84e81193557f9e8 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -2851,6 +2851,99 @@ mod tests {
+@@ -3255,6 +3255,99 @@ mod tests {
          assert_eq!(drawn(&fixed, vec![strided(&[24])]), every(green));
      }
  

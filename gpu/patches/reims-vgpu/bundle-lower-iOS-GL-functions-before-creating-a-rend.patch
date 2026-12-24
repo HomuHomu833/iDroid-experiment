@@ -6,6 +6,7 @@ Subject: [PATCH] bundle: lower iOS GL functions before creating a render
 
 Upstream-Status: Pending
 Signed-off-by: LiangKam <lweijin87@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/src/RgfxGLLowering.cpp           | 28 +++++++++++++++++--
  guest/bundle/src/RgfxMetalDevice+Pipelines.mm | 26 +++++++++++++++++
@@ -95,7 +96,7 @@ index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3
  	if (!ok)
  		why = "the GL code generator made no module";
 diff --git a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
-index a8590e9b8ae00d9f58cb5f4d5b4def72a2c5dba6..0caf9ab79d3ce3c38bee4242f308a0b42914947e 100644
+index 1ca68fd1603410611c67733d2bdb027e771d3984..61e7c268390189099984cc06378b7b46d28927b8 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
 @@ -4,6 +4,8 @@
@@ -107,7 +108,7 @@ index a8590e9b8ae00d9f58cb5f4d5b4def72a2c5dba6..0caf9ab79d3ce3c38bee4242f308a0b4
  #include "RgfxLogOnce.hpp"
  
  #import "RgfxArgumentEncoder.h"
-@@ -800,6 +802,30 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
+@@ -818,6 +820,30 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
                              options:(MTLPipelineOption)options
                                error:(__autoreleasing NSError **)error
  {

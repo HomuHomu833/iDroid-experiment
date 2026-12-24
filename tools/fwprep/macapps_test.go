@@ -163,6 +163,108 @@ func TestMacApps(t *testing.T) {
 	}
 }
 
+// Files compressed by HFS+ keep their contents in an attribute (type 3) or the
+// resource fork (type 8).
+func TestMacAppsCompressedFiles(t *testing.T) {
+	const block = 4096
+	be := binary.BigEndian
+	text := bytes.Repeat([]byte("compressible "), 6000) // two chunks
+	rsrc := tableFork([][]byte{lzvnBytes(t, text[:decmpfsChunk]), lzvnBytes(t, text[decmpfsChunk:])})
+	want := map[string][]byte{"MacOS/Test": text, "MacOS/Empty": []byte("in the attribute")}
+	compress := func(attrs, extra bool) func([]byte) {
+		return func(raw []byte) {
+			record := func(name string) []byte {
+				leaf := raw[2*block : 3*block] // where appFixture puts both files
+				at := bytes.Index(leaf, utf16BE(name)) + 2*len(name)
+				return leaf[at : at+248]
+			}
+			fork := func(desc []byte, size, start, blocks int) {
+				be.PutUint64(desc, uint64(size))
+				be.PutUint32(desc[12:], uint32(blocks))
+				be.PutUint32(desc[16:], uint32(start))
+				be.PutUint32(desc[20:], uint32(blocks))
+			}
+			for _, name := range []string{"Test", "Empty"} {
+				r := record(name)
+				r[41] = hfsCompressed
+				clear(r[88:168])
+			}
+			copy(raw[8*block:], rsrc)
+			fork(record("Test")[168:], len(rsrc), 8, 1)
+			if extra {
+				fork(record("Empty")[168:], len(rsrc), 8, 1)
+			}
+			if !attrs {
+				return
+			}
+			// The attributes file: a header node and a leaf.
+			fork(raw[1024+352:], 2*block, 10, 2)
+			head, leaf := raw[10*block:], raw[11*block:]
+			head[8] = 1
+			be.PutUint32(head[24:], 1)
+			be.PutUint32(head[28:], 1)
+			be.PutUint16(head[32:], block)
+			be.PutUint32(head[36:], 2)
+			leaf[8] = 0xff
+			be.PutUint16(leaf[10:], 2)
+			at := 14
+			for i, a := range []struct {
+				id    uint32
+				value []byte
+			}{
+				{22, decmpfsAttr(8, len(text), nil)},
+				{23, decmpfsAttr(3, len(want["MacOS/Empty"]), zlibBytes(want["MacOS/Empty"]))},
+			} {
+				be.PutUint16(leaf[block-2*(i+1):], uint16(at))
+				name := utf16BE(decmpfsName)
+				be.PutUint16(leaf[at:], uint16(12+len(name)))
+				be.PutUint32(leaf[at+4:], a.id)
+				be.PutUint16(leaf[at+12:], uint16(len(name)/2))
+				copy(leaf[at+14:], name)
+				at += 14 + len(name)
+				be.PutUint32(leaf[at:], 0x10)
+				be.PutUint32(leaf[at+12:], uint32(len(a.value)))
+				copy(leaf[at+16:], a.value)
+				at += 16 + (len(a.value)+1)&^1
+			}
+			be.PutUint16(leaf[block-6:], uint16(at))
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		attrs, extra bool
+	}{
+		{"compressed files", true, false},
+		{"compressed files without their attribute", false, false},
+		{"a resource fork next to contents in the attribute", true, true},
+	} {
+		home, dir := appDownloads(t)
+		image := appFixture(t, "Test.app", "MacOS/Test", compress(tc.attrs, tc.extra))
+		if err := os.WriteFile(dir+"/Test.dmg", image, 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := unpackMacApps(home, "Test.dmg")
+		if !tc.attrs || tc.extra {
+			if !errors.Is(err, errDMGFormat) {
+				t.Fatal(tc.name, "accepted", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range want {
+			p := dir + "/Test/Test.app/Contents/" + name
+			if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("%s: %d bytes, want %d: %v", name, len(got), len(data), err)
+			}
+		}
+		if info, err := os.Stat(dir + "/Test/Test.app/Contents/MacOS/Test"); err != nil || info.Mode().Perm()&0100 == 0 {
+			t.Fatal("compressed program is not executable", err)
+		}
+	}
+}
+
 func TestMacAppsRecoverInterruptedExtraction(t *testing.T) {
 	home, dir := appDownloads(t)
 	stage := filepath.Join(home, "mac-apps.new")

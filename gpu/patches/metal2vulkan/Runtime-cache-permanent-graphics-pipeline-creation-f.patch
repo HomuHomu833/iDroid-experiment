@@ -32,10 +32,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 319 insertions(+), 52 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc86c2c77f 100644
+index 70d1398829ab6ea64855e1de93dc54b76a2a24e8..9ad41336caef076ed6902b789d8e0352f3acd8dd 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -1000,13 +1000,13 @@ impl Bare {
+@@ -1199,13 +1199,13 @@ impl Bare {
  /// The cell of one of a content's `VkPipeline`s: a main one ([`Cells::primary`],
  /// [`Cells::named`]), made by a state's [`RenderPipelineState::finish_pipeline`] call or by the
  /// first draw that needs it, or another ([`Cells::later`]), made by the first draw that takes it;
@@ -54,7 +54,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
      /// Whether a thread is making it.
      making: Mutex<bool>,
      /// Signalled when a make ends, made or failed: a draw waiting for it looks again.
-@@ -1109,24 +1109,76 @@ impl Drop for Making<'_> {
+@@ -1308,24 +1308,76 @@ impl Drop for Making<'_> {
      }
  }
  
@@ -138,7 +138,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
              return Ok(None);
          }
          *making = true;
-@@ -1136,17 +1188,18 @@ impl Main {
+@@ -1335,17 +1387,18 @@ impl Main {
          Ok(Some(host_time().saturating_sub(began)))
      }
  
@@ -162,7 +162,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
          }
          let began = host_time();
          let pipeline = self.waited(make)?;
-@@ -1160,8 +1213,8 @@ impl Main {
+@@ -1359,8 +1412,8 @@ impl Main {
          &self,
          make: impl FnOnce() -> Result<vk::Pipeline, Error>,
      ) -> Result<vk::Pipeline, Error> {
@@ -173,7 +173,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
          }
          let mut making = lock(&self.making);
          while *making {
-@@ -1174,27 +1227,37 @@ impl Main {
+@@ -1373,27 +1426,37 @@ impl Main {
              });
              making = (self.ended.wait(making)).unwrap_or_else(PoisonError::into_inner);
          }
@@ -220,7 +220,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
      }
  }
  
-@@ -2922,15 +2985,37 @@ impl RenderCompiled {
+@@ -3281,15 +3344,37 @@ impl RenderCompiled {
          let primary = (
              self.class(vk::PrimitiveTopology::TRIANGLE_LIST),
              &cells.primary,
@@ -260,7 +260,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
          }
          match failed {
              Some(error) => {
-@@ -3205,13 +3290,9 @@ impl RenderCompiled {
+@@ -3572,13 +3657,9 @@ impl RenderCompiled {
              return Ok(plain);
          };
          let make = || self.make_twin(class, raster, inputs);
@@ -277,8 +277,8 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
      }
  
      /// [`make_twinned`](Self::make_twinned) of the form `inputs` names, and, on a device without
-@@ -3222,8 +3303,9 @@ impl RenderCompiled {
-     /// other form's runs on one helper thread that lives only for this make, beside this form's
+@@ -3590,8 +3671,9 @@ impl RenderCompiled {
+     /// [`COMPILE_STACK`](crate::device::COMPILE_STACK), beside this form's
      /// on the calling thread, and the make takes as long as the longer of the two. Where the
      /// helper cannot start, the calling thread makes the other form after its own. Where the
 -    /// other's fails, this form's is given back and the error answered; where this form's fails,
@@ -289,7 +289,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
      fn make_formed(
          &self,
          class: vk::PrimitiveTopology,
-@@ -3250,14 +3332,9 @@ impl RenderCompiled {
+@@ -3620,14 +3702,9 @@ impl RenderCompiled {
              };
              (made, other)
          });
@@ -308,7 +308,7 @@ index 1fbd4b21c8e589570dcf2b991c77350043c101ce..389fb7f44fbf8960764c0e0760da05fc
  
      /// `make`, one form's make of a make of both ([`make_formed`](Self::make_formed)), for the
 diff --git a/crates/metal2vulkan-runtime/src/tests/main_cells.rs b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
-index b68a40e6ee19fade9ff682f64647be9cbf210b73..2215afd24be6ca6d3f172d8075be312ac7fdbbdf 100644
+index 5b5c6f2373735618dbe61c2c980d209703b60162..41fb146007a140e160d01cf721fa43ffe2951c60 100644
 --- a/crates/metal2vulkan-runtime/src/tests/main_cells.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
 @@ -2,10 +2,12 @@
@@ -337,7 +337,7 @@ index b68a40e6ee19fade9ff682f64647be9cbf210b73..2215afd24be6ca6d3f172d8075be312a
  use crate::Error;
  use ash::vk;
  use ash::vk::Handle;
-@@ -216,3 +218,191 @@ fn bare_vertex_reuses_untouched_lowering_only() {
+@@ -308,3 +310,191 @@ fn bare_vertex_reuses_untouched_lowering_only() {
          }
      ));
  }

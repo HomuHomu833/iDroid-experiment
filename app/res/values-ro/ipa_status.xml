@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="ipa_history">Istoric instalări IPA</string>
-    <string name="ipa_history_detail">Progres, înregistrare și rezultate de revenire</string>
+    <string name="ipa_history_detail">Progresul, înregistrarea și rezultatele restaurării</string>
     <string name="ipa_status_error">Nu s-a putut salva starea instalării.</string>
     <string name="ipa_none">Nu există încă instalări în acest mediu.</string>
     <string name="ipa_note">Înregistrarea nu verifică prima lansare. Poți închide acest panou cât timp instalarea continuă.</string>
@@ -28,6 +28,6 @@
     <string name="ipa_no_arm64">Această aplicație nu are suport ARM64. Selectează o versiune ARM64.</string>
     <string name="ipa_store_encrypted">App Store a criptat această aplicație. Selectează o versiune necriptată de la dezvoltator.</string>
     <string name="ipa_bad_info">Metadatele aplicației din Info.plist lipsesc sau sunt invalide.</string>
-    <string name="ipa_bad_payload">Payload trebuie să conțină exact o aplicație.</string>
+    <string name="ipa_bad_payload">Folderul Payload trebuie să conțină exact o aplicație.</string>
     <string name="ipa_no_receipt">Rezultatul instalării nu este disponibil. Verifică ecranul principal.</string>
 </resources>

@@ -48,10 +48,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  create mode 100644 crates/metal2vulkan-runtime/src/tests/announced_overs.rs
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 9ce89bc878a2db30cc511543ae636a1c3fd93f7e..7df7e7340754c1243e7e597a57e15093967eae87 100644
+index b8c2fda9ec09211d6db8385d771059a45f60ee47..8a1c97c74ef145d9e614cca67c29e6fc549b207a 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -2866,6 +2866,19 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -3289,6 +3289,19 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
      events, which track a write by the bytes of the buffer it names (a heap texture's texels lie as
      the device lays them, and a write of a Managed buffer names the block of its own bytes). An
      exported block takes neither (`Gap::HeapTexture`, `Refusal::ManagedCopyExported`).
@@ -72,10 +72,10 @@ index 9ce89bc878a2db30cc511543ae636a1c3fd93f7e..7df7e7340754c1243e7e597a57e15093
      one flag of each kind: in, after a `did_modify_range` over its range, by the commit that
      captures the range, after its copies into the device copy; and at its making, or where device
 diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
-index 64e498bc91878dbbd5f4a07489b377788dfc0d7b..5e687f4c3c12ca8fd870a84624e7a39b0d0af498 100644
+index cb91fc3c68abfa58da9dd6c77be634258fb45056..f5b4b9c42fe46faafb0db0236c613a47f85dd2de 100644
 --- a/crates/metal2vulkan-runtime/src/buffer.rs
 +++ b/crates/metal2vulkan-runtime/src/buffer.rs
-@@ -283,6 +283,10 @@ impl Device {
+@@ -327,6 +327,10 @@ impl Device {
                      };
                      let nanos = crate::host_time() - started;
                      (self.core().counters).timed(Part::ZeroWrite, length - from, nanos, false);
@@ -87,10 +87,10 @@ index 64e498bc91878dbbd5f4a07489b377788dfc0d7b..5e687f4c3c12ca8fd870a84624e7a39b
                          let part = Part::LongTakeZeroWrite;
                          (self.core().counters).timed(part, length - from, nanos, false);
 diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
-index 0b84e49fcedc841268d8fb270164530249d224a7..7057bd66e3f1b2e3966358fcc7b7183a013aec06 100644
+index d22ca2f8ca0f7c465ede6d03389e5038966c24aa..de05aac4cbf61a3a194ac60260ed0bf3c0b3c636 100644
 --- a/crates/metal2vulkan-runtime/src/error.rs
 +++ b/crates/metal2vulkan-runtime/src/error.rs
-@@ -238,6 +238,15 @@ pub enum Refusal {
+@@ -276,6 +276,15 @@ pub enum Refusal {
          /// The block named.
          block: BlockId,
      },
@@ -106,7 +106,7 @@ index 0b84e49fcedc841268d8fb270164530249d224a7..7057bd66e3f1b2e3966358fcc7b7183a
      /// A surface ([`Device::new_exported_surface`](crate::Device::new_exported_surface)) of no
      /// plane or of more than four, or whose pitch or start multiple is 0, or whose multiples and
      /// texels have no common multiple in 64 bits; an import of Direct3D 11 textures as a surface
-@@ -3393,6 +3402,11 @@ impl fmt::Display for Refusal {
+@@ -3888,6 +3897,11 @@ impl fmt::Display for Refusal {
                  "an acquire or a release of block {}, which is not exported",
                  block.get()
              ),
@@ -119,10 +119,10 @@ index 0b84e49fcedc841268d8fb270164530249d224a7..7057bd66e3f1b2e3966358fcc7b7183a
                  planes,
                  pitch_multiple,
 diff --git a/crates/metal2vulkan-runtime/src/error/basis.rs b/crates/metal2vulkan-runtime/src/error/basis.rs
-index b0f2f7250e4b5b4ab9cf256099c92291c9177453..83b6bb0e531cffdd4bd58c2c002fb965a90ef4b6 100644
+index b28e4f78386283fdda157221daac8885654cdc57..a23c0b200f40b727abd4823c4c0f5ce2b3b9bdd5 100644
 --- a/crates/metal2vulkan-runtime/src/error/basis.rs
 +++ b/crates/metal2vulkan-runtime/src/error/basis.rs
-@@ -19,6 +19,7 @@ impl Refusal {
+@@ -22,6 +22,7 @@ impl Refusal {
              Refusal::ManagedCopyExported { .. } => RefusalBasis::Ours,
              Refusal::ZeroRangePastBlock { .. } => RefusalBasis::Ours,
              Refusal::ZeroRangeShared { .. } => RefusalBasis::Ours,
@@ -186,23 +186,23 @@ index 5708ea8809d2bd55cbc16d6bc4d1adbd1a69121b..efdc5e51f240a6132298523ee95cbdfc
      /// ([`Device::new_exported_block`]) are done, and the runtime's commands may now read them.
      /// The consumer calls it once the other API's work that wrote the block has completed (its
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 157337788015ef30a404ee756e458c42c2bfd570..7d759863265a4ba6743ccec091628f70bd4478c6 100644
+index 73455433003626bfdbd295df1b4fea8ecee08f32..c472fae4a04dfebfb95ff83e0284c44b1206930e 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -746,6 +746,9 @@ pub(crate) struct Block {
+@@ -886,6 +886,9 @@ pub(crate) struct Block {
+     /// are gone. `None` for every other block.
+     #[cfg(unix)]
      pub(crate) dma_buf: Option<std::os::fd::OwnedFd>,
-     /// Live indexed textures and views in this heap block, by padded plane format.
-     pub(crate) padded_planes: [AtomicUsize; 2],
 +    /// Of a Shared block whose host writes the consumer announces
 +    /// ([`crate::Block::announce_host_writes`]): set once, from then on.
 +    pub(crate) announced: AtomicBool,
  }
  
  impl Block {
-@@ -763,9 +766,16 @@ impl Block {
+@@ -903,9 +906,16 @@ impl Block {
+             aliases: None,
              #[cfg(unix)]
              dma_buf: None,
-             padded_planes: Default::default(),
 +            announced: AtomicBool::new(false),
          }
      }
@@ -216,35 +216,35 @@ index 157337788015ef30a404ee756e458c42c2bfd570..7d759863265a4ba6743ccec091628f70
      /// A public call handed out a device address of the block's memory, where a shader may write
      /// through it outside every bound slot: an exported block is marked, and counted at the first
      /// (`Metrics::exported_blocks_addressed`).
-@@ -792,6 +802,7 @@ impl Block {
+@@ -939,6 +949,7 @@ impl Block {
+             aliases: None,
              #[cfg(unix)]
              dma_buf: None,
-             padded_planes: Default::default(),
 +            announced: AtomicBool::new(false),
          }
      }
  
-@@ -818,6 +829,7 @@ impl Block {
+@@ -965,6 +976,7 @@ impl Block {
+             aliases: None,
              #[cfg(unix)]
              dma_buf: None,
-             padded_planes: Default::default(),
 +            announced: AtomicBool::new(false),
          }
      }
  }
-@@ -4278,6 +4290,7 @@ pub(crate) fn sparse_block(
+@@ -5137,6 +5149,7 @@ pub(crate) fn sparse_block(
+         aliases: None,
          #[cfg(unix)]
          dma_buf: None,
-         padded_planes: Default::default(),
 +        announced: AtomicBool::new(false),
      }
  }
  
 diff --git a/crates/metal2vulkan-runtime/src/over.rs b/crates/metal2vulkan-runtime/src/over.rs
-index 32a73f8ce24f504b283b719a755181a2fad1007f..37313f0e1d0d48124062bfd3107782b92d6dfd77 100644
+index 193b695a8643b8adf24531beb9b3abe318ecda4c..ca4a731d565a1de23e73f6c2d23a2bbbec5b64af 100644
 --- a/crates/metal2vulkan-runtime/src/over.rs
 +++ b/crates/metal2vulkan-runtime/src/over.rs
-@@ -754,11 +754,9 @@ struct Kept {
+@@ -846,11 +846,9 @@ struct Kept {
      owed: Option<u64>,
  }
  
@@ -260,10 +260,10 @@ index 32a73f8ce24f504b283b719a755181a2fad1007f..37313f0e1d0d48124062bfd3107782b9
  /// the next submission that leans on the leading copy for it, and a submission that only reads
  /// it copies nothing. The events: the texture's making; the other API's writes, which
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 82112cedc188330d3bd9498edb7faeef5fa99c21..3cddab4f3982905c5e7b71ae3ee8c5f7768662cc 100644
+index 861a48cf08baace4758ecece4e53cd50df3a260e..fbb8580e09166596543edd2ca228d81051fe92b9 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -1930,7 +1930,7 @@ impl Work {
+@@ -1976,7 +1976,7 @@ impl Work {
          let (buffer, base) = block.memory.range(0);
          let held = Held::Block(Arc::clone(block));
          self.fill(core, held, buffer, base + offset, base + end)?;
@@ -452,43 +452,43 @@ index 0000000000000000000000000000000000000000..ccf12554a028fb8c4563356706c145e9
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 65f80abe5db8e0b70471048aa52d02431aaf367e..63affc2cd3394f77b8334bcce17f17b17b3addec 100644
+index 862ebb3fac33d08b045fac328e12d41db8b73c0b..225bcdf0affaf22dc64d274209a7d50705cdedc1 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -115,6 +115,7 @@ labels! {
-     AllocationRetryShared = "allocation_retry_shared",
+@@ -152,6 +152,7 @@ labels! {
      AllocationSites = "allocation_sites",
      AlphaTest = "alpha_test",
+     AlphaToOne = "alpha_to_one",
 +    AnnouncedOvers = "announced_overs",
      ArgumentSampling = "argument_sampling",
      ArgumentSamplingAlike = "argument_sampling_alike",
      ArgumentSamplingConstexprTable = "argument_sampling_constexpr_table",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index b75f3ac5da7ffed5548aad88b25ec0481025ad8a..10acf73bdddb3ebccd41542b4a9adf7e75b78642 100644
+index bc5040f4961ad3641446b2499f83ed9ad4ecdd82..06bbd7a6712965d296345ed920cea3151ce20529 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -4,6 +4,7 @@ mod aliased_encoders;
- #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+@@ -5,6 +5,7 @@ mod aliased_encoders;
  mod allocation_retries;
  mod alpha_test;
+ mod alpha_to_one;
 +mod announced_overs;
  mod argument_sampling;
  mod argument_tier;
  mod arrays;
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index c677e0d1f6470775a18ab1ff3f053165f4366e83..241b3f2a4534af3e285ecca1b6db9da97743aeb9 100644
+index 3be8498d73f3516facf3aecfdadd1dd8e80c7cdc..d44dc004350c27d49c1730effa5a1258ed81025f 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -3347,7 +3347,7 @@ impl Device {
-             let image = Arc::clone(texture.inner.imaged());
+@@ -3658,7 +3658,7 @@ impl Device {
              (buffer.over_entries()).add(texture.inner.id, image, copy, copy.range);
+             core.work.list_over(buffer);
          }
 -        // Over a block no host write reaches, the submissions keep what changes its bytes
 +        // Over a block whose writes are all known, the submissions keep what changes its bytes
          // (`crate::over::PrivateOvers`).
          if let Some((buffer, copy)) = texture.copied_over().filter(|(_, copy)| copy.on_events) {
              core.work
-@@ -8693,6 +8693,14 @@ impl Texture {
+@@ -9470,6 +9470,14 @@ impl Texture {
              let texel = u64::from(copy.unit.bytes);
              let start = place.offset + y * place.bytes_per_row + x * texel;
              let span = (height - 1) * place.bytes_per_row + width * texel;
@@ -500,10 +500,10 @@ index c677e0d1f6470775a18ab1ff3f053165f4366e83..241b3f2a4534af3e285ecca1b6db9da9
 +                    .work
 +                    .private_changed(block.memory.id, (at, at + span));
 +            }
-             return named.buffer.did_modify_range(start, span);
+             return named.buffer.modify_only(start, start + span);
          }
          let core = &inner.core;
-@@ -10279,7 +10287,7 @@ pub(crate) trait TextureObject {
+@@ -11184,7 +11192,7 @@ pub(crate) trait TextureObject {
              shared: named.buffer.is_shared(),
              class: device_copy.is_none().then_some(block.memory.class),
              imported: device_copy.is_none() && block.memory.imported(),
@@ -512,7 +512,7 @@ index c677e0d1f6470775a18ab1ff3f053165f4366e83..241b3f2a4534af3e285ecca1b6db9da9
              draw_rows: false,
              kind: OverCopyKind {
                  cause,
-@@ -11715,7 +11723,7 @@ pub(crate) struct OverCopy {
+@@ -12670,7 +12678,7 @@ pub(crate) struct OverCopy {
      /// The bytes shaders reach are in an imported block (`Metrics::over_copies_imported`).
      pub(crate) imported: bool,
      /// The bytes shaders reach are in a block no host write reaches
@@ -522,15 +522,15 @@ index c677e0d1f6470775a18ab1ff3f053165f4366e83..241b3f2a4534af3e285ecca1b6db9da9
      pub(crate) on_events: bool,
      /// A copy in a draw at slots the texture's rows would serve takes, or a leading copy where
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index a64f00fa7813e5f619198e27b8a34d20f2939b1e..7c09ba70840f7502d6f63727f24fb0d4f68cc805 100644
+index 8d245f5afb49e2f555a2768350545661e3d689ac..dcd2d8d076e3bc162e832b07bc7a5a5f79c8dd04 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 638;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 646;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2643;
-+pub const RUNTIME_VERSION: u32 = 2644;
+-pub const RUNTIME_VERSION: u32 = 2696;
++pub const RUNTIME_VERSION: u32 = 2697;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

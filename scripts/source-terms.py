@@ -27,9 +27,10 @@ def terms(text):
     m = re.search(r'(?im)^.*copyright', text)
     if not m:
         return None
-    start = text.rfind('\n', 0, m.start()) + 1
-    opened = text.rfind('/*', 0, m.start())
-    in_block = opened >= 0 and text.find('*/', opened, m.start()) < 0
+    start = m.start()
+    opened = text.rfind('/*', 0, start)
+    in_block = (text[start:m.end()].lstrip().startswith('/*') or
+                (opened >= 0 and text.find('*/', opened, start) < 0))
     lines = []
     for line in text[start:].splitlines():
         if not in_block and not COMMENT.match(line):

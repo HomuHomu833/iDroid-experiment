@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zzkkkz <aaaccc2001@outlook.com>
+Date: Wed, 16 Dec 2026 20:04:06 +0800
+Subject: [PATCH] Test two-plane multiply outside the input attachment slots
+
+The new base handles this multiply in fixed function on every device.
+Verify its colour and alpha state and contrast it with destination-over,
+which needs the feedback loop for the plane outside the input slots.
+
+Upstream-Status: Pending
+Signed-off-by: Misaka-Zhao <129380099+Misaka-Zhao@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../tests/engine_extended_range/targets.rs    | 124 ++++++++++++++++++
+ 1 file changed, 124 insertions(+)
+
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index 8c5c42804b2468bafa02c83f6c588a262d118a4a..caa14412669004d69318c86badb9f000572efc3d 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -3047,3 +3047,127 @@ fn tile_image_source_in_reads_both_planes_without_subpass_descriptors() {
+     inputs.input_attachments.remove(&2);
+     assert!(compile_with(&bc, "rt6_fill_rgba16float", p, &inputs).is_err());
+ }
++
++/// Colour four has no input slot. Its multiply is fixed function, while
++/// destination-over reads the alpha plane through the feedback loop.
++#[test]
++fn two_plane_multiply_at_color_slot_4_keeps_fixed_blend_on_mixed_profile() {
++    use crate::device::requirements::VkFeature;
++    use crate::device::{Device, VkExtension};
++    use crate::metal::{BlendFactor as F, BlendOperation as O};
++    use crate::pipeline::artifact::PrecisionNote;
++    use vk::BlendFactor as V;
++    let groups = match llvm_assemble(&engine_dir().join("color_groups.ll")) {
++        Ok(b) => b,
++        Err(AssembleError::Missing(why)) => {
++            eprintln!("SKIPPED: {why}");
++            return;
++        }
++        Err(AssembleError::Rejected(why)) => panic!("llvm-as rejected color_groups.ll: {why}"),
++    };
++    let mut desc = crate::pipeline::testing::description("lavapipe").expect("lavapipe");
++    desc.extensions
++        .insert(VkExtension::ExtAttachmentFeedbackLoopLayout);
++    desc.features
++        .insert(VkFeature::AttachmentFeedbackLoopLayout);
++    desc.extensions
++        .insert(VkExtension::ExtRasterizationOrderAttachmentAccess);
++    desc.features
++        .insert(VkFeature::RasterizationOrderColorAttachmentAccess);
++    desc.features
++        .remove(&VkFeature::ShaderTileImageColorReadAccess);
++    let device = Device::from_queries(desc).expect("mixed device");
++    let mixed = device.profile().clone();
++
++    let mut r = RenderLinkInputs::new();
++    for attachment in &mut r.color_attachments[..4] {
++        *attachment = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
++    }
++    let mut mul = ColorAttachmentDescriptor::new(PixelFormat::RGB10A82PXR10);
++    mul.blending_enabled = true;
++    mul.source_rgb_blend_factor = F::DestinationColor;
++    mul.destination_rgb_blend_factor = F::Zero;
++    mul.rgb_blend_operation = O::Add;
++    mul.source_alpha_blend_factor = F::DestinationColor;
++    mul.destination_alpha_blend_factor = F::Zero;
++    mul.alpha_blend_operation = O::Add;
++    r.color_attachments[4] = Some(mul);
++
++    let mut inputs = fragment_inputs(&r, &mixed);
++    inputs.input_attachments =
++        crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, &mixed);
++    crate::pipeline::color_writes::add_plane_inputs(&mut inputs);
++    assert!(
++        !inputs.input_attachments.contains_key(&4),
++        "slot 4 sits past IN_PLACE_COLORS: {:?}",
++        inputs.input_attachments
++    );
++
++    let v = compile(&groups, "cg_cover", &mixed).expect("vertex");
++    let f = compile_with(&groups, "cg_five", &mixed, &inputs)
++        .expect("slot-4 two-plane multiply must fall back to fixed-function blend");
++    assert!(
++        f.interface.in_place_colors.is_empty(),
++        "slot-4 fixed multiply uses no in-place color"
++    );
++    assert!(
++        f.precision
++            .contains(&PrecisionNote::ExtendedRangeBlendWindow),
++        "slot-4 fixed multiply notes ExtendedRangeBlendWindow"
++    );
++    let l = link(&[&v, &f], &render(&r), &mixed).expect("slot-4 two-plane multiply link");
++    let states = &l.graphics.as_ref().expect("graphics").color_attachments;
++    let rgb = states[4]
++        .expect("slot-4 color attachment")
++        .blend
++        .expect("slot-4 fixed multiply blend");
++    assert_eq!(
++        (rgb.src_color, rgb.dst_color, rgb.color_op),
++        (V::SRC_ALPHA, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD)
++    );
++    assert_eq!((rgb.src_alpha, rgb.dst_alpha), (V::ZERO, V::ZERO));
++    let alpha = states[5]
++        .expect("slot-5 alpha plane attachment")
++        .blend
++        .expect("slot-5 alpha plane blend");
++    assert_eq!(
++        (alpha.src_color, alpha.dst_color, alpha.color_op),
++        (V::DST_COLOR, V::ZERO, vk::BlendOp::ADD)
++    );
++    for s in [&*v, &*f] {
++        let w = relocate(s, &l.table).expect("relocate");
++        check_words_valid(&w, &s.requirements, &mixed).expect("slot-4 multiply L3");
++    }
++
++    let mut dst_over = r.clone();
++    let c4 = dst_over.color_attachments[4].as_mut().unwrap();
++    c4.source_rgb_blend_factor = F::OneMinusDestinationAlpha;
++    c4.destination_rgb_blend_factor = F::One;
++    c4.source_alpha_blend_factor = F::OneMinusDestinationAlpha;
++    c4.destination_alpha_blend_factor = F::One;
++    let mut dst_inputs = fragment_inputs(&dst_over, &mixed);
++    dst_inputs.input_attachments = crate::pipeline::color_writes::input_attachments(
++        &dst_over.color_attachments,
++        false,
++        &mixed,
++    );
++    crate::pipeline::color_writes::add_plane_inputs(&mut dst_inputs);
++    let fetched = compile_with(&groups, "cg_five", &mixed, &dst_inputs)
++        .expect("the feedback loop can read alpha outside the input slots");
++    assert!(fetched
++        .precision
++        .contains(&PrecisionNote::ExtendedRangeFetch));
++    assert!(fetched
++        .interface
++        .push
++        .fields
++        .iter()
++        .any(|x| x.field == crate::pipeline::sym::PushField::FetchedPlane { color: 4 }));
++    let linked = link(&[&v, &fetched], &render(&dst_over), &mixed).expect("link destination-over");
++    assert!(linked.graphics.as_ref().unwrap().color_attachments[4]
++        .unwrap()
++        .blend
++        .is_none());
++    let w = relocate(&fetched, &linked.table).expect("relocate destination-over");
++    check_words_valid(&w, &fetched.requirements, &mixed).expect("slot-4 destination-over L3");
++}

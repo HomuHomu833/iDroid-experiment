@@ -172,4 +172,70 @@ final class CameraYuv {
             at += dy * n;
         }
     }
+
+    /** EXIF orientation tag rotation in clockwise degrees (matching android.media.ExifInterface). */
+    static int exifRotationDegrees(int exifOrientation) {
+        switch (exifOrientation) {
+            case 6: // ORIENTATION_ROTATE_90
+            case 7: // ORIENTATION_TRANSVERSE
+                return 90;
+            case 3: // ORIENTATION_ROTATE_180
+            case 4: // ORIENTATION_FLIP_VERTICAL
+                return 180;
+            case 8: // ORIENTATION_ROTATE_270
+            case 5: // ORIENTATION_TRANSPOSE
+                return 270;
+            default:
+                return 0;
+        }
+    }
+
+    /** Whether the EXIF orientation tag includes a horizontal mirror before rotation. */
+    static boolean exifFlipHorizontal(int exifOrientation) {
+        return exifOrientation == 2 || exifOrientation == 4
+                || exifOrientation == 5 || exifOrientation == 7;
+    }
+
+    /**
+     * Converts two consecutive ARGB_8888 rows of even width {@code w} into two Y rows and
+     * one interleaved CbCr row using video-range (420v) ITU-R BT.601 coefficients
+     * (Y in [16, 235], Cb/Cr in [16, 240]) to match the guest's StillImage format.
+     */
+    static void argbRowPairToNv12(int[] twoRows, int w, byte[] dst, int yOff, int uvOff) {
+        int yOff2 = yOff + w;
+        for (int x = 0; x < w; x += 2) {
+            int p00 = twoRows[x];
+            int p01 = twoRows[x + 1];
+            int p10 = twoRows[w + x];
+            int p11 = twoRows[w + x + 1];
+
+            int r00 = (p00 >> 16) & 0xff, g00 = (p00 >> 8) & 0xff, b00 = p00 & 0xff;
+            int r01 = (p01 >> 16) & 0xff, g01 = (p01 >> 8) & 0xff, b01 = p01 & 0xff;
+            int r10 = (p10 >> 16) & 0xff, g10 = (p10 >> 8) & 0xff, b10 = p10 & 0xff;
+            int r11 = (p11 >> 16) & 0xff, g11 = (p11 >> 8) & 0xff, b11 = p11 & 0xff;
+
+            dst[yOff + x] = (byte) luma(r00, g00, b00);
+            dst[yOff + x + 1] = (byte) luma(r01, g01, b01);
+            dst[yOff2 + x] = (byte) luma(r10, g10, b10);
+            dst[yOff2 + x + 1] = (byte) luma(r11, g11, b11);
+
+            int ra = (r00 + r01 + r10 + r11 + 2) >> 2;
+            int ga = (g00 + g01 + g10 + g11 + 2) >> 2;
+            int ba = (b00 + b01 + b10 + b11 + 2) >> 2;
+
+            int cb = ((-9714 * ra - 19070 * ga + 28784 * ba + 32768) >> 16) + 128;
+            int cr = ((28784 * ra - 24103 * ga - 4681 * ba + 32768) >> 16) + 128;
+
+            dst[uvOff + x] = (byte) clampRange(cb, 16, 240);
+            dst[uvOff + x + 1] = (byte) clampRange(cr, 16, 240);
+        }
+    }
+
+    private static int luma(int r, int g, int b) {
+        return clampRange(16 + ((16829 * r + 33039 * g + 6416 * b + 32768) >> 16), 16, 235);
+    }
+
+    private static int clampRange(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
 }

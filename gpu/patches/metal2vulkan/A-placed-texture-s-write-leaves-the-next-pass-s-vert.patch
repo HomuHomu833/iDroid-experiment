@@ -31,20 +31,21 @@ Textures over buffers and in surfaces still count as memory.
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: 茗菡 <zheyzxm@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/encoder.rs    |   7 +-
- .../src/render_encoder.rs                     |  48 +++++---
+ .../src/render_encoder.rs                     |  67 +++++++----
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../src/tests/vertex_waits.rs                 | 106 +++++++++++++++++-
  crates/metal2vulkan-runtime/src/texture.rs    |  22 ++--
  crates/metal2vulkan-runtime/src/unseen.rs     |  50 +++++++--
- 6 files changed, 190 insertions(+), 44 deletions(-)
+ 6 files changed, 202 insertions(+), 51 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index b428faa345236f316c363644c2f22885a2463d72..724f85879a6cdb75737c82bbdf9a78ae94ea3303 100644
+index 0137b4d05c66258611b6c6d35e51c7d648aa2372..ae316817bc0e26c22418934cd7be4fcb10a73979 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -2901,7 +2901,6 @@ impl Building {
+@@ -3478,7 +3478,6 @@ impl Building {
      /// barrier (`crate::unseen`): the textures at its slots by name, and anything else, a resource
      /// declared beside them or one reached through an address among it, as memory.
      fn unseen_dispatch(&mut self, interface: &Interface, accesses: &Accesses<'_>) {
@@ -52,41 +53,51 @@ index b428faa345236f316c363644c2f22885a2463d72..724f85879a6cdb75737c82bbdf9a78ae
          let memory = interface.writes_unbound
              || (interface.buffers.iter()).any(|(_, access)| access.writes())
              || (accesses.declared.iter()).any(|(_, access, ..)| access.writes());
-@@ -2913,9 +2912,9 @@ impl Building {
+@@ -3490,9 +3489,9 @@ impl Building {
              let Some(Some(texture)) = accesses.textures.get(slot as usize) else {
                  continue;
              };
 -            match texture.bytes_alone(aliased) {
--                true => self.unseen.texture(texture.hazard_id()),
--                false => self.unseen.memory(),
+-                true => self.unordered().unseen.texture(texture.hazard_id()),
+-                false => self.unordered().unseen.memory(),
 +            match texture.bytes_alone() {
-+                Some(placed) => self.unseen.texture(texture.hazard_id(), placed),
-+                None => self.unseen.memory(),
++                Some(placed) => self.unordered().unseen.texture(texture.hazard_id(), placed),
++                None => self.unordered().unseen.memory(),
              }
          }
      }
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index ef6fee0202eb54b8b955d01fd7612ccebda46d80..d8011e8482dc998c11410b5a385e4878c8643d4d 100644
+index 032cb89c900880f1523abf89509f7fd1706d26e8..e8f475b5967e534ead4d14e1c626329f3d7f4116 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -133,7 +133,7 @@
+@@ -146,7 +146,7 @@
  //! are the device's ([`PrecisionNote::DeviceDepthBias`]); a state that tests or writes depth
  //! carries [`PrecisionNote::DepthDenormals`].
  
 -use crate::alias;
 +use crate::alias::{self, Placement};
+ use crate::away::{self, Away};
  use crate::buffer::{Buffer, BufferInner, BufferObject};
- use crate::command::{Building, CommandBuffer, Unbound};
- use crate::counters::{home_moves, Gauge, Metric};
-@@ -5124,14 +5124,12 @@ impl RenderCommandEncoder {
-             || factors.is_some_and(|(buffer, _)| buffer.managed_overs().is_some())
-             || (patch_buffers.iter().flatten()).any(|buffer| buffer.managed_overs().is_some())
-             || overs;
+ use crate::command::{Building, CommandBuffer, LastDraw, Unbound};
+@@ -6302,11 +6302,11 @@ impl RenderCommandEncoder {
+         if deferred && own_inputs {
+             self.use_inputs()?;
+         }
 -        self.vertex_waits(commands)?;
 +        let [patch_indices, control_points] = patch_buffers;
 +        let read = [index_buffer, arguments, patch_indices, control_points];
 +        self.vertex_waits(commands, read)?;
-         self.draw_aliases()?;
+         if self.core.heap_ids.any_linked() {
+-            let [patch_indices, control_points] = patch_buffers;
+-            let reads = [index_buffer, arguments, patch_indices, control_points];
+-            self.draw_aliases(reads, commands)?;
++            self.draw_aliases(read, commands)?;
+         }
+         if self.samples_away || self.declared.samples_away != 0 {
+             self.sampled_away()?;
+@@ -6320,11 +6320,7 @@ impl RenderCommandEncoder {
+             self.building().count(Metric::ColorlessAttachmentReads);
+         }
          match each {
 -            true => {
 -                let [patch_indices, control_points] = patch_buffers;
@@ -97,23 +108,7 @@ index ef6fee0202eb54b8b955d01fd7612ccebda46d80..d8011e8482dc998c11410b5a385e4878
              false => {
                  self.clear_attachment_reads();
                  self.overs_after(commands);
-@@ -6980,12 +6978,11 @@ impl RenderCommandEncoder {
-             building.unseen.memory();
-             return;
-         }
--        let aliased = building.aliased();
-         let resolves = pass.resolving.then(|| pass.resolves()).into_iter().flatten();
-         for texture in (pass.targets().map(|t| &t.texture)).chain(resolves.map(|r| &r.texture)) {
--            match texture.bytes_alone(aliased) {
--                true => building.unseen.texture(texture.hazard_id()),
--                false => building.unseen.memory(),
-+            match texture.bytes_alone() {
-+                Some(placed) => building.unseen.texture(texture.hazard_id(), placed),
-+                None => building.unseen.memory(),
-             }
-         }
-     }
-@@ -6996,16 +6993,36 @@ impl RenderCommandEncoder {
+@@ -8640,16 +8636,36 @@ impl RenderCommandEncoder {
      /// One may where it writes
      /// (`Draws::vertex_writes`), as the command may still read what it writes over; where the
      /// state's vertex stages read textures at all (`Draws::vertex_textures`) and one of those at
@@ -130,7 +125,7 @@ index ef6fee0202eb54b8b955d01fd7612ccebda46d80..d8011e8482dc998c11410b5a385e4878
 +    fn vertex_waits(&mut self, commands: bool, read: [Option<&Buffer>; 4]) -> Result<(), Error> {
          let building = (self.building.as_ref())
              .expect("an encoder holds its command buffer's recording until it ends");
-         let unseen = &building.unseen;
+         let unseen = building.unseen();
          if unseen.vertices_wait() {
              return Ok(());
          }
@@ -154,21 +149,63 @@ index ef6fee0202eb54b8b955d01fd7612ccebda46d80..d8011e8482dc998c11410b5a385e4878
          let waits = commands
              || self.pipeline.as_ref().is_some_and(|state| {
                  let draws = &state.inner.compiled.draws;
-@@ -7017,6 +7034,7 @@ impl RenderCommandEncoder {
+@@ -8659,7 +8675,9 @@ impl RenderCommandEncoder {
+                         .filter_map(|&(at, slot, _)| self.tables[at].texture(slot))
+                         .any(|texture| unseen.holds(texture.hazard_id()))
                  };
-                 draws.vertex_writes
-                     || (draws.vertex_textures && (draws.reads_unbound || written()))
+-                draws.vertex_writes || (draws.vertex_textures && (draws.reads_unbound || written()))
++                draws.vertex_writes
++                    || (draws.vertex_textures && (draws.reads_unbound || written()))
 +                    || (unseen.placed() && placed(draws))
              });
          match waits {
              true => self.ordered(),
+@@ -8700,16 +8718,18 @@ impl RenderCommandEncoder {
+         let mut back = InlineBarriers::new();
+         // The same walk notes what the rendering wrote, as `rendered` does. It ends below, and no
+         // barrier is recorded before it does.
+-        let aliased = building.aliased();
+         let mut any = false;
+         for t in self.pass.targets() {
+             any = true;
+             if begun {
+                 rendered_into(building.unordered(), t);
+                 let texture = &t.texture;
+-                match texture.bytes_alone(aliased) {
+-                    true => building.unordered().unseen.texture(texture.hazard_id()),
+-                    false => building.unordered().unseen.memory(),
++                match texture.bytes_alone() {
++                    Some(placed) => building
++                        .unordered()
++                        .unseen
++                        .texture(texture.hazard_id(), placed),
++                    None => building.unordered().unseen.memory(),
+                 }
+             }
+             // By image: a two-plane attachment's alpha plane shares its hazard id.
+@@ -8727,9 +8747,12 @@ impl RenderCommandEncoder {
+                 if begun {
+                     resolved_into(building.unordered(), r);
+                     let texture = &r.texture;
+-                    match texture.bytes_alone(aliased) {
+-                        true => building.unordered().unseen.texture(texture.hazard_id()),
+-                        false => building.unordered().unseen.memory(),
++                    match texture.bytes_alone() {
++                        Some(placed) => building
++                            .unordered()
++                            .unseen
++                            .texture(texture.hazard_id(), placed),
++                        None => building.unordered().unseen.memory(),
+                     }
+                 }
+                 if !r.at_home && r.moves() {
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 92bb04ec01c852b66f78834fe26ea11b01c2bc31..8254ca277ed9e150f2d55773f804b84208f0431b 100644
+index 565eb77393e984d960f136a71410f142f3a17260..85d63a7b041c79606144cb6e412b9a8356a0bf64 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1136,6 +1136,7 @@ labels! {
-     VertexStaticStrides = "vertex_static_strides",
+@@ -1475,6 +1475,7 @@ labels! {
      VertexStrides = "vertex_strides",
+     VertexStridesUnfetched = "vertex_strides_unfetched",
      VertexWaits = "vertex_waits",
 +    VertexWaitsHeap = "vertex_waits_heap",
      VertexWaitsPlanes = "vertex_waits_planes",
@@ -306,10 +343,10 @@ index 799467574514bf893be1bdf443840ef9cc86feaf..e38c208df7d8512978faa0e97b734b9c
  /// planes: one barrier orders them after what the pass rendered, whether the pass moves another
  /// attachment home (a depth texture shaders read) or nothing, and a vertex function of the next
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index f82f74ac50e713dafe880bba86a7ca87b026ec5d..2cbafe60263252e0f42d7415d1c60586ee6794cc 100644
+index 69a3425bf3d0a9d2d44d4e26645df51629f35ca9..5929c2d66fbede99dae223188d8466aec42148f9 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -9882,16 +9882,18 @@ pub(crate) trait TextureObject {
+@@ -10673,16 +10673,18 @@ pub(crate) trait TextureObject {
      }
  
      /// Whether its bytes are reached through it and its views alone, by its
@@ -337,7 +374,7 @@ index f82f74ac50e713dafe880bba86a7ca87b026ec5d..2cbafe60263252e0f42d7415d1c60586
 +        }
      }
  
-     /// Of a texture in place over a buffer, the memory a command reaches through it, as the
+     /// Of a texture over a buffer in place, its rows there; `None` for any other texture.
 diff --git a/crates/metal2vulkan-runtime/src/unseen.rs b/crates/metal2vulkan-runtime/src/unseen.rs
 index 28a17026b5b6534eacbfe38af746a8c5a8d00838..30ba44619becb13f68f698cf4f320bff0ed00191 100644
 --- a/crates/metal2vulkan-runtime/src/unseen.rs

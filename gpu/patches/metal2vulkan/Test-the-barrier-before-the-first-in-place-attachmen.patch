@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Martin DONADIEU <martindonadieu@gmail.com>
+Date: Fri, 11 Dec 2026 02:08:38 +0000
+Subject: [PATCH] Test the barrier before the first in-place attachment read
+
+The reading pipeline already orders later colour writes where the
+device provides raster order. The load still needs its own barrier.
+
+iDroid: 905be2f (#163)
+Upstream-Status: Pending
+Signed-off-by: Martin Donadieu <martindonadieu@gmail.com>
+Signed-off-by: suiyuan <69583108+FollowVocal@users.noreply.github.com>
+Co-authored-by: suiyuan <69583108+FollowVocal@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/tests/fetch.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
+index 0730c8f0035cecbb4209a0dd624043d14c27853d..dea62661b2533f64b96f943f6f053cc2f0d41047 100644
+--- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
++++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
+@@ -613,6 +613,9 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
+             }
+             let draws = DRAWS[1];
+             let form = form(&device, looped, reads);
++            if matches!(form, Form::InPlace | Form::Ordered) {
++                assert_eq!(counts[0].in_pass_barriers, 1, "{name}: load to first read");
++            }
+             let (want, loop_reads) = more(form, draws, 16);
+             assert_eq!(
+                 less(counts[1], counts[0]),

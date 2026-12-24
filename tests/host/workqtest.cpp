@@ -1402,6 +1402,38 @@ struct QosUpcallReport {
   for (;;) asm volatile("wfe");
 }
 
+// A helper thread of the kernel (a timer or event watcher) started by a background guest thread
+// runs at the process's niceness, and its creator keeps its own.
+bool test_helper_thread_niceness() {
+  using namespace idroid;
+  struct rlimit want_rl{40, 40};
+  (void)setrlimit(RLIMIT_NICE, &want_rl);
+  errno = 0;
+  const int base = getpriority(PRIO_PROCESS, 0);
+  if (base == -1 && errno) return true;
+  threads::qos_nice_init();
+  threads::qos_nice_apply(qos_nice::kQosBackground);
+  if (getpriority(PRIO_PROCESS, 0) != base + qos_nice::kNiceBackground) {
+    puts("workqueue: niceness not usable here, helper thread niceness not checked");
+    return true;
+  }
+  int helper = -100;
+  pthread_t t;
+  if (create_host_thread(&t, nullptr, [](void* out) -> void* {
+        *static_cast<int*>(out) = getpriority(PRIO_PROCESS, 0);
+        return nullptr;
+      }, &helper) != 0 || pthread_join(t, nullptr) != 0)
+    return false;
+  const int creator = getpriority(PRIO_PROCESS, 0);
+  if (helper != base || creator != base + qos_nice::kNiceBackground) {
+    fprintf(stderr, "helper thread nice %d (want %d), creator %d (want %d)\n", helper, base, creator,
+            base + qos_nice::kNiceBackground);
+    return false;
+  }
+  puts("workqueue: a helper thread starts at the process's niceness, its creator keeps its own");
+  return true;
+}
+
 bool test_workq_override_qos_separation() {
   using namespace idroid;
   namespace qn = idroid::qos_nice;
@@ -1652,6 +1684,7 @@ int main() {
   if (!run_in_fork(test_nonblocking_socket_preserves_cap)) return 1;
   if (!run_in_fork(test_failed_worker_create_cleanup)) return 1;
   if (!run_in_fork(test_constrained_wake_burst_stress)) return 1;
+  if (!run_in_fork(test_helper_thread_niceness)) return 1;
   if (!run_in_fork(test_workq_override_qos_separation)) return 1;
   if (!run_in_fork(test_bsdthread_create_setsched_and_policy_nice)) return 1;
   threads::g_reg = {0, reinterpret_cast<uint64_t>(manager), 16384, 0, 16, 8};

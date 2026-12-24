@@ -314,6 +314,9 @@
     <string name="settings_mac_resolution">Display resolution</string>
     <string name="settings_mac_resolution_auto_detail">Auto (%1$s)</string>
     <string name="settings_mac_resolution_desktop_override">Overridden by Desktop on a computer</string>
+    <string name="settings_mac_orientation">Display orientation</string>
+    <string name="settings_mac_orientation_landscape">Landscape</string>
+    <string name="settings_mac_orientation_portrait">Portrait</string>
     <string name="settings_refresh">Refresh rate</string>
     <string name="settings_refresh_auto">Auto</string>
     <string name="settings_refresh_auto_detail">Auto: draws as fast as this screen refreshes</string>

@@ -316,13 +316,37 @@ enum Device {
         }
     }
 
-    /** Landscape display geometry (w, h, ppi) for macOS matching this Android screen's aspect ratio. */
+    /** Preferred orientation for the local macOS display. */
+    enum MacOrientation {
+        LANDSCAPE(R.string.settings_mac_orientation_landscape),
+        PORTRAIT(R.string.settings_mac_orientation_portrait);
+
+        private static final String PREF = "mac_local_orientation";
+        final int label;
+
+        MacOrientation(int label) {
+            this.label = label;
+        }
+
+        static MacOrientation current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, LANDSCAPE.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return LANDSCAPE; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
+    /** Display geometry (w, h, ppi) for macOS matching this Android screen's aspect ratio. */
     static int[] macPanelGeometry(Context c) {
         android.view.Display external = ExternalDisplay.pickBootDisplay(c);
         int[] dm = external != null ? displayMetrics(c, external) : macLocalDisplayMetrics(c);
+        boolean portrait = external == null && MacOrientation.current(c) == MacOrientation.PORTRAIT;
         return MacDesktop.resolvePanelGeometry(
                 MacDesktopPrefs.load(c), external != null, MacResolutionCap.current(c).maxWidth,
-                dm[0], dm[1], dm[2]);
+                dm[0], dm[1], dm[2], portrait);
     }
 
     /**

@@ -336,6 +336,13 @@ var codePatches = []codePatch{
 		words: []uint32{branch(0x22C7A5298, 0x22C7A5314)}},
 	// SpringBoard: apps fill a screen of a size no iPhone has (fullScreenApps).
 	{addr: fullScreenPC, phone: true, sum: "7dd1a1ecdefa542f95b57739ec0c4ff80484e6ac6420cb9f3661f1f22c81fe0f", words: fullScreenApps()},
+	// Vision (24B156): VNGenerateInstanceMaskDetector advertises only the Neural
+	// Engine for the foreground mask (#3703). Android has no ANE. Have this
+	// detector ask VNComputeDeviceUtilities for allCPUComputeDevices instead.
+	// Vision then sets up the model for the CPU, including its resize kernels.
+	// Forcing just the Espresso engine later fails during upsampling.
+	{addr: 0x1A5F10D10, phone: true, sum: "d03414dba7970e7ba2c1f5520768ee55f916496a57c2b2baeaf3aa2f2b51cbe6",
+		words: []uint32{branch(0x1A5F10D10, 0x1A5EA3D14) | 0x80000000}},
 }
 
 const fullScreenPC = 0x226A19290
@@ -1438,17 +1445,18 @@ func prepareCacheFile(path string, o Options, patch bool) error {
 
 // mapFile gives fn the file, mapped shared and writable: what fn changes is the file's.
 // Sealed read-only cache files (e.g. macOS after sealMacSystemFiles) are made temporarily
-// owner-writable and restored to their original mode once unmapped.
+// owner-writable and restored to their original mode once unmapped. A symbolic link is refused:
+// an OTA's can take a file's place before the file is mapped (otaWriter.entry).
 func mapFile(path string, fn func(b []byte) error) error {
 	var restoreMode os.FileMode
 	restore := false
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0)
 	if err != nil && os.IsPermission(err) {
 		if st, serr := os.Stat(path); serr == nil && st.Mode().Perm()&0o200 == 0 {
 			if os.Chmod(path, st.Mode().Perm()|0o200) == nil {
 				restoreMode = st.Mode().Perm()
 				restore = true
-				f, err = os.OpenFile(path, os.O_RDWR, 0)
+				f, err = os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0)
 			}
 		}
 	}
@@ -1500,7 +1508,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-13\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL
+	phoneCachePatchVersion = "phone-14\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU
 )
 
 func refreshCachePatches(root string) error {

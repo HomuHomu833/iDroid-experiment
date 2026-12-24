@@ -23,10 +23,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 68 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
-index 1e75b6b4aa1b13d87e87ac19b5ff379f927d3962..dcb6567025c00a8ad61728515444e0ea265a6e32 100644
+index ce2abbbf3ea8d176809715af4087c62ff1a59292..ba8e3a7770a6d83eb1718fbf5fa41f711931e2c8 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
 +++ b/crates/reims-vgpu-vulkan/src/answer.rs
-@@ -484,6 +484,7 @@ pub fn write_counts() {
+@@ -487,6 +487,7 @@ pub fn write_counts() {
      {
          crate::rt_platform::device::fold_metrics();
          crate::rt_platform::diag::write();
@@ -34,7 +34,7 @@ index 1e75b6b4aa1b13d87e87ac19b5ff379f927d3962..dcb6567025c00a8ad61728515444e0ea
      }
      write_counts_line();
  }
-@@ -501,6 +502,7 @@ pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(6
+@@ -504,6 +505,7 @@ pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(6
  /// [`COUNTS_REWRITE`].
  pub fn write_changed_counts() {
      crate::rt_platform::device::fold_metrics();
@@ -43,10 +43,10 @@ index 1e75b6b4aa1b13d87e87ac19b5ff379f927d3962..dcb6567025c00a8ad61728515444e0ea
  }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index e43eacf3eb2d1beed92a6dd231bb147a0d3eb01f..fcd4fbc51eef8688d008de4928b41b5cc37152ce 100644
+index be46e70ccb3741abb8eea75f2f8b2454e18f1060..8a7b321ccf946438ec75b3276992d7798e16c45d 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -2393,6 +2393,72 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
+@@ -2517,6 +2517,72 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
      (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())
  }
  

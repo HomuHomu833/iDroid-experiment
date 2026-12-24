@@ -284,6 +284,22 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   standard Android button positions, extra positions as observed, and wheel axes
   reported by the device. The panel never turns mouse input
   into touches; iOS handles the pointer and clicks.
+- **Stylus.** What an Android stylus means is decided in one place, `PenState` (plain Java,
+  `tests/android/PenStateTest.java`); `PanelView` feeds it the pen's samples and carries out
+  what it says. Nothing in it is particular to one brand of pen: it reads Android's stylus
+  tool types, buttons and axes. On the iPad the pen is an Apple Pencil: `PanelLink.stylus`
+  samples (pressure, tilt, azimuth, hovering, eraser) become the panel's stylus digitizer
+  events, and a click of the pen's button is the Pencil's double-tap: stylus phase 7, which
+  ikernel sends from the Pencil's service as a generic gesture tap (`pencil_tap_from_host`,
+  began and ended in one event, as backboardd drops one with no phase), for UIKit's
+  `UIPencilInteraction`. The iPhone and the Mac take no Pencil, so the pen is a mouse there:
+  hovering puts the pointer where the pen is (an absolute pointer report), the tip is a touch
+  on the iPhone and the left button on the Mac, and a click of the pen's button, or a stroke
+  begun with it held, is a right click. iOS on an iPhone draws a pointer only for a connected
+  mouse, so the pen joins `MouseState` as a mouse of its own when first used
+  (`MouseState.Device.pen`, which takes no pointer capture), and ikernel moves the pointer of
+  the first connected mouse (`pointer_service`), holding its reports until backboardd has
+  opened that mouse, as a mouse's own reports are held, so the pen's first click is not lost.
 - **Controllers.** Up to four independent HID services appear and disappear as controllers
   connect and disconnect. Each has its own event queue. Sticks, triggers and game buttons
   arrive as extended gamepad events; system buttons are consumer keys on that service.
@@ -769,7 +785,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | Path | What |
 | --- | --- |
 | `kernel/` | `ikernel` (C++20, static, Android arm64) |
-| `kernel/entry.S`, `signals.cpp` | entering guest code; the signal path (`x18` and `TPIDR_EL0` switching) |
+| `kernel/entry.S`, `signals.cpp` | entering guest code; the signal path (`x18` and `TPIDR_EL0` switching); where a suspended thread, or a whole process `pid_suspend` holds, stands still |
 | `kernel/loader.cpp`, `commpage.cpp` | shared cache, `dyld`, executable, initial stack, commpages |
 | `kernel/trap.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; BSD calls, `sysctl`, `proc_info`; Mach traps |
 | `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |

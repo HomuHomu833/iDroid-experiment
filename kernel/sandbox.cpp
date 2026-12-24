@@ -105,6 +105,7 @@ bool current_self_container(char* out, size_t cap) {
 }
 
 bool evaluate_guest_path_denied(const char* guest_path, bool need_write, const char* operation = nullptr) {
+  if (should_deny_macos_sip_write(d::g_macos_ssv, guest_path, need_write)) return true;
   if (operation && denied({operation, seatbelt::Subject::Path, guest_path})) return true;
   if (!g_shared || !g_shared->ready) return false;
   const uint32_t euid = proc::cred().euid;
@@ -251,29 +252,49 @@ bool profile_vault_denied(const char* host_path, int fd) {
 }
 
 bool host_path_denied(const char* host_path, bool need_write, const char* operation) {
-  if (!g_shared || !g_shared->ready) return false;
   const char* guest = guest_path_from_host(host_path);
   if (!guest && host_path && !strncmp(host_path, "/dev/", 5)) guest = host_path;
+  if (guest && should_deny_macos_sip_write(d::g_macos_ssv, guest, need_write)) return true;
+  if (!g_shared || !g_shared->ready) return false;
   if (!guest) return g_active.load();
   if (!operation) operation = need_write ? "file-write-data" : "file-read-data";
   return evaluate_guest_path_denied(guest, need_write, operation);
 }
 
 bool guest_path_denied(const char* guest_path, bool need_write) {
-  if (!g_shared || !g_shared->ready || !guest_path || guest_path[0] != '/') return false;
+  if (!guest_path || guest_path[0] != '/') return false;
+  if (should_deny_macos_sip_write(d::g_macos_ssv, guest_path, need_write)) return true;
+  if (!g_shared || !g_shared->ready) return false;
   return evaluate_guest_path_denied(guest_path, need_write, need_write ? "file-write-data" : "file-read-data");
 }
 
+bool fd_denied(int fd, bool need_write) {
+  if (!d::g_macos_ssv || !need_write || fd < 0) return false;
+  char proc[32], buf[path::kMax];
+  path::format_proc_self_fd(proc, sizeof proc, fd);
+  ssize_t n = readlink(proc, buf, sizeof buf - 1);
+  if (n <= 0) return false;
+  buf[n] = '\0';
+  return host_path_denied(buf, true);
+}
+
 CheckResult check_path_for_pid(int32_t target_pid, const char* guest_path, bool need_write) {
-  if (!g_shared || !g_shared->ready || !guest_path || guest_path[0] != '/') {
-    return CheckResult::kAllow;
-  }
+  if (!guest_path || guest_path[0] != '/') return CheckResult::kAllow;
+  // Sealed System paths are enforced as EROFS by is_read_only_host_path()/is_read_only_fd();
+  // SIP-protected Data paths are enforced as EPERM by evaluate_guest_path_denied()/fd_denied().
+  const bool macos_write_denied =
+      should_deny_macos_sip_write(d::g_macos_ssv, guest_path, need_write) ||
+      (d::g_macos_ssv && need_write && d::is_macos_sealed_guest_path(guest_path));
   if (target_pid == 0 || target_pid == proc::self_pid()) {
+    if (macos_write_denied) return CheckResult::kDeny;
+    if (!g_shared || !g_shared->ready) return CheckResult::kAllow;
     return evaluate_guest_path_denied(guest_path, need_write) ? CheckResult::kDeny
                                                               : CheckResult::kAllow;
   }
   proc::Cred cred{};
   if (!proc::cred_of_pid(target_pid, &cred)) return CheckResult::kNoSuchProcess;
+  if (macos_write_denied) return CheckResult::kDeny;
+  if (!g_shared || !g_shared->ready) return CheckResult::kAllow;
   if (cred.euid == 0) return CheckResult::kAllow;
 
   char target_container[kMaxPathLen];

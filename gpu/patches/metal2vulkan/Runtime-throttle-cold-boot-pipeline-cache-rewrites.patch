@@ -29,12 +29,13 @@ Coalesce creation bursts and bound ordinary pipeline cache rewrites:
 
 Upstream-Status: Pending
 Signed-off-by: eepytofu <100450669+eepytofu@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/cache.rs | 415 +++++++++++++++++++----
  1 file changed, 358 insertions(+), 57 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681a34da25a 100644
+index 28e2b30b7ca2c6f9551b41eb03720fd9c0216133..682f83937d35d79b080d8051fb59092a062d16fd 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
 @@ -21,22 +21,29 @@
@@ -83,7 +84,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
  //!
  //! **Reads exclude creations.** Every creation holds a lock shared ([`Caches::creations`]) from
  //! before it takes a cache until it ends, and the reaper's look holds it exclusive around its
-@@ -170,13 +177,23 @@ pub(crate) const DEFAULT_CAP: u64 = 128 << 20;
+@@ -203,13 +210,23 @@ pub(crate) const DEFAULT_CAP: u64 = 128 << 20;
  /// those.
  pub(crate) const PIPELINE_CACHE_BOUND: u64 = 256 << 20;
  /// How long pipeline creation stays quiet, no creation running and none ending, before the
@@ -113,8 +114,8 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
 +const MIN_WRITE_INTERVAL_NANOS: u64 = 5_000_000_000;
  /// Coalesce the smaller additions from opening several screens. Only the reaper waits.
  const IDLE_NANOS: u64 = 10_000_000_000;
- /// The age past which a blob's temporary file ([`write_whole`]) is a write's that ended before its
-@@ -1077,6 +1094,9 @@ pub(crate) struct Caches {
+ /// The age past which a blob's or a stage entry's temporary file ([`write_whole`]) is a write's
+@@ -1372,6 +1389,9 @@ pub(crate) struct Caches {
      grown: AtomicBool,
      /// A normal look found growth below the write threshold. Only the reaper changes this.
      idle_pending: AtomicBool,
@@ -124,7 +125,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
      /// [`PIPELINE_CACHE_BOUND`], lower in a test.
      bound: AtomicU64,
      /// The lowerings, refusals and records waiting for the reaper to write them.
-@@ -1187,10 +1207,58 @@ struct Pipelines {
+@@ -1482,10 +1502,58 @@ struct Pipelines {
      /// The size of the current cache's data when the blob was last written from it, or its write
      /// skipped past the bound, or when it was made: what the next write must grow past.
      written: u64,
@@ -184,7 +185,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
  /// A `VkPipelineCache` of the device's, held by each creation through it.
  pub(crate) struct PipelineCache(vk::PipelineCache);
  
-@@ -1395,6 +1463,8 @@ impl Caches {
+@@ -1772,6 +1840,8 @@ impl Caches {
                  current: None,
                  retired: Vec::new(),
                  written: 0,
@@ -193,7 +194,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
                  idle_used: false,
              }),
              made: Condvar::new(),
-@@ -1403,6 +1473,7 @@ impl Caches {
+@@ -1780,6 +1850,7 @@ impl Caches {
              created: AtomicU64::new(0),
              grown: AtomicBool::new(false),
              idle_pending: AtomicBool::new(false),
@@ -201,7 +202,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
              bound: AtomicU64::new(PIPELINE_CACHE_BOUND),
              pending: Mutex::new(Pending::new(PENDING_BYTES)),
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -1680,6 +1751,9 @@ impl Caches {
+@@ -2079,6 +2150,9 @@ impl Caches {
          let mut pipelines = lock(&self.pipelines);
          pipelines.current = empty.map(|cache| Arc::new(PipelineCache(cache)));
          pipelines.written = size;
@@ -211,7 +212,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
          pipelines.made = true;
          pipelines.seeding = self.dir.is_some() && header.is_some();
          drop(pipelines);
-@@ -1729,32 +1803,34 @@ impl Caches {
+@@ -2131,32 +2205,34 @@ impl Caches {
          self.seed_hold.pass();
          // SAFETY: the cache is the device's, and no creation takes it yet.
          let written = unsafe { data_size(device, seeded) };
@@ -261,7 +262,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
      }
  
      /// [`Caches::creations`] held shared, for a creation: at once where no look holds it, else
-@@ -1801,7 +1877,9 @@ impl Caches {
+@@ -2200,7 +2276,9 @@ impl Caches {
              return;
          };
          // A creation could have finished between look_in and taking the exclusive guard.
@@ -272,7 +273,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
          self.idle_pending.store(false, Relaxed);
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          self.held_alone(true);
-@@ -1844,18 +1922,14 @@ impl Caches {
+@@ -2243,18 +2321,14 @@ impl Caches {
              let fresh = unsafe { make_cache(device, &[]) }?;
              // SAFETY: the cache is the device's.
              let fresh_size = unsafe { data_size(device, fresh) };
@@ -293,7 +294,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
              return None;
          }
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -1866,15 +1940,35 @@ impl Caches {
+@@ -2265,15 +2339,35 @@ impl Caches {
      }
  
      /// Called under the exclusive creations guard on the reaper thread.
@@ -333,7 +334,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
              return false;
          }
          if !idle {
-@@ -1922,7 +2016,7 @@ impl Caches {
+@@ -2321,7 +2415,7 @@ impl Caches {
          }
          if write_whole(path, &[&frame(data), data]).is_ok() {
              counters.cache_written(24 + len);
@@ -342,7 +343,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
              self.writes
                  .fetch_add(1, std::sync::atomic::Ordering::Release);
-@@ -2040,10 +2134,12 @@ unsafe fn destroy(device: &ash::Device, caches: impl IntoIterator<Item = Arc<Pip
+@@ -2439,10 +2533,12 @@ unsafe fn destroy(device: &ash::Device, caches: impl IntoIterator<Item = Arc<Pip
  #[test]
  fn one_idle_checkpoint_keeps_subthreshold_growth() {
      let c = Caches::new(None, 1000, &Counters::new());
@@ -358,7 +359,7 @@ index 86873d268ab6108a11626bc37f5f4d4601b00d67..b00803714a86329d3620793e49a5f681
      assert_eq!(c.look_in(0), Some(Duration::from_nanos(IDLE_NANOS)));
      c.created.store(IDLE_NANOS, Relaxed);
      c.grown.store(true, SeqCst);
-@@ -2054,8 +2150,213 @@ fn one_idle_checkpoint_keeps_subthreshold_growth() {
+@@ -2453,8 +2549,213 @@ fn one_idle_checkpoint_keeps_subthreshold_growth() {
      c.grown.store(false, SeqCst);
      assert_eq!(c.look_in(IDLE_NANOS * 2), Some(Duration::ZERO));
      c.idle_pending.store(false, Relaxed);

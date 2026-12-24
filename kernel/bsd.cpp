@@ -25,6 +25,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/xattr.h>
@@ -333,6 +334,13 @@ Sys open_camera(int flags, uint8_t stream) {
   if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
     return Sys::fail(d::EACCES_);
   return open_bridge(flags, "camera.sock", stream);
+}
+
+Sys open_camera_zoom(int flags) {
+  bool allowed = !strcmp(g_exe_path, "/usr/libexec/cameracaptured") ||
+                 std::string_view(g_exe_path).ends_with("/Camera.app/Camera");
+  if (!allowed || (flags & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EACCES_);
+  return open_bridge(flags, "camera.sock", 10);
 }
 
 // The screen iOS sends to an AirPlay receiver (guest/airplay): the video conference daemon
@@ -988,6 +996,7 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
   if (!strcmp(host_path, "/dev/idroid-camera-ultrawide-stream")) return open_camera(lflags, 6);
+  if (!strcmp(host_path, "/dev/idroid-camera-zoom")) return open_camera_zoom(lflags);
   if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
   if (!strcmp(host_path, "/dev/idroid-mic-pcm")) return open_microphone(dflags, false);
   if (!strcmp(host_path, "/dev/idroid-mic-demand")) return open_microphone(dflags, true);
@@ -1541,6 +1550,37 @@ Sys dir_lseek(int fd, uint64_t arg) {
   return Sys::fail(d::ENOTSUP_);
 }
 
+// A descriptor number that a call uses over more than one step (sendfile). A close or dup2
+// onto it marks the watch. The lists go with fd_slots' stripes, under their locks.
+struct FdWatch {
+  int fd;
+  bool replaced;
+  FdWatch* next;
+};
+FdWatch* fd_watches[std::size(fd_slots)];
+FdWatch*& fd_watch_list(int fd) { return fd_watches[static_cast<unsigned>(fd) % std::size(fd_slots)]; }
+
+void fd_replaced(int fd) {  // the caller holds fd_slot(fd)
+  for (FdWatch* w = fd_watch_list(fd); w; w = w->next)
+    if (w->fd == fd) w->replaced = true;
+}
+
+struct WatchedFd : FdWatch {
+  explicit WatchedFd(int number) : FdWatch{number, false, nullptr} {
+    Hold hold(fd_slot(fd));
+    next = fd_watch_list(fd);
+    fd_watch_list(fd) = this;
+  }
+  ~WatchedFd() {
+    Hold hold(fd_slot(fd));
+    FdWatch** at = &fd_watch_list(fd);
+    while (*at != this) at = &(*at)->next;
+    *at = next;
+  }
+  WatchedFd(const WatchedFd&) = delete;
+  WatchedFd& operator=(const WatchedFd&) = delete;
+};
+
 Sys do_fcntl(const uint64_t* a) {
   int fd = static_cast<int>(a[0]);
   int cmd = static_cast<int>(a[1]);
@@ -1641,6 +1681,7 @@ Sys do_fcntl(const uint64_t* a) {
       if (flags < 0) return Sys::fail(d::err(errno));
       if (!copy_in(&range, arg, sizeof range)) return Sys::fail(d::EFAULT_);
       if ((flags & O_ACCMODE) == O_RDONLY || range.flags || is_log_file(fd)) return Sys::fail(d::EPERM_);
+      if (sandbox::fd_denied(fd, true)) return Sys::fail(d::EPERM_);
       if (d::is_read_only_fd(fd)) return Sys::fail(d::EROFS_);
       struct stat st;
       if (fstat(fd, &st)) return Sys::fail(d::err(errno));
@@ -3275,6 +3316,10 @@ int spawn_open(const char* name, int flags, unsigned mode) {
   // /Volumes opened through its pinned folder with nothing held (pin_volume_path).
   bool created = false;
   if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND))) {
+    if (sandbox::host_path_denied(name, true)) {
+      errno = EPERM;
+      return -1;
+    }
     VolumePin pin(name);
     if (pin.fd == -2) {
       errno = pin.err;
@@ -3382,18 +3427,24 @@ void reset_sync_after_fork() {
 
 void reset_fd_slots_after_fork() {
   for (auto& slot : fd_slots) new (&slot) Lock();
+  for (auto& list : fd_watches) list = nullptr;  // other threads' stacks: gone
 }
 
 int close_guest_slot(int fd) {
   if (gpu::is_host_pidfd(fd)) { errno = EBADF; return -1; }
   Hold guard(fd_slot(fd));
+  fd_replaced(fd);
   return change_fd(fd, [&] { return close(fd); });
 }
 
 int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
   Hold guard(fd_slot(to));
-  if (!flags) return change_fd(to, [&] { return dup2(from, to); });
+  if (!flags) {
+    int result = change_fd(to, [&] { return dup2(from, to); });
+    if (result >= 0 && from != to) fd_replaced(to);
+    return result;
+  }
   // The slot stripe serializes replacements of this destination. Keep
   // fork and unrelated registrations free to proceed during SO_LINGER.
   {
@@ -3401,6 +3452,7 @@ int replace_guest_slot(int from, int to, int flags) {
     g_pending_pipe_dups.push_back(to);
   }
   int result = change_fd(to, [&] { return dup3(from, to, flags); });
+  if (result >= 0) fd_replaced(to);
   {
     Hold hold(g_pipe_exec_lock);
     std::erase(g_pending_pipe_dups, to);
@@ -3763,6 +3815,182 @@ static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, ui
   return result;
 }
 
+// Copy and validate a guest iovec array into host storage before passing it to host I/O.
+// Returns 0 on success, or a Darwin errno (EINVAL_ / EFAULT_).
+static int copy_guest_iovecs(uint64_t addr, int count, iovec* out, int max_count) {
+  if (count <= 0 || count > max_count) return d::EINVAL_;
+  if (!copy_in(out, addr, static_cast<size_t>(count) * sizeof(iovec))) return d::EFAULT_;
+  for (int i = 0; i < count; ++i) {
+    uint64_t base = reinterpret_cast<uint64_t>(out[i].iov_base);
+    if (out[i].iov_len && !vm::range_in_guest(base, out[i].iov_len)) return d::EFAULT_;
+  }
+  return 0;
+}
+
+// Runs a step that does not block while neither of the two numbers can be closed or
+// replaced, and fails it with EBADF when one already was.
+template <class Step>
+ssize_t unreplaced(const FdWatch& a, const FdWatch& b, Step step) {
+  Lock* x = &fd_slot(a.fd);
+  Lock* y = &fd_slot(b.fd);
+  if (y < x) std::swap(x, y);
+  Hold first(*x);
+  std::optional<Hold> second;
+  if (y != x) second.emplace(*y);
+  if (a.replaced || b.replaced) {
+    errno = EBADF;
+    return -1;
+  }
+  return step();
+}
+
+struct SendFile {
+  Ctx& c;
+  const WatchedFd &in, &out;
+  bool may_block;
+  int64_t timeout_ms;  // SO_SNDTIMEO of each wait for room; 0: none
+  off_t sent = 0;      // headers, file data and trailers
+};
+
+static int64_t monotonic_ms() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+// Sends all of `iov`, waiting for room as a blocking socket's writer does; returns a Darwin
+// errno. No send blocks: the wait is guest_masked_poll's, which a signal's handler cannot
+// slip past between the check and the sleep. It is taken in slices, for a signal that another
+// host thread received.
+static int sendfile_push(SendFile& f, iovec* iov, int count) {
+  constexpr int64_t kSliceMs = 100;
+  int64_t deadline = 0;
+  while (true) {
+    // exec and thread_terminate: a transfer that never has to wait must stop for them too.
+    if (thread_ending()) return d::EINTR_;
+    while (count && !iov->iov_len) ++iov, --count;
+    if (!count) return 0;
+    msghdr message{};
+    message.msg_iov = iov;
+    message.msg_iovlen = static_cast<size_t>(count);
+    ssize_t put = unreplaced(f.in, f.out, [&] { return sendmsg(f.out.fd, &message, MSG_NOSIGNAL | MSG_DONTWAIT); });
+    if (put >= 0) {
+      f.sent += put;
+      deadline = 0;
+      for (size_t left = put; left;) {
+        const size_t part = std::min(left, iov->iov_len);
+        iov->iov_base = static_cast<uint8_t*>(iov->iov_base) + part;
+        iov->iov_len -= part;
+        left -= part;
+        if (!iov->iov_len) ++iov, --count;
+      }
+      continue;
+    }
+    if (errno == EINTR) continue;
+    if (errno != EAGAIN || !f.may_block) return write_result(f.out.fd, Sys::fail(d::err(errno)), false).err;
+    int64_t slice = kSliceMs;
+    if (f.timeout_ms) {
+      const int64_t now = monotonic_ms();
+      if (!deadline) deadline = now + f.timeout_ms;
+      if (now >= deadline) return d::EAGAIN_;
+      slice = std::min(slice, deadline - now);
+    }
+    pollfd room{f.out.fd, POLLOUT, 0};
+    const uint32_t mask = f.c.th ? f.c.th->guest_sigmask : 0;
+    if (guest_masked_poll(f.c.th, mask, &room, 1, static_cast<int>(slice)) < 0) {
+      if (errno != EINTR) return d::err(errno);
+      if (thread_ending() || (f.c.th && guest_signal_has_pending(f.c.th))) return d::EINTR_;
+    }
+  }
+}
+
+// sendfile(2)'s headers or trailers. As XNU's writev, no vectors is an error.
+static int sendfile_vectors(SendFile& f, uint64_t addr, int count) {
+  if (count <= 0 || count > 1024) return d::EINVAL_;
+  std::vector<iovec> iov(count);
+  if (!copy_in(iov.data(), addr, iov.size() * sizeof(iovec))) return d::EFAULT_;
+  const int err = sendfile_push(f, iov.data(), count);
+  // These go by writev in XNU, so a closed peer is a SIGPIPE too; the file's own bytes only fail.
+  if (err == d::EPIPE_ && !socket_nosigpipe(f.out.fd)) raise(SIGPIPE);
+  return err;
+}
+
+// sendfile(fd, s, offset, off_t* nbytes, struct sf_hdtr*, flags): the checks and their order
+// are XNU's. As a limit, *nbytes (0: up to the end of the file) counts the headers and not
+// the trailers. `sent` is what the caller puts back there, on success and on failure, and
+// counts both. The file is read with pread, so its own offset stays. XNU holds both files
+// for the call; here a close or dup2 onto either number ends it with EBADF.
+static Sys send_file(Ctx& c, const uint64_t* a, off_t& sent) {
+  WatchedFd in(static_cast<int>(a[0])), out(static_cast<int>(a[1]));
+  const off_t offset = static_cast<off_t>(a[2]);
+  struct stat st{};
+  if (fstat(in.fd, &st)) return Sys::fail(d::err(errno));
+  // Sockets and pipes are no files at all; then the access mode, then the kind of file.
+  if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(in.fd)))
+    return Sys::fail(d::ENOTSUP_);
+  if ((fcntl(in.fd, F_GETFL) & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
+  if (!S_ISREG(st.st_mode) || fd_is_disk(in.fd, &st)) return Sys::fail(d::ENOTSUP_);
+  if (out.fd >= fileport::kPrivate && (is_open_receiver(out.fd) || gpu::is_host_pidfd(out.fd)))
+    return Sys::fail(d::EBADF_);
+  int type = 0;
+  socklen_t type_len = sizeof type;
+  if (getsockopt(out.fd, SOL_SOCKET, SO_TYPE, &type, &type_len)) return Sys::fail(d::err(errno));
+  if (type != SOCK_STREAM) return Sys::fail(d::EINVAL_);
+  sockaddr_storage peer;
+  socklen_t peer_len = sizeof peer;
+  if (getpeername(out.fd, reinterpret_cast<sockaddr*>(&peer), &peer_len)) return Sys::fail(d::err(errno));
+  if (offset < 0 || !a[3] || static_cast<int>(a[5])) return Sys::fail(d::EINVAL_);
+  if (g_carplay && stale_carplay_socket(out.fd)) return Sys::fail(d::err(ENETUNREACH));
+  off_t nbytes = 0;
+  if (!copy_in(&nbytes, a[3], sizeof nbytes)) return Sys::fail(d::EFAULT_);
+  struct {  // <sys/socket.h>'s struct sf_hdtr
+    uint64_t headers;
+    int32_t hdr_cnt, pad0;
+    uint64_t trailers;
+    int32_t trl_cnt, pad1;
+  } hdtr{};
+  static_assert(sizeof hdtr == 32);
+  if (a[4] && !copy_in(&hdtr, a[4], sizeof hdtr)) return Sys::fail(d::EFAULT_);
+
+  timeval timeout{};
+  socklen_t timeout_len = sizeof timeout;
+  getsockopt(out.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, &timeout_len);
+  SendFile f{c, in, out, !(fcntl(out.fd, F_GETFL) & O_NONBLOCK),
+             timeout.tv_sec * 1000 + (timeout.tv_usec + 999) / 1000};
+  int err = hdtr.headers ? sendfile_vectors(f, hdtr.headers, hdtr.hdr_cnt) : 0;
+
+  off_t done = 0;
+  if (!err) {
+    off_t left = st.st_size - offset;
+    if (nbytes) left = std::min(left, nbytes > f.sent ? nbytes - f.sent : 0);
+    std::vector<uint8_t> buf(left > 0 ? std::min<off_t>(left, 64 * 1024) : 0);
+    while (done < left && !err) {
+      const size_t want = std::min<off_t>(left - done, buf.size());
+      ssize_t got = unreplaced(in, out, [&] { return pread(in.fd, buf.data(), want, offset + done); });
+      if (got <= 0) {  // 0: the file got shorter
+        if (got < 0) err = d::err(errno);
+        break;
+      }
+      iovec data{buf.data(), static_cast<size_t>(got)};
+      const off_t before = f.sent;
+      err = sendfile_push(f, &data, 1);
+      done += f.sent - before;
+    }
+  }
+
+  if (!err && hdtr.trailers) {
+    const off_t before = f.sent;
+    err = sendfile_vectors(f, hdtr.trailers, hdtr.trl_cnt);
+    // As XNU's writev: a part that went before a signal or a timeout is success.
+    if ((err == d::EINTR_ || err == d::EAGAIN_) && f.sent > before && !thread_ending()) err = 0;
+  }
+
+  sent = f.sent;
+  if (done) transfer(in.fd, false, Sys::ok(static_cast<uint64_t>(done)));
+  if (sent) transfer(out.fd, true, Sys::ok(static_cast<uint64_t>(sent)));
+  return err ? Sys::fail(err) : Sys::ok(0);
+}
+
 // Only interpret argument zero as a descriptor on descriptor operations.
 static bool takes_fd(int n) {
   switch (n) {
@@ -4107,6 +4335,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return Sys::fail(d::EINVAL_);
     }
     case B_read: case B_read_nocancel: {
+      if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
       const int fd = static_cast<int>(a[0]);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       ssize_t r = read(fd, gp<void>(a[1]), a[2]);
@@ -4153,33 +4382,54 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return transfer(fd, true, write_result(fd, host(r), true));
     }
     case B_pread: case B_pread_nocancel: {
+      if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
       ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
       return transfer(a[0], false, host(r));
     }
     case B_pwrite: case B_pwrite_nocancel:
+      if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
       return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]))));
-    case B_preadv: case B_preadv_nocancel:
-      return transfer(a[0], false, host(preadv(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
-    case B_pwritev: case B_pwritev_nocancel:
-      return transfer(a[0], true, host(pwritev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
+    case B_preadv: case B_preadv_nocancel: {
+      int cnt = static_cast<int>(a[2]);
+      if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
+      iovec iovs[1024];
+      if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
+      ssize_t r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
+      if (r < 0 && errno == EFAULT) {
+        bool hit = false;
+        for (int i = 0; i < cnt; ++i)
+          hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len);
+        if (hit) r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
+      }
+      return transfer(a[0], false, host(r));
+    }
+    case B_pwritev: case B_pwritev_nocancel: {
+      int cnt = static_cast<int>(a[2]);
+      if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
+      iovec iovs[1024];
+      if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
+      return transfer(a[0], true, host(pwritev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]))));
+    }
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
     case B_guarded_pwrite_np:
+      if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
       return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
     case B_readv: case B_readv_nocancel: {
       const int fd = static_cast<int>(a[0]);
-      threads::BlockingGuard bg(threads::fd_may_block(fd));
-      auto* iov = gp<iovec>(a[1]);
       int cnt = static_cast<int>(a[2]);
-      ssize_t r = readv(fd, iov, cnt);
-      if (r < 0 && errno == EFAULT && cnt > 0 && cnt <= 1024) {
+      if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
+      iovec iovs[1024];
+      if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
+      threads::BlockingGuard bg(threads::fd_may_block(fd));
+      ssize_t r = readv(fd, iovs, cnt);
+      if (r < 0 && errno == EFAULT) {
         bool hit = false;
-        iovec part;
-        for (int i = 0; i < cnt && copy_in(&part, a[1] + i * sizeof part, sizeof part); ++i)
-          hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(part.iov_base), part.iov_len);
+        for (int i = 0; i < cnt; ++i)
+          hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len);
         errno = EFAULT;
-        if (hit) r = readv(fd, iov, cnt);
+        if (hit) r = readv(fd, iovs, cnt);
       }
       return transfer(a[0], false, host(r));
     }
@@ -4189,7 +4439,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (g_carplay && stale_carplay_socket(fd)) return Sys::fail(d::err(ENETUNREACH));
       bool guarded = n == B_guarded_writev_np;
       const uint64_t* args = a + (guarded ? 2 : 1);
-      auto* v = gp<iovec>(args[0]);
       int count = static_cast<int>(args[1]);
       bool dgram = local_dgram(fd);
       if (dgram && net_ctl_fd(fd)) {
@@ -4208,38 +4457,40 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       // sendmsg would send an empty datagram for zero vectors and return
       // EMSGSIZE for too many. Keep writev's count check before either.
-      if (count <= 0 || count > 1024)
-        return dgram ? Sys::fail(d::EINVAL_) : host(writev(fd, v, count));
+      if (count <= 0 || count > 1024) return Sys::fail(d::EINVAL_);
+      iovec iovs[1024];
+      if (int e = copy_guest_iovecs(args[0], count, iovs, 1024)) return Sys::fail(e);
       if (!guarded && log_on(Log::kTrap) && (fd == 1 || fd == 2)) {
         for (int k = 0; k < count && k < 8; ++k) {
           char t[600];
-          iovec part;
-          if (!copy_in(&part, args[0] + k * sizeof part, sizeof part)) break;
-          size_t m = std::min(part.iov_len, sizeof t - 1);
-          if (!copy_in(t, reinterpret_cast<uint64_t>(part.iov_base), m)) break;
+          size_t m = std::min(iovs[k].iov_len, sizeof t - 1);
+          if (!copy_in(t, reinterpret_cast<uint64_t>(iovs[k].iov_base), m)) break;
           for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
           t[m] = 0;
           logf("  writev fd %d: %s", fd, t);
         }
       }
-      if (dgram) return net_dgram_write(fd, v, count);
+      if (dgram) return net_dgram_write(fd, iovs, count);
       auto short_write = [&](size_t written) {
-        // Only consulted on a pending SIGPIPE. The guest may have unmapped the
-        // vector by now. Do not fault or consume a signal on an unreadable one.
         for (int i = 0; i < count; ++i) {
-          iovec part;
-          if (!copy_in(&part, args[0] + i * sizeof part, sizeof part)) return false;
-          if (part.iov_len > written) return true;
-          written -= part.iov_len;
+          if (iovs[i].iov_len > written) return true;
+          written -= iovs[i].iov_len;
         }
         return false;
       };
       const bool quiet = socket_nosigpipe(fd);
       msghdr msg{};
-      msg.msg_iov = v;
+      msg.msg_iov = iovs;
       msg.msg_iovlen = static_cast<size_t>(count);
-      const long r = pipe_write(fd, [&] { return quiet ? sendmsg(fd, &msg, MSG_NOSIGNAL) : writev(fd, v, count); }, short_write);
+      const long r = pipe_write(fd, [&] { return quiet ? sendmsg(fd, &msg, MSG_NOSIGNAL) : writev(fd, iovs, count); }, short_write);
       return transfer(fd, true, write_result(fd, host(r), true));
+    }
+    case B_sendfile: {
+      off_t sent = 0;
+      Sys r = send_file(c, a, sent);
+      // XNU writes the count whenever there is somewhere to write it, and ignores a fault.
+      if (a[3]) copy_out(a[3], &sent, sizeof sent);
+      return r;
     }
     case B_guarded_close_np:
     case B_close: case B_close_nocancel: {
@@ -4585,8 +4836,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                                   : at_path(static_cast<int64_t>(a[0]), name, false, hp);
       if (e) return Sys::fail(e);
       if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
-      return n == B_readlink ? host(readlink(hp, gp<char>(a[1]), a[2]))
-                             : host(readlink(hp, gp<char>(a[2]), a[3]));
+      char target[path::kMax];
+      ssize_t r = readlink(hp, target, sizeof target);
+      if (r < 0) return host(r);
+      const uint64_t buf_addr = n == B_readlink ? a[1] : a[2];
+      const size_t cap = n == B_readlink ? a[2] : a[3];
+      const size_t out_n = std::min<size_t>(static_cast<size_t>(r), cap);
+      if (out_n > 0 && !copy_out(buf_addr, target, out_n)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(out_n);
     }
     case B_getdirentries64:
       return do_getdirentries64(a);
@@ -4856,6 +5113,22 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           const uint32_t count = systm::control_count();
           return copy_out(a[2], &count, sizeof count) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
+        case 0x4004667au: {  // FIODTYPE, Darwin sys/filio.h and sys/conf.h
+          struct stat st;
+          if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+          if (S_ISSOCK(st.st_mode)) return Sys::fail(d::EOPNOTSUPP_);
+          int32_t type;
+          if (isatty(fd)) type = 3;  // D_TTY
+          else if (S_ISCHR(st.st_mode) && major(st.st_rdev) == 1) {
+            switch (minor(st.st_rdev)) {
+              case 3: case 5: type = 2; break;  // null and zero: D_DISK on XNU
+              case 8: case 9: type = 0; break;  // random and urandom
+              default: return Sys::fail(d::ENOTTY_);
+            }
+          } else if (fd_is_disk(fd, &st)) type = 2;
+          else return Sys::fail(d::ENOTTY_);
+          return copy_out(a[2], &type, sizeof type) ? Sys::ok() : Sys::fail(d::EFAULT_);
+        }
         case 0x20006601u:  // FIOCLEX
           return host(set_fd_flags(static_cast<int>(a[0]), FD_CLOEXEC));
         case 0x20006602u:  // FIONCLEX
@@ -5086,8 +5359,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_fork: return proc::fork();
     case B_waitid: case B_waitid_nocancel: return proc::wait_id(c, a);
     case B_wait4: case B_wait4_nocancel: return proc::wait4(c, a);
-    case B_pid_suspend: return proc::suspend_resume(static_cast<int32_t>(a[0]), true);
-    case B_pid_resume: return proc::suspend_resume(static_cast<int32_t>(a[0]), false);
+    case B_pid_suspend: return proc::pid_suspend_resume(static_cast<int32_t>(a[0]), true);
+    case B_pid_resume: return proc::pid_suspend_resume(static_cast<int32_t>(a[0]), false);
     case B_getuid: return Sys::ok(proc::cred().ruid);
     case B_geteuid: return Sys::ok(proc::cred().euid);
     case B_getgid: return Sys::ok(proc::cred().rgid);

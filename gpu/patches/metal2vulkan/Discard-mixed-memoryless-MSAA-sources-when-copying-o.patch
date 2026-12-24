@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cris <114834266+crisazas@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 16:52:47 -0600
+Subject: [PATCH] Discard mixed memoryless MSAA sources when copying out the
+ resolve
+
+Upstream #126 handles transient colour resolves. A mixed pass with
+a memoryless depth target can also skip its final source stores.
+Keep the resolved image stored, and preserve all source attachments
+on an interruption so rendering can resume.
+
+Upstream-Status: Pending
+Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/pass.rs | 18 ++++++++++--------
+ crates/metal2vulkan/src/cache/mod.rs    |  2 +-
+ 2 files changed, 11 insertions(+), 9 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 21ee54ab6c187146a0951278c680913af5d0d99e..a9c144120749ff224d55961ad9116008a18a9490 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -43,7 +43,8 @@
+ //! [`MultisampleStencilResolveFilter`]'s, where the device's resolve modes offer them. Each
+ //! rendering resolves as it ends, so the last resolve holds the pass's whole result. An
+ //! uninterrupted `MultisampleResolve` of transient colours can discard the samples at that end
+-//! ([`crate::render_pass::transient_resolve`]); mixed passes may also omit memoryless stores.
++//! ([`crate::render_pass::transient_resolve`]); mixed passes can omit memoryless stores
++//! even when the single-sample result is copied out after rendering.
+ //! A texture in place over a buffer whose linear image takes no attachment usage is
+ //! resolved into through its resolve image (`Resolve::copy`): the pass moves the image from
+ //! undefined, resolves into it, moves it to the transfer source layout as it ends, and the
+@@ -1097,9 +1098,9 @@ impl DiscardMask {
+ 
+ /// Passes with persistent output (stored directly or resolved) and discardable `Memoryless`
+ /// colour, depth, or stencil attachments (`DontCare`, or `MultisampleResolve` whose resolve target
+-/// is stored directly). Excludes visibility queries, late stores, internal copies, layered
+-/// rendering, and extra planes. An interrupted encoder must retain every attachment in memory
+-/// until resumed draws finish.
++/// is stored directly or copied out from the resolved image at encoder end). Excludes visibility
++/// queries, late stores, source stand-ins/YCbCr, layered rendering, and extra planes. An
++/// interrupted encoder must retain every attachment in memory until resumed draws finish.
+ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask {
+     if pass.layers != 1 || !pass.planes.is_empty() || desc.visibility_result_buffer.is_some() {
+         return DiscardMask::EMPTY;
+@@ -1133,12 +1134,13 @@ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMa
+                 )
+             }
+             StoreAction::MultisampleResolve => {
+-                let (Some(resolve), Some(_)) = (t.resolve.as_deref(), resolve_texture) else {
++                // `resolve.copy` and `resolve.stand_in` copy out the 1x resolved image (whose
++                // storeOp remains STORE) after the render pass ends and never read the multisample
++                // source attachment, so an uninterrupted pass may still discard a Memoryless
++                // multisample source attachment.
++                let (Some(_resolve), Some(_)) = (t.resolve.as_deref(), resolve_texture) else {
+                     return None;
+                 };
+-                if resolve.stand_in.is_some() || resolve.copy.is_some() {
+-                    return None;
+-                }
+                 *stored = true;
+                 Some(
+                     matches!(load_action, LoadAction::Clear | LoadAction::DontCare)
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 56a89d61bde5aa3d483018c5b1474665c3853218..00e23bde1f4648d3064ad3ac7c37dea94929d098 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2702;
++pub const RUNTIME_VERSION: u32 = 2703;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

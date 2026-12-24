@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 
 	"idroid/tools/fwprep/lzraven"
 )
@@ -190,7 +191,7 @@ func (a *aaReader) Blob(key string) (io.Reader, uint64, error) {
 			b := &aaBlobReader{a}
 			return b, a.left, nil
 		}
-		if _, err := io.CopyN(io.Discard, a.r, int64(a.left)); err != nil {
+		if err := discardExact(a.r, a.left); err != nil {
 			return nil, 0, fmt.Errorf("archive: %s: %w", e.path, err)
 		}
 		if a.next+1 < len(e.blobs) {
@@ -224,7 +225,7 @@ func (a *aaReader) skipBlobs() error {
 		return nil
 	}
 	for ; a.next < len(e.blobs); a.next++ {
-		if _, err := io.CopyN(io.Discard, a.r, int64(a.left)); err != nil {
+		if err := discardExact(a.r, a.left); err != nil {
 			return fmt.Errorf("archive: %s: %w", e.path, err)
 		}
 		if a.next+1 < len(e.blobs) {
@@ -232,6 +233,21 @@ func (a *aaReader) skipBlobs() error {
 		}
 	}
 	a.entry, a.left = nil, 0
+	return nil
+}
+
+func discardExact(r io.Reader, n uint64) error {
+	for n > 0 {
+		chunk := int64(math.MaxInt64)
+		if n < uint64(chunk) {
+			chunk = int64(n)
+		}
+		got, err := io.CopyN(io.Discard, r, chunk)
+		n -= uint64(got)
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -84,7 +84,8 @@ final class IpaPayload {
         String bundle = info.get("CFBundleIdentifier"), exe = info.get("CFBundleExecutable");
         if (bundle == null || bundle.isEmpty()) return NO_NAMES;
         // The daemon builds the executable's path from this name: it has to be a name.
-        if (exe == null || exe.isEmpty() || exe.equals(".") || exe.equals("..") || exe.indexOf('/') >= 0)
+        if (exe == null || exe.isEmpty() || exe.equals(".") || exe.equals("..")
+                || exe.indexOf('/') >= 0 || exe.indexOf('\0') >= 0)
             return NO_NAMES;
         File binary = new File(app, exe);
         if (!binary.isFile() || binary.length() == 0) return NO_EXECUTABLE;
@@ -175,7 +176,7 @@ final class IpaPayload {
         if ((marker & 0xf0) != 0xd0) return null;
         int[] next = new int[1];
         long count = length(data, marker, (int) start + 1, next);
-        if (count < 0 || next[0] < 0 || count > (trailer - next[0]) / refSize / 2) return null;
+        if (count < 0 || next[0] < 0 || next[0] > table || count > (table - next[0]) / refSize / 2) return null;
         int keys = next[0], values = keys + (int) count * refSize;
         Map<String, String> out = new HashMap<>();
         for (int i = 0; i < count; i++) {
@@ -215,10 +216,11 @@ final class IpaPayload {
         if (type != 0x50 && type != 0x60) return null;
         int[] next = new int[1];
         long length = length(data, marker, (int) pos + 1, next);
-        if (length < 0) return null;
-        long bytes = type == 0x60 ? length * 2 : length;
-        if (next[0] < 0 || bytes > table - next[0]) return null;
-        return new String(data, next[0], (int) bytes,
+        if (length < 0 || next[0] < 0 || next[0] > table) return null;
+        long avail = table - next[0];
+        if (type == 0x60 ? length > avail / 2 : length > avail) return null;
+        int bytes = (int) (type == 0x60 ? length * 2 : length);
+        return new String(data, next[0], bytes,
                 type == 0x60 ? StandardCharsets.UTF_16BE : StandardCharsets.US_ASCII);
     }
 
@@ -226,11 +228,12 @@ final class IpaPayload {
     private static long length(byte[] data, int marker, int pos, int[] next) {
         int n = marker & 0x0f;
         if (n != 0x0f) { next[0] = pos; return n; }
-        if (pos >= data.length) return -1;
+        if (pos < 0 || pos >= data.length) return -1;
         int extended = data[pos] & 0xff, power = extended & 0x0f;
         if ((extended & 0xf0) != 0x10 || power > 3) return -1;
         int width = 1 << power;
         long value = unsigned(data, pos + 1, width);
+        if (value < 0) return -1;
         next[0] = pos + 1 + width;
         return value;
     }

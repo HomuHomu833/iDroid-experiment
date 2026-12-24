@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9E=AB=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B?=
+ <cnmsgkqing@hotmail.com>
+Date: Tue, 15 Dec 2026 15:38:54 +0000
+Subject: [PATCH] bundle: keep commit waits on a reader without a producer slot
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The queue already reuses its front post's wait list upstream.
+Still name the live producers when the reader cannot publish a
+timeline of its own. Exercise rollback and a producer changing slots
+between a failed post and its retry.
+
+Upstream-Status: Pending
+Signed-off-by: 枫秋秋秋秋秋 <cnmsgkqing@hotmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ guest/bundle/src/RgfxCommitOrder.hpp |  6 ++---
+ guest/bundle/tests/shell_tests.mm    | 36 ++++++++++++++++++++++++++++
+ 2 files changed, 38 insertions(+), 4 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxCommitOrder.hpp b/guest/bundle/src/RgfxCommitOrder.hpp
+index 33d0199b5593ffa41db59746a3b73e7c3a3bfb34..c2291dee8a403f78e144045cff8b6b94f7a73b6a 100644
+--- a/guest/bundle/src/RgfxCommitOrder.hpp
++++ b/guest/bundle/src/RgfxCommitOrder.hpp
+@@ -21,8 +21,8 @@
+ //   handful of queues), and names a queue only where its `posted` rose since this queue last
+ //   named it (RgfxCommitNamed, the queue's own, read and written only by its posts, which its
+ //   queue makes one at a time). A post that finds nothing new names nothing and carries no op.
+-// - **Past the table.** A queue that finds no free slot (more than kSlots live at once) names and
+-//   is named by no other: the host then commits its buffers as it takes them.
++// - **Past the table.** A queue that finds no free slot (more than kSlots live at once) is named
++//   by no other, though it still names the queues that hold slots.
+ //
+ // Header-only and free of Metal, so the shell tests drive it as the queues do.
+ //
+@@ -107,8 +107,6 @@ public:
+ 	// to `waits`, and noted in `named`.
+ 	void name(size_t slot, RgfxCommitNamed &named, std::vector<RgfxSurfaceOrderWait> &waits) const
+ 	{
+-		if (slot >= kSlots)
+-			return;
+ 		const size_t high = m_high.load(std::memory_order_seq_cst);
+ 		if (named.bySlot.size() < high)
+ 			named.bySlot.resize(high);
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 30186e90c07a6dea2c3914161ef0adb7d3731cf2..7cbab684b8d63fe396cae577fea9776fab76d9d4 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -23746,6 +23746,41 @@ void test_commit_order_retry()
+ 	CHECK(waits.empty());
+ }
+ 
++// A queue beyond the table still consumes uploads. A failed post must not spend its waits,
++// even if one writer's slot changes hands before the retry.
++void test_commit_order_retry_without_slot()
++{
++	RgfxCommitOrder order;
++	for (size_t i = 0; i < order.kSlots; ++i)
++		CHECK(order.join(i + 1) == i);
++	const size_t reader = order.join(order.kSlots + 1);
++	CHECK(reader == order.kNoSlot);
++	RgfxCommitNamed named;
++	std::vector<RgfxSurfaceOrderWait> waits;
++	order.posted(1, 3);
++	order.name(reader, named, waits);
++	CHECK(waits.size() == 1 && waits[0].queue_obj_id == 2);
++	waits.clear();
++
++	order.posted(0, 7);
++	order.posted(2, 1);
++	order.name(reader, named, waits);
++	CHECK(waits.size() == 2);
++	named.unposted(waits);
++	waits.clear();
++
++	order.leave(2);
++	const uint64_t replacement = order.kSlots + 2;
++	CHECK(order.join(replacement) == 2);
++	order.posted(2, 1);
++	order.name(reader, named, waits);
++	CHECK(waits.size() == 2 && waits[0].queue_obj_id == 1 && waits[0].seqno == 7 &&
++	      waits[1].queue_obj_id == replacement && waits[1].seqno == 1);
++	waits.clear();
++	order.name(reader, named, waits);
++	CHECK(waits.empty());
++}
++
+ // Two queues posting at once never name each other's buffers both ways: a post reads the other
+ // queue's latest before its buffer goes on its ring and raises its own after, so where one waits
+ // for the other, the other was on its ring before the read, and its own read came before this
+@@ -28448,6 +28483,7 @@ int main(int argc, char **argv)
+ 		test_plain_signals_noted_where_the_host_ran_them();
+ 		test_commit_order();
+ 		test_commit_order_retry();
++		test_commit_order_retry_without_slot();
+ 		test_guest_times_where_the_queue_stamps();
+ 		test_commit_order_names_no_cycle();
+ 		test_iosurface_writes_named();

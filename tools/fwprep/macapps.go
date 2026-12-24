@@ -238,6 +238,7 @@ type appFile struct {
 	io.ReaderAt
 	size       int64
 	executable bool
+	unpack     func(io.Writer) error // writes a compressed file, which has no ReaderAt
 }
 
 type apfsApps struct{ volumeReader }
@@ -248,7 +249,7 @@ func (v apfsApps) open(item apfs.Entry) (appFile, error) {
 		if err != nil {
 			return appFile{}, err
 		}
-		return appFile{strings.NewReader(target), int64(len(target)), false}, nil
+		return appFile{ReaderAt: strings.NewReader(target), size: int64(len(target))}, nil
 	}
 	f, err := v.OpenFileID(item.ID)
 	if err != nil {
@@ -257,7 +258,7 @@ func (v apfsApps) open(item apfs.Entry) (appFile, error) {
 	if !f.Mode.IsRegular() {
 		return appFile{}, errDMGFormat
 	}
-	return appFile{f, f.Size, f.Mode&0111 != 0}, nil
+	return appFile{ReaderAt: f, size: f.Size, executable: f.Mode&0111 != 0}, nil
 }
 
 type appWriter struct {
@@ -421,8 +422,13 @@ func (w *appWriter) write(v appVolume, item apfs.Entry, name string, depth int) 
 		out.Close()
 		return err
 	}
-	// Hide os.File.ReadFrom to reuse the buffer for every file in a large bundle.
-	n, err := io.CopyBuffer(struct{ io.Writer }{out}, io.NewSectionReader(fork, 0, fork.size), w.buf)
+	n := fork.size
+	if fork.unpack != nil {
+		err = fork.unpack(out)
+	} else {
+		// Hide os.File.ReadFrom to reuse the buffer for every file in a large bundle.
+		n, err = io.CopyBuffer(struct{ io.Writer }{out}, io.NewSectionReader(fork, 0, fork.size), w.buf)
+	}
 	closeErr := out.Close()
 	if err != nil {
 		return err

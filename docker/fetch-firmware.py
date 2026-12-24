@@ -259,7 +259,12 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
     if m["method"] == 8:
         with open(part, "rb") as f:
             raw = f.read()
-        data = zlib.decompress(raw, -zlib.MAX_WBITS)
+        try:
+            data = zlib.decompress(raw, -zlib.MAX_WBITS)
+        except zlib.error as e:
+            # A complete .part skips the download on restart, so a bad stream would fail forever.
+            os.remove(part)
+            raise RuntimeError(f"{m['basename']}: failed to inflate: {e}") from e
         if len(data) != m["usize"] or (zlib.crc32(data) & 0xFFFFFFFF) != m["crc"]:
             os.remove(part)
             raise RuntimeError(f"{m['basename']}: CRC/size mismatch after inflate")

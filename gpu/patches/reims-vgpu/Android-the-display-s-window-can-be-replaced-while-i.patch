@@ -27,10 +27,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  6 files changed, 112 insertions(+), 13 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index dd4999cb25182bfbb6ee89dd58f86578eb0f2254..d13036ae8e8c471fb2fd830d938735d3759819a4 100644
+index 47c58980992482638a342202ee2a5037f7fd5db5..d62b9c4dfd033386846e214546b13a0e5a8c95f6 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1039,6 +1039,12 @@ const char *rvg_status_message(RvgStatus status);
+@@ -1073,6 +1073,12 @@ const char *rvg_status_message(RvgStatus status);
  // `a_native_window` is NULL or a live ANativeWindow.
  void rvg_android_set_native_window(void *a_native_window);
  
@@ -44,7 +44,7 @@ index dd4999cb25182bfbb6ee89dd58f86578eb0f2254..d13036ae8e8c471fb2fd830d938735d3
  // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
  // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
 diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
-index 34b1a7ca69b4831949b7fd379b87b2ff240f3f3b..53ba7dacd00bbb335deb5aacff1912650331223e 100644
+index 752dfc7a1da1b6e8e8fe1decc879832eaf1c7e85..8ad0cfa30ccaeb165feb141031e3e3fac1d964ef 100644
 --- a/crates/reims-vgpu-c/src/window.rs
 +++ b/crates/reims-vgpu-c/src/window.rs
 @@ -397,5 +397,29 @@ pub unsafe extern "C" fn rvg_android_set_native_window(a_native_window: *mut c_v
@@ -78,23 +78,23 @@ index 34b1a7ca69b4831949b7fd379b87b2ff240f3f3b..53ba7dacd00bbb335deb5aacff191265
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
-index b8cc0b878e269dce3439357395eb76b5a689d662..81388fccfb4e9aba1cb5f30d632385bae8951c31 100644
+index 8f45919b208fce5d668a4364d0547b63b24c39f3..e75f1d56e049057e0f76f6e5124b1b5f5f66328b 100644
 --- a/crates/reims-vgpu-window/src/lib.rs
 +++ b/crates/reims-vgpu-window/src/lib.rs
-@@ -109,6 +109,8 @@ pub use config::{
-     WheelFn, WindowCallbacks, WindowConfig,
+@@ -111,6 +111,8 @@ pub use config::{
  };
- pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
+ pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
+ pub use keys::{guest_resumed, guest_started};
 +#[cfg(target_os = "android")]
 +pub use native::replace_native_window;
  /// On Android, the host's `ANativeWindow` for the window of the next display that opens one
  /// (`native/android.rs`).
  #[cfg(target_os = "android")]
 diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
-index 14e1aaaa865dc1562fc74cc93a0d6dcf70d797c3..f8e2bf6b9ee2d6470bbb793974a779563d59ff56 100644
+index 2c698270924a853987267a24efbc33a5f1d3dbd7..ad6a53229d9b93cf85b52d6f64093ae1540ff6ee 100644
 --- a/crates/reims-vgpu-window/src/native.rs
 +++ b/crates/reims-vgpu-window/src/native.rs
-@@ -37,12 +37,12 @@ use linux::{
+@@ -38,12 +38,12 @@ use linux::{
  #[cfg(target_os = "windows")]
  use windows::{HOST_OS, compositor_device, window_system};
  
@@ -110,10 +110,10 @@ index 14e1aaaa865dc1562fc74cc93a0d6dcf70d797c3..f8e2bf6b9ee2d6470bbb793974a77956
  pub(crate) use macos::sdl as sdl_os;
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
-index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a616ca8e251 100644
+index a46f364ea0b17daa7ff2282c72fbf8cde0267181..2490ac74fecfecdf6dc2867ac44633f4b04c9c0d 100644
 --- a/crates/reims-vgpu-window/src/native/android.rs
 +++ b/crates/reims-vgpu-window/src/native/android.rs
-@@ -36,7 +36,7 @@
+@@ -38,7 +38,7 @@
  
  use std::ffi::c_void;
  use std::ptr::NonNull;
@@ -122,7 +122,7 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
  use std::time::Duration;
  
  use ash::vk;
-@@ -163,12 +163,15 @@ struct Given {
+@@ -165,12 +165,15 @@ struct Given {
      window: Option<NativeWindow>,
      /// Its size in pixels as it was given: the host's one screen's ([`host_screens`]).
      pixels: Option<(u32, u32)>,
@@ -138,7 +138,7 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
  });
  
  /// The host gives `window`, its `ANativeWindow`, for the window of the next display that opens
-@@ -183,11 +186,55 @@ pub unsafe fn set_native_window(window: *mut c_void) {
+@@ -185,11 +188,55 @@ pub unsafe fn set_native_window(window: *mut c_void) {
      // SAFETY: the caller's.
      let window = NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window) });
      let pixels = window.as_ref().map(NativeWindow::pixels);
@@ -195,7 +195,7 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
  /// What the render thread draws with, shared with the window.
  #[derive(Debug, Default)]
  pub(crate) struct Surface {
-@@ -202,6 +249,7 @@ struct SurfaceState {
+@@ -204,6 +251,7 @@ struct SurfaceState {
      dirty: bool,
      /// The window has ended: the render thread ends.
      closed: bool,
@@ -203,7 +203,7 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
  }
  
  impl Surface {
-@@ -233,23 +281,30 @@ impl Surface {
+@@ -235,23 +283,30 @@ impl Surface {
  
      /// The window's end: the render thread ends.
      pub(crate) fn close(&self) {
@@ -215,13 +215,13 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
      }
  
      /// Waits for the next draw: whether there is one, false at the window's end. `retry` asks
-     /// for the last draw again after [`RETRY`], or as soon as a newer one is asked for.
--    fn next(&self, retry: bool) -> bool {
-+    fn next(&self, retry: bool) -> Option<Work> {
+     /// for the last draw again after the delay the presenter gave, or as soon as a newer one is asked for.
+-    fn next(&self, retry: Option<Duration>) -> bool {
++    fn next(&self, retry: Option<Duration>) -> Option<Work> {
          let mut state = self.state.lock();
--        if retry && !state.closed && !state.dirty {
-+        if retry && !state.closed && !state.dirty && state.replacement.is_none() {
-             self.wake.wait_for(&mut state, RETRY);
+-        if let Some(delay) = retry.filter(|_| !state.closed && !state.dirty) {
++        if let Some(delay) = retry.filter(|_| !state.closed && !state.dirty && state.replacement.is_none()) {
+             self.wake.wait_for(&mut state, delay);
              state.dirty = true;
          }
          loop {
@@ -239,7 +239,7 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
              }
              self.wake.wait(&mut state);
          }
-@@ -260,14 +315,16 @@ impl Surface {
+@@ -262,14 +317,16 @@ impl Surface {
  /// asks for its first draw, which makes its swapchain; where the host gave none, or a display's
  /// window took it already, opens no window and tells the host so.
  pub(crate) fn open(window: &Arc<Window>) {
@@ -258,7 +258,7 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
      window.surface().request_draw();
      let window = Arc::clone(window);
      spawn_named(
-@@ -282,17 +339,25 @@ pub(crate) fn open(window: &Arc<Window>) {
+@@ -284,17 +341,25 @@ pub(crate) fn open(window: &Arc<Window>) {
  /// The render thread's body: draws into `native` until the window's end, then lets its
  /// presenter go, and with it the swapchain and the surface, and only then its reference to
  /// `native`, so the surface always goes before the window under it.
@@ -266,10 +266,10 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
 +fn run(window: &Window, mut native: NativeWindow) {
      let surface = window.surface();
      let mut presenting = Presenting::new(window.port());
-     let mut retry = false;
+     let mut retry = None;
 -    while surface.next(retry) {
 +    while let Some(work) = surface.next(retry) {
-         retry = false;
+         retry = None;
          // A frame is a step of the exit gate's: the process's exit waits for the frame in
          // progress, and the next one parks the thread for good.
          let Some(_step) = exit_gate::step() else {
@@ -287,10 +287,10 @@ index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a61
              // The sink is copied out of the window's lock: none is held while it answers.
              let Some(sink) = window.sink() else {
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index 4e7e771349696f5067e5a807f917a2266a3804d1..339ebaa3c4545f296ad078f3222f7613a305c973 100644
+index a275fa4b964c45fc6457488027ffbf9e64ac6cfe..62322f0566e34ef0f8ebc8874b527bd2d452715e 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -61,6 +61,8 @@ pub type DefaultPlatform = RtPlatform;
+@@ -66,6 +66,8 @@ pub type DefaultPlatform = RtPlatform;
  /// The shape a display's window keeps (`WindowConfig::shape`), why a ratio is none, and the
  /// most pixels its step may be either way.
  pub use reims_vgpu_window::geometry::{SHAPE_STEP_MAX, Shape, ShapeRefused};

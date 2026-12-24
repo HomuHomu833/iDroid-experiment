@@ -24,15 +24,16 @@ Measured on Tab S10 FE+ (Exynos 1580 / Xclipse 540, 2560x1600 Retina):
 
 Upstream-Status: Pending
 Signed-off-by: Alan Heverton <alanheverton7@gmail.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/rt_platform/copied.rs                 | 170 +++++++++++++++++-
  1 file changed, 166 insertions(+), 4 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index b12fe503c0725b40932e4623dffa45bf96b5b642..bccccab539a90de9fcc8bafadda75dc3220d070c 100644
+index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a1153a75e99f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -252,7 +252,7 @@ use std::iter::Peekable;
+@@ -258,7 +258,7 @@ use std::iter::Peekable;
  use std::ops::Range;
  use std::ptr::NonNull;
  use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -41,7 +42,7 @@ index b12fe503c0725b40932e4623dffa45bf96b5b642..bccccab539a90de9fcc8bafadda75dc3
  
  use metal2vulkan_runtime as rt;
  
-@@ -676,6 +676,117 @@ impl std::fmt::Display for Uncopied {
+@@ -683,6 +683,117 @@ impl std::fmt::Display for Uncopied {
      }
  }
  
@@ -157,9 +158,9 @@ index b12fe503c0725b40932e4623dffa45bf96b5b642..bccccab539a90de9fcc8bafadda75dc3
 +}
 +
  /// A copy of the `len` bytes of whole pages at `pages`, made on `device` (the module's docs), of
- /// `kind`: its block, the pages' first byte at its start, the GPU's writes to it dropped at each
- /// completion where the kind drops them ("Writes dropped", "Unchanging pages"), counted with its
-@@ -706,6 +817,10 @@ pub(super) unsafe fn import(
+ /// `kind`, at the GPU address `again` says where given (`super::buffer`'s docs, "An address taken
+ /// again"): its block, the pages' first byte at its start, the GPU's writes to it dropped at each
+@@ -720,6 +831,10 @@ pub(super) unsafe fn import(
      // holds.
      let copied = unsafe { Copied::new(pages, len.to_usize(), kind, (copy, cap, Some(block))) };
      let mut copied = copied.ok_or(Uncopied::NoMemory)?;
@@ -170,7 +171,7 @@ index b12fe503c0725b40932e4623dffa45bf96b5b642..bccccab539a90de9fcc8bafadda75dc3
      if kind == Kind::Drops {
          copied.why = crate::core::platform::values::pages_why();
      }
-@@ -1880,6 +1995,9 @@ pub struct Copied {
+@@ -1882,6 +1997,9 @@ pub struct Copied {
      /// For [`Kind::Drops`]: how many committed command buffers with a writing use are still in
      /// flight over this copy.
      writers_in_flight: AtomicUsize,
@@ -180,7 +181,7 @@ index b12fe503c0725b40932e4623dffa45bf96b5b642..bccccab539a90de9fcc8bafadda75dc3
  }
  
  // SAFETY: the pointers are to the pages, which stay mapped until the copy's release runs, and to
-@@ -1966,6 +2084,7 @@ impl Copied {
+@@ -1968,6 +2086,7 @@ impl Copied {
              release: Mutex::new(None),
              gpu_dirty: AtomicBool::new(false),
              writers_in_flight: AtomicUsize::new(0),
@@ -188,7 +189,7 @@ index b12fe503c0725b40932e4623dffa45bf96b5b642..bccccab539a90de9fcc8bafadda75dc3
          })
      }
  
-@@ -1997,10 +2116,11 @@ impl Copied {
+@@ -1999,10 +2118,11 @@ impl Copied {
          for chunk in chunks.flatten() {
              scanned += CHUNK.to_u64();
              let at = chunk * CHUNK;
@@ -203,7 +204,7 @@ index b12fe503c0725b40932e4623dffa45bf96b5b642..bccccab539a90de9fcc8bafadda75dc3
              // SAFETY: the chunk lies in the pages and in their copy, both live for the sync.
              let home = unsafe { self.home.as_ptr().add(at) };
              let copy = unsafe { self.copy.as_ptr().add(at) };
-@@ -4034,4 +4154,46 @@ mod tests {
+@@ -4116,4 +4236,46 @@ mod tests {
          );
          Ok(())
      }

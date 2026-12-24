@@ -7,6 +7,7 @@ The Pixel 6 supports four samples but not two. Mercury checks for two before cre
 
 Signed-off-by: Everett <everettjf@live.com>
 Upstream-Status: Inappropriate [iDroid-specific Mercury renderer compatibility]
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/src/RgfxMetalDevice.mm         | 10 +++++++++-
  guest/bundle/src/RgfxRenderPipelineState.mm |  4 ++--
@@ -15,7 +16,7 @@ Upstream-Status: Inappropriate [iDroid-specific Mercury renderer compatibility]
  4 files changed, 24 insertions(+), 4 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 23bca8fb9f5dfdccaf36421f37a8bf5557055c45..3bdd4e948d8af5262e134b62de67fa3cb2f4f7f3 100644
+index e2790ed76759cfbb97a2007a4a527515528a203d..3aa802da15ba3db569b9fb55cfefa507676ef58c 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
 @@ -28,6 +28,7 @@
@@ -26,7 +27,7 @@ index 23bca8fb9f5dfdccaf36421f37a8bf5557055c45..3bdd4e948d8af5262e134b62de67fa3c
  #include <cstring>
  #include <mach/mach.h>
  #include <mach/mach_vm.h>
-@@ -1294,6 +1295,13 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+@@ -1299,6 +1300,13 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
  		             "this process's device has no video codec",
  		             (unsigned)blob.video.version, (unsigned)RGFX_VIDEO_CAPS_VERSION);
  	}
@@ -40,7 +41,7 @@ index 23bca8fb9f5dfdccaf36421f37a8bf5557055c45..3bdd4e948d8af5262e134b62de67fa3c
  	// Where the host orders command buffers of different queues over the surfaces they share,
  	// this process names each one's order (rgfxIOSurfaceNameOrder).
  	rgfxIOSurfaceSetOrder((_caps.features() & RGFX_FEATURE_SURFACE_ORDER) != 0);
-@@ -2339,7 +2347,7 @@ - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount
+@@ -2375,7 +2383,7 @@ - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount
  
  - (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount
  {
@@ -72,7 +73,7 @@ index 5d83addb5f2d0b94112b82d6c661a6b55015c258..eb6ec458a5944cc7b12352d96ce8c2d9
  	p.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
  	p.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
 diff --git a/guest/bundle/src/RgfxTexture.h b/guest/bundle/src/RgfxTexture.h
-index 85a30ae0693e499bddabd73576ab09f522f9d91d..3a65c94a1bfde7a54a6a85d559c94c43ac0d4270 100644
+index 5d4efc3bcdbfddad81983b4c8f01d09b4f1450c4..2be2b08244fc868b2ced3d7fb82af4ff1ea659e8 100644
 --- a/guest/bundle/src/RgfxTexture.h
 +++ b/guest/bundle/src/RgfxTexture.h
 @@ -23,6 +23,18 @@
@@ -95,10 +96,10 @@ index 85a30ae0693e499bddabd73576ab09f522f9d91d..3a65c94a1bfde7a54a6a85d559c94c43
  #import <Metal/Metal.h>
  
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 396b4ed8c212a2b809f5090d0c0cacf561253e52..4cfd8f2a8d282ad46288dc8d5e0808eef5fdbcdb 100644
+index 35e53a29f1408e28ebe3626fa5ee24b56160233e..005d2ff02bf09ea6cdd604ebe353817106a0d483 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -44,7 +44,7 @@ RgfxTextureDescriptor rgfxTextureDescriptorFromMTL(MTLTextureDescriptor *d)
+@@ -47,7 +47,7 @@ RgfxTextureDescriptor rgfxTextureDescriptorFromMTL(MTLTextureDescriptor *d)
  	out.depth = static_cast<uint32_t>(d.depth);
  	out.mipmap_level_count = static_cast<uint32_t>(d.mipmapLevelCount);
  	out.array_length = static_cast<uint32_t>(d.arrayLength);

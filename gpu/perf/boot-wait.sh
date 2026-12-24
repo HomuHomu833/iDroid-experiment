@@ -26,8 +26,24 @@ else
   timeout 170 bash "$S/boot-gpu.sh" --log frames "$@" 2>&1 | tail -1
 fi
 adb shell 'am start -n dev.idroid.panel/.MainActivity >/dev/null 2>&1'
-dsh "i=0; while [ \$i -lt 45 ]; do sleep 2; i=\$((i+1)); n=\$(grep -a -c 'frames:' $IOS_LOG 2>/dev/null); [ \"\${n:-0}\" -ge 8 ] && break; done; sleep 16; echo waited \$i"
+dsh "
+  i=0
+  while [ \$i -lt 45 ]; do
+    sleep 2 || exit \$?
+    i=\$((i+1))
+    n=\$(grep -a -c 'frames:' $IOS_LOG 2>/dev/null)
+    if [ \"\${n:-0}\" -ge 8 ]; then
+      sleep 16 || exit \$?
+      echo waited \$i
+      exit 0
+    fi
+  done
+  echo 'boot-wait.sh: timed out waiting for 8 frame records' >&2
+  exit 1
+"
+poll_status=$?
 if [ "${IDROID_TARGET:-shell}" = app ]; then
   dsh "cd $D && rm -f ikernel.args; [ ! -e ikernel.args.kept ] || mv ikernel.args.kept ikernel.args"
 fi
+[ "$poll_status" -eq 0 ] || exit "$poll_status"
 bash "$S/panel.sh" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2.5 key home sleep 1.5 > /dev/null 2>&1

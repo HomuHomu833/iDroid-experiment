@@ -2,6 +2,10 @@
 
 package dev.idroid.panel;
 
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * Pure USB HID Keyboard/Keypad usage page (0x07) mapping for Android KeyCodes, Linux evdev
  * scan codes and typed characters, kept free of Android framework imports so host-side unit
@@ -60,6 +64,72 @@ final class MacKeyMap {
 
     static boolean isModifier(int usage) {
         return usage >= HID_LCTRL && usage <= HID_RGUI;
+    }
+
+    // The guest sees one keyboard, even when two Android devices hold the same usage.
+    static final class HeldKeys {
+        private final Map<Integer, BitSet> devices = new HashMap<>();
+
+        boolean get(int usage) {
+            for (BitSet keys : devices.values()) if (keys.get(usage)) return true;
+            return false;
+        }
+
+        boolean isEmpty() {
+            return devices.isEmpty();
+        }
+
+        boolean hasModifier() {
+            for (BitSet keys : devices.values()) if (keys.nextSetBit(HID_LCTRL) >= 0) return true;
+            return false;
+        }
+
+        boolean pressedBy(int device, int usage) {
+            BitSet keys = devices.get(device);
+            return keys != null && keys.get(usage);
+        }
+
+        boolean press(int device, int usage) {
+            boolean first = !get(usage);
+            devices.computeIfAbsent(device, ignored -> new BitSet()).set(usage);
+            return first;
+        }
+
+        boolean release(int device, int usage) {
+            BitSet keys = devices.get(device);
+            if (keys == null || !keys.get(usage)) return false;
+            keys.clear(usage);
+            if (keys.isEmpty()) devices.remove(device);
+            return !get(usage);
+        }
+
+        BitSet removeDevice(int device) {
+            BitSet released = devices.remove(device);
+            if (released == null) return new BitSet();
+            for (BitSet remaining : devices.values()) released.andNot(remaining);
+            return released;
+        }
+
+        // Only the final release of a non-modifier uses a one-shot shortcut.
+        static boolean consumesLatch(BitSet released) {
+            for (int key = released.nextSetBit(0); key >= 0; key = released.nextSetBit(key + 1))
+                if (!isModifier(key)) return true;
+            return false;
+        }
+
+        void clear(int usage) {
+            devices.values().removeIf(keys -> {
+                keys.clear(usage);
+                return keys.isEmpty();
+            });
+        }
+
+        BitSet clear() {
+            BitSet released = new BitSet();
+            for (BitSet keys : devices.values()) released.or(keys);
+            devices.clear();
+            return released;
+        }
     }
 
     // Terminal can consume the UTF-16 halves of a supplementary character
@@ -218,6 +288,13 @@ final class MacKeyMap {
         0x08, 0x04, 0x2F, 0x1A, 0x1B, 0x0C, 0x12, 0x30, 0x16, 0x10,
         0x34, 0x37, 0x1D,
     };
+
+    /** One text commit may use CRLF for a single line break. */
+    static int charKey(CharSequence text, int index) {
+        char c = text.charAt(index);
+        if (c == '\n' && index > 0 && text.charAt(index - 1) == '\r') return 0;
+        return charKey(c);
+    }
 
     /** The usage of the key charKey answers with. */
     static int charUsage(int key) {

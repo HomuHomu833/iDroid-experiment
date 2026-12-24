@@ -222,6 +222,34 @@ public final class IpaPayloadTest {
             write(new File(dir, "Reader"), "Mach-O");
             check(IpaPayload.BAD_INFO.equals(IpaPayload.check(badOffset)));
 
+            // Valid UTF-16BE bplist00 Info.plist passes check().
+            File utf16Ok = new File(home, "utf16-ok");
+            dir = app(utf16Ok, "Reader.app");
+            write(new File(dir, "Info.plist"), binaryUtf16("com.example.reader", "Reader"));
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.check(utf16Ok) == null);
+
+            // UTF-16BE string length 0x4000_0000_0000_0001 overflows length * 2 to +2 if unchecked.
+            File utf16Overflow = new File(home, "utf16-overflow");
+            dir = app(utf16Overflow, "Reader.app");
+            write(new File(dir, "Info.plist"), binaryUtf16Overflow());
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.BAD_INFO.equals(IpaPayload.check(utf16Overflow)));
+
+            // Dictionary key/value refs spilling past the offset table start (into offsets <= trailer).
+            File dictSpill = new File(home, "dict-spill");
+            dir = app(dictSpill, "Reader.app");
+            write(new File(dir, "Info.plist"), binaryDictSpill());
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.BAD_INFO.equals(IpaPayload.check(dictSpill)));
+
+            // CFBundleExecutable containing NUL must be rejected as NO_NAMES.
+            File nulExe = new File(home, "nul-exe");
+            dir = app(nulExe, "Reader.app");
+            write(new File(dir, "Info.plist"), binary("com.example.reader", "Read\0er"));
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.NO_NAMES.equals(IpaPayload.check(nulExe)));
+
             // No Payload/ at all is the caller's own failure, not this check's.
             File bare = new File(home, "bare");
             check(bare.mkdirs());
@@ -445,6 +473,95 @@ public final class IpaPayloadTest {
 
     private static void put32(ByteArrayOutputStream out, long v) {
         for (int i = 0; i < 4; i++) out.write((int) ((v >>> (i * 8)) & 0xff));
+    }
+
+    private static byte[] binaryUtf16(String bundle, String exe) {
+        ByteArrayOutputStream objects = new ByteArrayOutputStream();
+        java.util.List<Integer> offsets = new java.util.ArrayList<>();
+        offsets.add(objects.size());
+        objects.write(0xd2);  // 2 entries: keys (1, 2), values (3, 4)
+        objects.write(1); objects.write(2); objects.write(3); objects.write(4);
+        offsets.add(objects.size());
+        ascii(objects, "CFBundleIdentifier");
+        offsets.add(objects.size());
+        ascii(objects, "CFBundleExecutable");
+        offsets.add(objects.size());
+        utf16(objects, bundle);
+        offsets.add(objects.size());
+        utf16(objects, exe);
+        byte[] body = objects.toByteArray();
+        int table = 8 + body.length;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{'b', 'p', 'l', 'i', 's', 't', '0', '0'}, 0, 8);
+        out.write(body, 0, body.length);
+        for (int off : offsets) out.write(off + 8);
+        for (int i = 0; i < 6; i++) out.write(0);
+        out.write(1); out.write(1);
+        put64be(out, offsets.size());
+        put64be(out, 0);
+        put64be(out, table);
+        return out.toByteArray();
+    }
+
+    private static byte[] binaryUtf16Overflow() {
+        ByteArrayOutputStream objs = new ByteArrayOutputStream();
+        java.util.List<Integer> offsets = new java.util.ArrayList<>();
+        offsets.add(objs.size());
+        objs.write(0xd1); objs.write(1); objs.write(2);
+        offsets.add(objs.size());
+        ascii(objs, "CFBundleIdentifier");
+        offsets.add(objs.size());
+        objs.write(0x6f);
+        objs.write(0x13);  // 8-byte int count
+        put64be(objs, 0x4000000000000001L);
+        objs.write(0x00); objs.write('x');
+        byte[] body = objs.toByteArray();
+        int table = 8 + body.length;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{'b', 'p', 'l', 'i', 's', 't', '0', '0'}, 0, 8);
+        out.write(body, 0, body.length);
+        for (int off : offsets) out.write(off + 8);
+        for (int i = 0; i < 6; i++) out.write(0);
+        out.write(1); out.write(1);
+        put64be(out, offsets.size());
+        put64be(out, 0);
+        put64be(out, table);
+        return out.toByteArray();
+    }
+
+    private static byte[] binaryDictSpill() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{'b', 'p', 'l', 'i', 's', 't', '0', '0'}, 0, 8);
+        // Object 0 at offset 8: dict with 2 entries (needs 4 ref bytes -> offsets 9..12),
+        // but table starts at offset 10 so refs spill into the offset table before trailer.
+        out.write(0xd2);
+        out.write(0);
+        int table = out.size();  // 10
+        out.write(8);            // offset[0] = 8
+        out.write(0);            // pad
+        out.write(0);
+        for (int i = 0; i < 6; i++) out.write(0);
+        out.write(1); out.write(1);
+        put64be(out, 1);
+        put64be(out, 0);
+        put64be(out, table);
+        return out.toByteArray();
+    }
+
+    private static void utf16(ByteArrayOutputStream out, String s) {
+        byte[] data = s.getBytes(StandardCharsets.UTF_16BE);
+        if (s.length() < 15) {
+            out.write(0x60 | s.length());
+        } else {
+            out.write(0x6f);
+            out.write(0x10);
+            out.write(s.length());
+        }
+        out.write(data, 0, data.length);
+    }
+
+    private static void put64be(ByteArrayOutputStream out, long v) {
+        for (int i = 56; i >= 0; i -= 8) out.write((int) ((v >>> i) & 0xff));
     }
 
     private static void put64(ByteArrayOutputStream out, long v) {

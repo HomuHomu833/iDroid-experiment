@@ -57,6 +57,17 @@ public class BootStatsTest {
     }
 
     public static void main(String[] args) {
+        if (!Boolean.TRUE.equals(BootStats.macPanelPortrait("650x1440@144")))
+            throw new AssertionError("running portrait panel");
+        if (!Boolean.FALSE.equals(BootStats.macPanelPortrait("1440x650@144")))
+            throw new AssertionError("running landscape panel");
+        if (BootStats.macPanelPortrait(null) != null || BootStats.macPanelPortrait("") != null
+                || BootStats.macPanelPortrait("invalid") != null)
+            throw new AssertionError("unknown geometry must not force a rotation");
+        String portraitBoot = BootStats.resolvePanelSpec("650x1440@144",
+                java.util.Arrays.asList("--panel", "1920x1080@160"));
+        if (!Boolean.FALSE.equals(BootStats.macPanelPortrait(portraitBoot)))
+            throw new AssertionError("effective panel override wins over portrait preference");
         slowBoot();
         String display = "--carplay";
         java.util.List<String> withDisplay = new java.util.ArrayList<>(java.util.Arrays.asList(

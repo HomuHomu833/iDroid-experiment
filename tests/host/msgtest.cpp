@@ -450,7 +450,7 @@ static uint64_t send_raw(uint8_t* msg, uint32_t size, uint32_t port, bool comple
 // One descriptor of a complex message at `at`: 12 bytes for a port, 16 for the others.
 static void put_desc(uint8_t* at, uint8_t type, uint32_t name_or_count, uint8_t disposition_or_copy,
                      uint64_t address = 0) {
-  memset(at, 0, 16);
+  memset(at, 0, type == 0 ? 12 : 16);
   if (type == 0) {
     memcpy(at, &name_or_count, 4);
     at[10] = disposition_or_copy;
@@ -1077,6 +1077,85 @@ static void blocked_receiver_round_trip() {
 }
 
 // Keep the old bootstrap slot occupied across every lifecycle operation.
+// A send-once right outlives its port. Once the port's slot is another port's, the dead right
+// must not reach that one: not as a kernel object, not as a timer, not for a new right.
+static void dead_send_once_after_reuse() {
+  trap::Ctx ctx{};
+  const uint32_t q = ipc::port_allocate(1);
+  auto send = [&](uint32_t bits, uint32_t local, const uint8_t* body, uint32_t body_size) {
+    uint8_t msg[64] = {};
+    const uint32_t hdr[6] = {bits, 24 + body_size, q, local, 0, 0x4444};
+    memcpy(msg, hdr, 24);
+    if (body_size) memcpy(msg + 24, body, body_size);
+    ipc::MsgArgs a{};
+    a.options = 1;
+    a.bits = bits;
+    a.send_size = 24 + body_size;
+    a.remote = q;
+    a.local = local;
+    a.id = 0x4444;
+    a.buf = reinterpret_cast<uint64_t>(msg);
+    return ipc::mach_msg(ctx, a);
+  };
+  // A dead send-once right, with `make`'s port in the slot its port had.
+  auto stale = [&](uint32_t (*make)(), uint32_t* made) {
+    const uint32_t x = ipc::port_allocate(1);
+    check(send(20 | (21 << 8), x, nullptr, 0) == ipc::MACH_MSG_SUCCESS, "dead send-once: sent");
+    uint8_t rcv[24 + 68] = {};
+    ipc::MsgArgs b{};
+    b.options = 2;
+    b.buf = reinterpret_cast<uint64_t>(rcv);
+    b.rcv_size = sizeof rcv;
+    b.rcv_name = q;
+    check(ipc::mach_msg(ctx, b) == ipc::MACH_MSG_SUCCESS, "dead send-once: received");
+    uint32_t so = 0;
+    memcpy(&so, rcv + 8, 4);
+    check(so && so != UINT32_MAX && so != x, "dead send-once: the reply right is a send-once right");
+    const uint32_t sentinel = ipc::semaphore_create(0);
+    const uint64_t key = ipc::kobject_key(sentinel, mig::Kobj::kSemaphore);
+    if (!key || ipc::semaphore_destroy(sentinel)) fatal("msgtest: no recycle sentinel");
+    check(ipc::port_destruct(x, 0, 0) == 0, "dead send-once: its port ends");
+    *made = 0;
+    for (int i = 0; i < 65536 && !*made; ++i) {
+      const uint32_t probe = ipc::semaphore_create(0);
+      const uint64_t k = ipc::kobject_key(probe, mig::Kobj::kSemaphore);
+      if (!k || ipc::semaphore_destroy(probe)) fatal("msgtest: temporary semaphore");
+      if (static_cast<uint32_t>(k) == static_cast<uint32_t>(key)) *made = make();
+    }
+    if (!*made) fatal("msgtest: dead send-once slot not reused");
+    return so;
+  };
+
+  uint32_t kobj = 0;
+  uint32_t so = stale([] { return ipc::kobject_port(mig::Kobj::kThread, 0x1234); }, &kobj);
+  uint64_t data = 0;
+  check(ipc::kobject_of(so, &data) == mig::Kobj::kNone, "dead send-once: is no kernel object");
+  ipc::kobject_destroy(so);
+  check(ipc::kobject_of(kobj, &data) == mig::Kobj::kThread && data == 0x1234,
+        "dead send-once: does not end the thread port in its slot");
+  uint8_t body[16] = {1};  // one port descriptor
+  memcpy(body + 4, &so, 4);
+  body[4 + 10] = 19;  // COPY_SEND
+  check(send(0x80000000u | 20, 0, body, sizeof body) != ipc::MACH_MSG_SUCCESS,
+        "dead send-once: gives no send right to the thread port in its slot");
+  check(ipc::port_mod_refs(so, 0 /*SEND*/, 1) == 17, "dead send-once: takes no send references");
+  ipc::kobject_destroy(kobj);
+  ipc::port_deallocate(kobj);
+  ipc::port_deallocate(so);
+
+  uint32_t timer = 0;
+  so = stale([] { return ipc::mk_timer_create(); }, &timer);
+  uint64_t left = 0;
+  const uint64_t far = UINT64_MAX / 2;
+  check(ipc::mk_timer_arm(timer, far) == 0, "dead send-once: the timer in its slot is armed");
+  check(ipc::mk_timer_arm(so, 0) != 0 && ipc::mk_timer_cancel(so, &left) != 0 && ipc::mk_timer_destroy(so) != 0,
+        "dead send-once: is no timer");
+  check(ipc::mk_timer_cancel(timer, &left) == 0 && left == far, "dead send-once: the timer keeps its deadline");
+  ipc::mk_timer_destroy(timer);
+  ipc::port_deallocate(so);
+  ipc::port_destruct(q, 0, 0);
+}
+
 static void bootstrap_slot_lifecycle() {
   // A dead inherited bootstrap must never resolve to a recycled receiver.
   {
@@ -4199,6 +4278,164 @@ int main(int argc, char** argv) {
     ipc::port_destruct(a.local, 0, 0);
   }
 
+  // Early port slot reuse must never redirect queued message rights (reply send-once,
+  // inline port descriptor, or OOL port array) to an unrelated newly allocated port, nor
+  // corrupt Port::srights / fire spurious notifications when an unread message is destroyed.
+  // Run BEFORE the full-table exhaustion test so port_free_q is small and draining + cycling
+  // deterministically reuses the exact port slots of reply, desc_p, and ool_p.
+  {
+    int orig = ipc::current_task();
+    const int32_t qpid = 7019;
+    int qt = ipc::task_create_for_spawn(qpid, orig);
+    check(qt >= 0, "port-reuse-queued: create task");
+    ipc::become_task(qt);
+    trap::Ctx ctx{};
+
+    // First drain any existing free-queue entries into a temporary batch, then release after
+    // our target ports are queued, so target slots are guaranteed to be popped into `repl`.
+    auto test_queued_after_reuse = [&](bool receive_msg) {
+      uint32_t dst = ipc::port_allocate(1);
+      uint32_t reply = ipc::port_allocate(1);
+      uint32_t desc_p = ipc::port_allocate(1);
+      uint32_t ool_p = ipc::port_allocate(1);
+      uint32_t ns_sink = ipc::port_allocate(1);
+      check(dst && reply && desc_p && ool_p && ns_sink, "port-reuse-queued: allocate ports");
+      check(ipc::port_insert_right(desc_p, desc_p, 20) == 0,
+            "port-reuse-queued: make send right on desc_p");
+      check(ipc::port_insert_right(ool_p, ool_p, 20) == 0,
+            "port-reuse-queued: make send right on ool_p");
+
+      // Build complex message: reply=MAKE_SEND_ONCE(21), desc0=port(COPY_SEND=19),
+      // desc1=OOL_PORTS(COPY_SEND=19).
+      uint32_t ool_arr[1] = {ool_p};
+      uint8_t sbuf[64] = {};
+      uint32_t bits = 0x80000000u | 20u | (21u << 8);
+      uint32_t sz = 24 + 4 + 12 + 16;
+      memcpy(sbuf + 0, &bits, 4);
+      memcpy(sbuf + 4, &sz, 4);
+      memcpy(sbuf + 8, &dst, 4);
+      memcpy(sbuf + 12, &reply, 4);
+      uint32_t msgid = 0x5151;
+      memcpy(sbuf + 20, &msgid, 4);
+      uint32_t ndesc = 2;
+      memcpy(sbuf + 24, &ndesc, 4);
+      memcpy(sbuf + 28, &desc_p, 4);
+      sbuf[28 + 10] = 19;  // COPY_SEND
+      sbuf[28 + 11] = 0;   // MACH_MSG_PORT_DESCRIPTOR
+      uint64_t ool_addr = guest_copy(ool_arr, sizeof ool_arr);
+      uint32_t ool_cnt = 1;
+      memcpy(sbuf + 40, &ool_addr, 8);
+      sbuf[40 + 8] = 0;
+      sbuf[40 + 9] = 0;
+      sbuf[40 + 10] = 19;  // COPY_SEND
+      sbuf[40 + 11] = 2;   // MACH_MSG_OOL_PORTS_DESCRIPTOR
+      memcpy(sbuf + 40 + 12, &ool_cnt, 4);
+
+      ipc::MsgArgs sa{};
+      sa.buf = reinterpret_cast<uint64_t>(sbuf);
+      sa.options = 1;  // MACH_SEND_MSG
+      sa.send_size = sz;
+      sa.bits = bits;
+      sa.remote = dst;
+      sa.local = reply;
+      sa.id = msgid;
+      check(task_msg(ctx, sa) == 0, "port-reuse-queued: send message");
+
+      // Place a recognizable sentinel directly before reply, desc_p, and ool_p in port_free_q,
+      // then cycle temporary semaphores until the sentinel reappears so the immediately following
+      // replacement allocations are guaranteed to occupy the exact recycled slots.
+      uint32_t sentinel = ipc::semaphore_create(0);
+      uint64_t sentinel_key = ipc::kobject_key(sentinel, mig::Kobj::kSemaphore);
+      check(sentinel_key != 0 && ipc::semaphore_destroy(sentinel) == 0,
+            "port-reuse-queued: create and free recycle sentinel");
+
+      // Destroy all three referenced ports right behind the sentinel before the receiver dequeues.
+      check(ipc::port_destroy(qt, reply, qpid) == 0, "port-reuse-queued: destroy reply");
+      check(ipc::port_destroy(qt, desc_p, qpid) == 0, "port-reuse-queued: destroy desc_p");
+      check(ipc::port_destroy(qt, ool_p, qpid) == 0, "port-reuse-queued: destroy ool_p");
+
+      bool found_sentinel = false;
+      for (int i = 0; i < 65536; ++i) {
+        uint32_t probe = ipc::semaphore_create(0);
+        uint64_t key = ipc::kobject_key(probe, mig::Kobj::kSemaphore);
+        check(key != 0, "port-reuse-queued: temporary semaphore key");
+        const bool match = static_cast<uint32_t>(key) == static_cast<uint32_t>(sentinel_key);
+        check(ipc::semaphore_destroy(probe) == 0, "port-reuse-queued: destroy temporary semaphore");
+        if (match) {
+          found_sentinel = true;
+          break;
+        }
+      }
+      check(found_sentinel, "port-reuse-queued: sentinel slot recycled");
+
+      // Allocate and keep live the next 16 ports (which directly occupy the recycled slots of
+      // reply, desc_p, and ool_p right behind sentinel in the FIFO).
+      constexpr int kRepl = 16;
+      std::vector<uint32_t> repl(kRepl);
+      for (int i = 0; i < kRepl; ++i) {
+        repl[i] = ipc::port_allocate(1);
+        check(repl[i] != 0, "port-reuse-queued: repl alloc");
+        check(ipc::port_insert_right(repl[i], repl[i], 20) == 0, "port-reuse-queued: repl send right");
+        uint32_t prev = 0;
+        check(ipc::port_request_notification(repl[i], 70 /*NO_SENDERS*/, 0, ns_sink, 21 /*MAKE_SEND_ONCE*/,
+                                             &prev) == 0,
+              "port-reuse-queued: arm NO_SENDERS on replacement");
+      }
+
+      if (receive_msg) {
+        uint8_t rbuf[256] = {};
+        ipc::MsgArgs ra{};
+        ra.buf = reinterpret_cast<uint64_t>(rbuf);
+        ra.options = 2;  // MACH_RCV_MSG
+        ra.rcv_size = sizeof rbuf;
+        ra.rcv_name = dst;
+        check(ipc::mach_msg(ctx, ra) == 0, "port-reuse-queued: receive message");
+        uint32_t got_reply = 0, got_desc = 0;
+        memcpy(&got_reply, rbuf + 8, 4);
+        memcpy(&got_desc, rbuf + 28, 4);
+        uint64_t got_ool_addr = 0;
+        uint32_t got_ool_cnt = 0;
+        memcpy(&got_ool_addr, rbuf + 40, 8);
+        memcpy(&got_ool_cnt, rbuf + 40 + 12, 4);
+        uint32_t got_ool_port = 0;
+        if (got_ool_addr && got_ool_cnt == 1)
+          memcpy(&got_ool_port, reinterpret_cast<const void*>(got_ool_addr), 4);
+        check(got_reply == 0xffffffffu, "port-reuse-queued: reply arrives as MACH_PORT_DEAD");
+        check(got_desc == 0xffffffffu, "port-reuse-queued: inline port arrives as MACH_PORT_DEAD");
+        check(got_ool_port == 0xffffffffu, "port-reuse-queued: OOL port arrives as MACH_PORT_DEAD");
+        if (got_ool_addr) vm::deallocate(got_ool_addr, 4);
+        check(ipc::port_destroy(qt, dst, qpid) == 0, "port-reuse-queued: destroy dst");
+      } else {
+        check(ipc::port_destroy(qt, dst, qpid) == 0, "port-reuse-queued: destroy unread dst");
+      }
+
+      // Verify EVERY replacement port still has live Port::srights > 0 (via port_get_attributes
+      // flavor 2, mps_srights at index 6), armed ns_notify (index 8), and zero spurious messages
+      // on either the replacement ports or ns_sink.
+      uint32_t ns_size = 0, ns_mem = 0;
+      bool repl_intact = !ipc::peek(ns_sink, &ns_size, &ns_mem);
+      for (int i = 0; i < kRepl; ++i) {
+        int32_t status[10] = {};
+        uint32_t cnt = 10;
+        if (guest_port_get_attributes(repl[i], 2, status, &cnt) != 0 || status[6] == 0 || status[8] == 0) {
+          repl_intact = false;
+        }
+        uint32_t psize = 0, pmem = 0;
+        if (ipc::peek(repl[i], &psize, &pmem)) repl_intact = false;
+        ipc::port_destroy(qt, repl[i], qpid);
+      }
+      check(repl_intact, receive_msg ? "port-reuse-queued: replacement ports srights & notifications intact after receive"
+                                     : "port-reuse-queued: replacement ports srights & notifications intact after destroy_msg");
+      ipc::port_destroy(qt, ns_sink, qpid);
+    };
+
+    test_queued_after_reuse(true);
+    test_queued_after_reuse(false);
+    ipc::become_task(orig);
+    ipc::task_destroy(qt, qpid);
+  }
+
+  dead_send_once_after_reuse();
   qlimit_and_send_timeout();
   exception_ports_lifecycle();
   inspection_helpers();

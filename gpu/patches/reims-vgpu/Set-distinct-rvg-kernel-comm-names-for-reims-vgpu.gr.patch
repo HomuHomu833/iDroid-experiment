@@ -10,6 +10,7 @@ Call pthread_setname_np with "rvg-" replacing "reims-vgpu.graphics-" once per th
 
 Upstream-Status: Pending
 Signed-off-by: citrine <111177829+ci-r@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/os/linux/thread_times.rs              | 25 ++++++++++++++++++-
  crates/reims-vgpu/src/graphics/decode/mod.rs  |  1 +
@@ -57,10 +58,10 @@ index 8886e0c817516ce438843766e98f3595641787fd..732ef61ddc0a91e007aba30c9a491e04
      }
      let mut end = name.len().min(NAME_BYTES);
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 7eae9f12470040ac0d440cfcb9391b3697529fa0..5f8f5790381f2990adb93c622c3ab4ba42b2f18b 100644
+index 8362db63bb57d014cad1df3fdd884f15351401a1..cec829d85f13c063da5a7360679df2dcf9733c63 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -2198,6 +2198,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2368,6 +2368,7 @@ impl<P: Platform> GraphicsDecoder<P> {
              std::thread::Builder::new()
                  .name(VIEWS_AGE_THREAD.into())
                  .spawn(move || {
@@ -69,10 +70,10 @@ index 7eae9f12470040ac0d440cfcb9391b3697529fa0..5f8f5790381f2990adb93c622c3ab4ba
                          let shared = shared.upgrade()?;
                          let views = &shared.surface_views;
 diff --git a/crates/reims-vgpu/src/pool/private_blocks.rs b/crates/reims-vgpu/src/pool/private_blocks.rs
-index 437662c56fce6bf0d609335e621d55d5eaaafbaa..980a08a110b3af0b0512ae7fe9f8feb465011db3 100644
+index 9c9540277432d2b9307b4387e16655fc9907dac7..72364efec11275fb5c23c299881b2f28a4fca18f 100644
 --- a/crates/reims-vgpu/src/pool/private_blocks.rs
 +++ b/crates/reims-vgpu/src/pool/private_blocks.rs
-@@ -354,6 +354,7 @@ impl PrivateBlocks {
+@@ -356,6 +356,7 @@ impl PrivateBlocks {
          let spawned = std::thread::Builder::new()
              .name("reims-vgpu.graphics-private-take".into())
              .spawn(move || {
@@ -81,10 +82,10 @@ index 437662c56fce6bf0d609335e621d55d5eaaafbaa..980a08a110b3af0b0512ae7fe9f8feb4
                  reims_vgpu_vulkan::os::keep_kernel_slice();
                  hold.run(context);
 diff --git a/crates/reims-vgpu/src/pool/takes.rs b/crates/reims-vgpu/src/pool/takes.rs
-index 0b06eaa077cd6d87436a446042cc9367fd63c05f..1e41cb3ac974c826765693fc97b28895eb702107 100644
+index a31e96920c3c2c2fba5137a9c8895342a2e9fcee..c5c1d10605d70117e70b9a4a6274a89453085716 100644
 --- a/crates/reims-vgpu/src/pool/takes.rs
 +++ b/crates/reims-vgpu/src/pool/takes.rs
-@@ -578,6 +578,7 @@ impl PoolLedger {
+@@ -582,6 +582,7 @@ impl PoolLedger {
          let spawned = std::thread::Builder::new()
              .name("reims-vgpu.graphics-pool-take".into())
              .spawn(move || {
@@ -92,7 +93,7 @@ index 0b06eaa077cd6d87436a446042cc9367fd63c05f..1e41cb3ac974c826765693fc97b28895
                  // Off the guest's wake path, maybe started from a thread on it.
                  reims_vgpu_vulkan::os::keep_kernel_slice();
                  hold.work(context);
-@@ -1472,6 +1473,7 @@ pub(super) fn spawn_zeroer(shared: &Arc<Shared>) {
+@@ -1489,6 +1490,7 @@ pub(super) fn spawn_zeroer(shared: &Arc<Shared>) {
      let spawned = std::thread::Builder::new()
          .name("reims-vgpu.graphics-pool-zero".into())
          .spawn(move || {
@@ -100,7 +101,7 @@ index 0b06eaa077cd6d87436a446042cc9367fd63c05f..1e41cb3ac974c826765693fc97b28895
              // Off the guest's wake path, maybe started from a thread on it.
              reims_vgpu_vulkan::os::keep_kernel_slice();
              hold.zero();
-@@ -1543,7 +1545,10 @@ pub(super) unsafe fn write_zeros(host: NonNull<u8>, zero: &[Range<u64>]) -> usiz
+@@ -1560,7 +1562,10 @@ pub(super) unsafe fn write_zeros(host: NonNull<u8>, zero: &[Range<u64>]) -> usiz
          while made < hands {
              let spawned = std::thread::Builder::new()
                  .name("reims-vgpu.graphics-pool-zero-hand".into())

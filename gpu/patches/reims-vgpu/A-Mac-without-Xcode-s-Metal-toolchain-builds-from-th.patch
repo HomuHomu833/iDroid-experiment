@@ -18,10 +18,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 77 insertions(+), 2 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/build.rs b/crates/reims-vgpu-vulkan/build.rs
-index 9ea16b9d2fb80b856049b9919a3f3d7295e0eb3b..0fd777f6ecd1ca5746d8cc03d9b8f1a34f593a2f 100644
+index 9ab87cb7808f8da447651bceeb163ed8eb30c736..ef89f711f6b3f6b53620d04d5b44c741609e498a 100644
 --- a/crates/reims-vgpu-vulkan/build.rs
 +++ b/crates/reims-vgpu-vulkan/build.rs
-@@ -239,8 +239,55 @@ fn main() -> Result<(), String> {
+@@ -184,8 +184,55 @@ fn main() -> Result<(), String> {
      }
      write_record(&steps, &out.join(RECORD))?;
      let dir = std::env::var_os("RVG_METALLIB_DIR");
@@ -79,7 +79,7 @@ index 9ea16b9d2fb80b856049b9919a3f3d7295e0eb3b..0fd777f6ecd1ca5746d8cc03d9b8f1a3
          return copy_checked(&steps, &dir, &out);
      }
      if dir.is_some() {
-@@ -482,6 +529,34 @@ fn xcrun_stdin(tool: &[&str], input: &Path, output: &Path) -> Result<(), String>
+@@ -368,6 +415,34 @@ fn xcrun_stdin(tool: &[&str], input: &Path, output: &Path) -> Result<(), String>
  }
  
  /// Runs `xcrun -sdk macosx <tool...> <input> -o <output>`, failing on a non-zero exit.

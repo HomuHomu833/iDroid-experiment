@@ -5,6 +5,7 @@ Subject: [PATCH] bundle: use a built-in surface turn library when available
 
 Upstream-Status: Inappropriate [iDroid builds a guest without a compiler service for standalone tests]
 Signed-off-by: Everett <everettjf@live.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/src/RgfxRotatedSurface.mm | 13 ++++++++++++-
  1 file changed, 12 insertions(+), 1 deletion(-)

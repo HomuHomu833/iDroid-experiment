@@ -288,6 +288,9 @@
     <string name="settings_mac_resolution">Résolution d’affichage</string>
     <string name="settings_mac_resolution_auto_detail">Auto (%1$s)</string>
     <string name="settings_mac_resolution_desktop_override">Remplacée par Desktop sur un ordinateur</string>
+    <string name="settings_mac_orientation">Orientation de l’affichage</string>
+    <string name="settings_mac_orientation_landscape">Paysage</string>
+    <string name="settings_mac_orientation_portrait">Portrait</string>
     <string name="settings_refresh">Fréquence de rafraîchissement</string>
     <string name="settings_refresh_auto">Auto</string>
     <string name="settings_refresh_auto_detail">Auto : dessine aussi vite que cet écran se rafraîchit</string>

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../../kernel/identity.h"
@@ -83,6 +84,107 @@ int main() {
     fputs("machine=iPhone15,2\n", f);
     fclose(f);
   }
+  // Verify iPad MobileGestalt cache handling in an isolated child process before loading the phone root.
+  {
+    pid_t ipad_child = fork();
+    if (ipad_child == 0) {
+      int cfails = 0;
+      char pbuf[256];
+      snprintf(pbuf, sizeof pbuf, "%s/ipadtest.XXXXXX", tmp);
+      char* pbase = mkdtemp(pbuf);
+      if (!pbase) _exit(2);
+      const std::string proot = std::string(pbase) + "/root";
+      const std::string pcaches = proot + "/System/Library/Caches/idroid";
+      const std::string mgdir =
+          proot + "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches";
+      const std::string mgcache = mgdir + "/com.apple.MobileGestalt.plist";
+      const std::string marker = std::string(pbase) + "/display-mode";
+      std::error_code ec;
+      std::filesystem::create_directories(pcaches, ec);
+      std::filesystem::create_directories(mgdir, ec);
+      if (FILE* f = fopen((pcaches + "/identity").c_str(), "w")) {
+        fputs("machine=iPad14,1\nboard=J310AP\ntarget_type=J310\n", f);
+        fclose(f);
+      }
+      auto write_cache = [&] {
+        if (FILE* f = fopen(mgcache.c_str(), "w")) {
+          fputs("cache", f);
+          fclose(f);
+        }
+      };
+      auto exists = [](const std::string& p) { return access(p.c_str(), F_OK) == 0; };
+      path::set_root(proot.c_str());
+
+      // 1. Initial unmodified iPad boot leaves cache and display_scale() untouched and writes no marker.
+      write_cache();
+      if (identity::sync_mobilegestalt_mode(proot.c_str(), 1488, 2266, false) ||
+          identity::display_scale() != 3 || !exists(mgcache) || exists(marker)) {
+        fprintf(stderr, "FAIL initial unmodified iPad boot\n");
+        ++cfails;
+      }
+
+      // 2 & 3. Overridden iPad boot clears cache and writes marker; repeat boot keeps cache.
+      pid_t ov_child = fork();
+      if (ov_child == 0) {
+        int ofails = 0;
+        if (!identity::configure_device_model("iPad17,3")) ++ofails;
+        if (!identity::sync_mobilegestalt_mode(proot.c_str(), 1488, 2266, false) ||
+            exists(mgcache) || !exists(marker)) {
+          fprintf(stderr, "FAIL overridden iPad boot cache invalidation\n");
+          ++ofails;
+        }
+        char buf[96] = {};
+        if (FILE* f = fopen(marker.c_str(), "r")) {
+          if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+          fclose(f);
+        }
+        if (!strstr(buf, "|iPad17,3|v2\n")) {
+          fprintf(stderr, "FAIL overridden iPad marker: %s\n", buf);
+          ++ofails;
+        }
+        write_cache();
+        if (identity::sync_mobilegestalt_mode(proot.c_str(), 1488, 2266, false) ||
+            !exists(mgcache)) {
+          fprintf(stderr, "FAIL repeated overridden iPad boot cleared cache\n");
+          ++ofails;
+        }
+        _exit(ofails ? 1 : 0);
+      }
+      int ov_status = -1;
+      if (ov_child <= 0 || waitpid(ov_child, &ov_status, 0) != ov_child ||
+          !WIFEXITED(ov_status) || WEXITSTATUS(ov_status) != 0) {
+        ++cfails;
+      }
+
+      // 4. Reverting to unmodified iPad boot clears cache and removes marker.
+      write_cache();
+      if (!identity::sync_mobilegestalt_mode(proot.c_str(), 1488, 2266, false) ||
+          exists(mgcache) || exists(marker)) {
+        fprintf(stderr, "FAIL revert unmodified iPad boot\n");
+        ++cfails;
+      }
+
+      // 5. Subsequent unmodified iPad boot keeps cache and writes no marker.
+      write_cache();
+      if (identity::sync_mobilegestalt_mode(proot.c_str(), 1488, 2266, false) ||
+          !exists(mgcache) || exists(marker)) {
+        fprintf(stderr, "FAIL subsequent unmodified iPad boot\n");
+        ++cfails;
+      }
+
+      std::filesystem::remove_all(pbase, ec);
+      _exit(cfails ? 1 : 0);
+    }
+    int ipad_status = -1;
+    if (ipad_child <= 0 || waitpid(ipad_child, &ipad_status, 0) != ipad_child ||
+        !WIFEXITED(ipad_status) || WEXITSTATUS(ipad_status) != 0) {
+      fprintf(stderr, "FAIL iPad MobileGestalt cache lifecycle test\n");
+      ++failures;
+    } else {
+      printf("ok iPad MobileGestalt cache lifecycle\n");
+    }
+  }
+
   path::set_root(dir);
 
   // Every width at both backing scales: the stock aspect (no panel), the Galaxy A56's
@@ -128,6 +230,49 @@ int main() {
   expect("1080x2700@3", true);    // 360 pt at the 22.5:9 ceiling
   expect("1080x2706@3", false);   // past the 22.5:9 ceiling
   expect("1080x02340@3", false);  // not written as PhoneDisplay writes it
+
+  // Device model identifier override validation and minimal field preservation checks.
+  auto expect_model_refused = [&](const char* model) {
+    if (identity::configure_device_model(model)) {
+      fprintf(stderr, "FAIL model %s: accepted, want refused\n", model ? model : "(null)");
+      ++failures;
+    } else {
+      printf("ok model %s refused\n", model ? model : "(null)");
+    }
+  };
+  expect_model_refused(nullptr);
+  expect_model_refused("");
+  expect_model_refused("MacBookAir10,1");
+  expect_model_refused("Watch7,1");
+  expect_model_refused("iPhone19");
+  expect_model_refused("iPhone01,2");
+  expect_model_refused("iPhone0,1");
+  expect_model_refused("iPhone100,1");
+  expect_model_refused("iPhone19,2 ");
+
+  for (const char* model : {"iPhone16,2", "iPhone19,2", "iPad17,3", "iPod9,1", "iPhone20,1"}) {
+    if (!identity::configure_device_model(model)) {
+      fprintf(stderr, "FAIL model %s: refused\n", model);
+      ++failures;
+      continue;
+    }
+    const auto& id = identity::get();
+    if (strcmp(id.machine, model) != 0 || strcmp(id.board, "D27AP") != 0 ||
+        strcmp(id.target_type, "D27") != 0 || strcmp(id.hostname, "iPhone") != 0 ||
+        !identity::model_overridden()) {
+      fprintf(stderr, "FAIL model %s: got machine='%s' board='%s' target='%s' host='%s'\n",
+              model, id.machine, id.board, id.target_type, id.hostname);
+      ++failures;
+    } else {
+      printf("ok model %s\n", model);
+    }
+  }
+
+  // Spoofing an iPhone root as an iPad keeps root-firmware phone() classification true.
+  if (!identity::configure_device_model("iPad17,3") || !identity::phone() || !identity::ios()) {
+    fprintf(stderr, "FAIL root classification after iPad override\n");
+    ++failures;
+  }
 
   std::error_code error;
   std::filesystem::remove_all(dir, error);

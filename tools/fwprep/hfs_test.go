@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	apfs "github.com/blacktop/go-apfs"
 	"github.com/blacktop/go-apfs/types"
@@ -375,5 +376,305 @@ func TestHelperDMG(t *testing.T) {
 	}
 	if err := dmgCmd(args); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHFSWalkLeavesRejectsMalformedNodes(t *testing.T) {
+	makeTree := func(node []byte) *hfsFork {
+		buf := make([]byte, 2*512)
+		binary.BigEndian.PutUint32(buf[24:], 1)   // firstLeafNode
+		binary.BigEndian.PutUint16(buf[32:], 512) // nodeSize
+		binary.BigEndian.PutUint32(buf[36:], 2)   // totalNodes
+		copy(buf[512:], node)
+		return &hfsFork{
+			v:       &hfsVolume{disk: bytes.NewReader(buf), size: int64(len(buf)), blockSize: 512},
+			size:    int64(len(buf)),
+			extents: []hfsExtent{{start: 0, count: 2}},
+		}
+	}
+	noop := func(key, data []byte) error { return nil }
+
+	// count overflows node buffer.
+	node := make([]byte, 512)
+	node[8] = 0xff
+	binary.BigEndian.PutUint16(node[10:], 0x7fff)
+	if err := hfsWalkLeaves(makeTree(node), noop); err == nil {
+		t.Error("expected error for oversized record count")
+	}
+
+	// record offset inside 14-byte node descriptor.
+	node = make([]byte, 512)
+	node[8] = 0xff
+	binary.BigEndian.PutUint16(node[10:], 1)
+	binary.BigEndian.PutUint16(node[510:], 4)
+	if err := hfsWalkLeaves(makeTree(node), noop); err == nil {
+		t.Error("expected error for record offset inside descriptor")
+	}
+
+	// Verify at + 2 + klen == end with odd total is not rejected only when aligned fits;
+	// instead force odd klen where dataAt = at + 2 + klen + 1 > end (using at = 501, klen = 4 -> 507 is even-aligned to 508 == end;
+	// key extending 1 byte past end is rejected cleanly).
+	node = make([]byte, 512)
+	node[8] = 0xff
+	binary.BigEndian.PutUint16(node[10:], 1)
+	binary.BigEndian.PutUint16(node[510:], 501)
+	binary.BigEndian.PutUint16(node[501:], 6) // 501 + 2 + 6 = 509 > end (508)
+	if err := hfsWalkLeaves(makeTree(node), noop); err == nil {
+		t.Error("expected error for key extending past end")
+	}
+
+	// non-power-of-two nodeSize rejected.
+	bad := make([]byte, 1024)
+	binary.BigEndian.PutUint16(bad[32:], 600)
+	fk := &hfsFork{
+		v:       &hfsVolume{disk: bytes.NewReader(bad), size: int64(len(bad)), blockSize: 512},
+		size:    int64(len(bad)),
+		extents: []hfsExtent{{start: 0, count: 2}},
+	}
+	if err := hfsWalkLeaves(fk, noop); err == nil {
+		t.Error("expected error for non-power-of-two node size")
+	}
+
+	// Self-looping leaf chain with untrusted totalNodes = 0xffffffff must fail immediately.
+	loopBuf := make([]byte, 2*512)
+	binary.BigEndian.PutUint32(loopBuf[24:], 1)          // firstLeafNode
+	binary.BigEndian.PutUint16(loopBuf[32:], 512)        // nodeSize
+	binary.BigEndian.PutUint32(loopBuf[36:], 0xffffffff) // forged totalNodes
+	binary.BigEndian.PutUint32(loopBuf[512:], 1)         // fLink -> self
+	loopBuf[512+8] = 0xff                                // leaf
+	loopFork := &hfsFork{
+		v:       &hfsVolume{disk: bytes.NewReader(loopBuf), size: int64(len(loopBuf)), blockSize: 512},
+		size:    int64(len(loopBuf)),
+		extents: []hfsExtent{{start: 0, count: 2}},
+	}
+	if err := hfsWalkLeaves(loopFork, noop); err == nil || !strings.Contains(err.Error(), "loops") {
+		t.Errorf("expected loop error for self-looping leaf with forged totalNodes, got %v", err)
+	}
+
+	// Two-node leaf cycle (1 -> 2 -> 1) with forged totalNodes = 0xffffffff must fail immediately.
+	cycleBuf := make([]byte, 3*512)
+	binary.BigEndian.PutUint32(cycleBuf[24:], 1)
+	binary.BigEndian.PutUint16(cycleBuf[32:], 512)
+	binary.BigEndian.PutUint32(cycleBuf[36:], 0xffffffff)
+	binary.BigEndian.PutUint32(cycleBuf[512:], 2)   // node 1 -> 2
+	cycleBuf[512+8] = 0xff                          // leaf
+	binary.BigEndian.PutUint32(cycleBuf[1024:], 1)  // node 2 -> 1
+	cycleBuf[1024+8] = 0xff                         // leaf
+	cycleFork := &hfsFork{
+		v:       &hfsVolume{disk: bytes.NewReader(cycleBuf), size: int64(len(cycleBuf)), blockSize: 512},
+		size:    int64(len(cycleBuf)),
+		extents: []hfsExtent{{start: 0, count: 3}},
+	}
+	if err := hfsWalkLeaves(cycleFork, noop); err == nil || !strings.Contains(err.Error(), "loops") {
+		t.Errorf("expected loop error for 2-node leaf cycle with forged totalNodes, got %v", err)
+	}
+}
+
+func TestHFSRejectsNegativeForkSizeAndBadBlockSize(t *testing.T) {
+	// Huge power-of-two blockSize with an otherwise valid catalog size.
+	img := make([]byte, 2048)
+	binary.BigEndian.PutUint32(img[1024+40:], 0x80000000)
+	binary.BigEndian.PutUint64(img[1024+272:], 4096)
+	if _, err := openHFS(bytes.NewReader(img), int64(len(img))); err == nil || !strings.Contains(err.Error(), "bad block size") {
+		t.Errorf("expected bad block size error, got %v", err)
+	}
+
+	// Negative catalog logical size (MSB set).
+	img = make([]byte, 2048)
+	binary.BigEndian.PutUint32(img[1024+40:], 512)
+	binary.BigEndian.PutUint64(img[1024+272:], 1<<63)
+	if _, err := openHFS(bytes.NewReader(img), int64(len(img))); err == nil {
+		t.Error("expected error for negative catalog size")
+	}
+
+	// Negative attr fork size does not panic.
+	attr := &hfsAttr{name: "bad", fork: &hfsFork{size: -1}}
+	if _, err := attr.attrValue(); err == nil {
+		t.Error("expected error for negative attr fork size")
+	}
+
+	// Negative fork ReadAt returns error.
+	fk := &hfsFork{size: -5}
+	var buf [8]byte
+	if _, err := fk.ReadAt(buf[:], 0); err == nil {
+		t.Error("expected error for negative fork ReadAt")
+	}
+
+	// checkSpace rejects negative or overflowing need values.
+	if err := checkSpace(filepath.Join(t.TempDir(), "out"), -1); err == nil {
+		t.Error("expected error for negative need")
+	}
+	if err := checkSpace(filepath.Join(t.TempDir(), "out"), (1<<63)-1); err == nil {
+		t.Error("expected error for overflowing need")
+	}
+}
+
+func TestHFSExtractPreventsCyclesAndSymlinkEscapes(t *testing.T) {
+	be := binary.BigEndian
+	const bs = 512
+	const nodeSize = 2048
+
+	// Collect catalog records to write into leaf nodes.
+	type catRec struct {
+		key  []byte
+		data []byte
+	}
+	makeKey := func(parent uint32, name string) []byte {
+		u := utf16.Encode([]rune(name))
+		k := make([]byte, 8+2*len(u))
+		be.PutUint16(k[0:], uint16(len(k)-2))
+		be.PutUint32(k[2:], parent)
+		be.PutUint16(k[6:], uint16(len(u)))
+		for i, c := range u {
+			be.PutUint16(k[8+2*i:], c)
+		}
+		return k
+	}
+	makeFolder := func(id uint32) []byte {
+		d := make([]byte, 88)
+		be.PutUint16(d[0:], 1)
+		be.PutUint32(d[8:], id)
+		be.PutUint16(d[42:], 0o040755)
+		return d
+	}
+	makeFile := func(id uint32, kind string, block uint32, size uint64) []byte {
+		d := make([]byte, 248)
+		be.PutUint16(d[0:], 2)
+		be.PutUint32(d[8:], id)
+		be.PutUint16(d[42:], 0o100644)
+		copy(d[48:56], kind)
+		be.PutUint64(d[88:], size)
+		if size > 0 {
+			blocks := uint32((size + bs - 1) / bs)
+			be.PutUint32(d[88+12:], blocks)
+			be.PutUint32(d[88+16:], block)
+			be.PutUint32(d[88+20:], blocks)
+		}
+		return d
+	}
+
+	outside := t.TempDir()
+	outsideFile := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(outsideFile, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a raw disk with 512-byte blocks:
+	// - blocks 2..3: volume header at offset 1024
+	// - blocks 4..15: catalog B-tree (header node 0, leaf node 1, leaf node 2; 3 * 2048 = 12 blocks)
+	// - block 16: symlink target (outside dir)
+	// - block 17: symlink target (outside file)
+	// - block 18: "hello" payload
+	// - block 19: "pwned" payload
+	disk := make([]byte, 24*bs)
+	putBlock := func(blk int, s string) { copy(disk[blk*bs:], []byte(s)) }
+	putBlock(16, outside)
+	putBlock(17, outsideFile)
+	putBlock(18, "hello")
+	putBlock(19, "pwned")
+
+	recs1 := []catRec{
+		{makeKey(hfsRootID, "dirA"), makeFolder(20)},
+		{makeKey(20, "dirB"), makeFolder(21)},
+		{makeKey(21, "dirA"), makeFolder(20)}, // cycle back to dirA (id 20)
+		{makeKey(hfsRootID, "ok.txt"), makeFile(30, "", 18, 5)},
+	}
+	recs2 := []catRec{
+		{makeKey(hfsRootID, "escape"), makeFile(31, "slnkrhap", 16, uint64(len(outside)))},
+		{makeKey(hfsRootID, "escape"), makeFolder(33)}, // colliding duplicate sibling targeting outside dir
+		{makeKey(hfsRootID, "filelink"), makeFile(32, "slnkrhap", 17, uint64(len(outsideFile)))},
+		{makeKey(33, "pwned.txt"), makeFile(34, "", 19, 5)},
+	}
+	writeLeaf := func(buf []byte, next uint32, recs []catRec) {
+		be.PutUint32(buf[0:], next)
+		buf[8] = 0xff
+		be.PutUint16(buf[10:], uint16(len(recs)))
+		off := 14
+		for i, r := range recs {
+			be.PutUint16(buf[nodeSize-2*(i+1):], uint16(off))
+			copy(buf[off:], r.key)
+			off += len(r.key)
+			if off&1 != 0 {
+				off++
+			}
+			copy(buf[off:], r.data)
+			off += len(r.data)
+		}
+		be.PutUint16(buf[nodeSize-2*(len(recs)+1):], uint16(off))
+	}
+
+	// Catalog B-tree: node 0 = header, node 1 = leaf 1, node 2 = leaf 2.
+	cat := make([]byte, 3*nodeSize)
+	be.PutUint32(cat[24:], 1)
+	be.PutUint16(cat[32:], nodeSize)
+	be.PutUint32(cat[36:], 3)
+	writeLeaf(cat[nodeSize:2*nodeSize], 2, recs1)
+	writeLeaf(cat[2*nodeSize:3*nodeSize], 0, recs2)
+	copy(disk[4*bs:], cat)
+
+	// Volume header at offset 1024 (block 2).
+	hdr := disk[1024 : 1024+512]
+	copy(hdr[0:2], "H+")
+	be.PutUint32(hdr[40:], bs)
+	be.PutUint32(hdr[44:], uint32(len(disk)/bs))
+	// Catalog fork spans blocks 4..15 (12 blocks).
+	be.PutUint64(hdr[272:], uint64(len(cat)))
+	be.PutUint32(hdr[272+12:], uint32(len(cat)/bs))
+	be.PutUint32(hdr[272+16:], 4)
+	be.PutUint32(hdr[272+20:], uint32(len(cat)/bs))
+
+	v, err := openHFS(bytes.NewReader(disk), int64(len(disk)))
+	if err != nil {
+		t.Fatalf("openHFS: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "out")
+	if err := v.extract(dest, nil); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "ok.txt")); err != nil || string(b) != "hello" {
+		t.Fatalf("ok.txt = %q, %v; want hello", b, err)
+	}
+
+	// Verify colliding symlink + folder and colliding symlink + regular file cannot escape.
+	u := &hfsUnpack{
+		v:        v,
+		children: map[uint32][]*hfsEntry{},
+		inodes:   map[uint32]*hfsEntry{},
+		dirs:     map[uint32]*hfsEntry{},
+	}
+	// Duplicate sibling name "escape" (symlink followed by folder) should be ignored,
+	// and writeFile with O_NOFOLLOW must refuse writing through an existing symlink.
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	colFile := filepath.Join(dest, "filelink")
+	if err := u.writeFile(&hfsEntry{id: 34, name: "filelink", data: makeFile(34, "", 9, 5)[88:168]}, colFile); err == nil {
+		t.Fatalf("expected O_NOFOLLOW error when writing over symlink %s", colFile)
+	}
+	if got, err := os.ReadFile(outsideFile); err != nil || string(got) != "original" {
+		t.Fatalf("outsideFile was modified: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "pwned.txt")); err == nil {
+		t.Fatal("escape symlink allowed creating pwned.txt outside dest")
+	}
+
+	// Independently verify Lstat directory-symlink rejection when a symlink already exists
+	// on disk for a non-colliding catalog folder (dirA).
+	dest2 := filepath.Join(t.TempDir(), "out2")
+	if err := os.MkdirAll(dest2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dest2, "dirA")); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.extract(dest2, nil); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("expected not a directory error for symlinked dirA, got %v", err)
+	}
+	// Verify cyclic need() terminates cleanly (3 entries * 4096 = 12288, stopping before re-entering dirA).
+	u.children[hfsRootID] = []*hfsEntry{{id: 20, parent: hfsRootID, name: "dirA", folder: true}}
+	u.children[20] = []*hfsEntry{{id: 21, parent: 20, name: "dirB", folder: true}}
+	u.children[21] = []*hfsEntry{{id: 20, parent: 21, name: "dirA", folder: true}}
+	if got := u.need(map[string]bool{}); got != 12288 {
+		t.Fatalf("cyclic need() = %d; want 12288", got)
 	}
 }

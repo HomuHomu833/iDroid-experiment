@@ -140,10 +140,10 @@ index 5d1818f90e67a543f095a84fa2dde893cdaec900..5cd6d9a7406c8b3b40db92119098fe5b
  
  // An equal descriptor's sampler where the device holds it, as Metal's (RgfxStateCache.h); none
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 7406251802ea044ccb3f4766626752f152508c8f..23bca8fb9f5dfdccaf36421f37a8bf5557055c45 100644
+index 6ebc5036e612e4abd44f2b6c07d308d5aee7a4ed..e2790ed76759cfbb97a2007a4a527515528a203d 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2882,13 +2882,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
+@@ -2918,13 +2918,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
  	return nil;
  }
  
@@ -162,10 +162,10 @@ index 7406251802ea044ccb3f4766626752f152508c8f..23bca8fb9f5dfdccaf36421f37a8bf55
  
  // Shader profiling's sample buffers: none.
 diff --git a/guest/bundle/src/RgfxTexture.h b/guest/bundle/src/RgfxTexture.h
-index c4514d774855fd9531863e736bbb1fcaa9fb6424..df349ebfa3d5b291b013535bb23009f3a7ee54fe 100644
+index 911448329979be8d9dd949973446fbfacc89d041..42995c26b9e2f23a900d9af852b744baf62e21f8 100644
 --- a/guest/bundle/src/RgfxTexture.h
 +++ b/guest/bundle/src/RgfxTexture.h
-@@ -275,6 +275,20 @@ bool rgfxAnswersGpuCoreCount(id<MTLDevice> _Nullable device);
+@@ -286,6 +286,20 @@ bool rgfxAnswersGpuCoreCount(id<MTLDevice> _Nullable device);
  /// the storage (rgfxEndAtInvalidTextureDescriptor). It returns for any other texture.
  void rgfxEndAtLinearDepthStencil(MTLTextureDescriptor *descriptor, id<MTLDevice> _Nullable device);
  
@@ -187,10 +187,10 @@ index c4514d774855fd9531863e736bbb1fcaa9fb6424..df349ebfa3d5b291b013535bb23009f3
  /// (rgfxAppleGPU) PVRTC, EAC, ETC2 and ASTC too.
  bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index e5a3b2ea915ff2871612db19403ab11ddb2642a6..ddee2ec122c9845714a4902220738886180bd3ad 100644
+index f3222afd6c95c7988d5ba1e078b97c26471f03f7..a5fd50ed75998e6dc261e38b508df65a952faa97 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -262,6 +262,201 @@ void rgfxNoteCopyRefused(std::atomic<bool> &logged, NSString *what, RgfxTexture
+@@ -267,6 +267,201 @@ void rgfxNoteCopyRefused(std::atomic<bool> &logged, NSString *what, RgfxTexture
  
  } // namespace
  
@@ -393,10 +393,10 @@ index e5a3b2ea915ff2871612db19403ab11ddb2642a6..ddee2ec122c9845714a4902220738886
  // lock of the bundle's own, never the device object's: an app may hold @synchronized(device)
  // while it waits for a CPU copy another thread makes (AN APP'S LOCKS, tests/queue_tests.mm). A
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index 032a9827c511fc63356bac042772133e3591fc78..2b431c5012ca7ca1cfff19b9a4e00c0184156536 100644
+index da770e8604329deb9537b737bcb7a5c093faa4c0..d10535f001f8aa70b60e450ba585eed4c2d772ca 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
-@@ -728,9 +728,9 @@ newSharedTextureWithHandle:withResourceIndex: unsupported shared textures at a r
+@@ -733,9 +733,9 @@ newSharedTextureWithHandle:withResourceIndex: unsupported shared textures at a r
  newStructTypeWithSerializedData: base %base-creator
  newTensorWithDescriptor:attachments:error: unsupported tensors
  newTensorWithDescriptor:error: unsupported tensors

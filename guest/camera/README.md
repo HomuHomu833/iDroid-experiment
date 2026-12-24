@@ -59,6 +59,13 @@ conversion when rebuilding the capture graph. CameraZoom.m loads only
 in the system Camera app and uses a 1× conversion for the separate wide
 stream published by fwprep.
 
+CameraZoom.m also forwards rear `AVCaptureFigVideoDevice` zoom changes over
+`/dev/idroid-camera-zoom` (`camera.sock` mode 10) to Android Camera2's
+`CONTROL_ZOOM_RATIO` (scaled relative to the active lens baseline, such as 0.6× for
+ultra-wide). Mode 10 opens with a 4-byte max-zoom handshake so unsupported devices keep
+iOS digital zoom and requests above the host limit retain only the residual digital crop.
+Timed ramps step exponentially on a dedicated background queue and honor cancellation.
+
 With the phone stationary, switch Video from 720p to 4K and back at
 30 fps. Check both the framing and the zoom label at 1×, then repeat
 at a manually selected zoom. Changing frame rate should also preserve zoom.

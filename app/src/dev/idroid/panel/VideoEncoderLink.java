@@ -34,6 +34,7 @@ final class VideoEncoderLink {
     private final Semaphore queued = new Semaphore(0);
     private final boolean screen;
     private final int rate;
+    private final int minBits, maxBits;
 
     static void serve(LocalSocket socket, boolean screen) throws IOException {
         if (Build.VERSION.SDK_INT < 29) return;
@@ -54,6 +55,66 @@ final class VideoEncoderLink {
         int rate = screen ? in.readInt() : 30, bits = screen ? in.readInt() : w * h * 9;
         if (rate <= 0 || rate > 240 || bits <= 0) return;
         String mime = screen ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
+        MediaCodecInfo[] infos;
+        try {
+            infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Hardware " + mime + " unavailable", e);
+            return;
+        }
+        MediaCodec codec = null;
+        int minBits = 0, maxBits = 0;
+        // Prefer encoders that support the originally requested bitrate in their existing order,
+        // then retry candidates that require clamping into their advertised bitrate range.
+        for (boolean allowClamp : new boolean[] {false, true}) {
+            if (codec != null) break;
+            for (MediaCodecInfo entry : infos) {
+                try {
+                    if (!isHardware(entry, mime)) continue;
+                    MediaCodecInfo.CodecCapabilities caps = entry.getCapabilitiesForType(mime);
+                    MediaCodecInfo.VideoCapabilities video = caps.getVideoCapabilities();
+                    MediaCodecInfo.EncoderCapabilities enc = caps.getEncoderCapabilities();
+                    int cMin = 0, cMax = 0;
+                    if (video != null && video.getBitrateRange() != null) {
+                        android.util.Range<Integer> range = video.getBitrateRange();
+                        cMin = range.getLower();
+                        cMax = range.getUpper();
+                    }
+                    int candidateBits = AvcProtocol.clampBitrate(bits, cMin, cMax);
+                    if (!allowClamp && candidateBits != bits) continue;
+                    if (allowClamp && candidateBits == bits) continue;
+                    MediaFormat format = makeFormat(mime, w, h, rate, candidateBits, screen);
+                    if (!caps.isFormatSupported(format)) continue;
+                    // The screen goes out as it is encoded: a moving picture is not to burst past the rate.
+                    if (screen && enc != null && enc.isBitrateModeSupported(
+                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
+                        format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+                    codec = MediaCodec.createByCodecName(entry.getName());
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    codec.start();
+                    minBits = cMin;
+                    maxBits = cMax;
+                    break;
+                } catch (IOException | RuntimeException e) {
+                    Log.w(TAG, "Hardware " + entry.getName() + " unavailable", e);
+                    if (codec != null) {
+                        codec.release();
+                        codec = null;
+                    }
+                }
+            }
+        }
+        if (codec == null) return;
+        try {
+            new VideoEncoderLink(codec, w, h, rate, screen, minBits, maxBits).record(socket, in, out);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Hardware " + mime + " failed", e);
+        } finally {
+            codec.release();
+        }
+    }
+
+    private static MediaFormat makeFormat(String mime, int w, int h, int rate, int bits, boolean screen) {
         MediaFormat format = MediaFormat.createVideoFormat(mime, w, h);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, NV12);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, rate);
@@ -67,27 +128,7 @@ final class VideoEncoderLink {
                 ? MediaFormat.COLOR_STANDARD_BT709 : MediaFormat.COLOR_STANDARD_BT601_NTSC);
         format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
         format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-        MediaCodec codec = null;
-        try {
-            for (MediaCodecInfo entry : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-                if (!isHardware(entry, mime)) continue;
-                MediaCodecInfo.CodecCapabilities caps = entry.getCapabilitiesForType(mime);
-                if (!caps.isFormatSupported(format)) continue;
-                // The screen goes out as it is encoded: a moving picture is not to burst past the rate.
-                if (screen && caps.getEncoderCapabilities().isBitrateModeSupported(
-                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
-                    format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
-                codec = MediaCodec.createByCodecName(entry.getName());
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                codec.start();
-                new VideoEncoderLink(codec, w, h, rate, screen).record(socket, in, out);
-                return;
-            }
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Hardware " + mime + " unavailable", e);
-        } finally {
-            if (codec != null) codec.release();
-        }
+        return format;
     }
 
     // A hardware encoder of mime that takes NV12; the size and the rates are checked on the
@@ -101,14 +142,27 @@ final class VideoEncoderLink {
     }
 
     private static boolean hasHardware(String mime) {
-        return Arrays.stream(new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos())
-                .anyMatch(entry -> isHardware(entry, mime));
+        try {
+            for (MediaCodecInfo entry : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                try {
+                    if (isHardware(entry, mime)) return true;
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Hardware " + entry.getName() + " unavailable", e);
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Hardware " + mime + " unavailable", e);
+        }
+        return false;
     }
 
-    private VideoEncoderLink(MediaCodec codec, int w, int h, int rate, boolean screen) throws IOException {
+    private VideoEncoderLink(MediaCodec codec, int w, int h, int rate, boolean screen,
+                             int minBits, int maxBits) throws IOException {
         this.codec = codec;
         this.rate = rate;
         this.screen = screen;
+        this.minBits = minBits;
+        this.maxBits = maxBits;
         width = w;
         height = h;
         MediaFormat layout = codec.getInputFormat();
@@ -144,7 +198,9 @@ final class VideoEncoderLink {
                 int bits = screen ? in.readInt() : 0;  // a new rate, or 0 for the one it has
                 Bundle change = new Bundle();
                 if (frames == 0 || request != 0) change.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
-                if (bits > 0) change.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bits);
+                if (bits > 0)
+                    change.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,
+                            AvcProtocol.clampBitrate(bits, minBits, maxBits));
                 if (!change.isEmpty()) codec.setParameters(change);
                 in.readFully(pixels);
                 submit(++frames * 1000000L / rate);  // the codec shares its bits out by these

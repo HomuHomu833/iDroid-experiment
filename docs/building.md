@@ -157,7 +157,8 @@ The next extraction or deleting the Mac removes an interrupted copy.
 
 The reader accepts unencrypted, single-file UDIF images with XML block tables,
 HFS+/HFSX or one supported APFS volume. The input and extracted files are each
-limited to 4 GiB in total. HFS+ files needing resource forks, filesystem
-compression or overflow extents and links leaving the bundle are unsupported.
+limited to 4 GiB in total. HFS+ files needing resource forks (other than those
+of filesystem compression) or overflow extents and links leaving the bundle are
+unsupported.
 This does not mount the volume or run package installers. The firmware commands
 above still require APFS for disk images.

@@ -32,16 +32,16 @@ public final class MouseMotionTest {
         batch.addBatch(102, new MotionEvent.PointerCoords[] {coords(999, 800, -.75f, .5f)}, 0);
         batch.addBatch(104, new MotionEvent.PointerCoords[] {coords(999, 800, .125f, .25f)}, 0);
         if (!Mouse.motion(batch)) throw new AssertionError("relative mouse event");
-        Mouse.samples(t.mouse, t.mouse.slot(batch.getDeviceId()), batch, true, 3);
+        Mouse.samples(t.mouse, t.mouse.slot(batch.getDeviceId()), batch, true);
         batch.recycle();
-        t.expect("1 buttons 17 at 101000000 move 0.25,1.25", "1 buttons 17 at 102000000 move -0.5,-0.75",
-                "1 buttons 17 at 104000000 move -0.25,0.125");
+        t.expect("1 buttons 17 at 101000000 move 1.25,-0.25", "1 buttons 17 at 102000000 move -0.75,0.5",
+                "1 buttons 17 at 104000000 move 0.125,0.25");
 
         MotionEvent.PointerCoords axes = coords(999, 800, .125f, 0);
         axes.setAxisValue(MotionEvent.AXIS_HSCROLL, -.125f);
         axes.setAxisValue(MotionEvent.AXIS_VSCROLL, .0625f);
         MotionEvent wheel = event(InputDevice.SOURCE_MOUSE, MotionEvent.ACTION_SCROLL, 17, axes);
-        Mouse.samples(t.mouse, t.mouse.slot(wheel.getDeviceId()), wheel, false, 1);
+        Mouse.samples(t.mouse, t.mouse.slot(wheel.getDeviceId()), wheel, false);
         wheel.recycle();
         t.expect("1 buttons 17 at 101000000 scroll -0.125,0.0625");
         System.out.println("MouseMotionTest: ok");

@@ -48,7 +48,6 @@
 #include "if_settings.h"
 #include "log.h"
 #include "proc.h"
-#include <sys/sendfile.h>
 #include <sys/uio.h>
 #include <signal.h>
 #include "threads.h"
@@ -2912,97 +2911,6 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     return Sys::fail(d::EFAULT_);
   }
   return Sys::ok(r);
-}
-
-// The header or trailer iovecs of a sendfile (struct user64_sf_hdtr's), written to `s` as
-// writev would. 0 or a Darwin errno; adds what was written to `sent`.
-static int sendfile_iovecs(int s, uint64_t iov, int count, int64_t* sent) {
-  if (!iov) return 0;
-  if (count < 0 || count > 1024) return d::EINVAL_;
-  std::vector<iovec> v(static_cast<size_t>(count));
-  if (count && !copy_in(v.data(), iov, v.size() * sizeof(iovec))) return d::EFAULT_;
-  for (const iovec& one : v)
-    if (one.iov_len && !vm::range_in_guest(reinterpret_cast<uint64_t>(one.iov_base), one.iov_len)) return d::EFAULT_;
-  ssize_t r = writev(s, v.data(), count);
-  if (r < 0) return d::err(errno);
-  *sent += r;
-  return 0;
-}
-
-// XNU uipc_syscalls.c sendfile (SENDFILE, macOS's configuration alone): fd is a regular
-// file open for reading (ENOTSUP for any other kind, EBADF if write-only), s a connected
-// stream socket (ENOTSOCK, EINVAL, ENOTCONN); a negative offset, no *len or any flag is
-// EINVAL. Headers, then the file from offset for *len bytes (0: to its end), then trailers;
-// what was sent goes to *len whatever the outcome. The file part reaches the protocol
-// without sosend, so a closed peer is EPIPE and no SIGPIPE.
-Sys send_file(const uint64_t* a) {
-  const int fd = static_cast<int>(a[0]), s = static_cast<int>(a[1]);
-  const int64_t offset = static_cast<int64_t>(a[2]);
-  int64_t sent = 0;
-  auto finish = [&](int error) {
-    if (ended_socket_write(s, error)) error = d::err(EPIPE);
-    if (a[3]) (void)copy_out(a[3], &sent, sizeof sent);
-    return error ? Sys::fail(error) : Sys::ok();
-  };
-  struct stat st{};
-  int fl = fcntl(fd, F_GETFL);
-  if (fl < 0 || fstat(fd, &st)) return finish(d::EBADF_);
-  if (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode)) return finish(d::ENOTSUP_);  // not a vnode
-  if ((fl & O_ACCMODE) == O_WRONLY) return finish(d::EBADF_);
-  if (!S_ISREG(st.st_mode)) return finish(d::ENOTSUP_);
-  struct stat sst{};
-  if (fcntl(s, F_GETFD) < 0 || fstat(s, &sst)) return finish(d::EBADF_);
-  if (!S_ISSOCK(sst.st_mode)) return finish(d::ENOTSOCK_);
-  int type = 0;
-  socklen_t len = sizeof type;
-  if (getsockopt(s, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_STREAM || is_ctl_stream(s))
-    return finish(d::EINVAL_);
-  sockaddr_storage peer{};
-  len = sizeof peer;
-  if (getpeername(s, reinterpret_cast<sockaddr*>(&peer), &len)) return finish(57 /*ENOTCONN*/);
-  if (offset < 0 || !a[3] || a[5]) return finish(d::EINVAL_);
-  int64_t want = 0;
-  if (!copy_in(&want, a[3], sizeof want)) return finish(d::EFAULT_);
-  struct { uint64_t headers; int32_t hdr_cnt, pad0; uint64_t trailers; int32_t trl_cnt, pad1; } hdtr{};
-  if (a[4]) {
-    if (!copy_in(&hdtr, a[4], sizeof hdtr)) return finish(d::EFAULT_);
-    if (int e = sendfile_iovecs(s, hdtr.headers, hdtr.hdr_cnt, &sent)) return finish(e);
-  }
-  sigset_t pipe_set, old;
-  sigemptyset(&pipe_set);
-  sigaddset(&pipe_set, SIGPIPE);
-  pthread_sigmask(SIG_BLOCK, &pipe_set, &old);
-  int error = 0;
-  off_t at = offset;
-  for (int64_t file_sent = 0; !want || file_sent < want;) {
-    const size_t chunk = want ? static_cast<size_t>(want - file_sent) : size_t{1} << 30;
-    ssize_t r;
-    {
-      threads::BlockingGuard bg(threads::fd_may_block(s));
-      r = ::sendfile(s, fd, &at, chunk);
-    }
-    if (r > 0) {
-      file_sent += r;
-      sent += r;
-      continue;
-    }
-    if (r < 0) {
-      if (errno == EPIPE) {
-        timespec zero{};
-        while (sigtimedwait(&pipe_set, nullptr, &zero) < 0 && errno == EINTR) {}
-        errno = EPIPE;
-      }
-      // An interrupted transfer that moved bytes ends well, as XNU's does.
-      if (!((errno == EINTR || errno == EAGAIN) && file_sent)) error = d::err(errno);
-    }
-    break;  // 0: the end of the file
-  }
-  pthread_sigmask(SIG_SETMASK, &old, nullptr);
-  if (error) return finish(error);
-  if (a[4]) {
-    if (int e = sendfile_iovecs(s, hdtr.trailers, hdtr.trl_cnt, &sent)) return finish(e);
-  }
-  return finish(0);
 }
 
 // uipc_syscalls.c disconnectx_nocancel: a socket (EBADF, ENOTSOCK), then its protocol's
@@ -5938,7 +5846,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
   }
   switch (n) {
     case B_socket: *out = open_socket(a[0], a[1], a[2]); return true;
-    case B_sendfile: *out = send_file(a); return true;
     case B_socket_delegate: {
       // XNU uipc_syscalls.c socket_common: PRIV_NET_PRIVILEGED_SOCKET_DELEGATE (root) or EACCES,
       // then socreate_delegate: ESRCH for an effective pid that is no process.
@@ -6081,12 +5988,27 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       Address addr;
       ssize_t r;
       if (recv) {
+        if (a[2] && !vm::range_in_guest(a[1], a[2])) {
+          if (!is_icmp_v4_fd(fd)) {
+            bool nonblock = (message_flags(a[3]) & MSG_DONTWAIT) != 0;
+            if (!nonblock) {
+              int fl = fcntl(fd, F_GETFL);
+              nonblock = fl >= 0 && (fl & O_NONBLOCK) != 0;
+            }
+            if (nonblock) {
+              char probe;
+              ssize_t pr = recvfrom(fd, &probe, 1, MSG_PEEK | MSG_DONTWAIT, nullptr, nullptr);
+              if (pr < 0) {
+                *out = host(pr);
+                return true;
+              }
+            }
+          }
+          *out = Sys::fail(d::EFAULT_);
+          return true;
+        }
         if (is_icmp_v4_fd(fd)) {
           if (a[2] > 65536) { *out = Sys::fail(d::EINVAL_); return true; }
-          if (a[2] && !vm::range_in_guest(a[1], a[2])) {
-            *out = Sys::fail(d::EFAULT_);
-            return true;
-          }
           std::vector<uint8_t> flat(a[2]);
           sockaddr_storage icmp_peer{};
           socklen_t icmp_peer_len = 0;
@@ -6168,6 +6090,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
                                 a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0);
         }
         *out = host(sr);
+        return true;
+      }
+      if (!e && a[2] && !vm::range_in_guest(a[1], a[2])) {
+        *out = Sys::fail(d::EFAULT_);
         return true;
       }
       if (!e && is_icmp_v6_fd(fd) && a[2] >= 8) {

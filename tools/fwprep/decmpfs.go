@@ -63,6 +63,9 @@ func decmpfsInResource(kind uint32) bool {
 
 // decmpfsBlock decodes one chunk (or the attribute's data) of a type's codec to size bytes.
 func decmpfsBlock(kind uint32, data []byte, size int) ([]byte, error) {
+	if size < 0 {
+		return nil, fmt.Errorf("decmpfs negative size %d", size)
+	}
 	if size == 0 {
 		return nil, nil
 	}
@@ -93,6 +96,13 @@ func decmpfsBlock(kind uint32, data []byte, size int) ([]byte, error) {
 		out := make([]byte, size)
 		if _, err := io.ReadFull(zr, out); err != nil {
 			return nil, fmt.Errorf("decmpfs zlib: %w", err)
+		}
+		var extra [1]byte
+		if n, err := zr.Read(extra[:]); n != 0 || err != io.EOF {
+			if err != nil && err != io.EOF {
+				return nil, fmt.Errorf("decmpfs zlib: %w", err)
+			}
+			return nil, errors.New("decmpfs zlib: trailing decompressed data")
 		}
 		return out, nil
 	case 7, 8:
@@ -128,43 +138,64 @@ func decmpfsBlock(kind uint32, data []byte, size int) ([]byte, error) {
 
 // decmpfsChunks is where a resource fork's chunks are: offset and length of each.
 func decmpfsChunks(kind uint32, rsrc io.ReaderAt, rsrcSize int64, size uint64) ([][2]int64, error) {
-	count := int64((size + decmpfsChunk - 1) / decmpfsChunk)
-	if count*8 > rsrcSize+8 {
-		return nil, errors.New("decmpfs resource fork shorter than its table")
+	if rsrcSize < 0 {
+		return nil, errors.New("negative decmpfs resource fork size")
 	}
-	chunks := make([][2]int64, count)
+	if size == 0 {
+		return nil, nil
+	}
+	count := int64((size + decmpfsChunk - 1) / decmpfsChunk)
 	if kind == 4 {
 		var head [16]byte
-		if _, err := rsrc.ReadAt(head[:], 0); err != nil {
+		if rn, err := rsrc.ReadAt(head[:], 0); rn != len(head) || (err != nil && err != io.EOF) {
+			if err == nil || err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
 			return nil, err
 		}
 		dataAt := int64(binary.BigEndian.Uint32(head[0:]))
 		dataLen := int64(binary.BigEndian.Uint32(head[8:]))
-		if dataAt < 16 || dataAt+dataLen > rsrcSize || dataLen < 8+8*count {
+		if dataAt < 16 || dataAt > rsrcSize || dataLen > rsrcSize-dataAt || dataLen < 8 || (dataLen-8)/8 < count {
 			return nil, errors.New("bad zlib resource fork")
 		}
-		table := make([]byte, 8+8*count)
-		if _, err := rsrc.ReadAt(table, dataAt); err != nil {
+		tableLen := int64(8 + 8*count)
+		table := make([]byte, tableLen)
+		if rn, err := rsrc.ReadAt(table, dataAt); rn != len(table) || (err != nil && err != io.EOF) {
+			if err == nil || err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
 			return nil, err
 		}
 		if int64(binary.LittleEndian.Uint32(table[4:])) != count {
 			return nil, errors.New("zlib resource fork with the wrong chunk count")
 		}
+		chunks := make([][2]int64, count)
+		dataEnd := dataAt + dataLen
 		for i := range chunks {
 			off := int64(binary.LittleEndian.Uint32(table[8+8*i:]))
 			n := int64(binary.LittleEndian.Uint32(table[12+8*i:]))
+			if off > dataLen-4 {
+				return nil, fmt.Errorf("bad zlib resource chunk %d", i)
+			}
 			at := dataAt + 4 + off
-			if n == 0 || n > 2*decmpfsChunk || at+n > rsrcSize {
+			if at < dataAt+tableLen || n == 0 || n > 2*decmpfsChunk || n > dataEnd-at {
 				return nil, fmt.Errorf("bad zlib resource chunk %d", i)
 			}
 			chunks[i] = [2]int64{at, n}
 		}
 		return chunks, nil
 	}
+	if rsrcSize < 4 || count > (rsrcSize-4)/4 {
+		return nil, errors.New("decmpfs resource fork shorter than its table")
+	}
 	table := make([]byte, 4*(count+1))
-	if _, err := rsrc.ReadAt(table, 0); err != nil && !(err == io.EOF && int64(len(table)) <= rsrcSize) {
+	if rn, err := rsrc.ReadAt(table, 0); rn != len(table) || (err != nil && err != io.EOF) {
+		if err == nil || err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return nil, err
 	}
+	chunks := make([][2]int64, count)
 	for i := range chunks {
 		start := int64(binary.LittleEndian.Uint32(table[4*i:]))
 		end := int64(binary.LittleEndian.Uint32(table[4*i+4:]))
@@ -195,6 +226,9 @@ func decmpfsWrite(w io.Writer, attr []byte, rsrc io.ReaderAt, rsrcSize int64) er
 		_, err = w.Write(out)
 		return err
 	}
+	if size == 0 {
+		return nil
+	}
 	if rsrc == nil {
 		return errors.New("compressed file without its resource fork")
 	}
@@ -205,7 +239,10 @@ func decmpfsWrite(w io.Writer, attr []byte, rsrc io.ReaderAt, rsrcSize int64) er
 	buf := make([]byte, 2*decmpfsChunk)
 	for i, c := range chunks {
 		in := buf[:c[1]]
-		if _, err := rsrc.ReadAt(in, c[0]); err != nil && !(err == io.EOF && c[0]+c[1] == rsrcSize) {
+		if rn, err := rsrc.ReadAt(in, c[0]); rn != len(in) || (err != nil && err != io.EOF) {
+			if err == nil || err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
 			return err
 		}
 		n := int(min(int64(decmpfsChunk), int64(size)-int64(i)*decmpfsChunk))

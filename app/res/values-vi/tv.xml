@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="tv_remote">Điều khiển từ xa</string>
+    <string name="tv_remote_hint">Vuốt để di chuyển · Chạm để chọn</string>
+    <string name="tv_show_here">Hiển thị trên thiết bị này</string>
+    <string name="tv_show_external">Hiển thị trên %1$s</string>
+    <string name="tv_external_unnamed">Màn hình ngoài</string>
+    <string name="tv_back">Quay lại</string>
+    <string name="tv_home">Màn hình chính</string>
+</resources>

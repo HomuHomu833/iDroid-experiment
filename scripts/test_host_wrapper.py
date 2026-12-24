@@ -54,9 +54,11 @@ EXPECTED_HOST_ORDER = [
     "signtest",
     "sigpendingtest",
     "semtest",
+    "sysvsemtest",
     "codesigntest",
     "vmforktest",
     "knownfiletest",
+    "sigwaittest",
     "sysctltest",
     "framehinttest",
     "gpulocktest",
@@ -64,6 +66,7 @@ EXPECTED_HOST_ORDER = [
     "framepacetest",
     "swapimagestest",
     "peerwatchtest",
+    "objectlisttest",
     "keventidletest",
     "signalkevtest",
     "keventdeletetest",
@@ -90,6 +93,7 @@ EXPECTED_HOST_ORDER = [
     "tsdtest",
     "pacgatest",
     "shmtest",
+    "lockreusetest",
     "inocachetest",
     "procpathtest",
     "fchmodexttest",
@@ -202,6 +206,45 @@ class HostWrapperTest(unittest.TestCase):
         self.assertIn("ok      locktest (host)", res.stdout)
         ran = log_path.read_text(encoding="utf-8").splitlines()
         self.assertEqual(ran, EXPECTED_HOST_ORDER)
+
+    def test_host_ndk_selection(self):
+        root, log_path = self.make_workspace()
+        home = root / "home"
+        sdk = root / "Android SDK"
+        pinned = Path("ndk/29.0.14206865")
+        default = home / "dev/env/android-sdk" / pinned
+        override = root / "custom NDK"
+        bin_dir = Path("toolchains/llvm/prebuilt/test/bin")
+        calls = root / "compiler.log"
+        for ndk in (default, sdk / pinned, override):
+            for compiler in ("clang", "clang++"):
+                write_executable(ndk / bin_dir / compiler, '#!/bin/sh\nprintf "%s\\n" "${0%/*}" >> compiler.log\n')
+
+        env = dict(os.environ, HOME=str(home), IDROID_TARGET="local", JOBS="2")
+        env.pop("ANDROID_HOME", None)
+        env.pop("ANDROID_NDK", None)
+        command = ["/bin/sh", "scripts/test-host.sh"]
+        for settings, expected in (
+            ({}, default),
+            ({"ANDROID_HOME": str(sdk)}, sdk / pinned),
+            ({"ANDROID_HOME": str(sdk), "ANDROID_NDK": str(override)}, override),
+        ):
+            with self.subTest(settings=settings):
+                calls.write_text("", encoding="utf-8")
+                res = subprocess.run(command + ["build"], cwd=root, env={**env, **settings},
+                                     capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(set(calls.read_text(encoding="utf-8").splitlines()),
+                                 {str(expected / bin_dir)})
+                self.assertFalse(log_path.exists())
+
+        # A configured SDK without an NDK should still allow local prebuilts.
+        calls.unlink()
+        env["ANDROID_HOME"] = str(root / "missing SDK")
+        res = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(calls.exists())
+        self.assertEqual(log_path.read_text(encoding="utf-8").splitlines(), EXPECTED_HOST_ORDER)
 
     def test_missing_prebuilt_uses_native_fallback(self):
         root, log_path = self.make_workspace()

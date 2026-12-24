@@ -866,6 +866,8 @@ const Entry kEntries[] = {
     ARM_FEAT("SME_I16I32", 57),
     ARM_FEAT("FP_SyncExceptions", 73),
 #undef ARM_FEAT
+    {"hw.optional.AdvSIMD", {0}, [] { return i32(arm_cap(49)); }},
+    {"hw.optional.AdvSIMD_HPFPCvt", {0}, [] { return i32(arm_cap(50)); }},
     {"hw.optional.neon", {0}, [] { return i32(arm_cap(49)); }},
     {"hw.optional.neon_hpfp", {0}, [] { return i32(arm_cap(50)); }},
     {"hw.optional.neon_fp16", {0}, [] { return i32(arm_cap(34)); }},

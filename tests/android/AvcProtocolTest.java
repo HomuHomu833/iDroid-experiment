@@ -514,6 +514,15 @@ public final class AvcProtocolTest {
         AvcProtocol blocked = open(full);
         for (int i = 1; i <= 64; i++) submit(blocked, i, SLICE);
         reject("pending limit", IOException.class, () -> submit(blocked, 65, SLICE));
+        if (AvcProtocol.clampBitrate(20_000_000, 1_000_000, 40_000_000) != 20_000_000
+                || AvcProtocol.clampBitrate(108_000_000, 1_000_000, 40_000_000) != 40_000_000
+                || AvcProtocol.clampBitrate(500, 1_000_000, 40_000_000) != 1_000_000
+                || AvcProtocol.clampBitrate(1_000_000, 1_000_000, 40_000_000) != 1_000_000
+                || AvcProtocol.clampBitrate(40_000_000, 1_000_000, 40_000_000) != 40_000_000
+                || AvcProtocol.clampBitrate(20_000_000, 1_000_000, 0) != 20_000_000
+                || AvcProtocol.clampBitrate(20_000_000, 50_000_000, 40_000_000) != 20_000_000) {
+            throw new AssertionError("clampBitrate");
+        }
         System.out.println("AvcProtocol OK");
     }
 }

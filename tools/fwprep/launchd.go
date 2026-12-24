@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v39\n"
+const launchdPruneVersion = "p1-2-v40\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -237,7 +237,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.symptomsd.distributed",
 	"com.apple.symptomsd.helper",
 	"com.apple.pfd",
-	"com.apple.mediaanalysisd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.AccessibilityUIServer",
@@ -313,6 +312,8 @@ var accountServiceLabels = []string{
 //	com.apple.corespeechd: keep the speech service available to dictation clients (#2861).
 //	com.apple.sirittsd: keep SiriTTSService available to Speak Selection, Maps guidance,
 //	and Siri speech synthesis clients (#3461).
+//	com.apple.mediaanalysisd: VisionKit asks MediaAnalysis for the subject mask when
+//	long-pressing a photo (#3703). Keep its Mach services without background analysis jobs.
 //	com.apple.photoanalysisd: the Photos widget asks it for featured photos and memories.
 //	Without this on-demand service the widget stays on its gray placeholder.
 //	com.apple.siriactionsd, com.apple.linkd: App Intents. A Control widget's extension makes
@@ -404,6 +405,7 @@ var launchdReenabledLabels = append([]string{
 	"com.apple.liveactivitiesd",
 	"com.apple.corespeechd",
 	"com.apple.sirittsd",
+	"com.apple.mediaanalysisd",
 	"com.apple.photoanalysisd",
 	"com.apple.siriactionsd",
 	"com.apple.linkd",
@@ -1034,6 +1036,10 @@ func jobCmd(args []string) (result error) {
 		if err := pruneLaunchdCache(*root); err != nil {
 			return err
 		}
+		// Best-effort recovery: a scan error must not block the remaining boot jobs.
+		if err := quarantineZeroedContainerDBs(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot check container databases: %v\n", err)
+		}
 		return refreshSoftPacga(*root, pacgaProbe)
 	}
 	// macOS has its own offline launchd pruning (pruneMacLaunchd) and no iOS guest daemons,
@@ -1059,6 +1065,9 @@ func jobCmd(args []string) (result error) {
 		}
 		if err := ensureMacDisplayOverride(*root); err != nil {
 			return err
+		}
+		if err := ensureMacPictures(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot prepare macOS Pictures directory: %v\n", err)
 		}
 		if err := enableMacApps(*root); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot enable macOS Apps: %v\n", err)
@@ -1199,6 +1208,11 @@ func jobCmd(args []string) (result error) {
 	}
 	// The app runs this before every boot.
 	clearSetAside(*root)
+	// Best-effort recovery: a scan error must not fail `fwprep job` (which disables
+	// CarPlay in GuestFiles.java) or hold back poster quarantine.
+	if err := quarantineZeroedContainerDBs(*root); err != nil {
+		fmt.Fprintf(os.Stderr, "fwprep: cannot check container databases: %v\n", err)
+	}
 	// Last: a failure here must not hold the other jobs back.
 	return quarantineBrokenPosters(*root)
 }

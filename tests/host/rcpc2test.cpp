@@ -26,6 +26,7 @@
 #include "../../kernel/isa_compat.h"
 #include "../../kernel/loader.h"
 #include "../../kernel/signals.h"
+#include "../../kernel/trap.h"
 #include "../../kernel/vm.h"
 
 static bool g_override_hwcap = false;
@@ -66,6 +67,13 @@ namespace loader {
 void patch_pacga(uint64_t, uint32_t) {}
 bool is_pacga_branch(uint64_t, uint32_t) { return false; }
 }  // namespace loader
+
+namespace trap {
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  return vm::range_in_guest(src, n) &&
+         idroid_guest_write(dst, reinterpret_cast<const void*>(src), n) == 0;
+}
+}  // namespace trap
 
 }  // namespace idroid
 
@@ -371,6 +379,11 @@ int main() {
           "non-RCpc2 bit21=1 rejected");
     check(!run_insn(code, uc, 0xd9000400u) && uc.uc_mcontext.pc == pc0,
           "non-RCpc2 bits[11:10]!=0 rejected");
+
+    // Inaccessible guest PC returns false cleanly instead of faulting inside emulate().
+    uc.uc_mcontext.pc = reinterpret_cast<uint64_t>(none);
+    check(!isa_compat::emulate(&uc) && uc.uc_mcontext.pc == reinterpret_cast<uint64_t>(none),
+          "emulate with PROT_NONE pc returns false cleanly");
   }
 
   munmap(base, 4 * kPage);

@@ -43,14 +43,7 @@ public final class SendActivity extends Activity {
             return;
         }
         Intent intent = getIntent();
-        ArrayList<Uri> files = new ArrayList<>();
-        if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if (u != null) files.add(u);
-        } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
-            ArrayList<Uri> us = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if (us != null) files.addAll(us);
-        }
+        ArrayList<Uri> files = SharedFiles.files(intent);
         if (files.isEmpty()) {
             finish();
             return;

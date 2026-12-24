@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitestarzz <22902272+nitestarzz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 12:51:00 +0800
+Subject: [PATCH] The input attachment reads row covers every Qualcomm driver
+
+The row started at 512.800.64, the first version the bug was reported
+on. An Adreno 750 at 512.762.44 (0x802fa02c) showed wrong composited
+content (widget edges, icons, glyph boxes) without the row and none with
+it.
+
+Older versions are unmeasured. The range is now the whole driver, as for
+the raster order writes row: a missed one draws a wrong picture, and one
+too many costs a subpass and barriers.
+
+RUNTIME_VERSION 2712.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Signed-off-by: nitestarzz <22902272+nitestarzz@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/README.md         |  6 ++--
+ .../metal2vulkan-runtime/src/driver_bugs.rs   | 11 ++++---
+ crates/metal2vulkan-runtime/src/floor.rs      |  6 ++--
+ .../src/tests/driver_bugs.rs                  | 29 ++++++++++---------
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 5 files changed, 31 insertions(+), 23 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 2e6fce41bf63ee08e81cc2cfec9575f993703085..f854441220e3c9642fdf47520b0b5e0726650046 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -8603,8 +8603,10 @@ cache is answered compile-required on both.
+   preserves the pass's other attachments, whose contents Vulkan leaves undefined otherwise. A
+   by-region dependency orders it after the drawing subpass. On an Adreno 840 with Qualcomm's
+   driver 0x8034a003 a single subpass can miss a write under a one-pixel scissor even with a
+-  by-region barrier before every read. The row starts at the first reported version,
+-  0x80320040. Other passes keep one subpass, including every pass with a resolve.
++  by-region barrier before every read. An Adreno 750 at 512.762.44 (0x802fa02c) showed
++  wrong composited content without the row and none with it. Older versions are unmeasured,
++  and the row covers every version. Other passes keep one subpass, including every pass with
++  a resolve.
+   To avoid the cost of the second subpass on passes that never read in place, a pass
+   without transient attachments, second planes or a visibility result buffer starts in
+   the no inputs form. It changes once, at a draw that needs inputs or an execution of
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index 573879e064d886b8f417e06be81030044ec96aea..a95988813347770ee3deb8118086972726afdb07 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -245,13 +245,16 @@ const ROWS: &[Row] = rows! {
+     // an input attachment can miss the preceding colour write. On an Adreno 840 (0x8034a003)
+     // each_pixel_reads_the_colour_drawn_inside_its_scissor missed blue at all 1,024 pixels.
+     // A second subpass referencing the inputs read them all right. The first report is of a
+-    // loaded attachment on an Adreno 830 (0x80320040). Other versions are unmeasured and no
+-    // fixed one is known. A single-sample pass that reads in place keeps the inputs in use
+-    // through an empty final subpass.
++    // loaded attachment on an Adreno 830 (0x80320040). An Adreno 750 at 512.762.44
++    // (0x802fa02c) showed wrong composited content (widget edges, icons, glyph boxes)
++    // without the row and none with it. Older versions are unmeasured. The range is the whole
++    // of the driver, as a missed one draws a wrong picture and one too many costs a subpass
++    // and barriers. No fixed driver is known. A single-sample pass that reads in place keeps
++    // the inputs in use through an empty final subpass.
+     DriverBug {
+         bug: DriverBug::InputAttachmentReads,
+         driver: vk::DriverId::QUALCOMM_PROPRIETARY,
+-        versions: 0x8032_0040..,
++        versions: 0..,
+         repro: "crates/metal2vulkan-devtools/examples/raster_order_repro.rs",
+     },
+     // Qualcomm's driver: a rendering that loads the samples and ends
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index ff82738533038a3b3bcb2c6dd9d768790635ba57..541b1c9770bd6aeb285dfd842a420615193bf8de 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1455,9 +1455,9 @@ pub enum DriverBug {
+     /// buffer there ([`IndirectCommandForm::Draws`]'s `tessellation_stages` is false), which are
+     /// refused ([`IndirectCommandsKind::TessellationStages`](crate::IndirectCommandsKind)).
+     IndirectPatchInstances,
+-    /// Qualcomm's driver from version 0x80320040: a single-sample input attachment read
+-    /// can miss an earlier colour write even across a by-region barrier. A pass that reads
+-    /// such an input references it again in a second subpass that records no draws.
++    /// Qualcomm's driver (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`): a single-sample input
++    /// attachment read can miss an earlier colour write even across a by-region barrier. A pass
++    /// that reads such an input references it again in a second subpass that records no draws.
+     InputAttachmentReads,
+     /// Qualcomm's driver (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`) from 0x8034a003
+     /// can leave the resolve image unchanged when a pass loads its samples and
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index d28dd744ab2862c3041ba44e01e9eb0be2ef9369..8c3123da0288bb68b91c161e6a31f84cf21dfa1d 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -63,8 +63,9 @@ const fn nvidia(major: u32, minor: u32, patch: u32) -> u32 {
+ /// row starts: the build's first number above 14 bits of its second.
+ const INTEL_101_2140: u32 = (101 << 14) | 2140;
+ 
+-/// The first reported version of the input attachment reads row, 0x80320040.
+-const QUALCOMM_512_800_64: u32 = (512 << 22) | (800 << 12) | 64;
++/// Qualcomm's driver 512.762.44, 0x802fa02c, the oldest the input attachment reads row was
++/// measured on, on an Adreno 750.
++const QUALCOMM_512_762_44: u32 = (512 << 22) | (762 << 12) | 44;
+ 
+ /// Qualcomm's driver 512.842.3, where the raster-order writes and drawless resolve rows
+ /// were measured, 0x8034a003 (`VK_MAKE_VERSION(512, 842, 3)`).
+@@ -77,9 +78,9 @@ const MESA_KOSMICKRISP: vk::DriverId = vk::DriverId::from_raw(28);
+ /// open-source (AMDVLK) and proprietary drivers, the linear plane pitch row on RADV and the
+ /// capture-replay rows on NVIDIA's proprietary driver and Intel's for Windows, each at every
+ /// version; the multisample stencil copy row on Intel's for Windows from [`INTEL_101_2140`] on; the
+-/// raster-order writes row on Qualcomm's and the indirect patch instances row on KosmicKrisp, each
+-/// at every version, and the input attachment reads row on Qualcomm's from
+-/// [`QUALCOMM_512_800_64`] and the drawless resolve row from [`QUALCOMM_512_842_3`].
++/// raster-order writes and input attachment reads rows on Qualcomm's and the indirect patch
++/// instances row on KosmicKrisp, each at every version, and the drawless resolve row on
++/// Qualcomm's from [`QUALCOMM_512_842_3`].
+ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+     match driver {
+         vk::DriverId::NVIDIA_PROPRIETARY => &[DriverBug::CaptureReplay],
+@@ -99,11 +100,10 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+             DriverBug::InputAttachmentReads,
+             DriverBug::DrawlessResolve,
+         ],
+-        vk::DriverId::QUALCOMM_PROPRIETARY if version >= QUALCOMM_512_800_64 => &[
++        vk::DriverId::QUALCOMM_PROPRIETARY => &[
+             DriverBug::RasterOrderWrites,
+             DriverBug::InputAttachmentReads,
+         ],
+-        vk::DriverId::QUALCOMM_PROPRIETARY => &[DriverBug::RasterOrderWrites],
+         MESA_KOSMICKRISP => &[DriverBug::IndirectPatchInstances],
+         vk::DriverId::MESA_PANVK => &[DriverBug::OptimalColorAfbc],
+         vk::DriverId::IMAGINATION_PROPRIETARY if version == 0x006a_5136 => &[
+@@ -155,9 +155,9 @@ fn each_row_applies_to_its_own_driver_alone() {
+         INTEL_101_2140 - 1,
+         INTEL_101_2140,
+         INTEL_101_2140 + 1,
+-        QUALCOMM_512_800_64 - 1,
+-        QUALCOMM_512_800_64,
+-        QUALCOMM_512_800_64 + 1,
++        QUALCOMM_512_762_44 - 1,
++        QUALCOMM_512_762_44,
++        QUALCOMM_512_762_44 + 1,
+         QUALCOMM_512_842_3 - 1,
+         QUALCOMM_512_842_3,
+         QUALCOMM_512_842_3 + 1,
+@@ -273,7 +273,10 @@ fn mali_optimal_color_afbc_bug_range() {
+     assert_eq!(applying_to(mali, 0x0c40_1001, b""), Vec::<DriverBug>::new());
+     assert_eq!(
+         applying_to(vk::DriverId::QUALCOMM_PROPRIETARY, 0x0c40_1000, b""),
+-        vec![DriverBug::RasterOrderWrites]
++        vec![
++            DriverBug::RasterOrderWrites,
++            DriverBug::InputAttachmentReads
++        ]
+     );
+ }
+ 
+@@ -378,8 +381,8 @@ fn applying_reads_vulkan12_driver_info_exact() {
+ /// graphics pipeline libraries where Vulkan names AMD's open-source or proprietary driver, the
+ /// linear plane pitch row where it names RADV, the capture-replay row and no capture and replay
+ /// where it names NVIDIA's proprietary driver or Intel's for Windows, the raster-order writes row
+-/// where it names Qualcomm's, the input attachment reads row there from 512.800.64,
+-/// the drawless resolve row there from 512.842.3, the indirect
++/// and the input attachment reads row where it names Qualcomm's, the drawless resolve row there
++/// from 512.842.3, the indirect
+ /// patch instances row where it names KosmicKrisp, the PanVK AFBC row, both Mali workarounds
+ /// on affected r49p1 builds, and both PowerVR rows on build 6967606.
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index af0b347304eecd329910ec2cda6377388e3627d1..ec6ccffc9c4f518384ea786ce940f8dbb93b7900 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2711;
++pub const RUNTIME_VERSION: u32 = 2712;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

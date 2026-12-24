@@ -46,11 +46,11 @@ word='(0x[0-9a-f]+|0)'
 sed -nE "s/^ikernel: host fault (signal [0-9]+) pc $word lr $word addr $word \\((.*)\\)$/\\5  \\1  pc \\2/p" "$L" | count
 
 section "aborts with a reason (program, reason)"
-grep -aE '^ikernel: abort_with_payload' "$L" |
-  sed -E 's/^ikernel: abort_with_payload \(pid [0-9]+ (.*)\) (namespace [0-9]+ code [^:]+: )/\1  \2/' | count
+abort_record='^ikernel: (abort|terminate)_with_payload \(pid [0-9]+ (.*)\) (namespace [0-9]+ code [^:]+: )'
+sed -nE "s/$abort_record/\2  \3/p" "$L" | count
 
 section "library messages (uncaught exceptions, abort text)"
-grep -aE "^  [A-Za-z0-9_.+-]+'s message: " "$L" | sed -E 's/^  //' | count 20
+grep -aE "^  [A-Za-z0-9_.+-]+'s message( 2)?: " "$L" | sed -E 's/^  //' | count 20
 
 # Guest diagnostics can quote host signals. Match the process exit record itself.
 host_exit='^ikernel: pid [0-9]+ \((.*), host [0-9]+\) ended without notice: '
@@ -103,7 +103,7 @@ grep -aE '^ikernel: (panel|audio|volume|torch|battery|wifi) link: ' "$L" |
 section "totals"
 printf 'crashes %s  aborts %s  host SIGKILL reports %s  ended by a guest %s  reported faults %s\n' \
   "$(grep -acE '^ikernel: guest .* pid [0-9]+\): signal .* pc ' "$L" || true)" \
-  "$(grep -acE '^ikernel: abort_with_payload' "$L" || true)" \
+  "$(grep -acE "$abort_record" "$L" || true)" \
   "$(grep -acE "$host_sigkill" "$L" || true)" \
   "$(grep -acE "$guest_signal" "$L" || true)" \
   "$(grep -acE '^ikernel: os_fault_with_payload' "$L" || true)"

@@ -420,4 +420,19 @@
     <string name="settings_priv_status_shizuku_root">Đang hoạt động (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Đang hoạt động (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · Chạm để kết nối hoặc đổi chế độ</string>
+    <string name="homeview_zoom_guest">Gửi cử chỉ hai ngón tay cho HomeView</string>
+    <string name="homeview_zoom_panel">Dùng hai ngón tay để phóng to màn hình HomeView</string>
+    <string name="media_next">Tiếp</string>
+    <string name="media_pause">Tạm dừng</string>
+    <string name="media_play">Phát</string>
+    <string name="media_previous">Trước</string>
+    <string name="phantom_step_skip">Bỏ qua nếu đã hiển thị</string>
+    <string name="settings_background_audio">Phát trong nền</string>
+    <string name="settings_background_audio_detail">iOS tiếp tục phát sau khi bạn rời iDroid hoặc khóa màn hình, có điều khiển trong thông báo và trên tai nghe.</string>
+    <string name="settings_color_style">Màu sắc động</string>
+    <string name="settings_color_style_detail">Dùng màu hình nền (Monet) thay cho màu xanh mặc định</string>
+    <string name="settings_right_edge_home">Vuốt cạnh phải để về Màn hình chính</string>
+    <string name="settings_right_edge_home_off">Cử chỉ vuốt cạnh phải được tách khỏi phím Quay lại Android và gửi vào iOS</string>
+    <string name="settings_right_edge_home_on">Vuốt từ cạnh phải Android sẽ bấm nút Home của iOS thay vì gửi vào iOS</string>
+    <string name="status_failed_phantom">Có thể đã bị giới hạn 32 tiến trình con của Android dừng. Hãy gỡ giới hạn trong Tùy chọn nhà phát triển hoặc bằng ADB.</string>
 </resources>

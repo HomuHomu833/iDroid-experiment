@@ -17,9 +17,11 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <notify.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -32,6 +34,33 @@
 
 extern xpc_connection_t mach_listener(const char*, dispatch_queue_t, uint64_t)
     __asm__("_xpc_connection_create_mach_service");
+
+enum { kTypeA = 1, kTypeAAAA = 28, kTypeHTTPS = 65, kClassIN = 1 };
+static const struct in6_addr loopback6 = IN6ADDR_LOOPBACK_INIT;
+
+// RFC 6761 assigns localhost and its subdomains to the local loopback interfaces.
+static bool localhost_name(const char* name, size_t len) {
+  static const char label[] = "localhost";
+  size_t label_len = sizeof(label) - 1;
+  if (len && name[len - 1] == '.') --len;
+  // A dot escaped in a DNS-SD presentation name is part of a label.
+  // Leave escaped names to the existing resolver, which rejects backslashes.
+  if (len < label_len || memchr(name, '\\', len)) return false;
+  size_t start = len - label_len;
+  return (!start || name[start - 1] == '.') && !strncasecmp(name + start, label, label_len);
+}
+
+static size_t resolve_ipv4(const char* name, size_t len, bool local, uint32_t addresses[16]) {
+  if (local) {
+    addresses[0] = htonl(INADDR_LOOPBACK);
+    return 1;
+  }
+  const size_t capacity = 16 * sizeof(*addresses);
+  size_t bytes = capacity;
+  if (sysctlbyname("net.idroid.resolve4", addresses, &bytes, (void*)name, len) || bytes > capacity)
+    return 0;
+  return bytes / sizeof(*addresses);
+}
 
 static void answer(xpc_connection_t peer, xpc_object_t request);
 static int serve_queries(void);
@@ -67,13 +96,13 @@ int main(void) {
   dispatch_main();
 }
 
-static void add_record(xpc_object_t results, const char* name, int type, const void* addr) {
+static void add_record(xpc_object_t results, const char* name, int type, const void* addr, size_t len) {
   xpc_object_t rr = xpc_dictionary_create(NULL, NULL, 0);
   xpc_dictionary_set_uint64(rr, "flags", 2);
-  xpc_dictionary_set_uint64(rr, "rclass", 1);
+  xpc_dictionary_set_uint64(rr, "rclass", kClassIN);
   xpc_dictionary_set_uint64(rr, "interface_index", 0);
   xpc_dictionary_set_int64(rr, "error", addr ? 0 : -65554);
-  xpc_dictionary_set_data(rr, "rdata", addr ? addr : "", addr ? 4 : 0);
+  xpc_dictionary_set_data(rr, "rdata", addr ? addr : "", len);
   xpc_dictionary_set_uint64(rr, "rtype", type);
   xpc_dictionary_set_string(rr, "rname", name);
   xpc_dictionary_set_uint64(rr, "rprotocol", 1);
@@ -113,15 +142,15 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
   q.want_svcb = xpc_dictionary_get_value(params, "service_scheme") != NULL;
   xpc_retain(peer);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    uint32_t addresses[16] = {0};
-    size_t len = sizeof addresses;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)q.host, q.host_len) || len < 4)
-      len = 0;
+    uint32_t addresses[16];
+    bool local = localhost_name(q.host, q.host_len);
+    size_t count = resolve_ipv4(q.host, q.host_len, local, addresses);
     xpc_object_t results = xpc_array_create(NULL, 0);
-    if (q.want_svcb) add_record(results, q.name, 65, NULL);
-    add_record(results, q.name, 28, NULL);
-    if (!len) add_record(results, q.name, 1, NULL);
-    for (size_t i = 0; i < len / 4; ++i) add_record(results, q.name, 1, &addresses[i]);
+    if (q.want_svcb) add_record(results, q.name, kTypeHTTPS, NULL, 0);
+    add_record(results, q.name, kTypeAAAA, local ? &loopback6 : NULL, local ? sizeof(loopback6) : 0);
+    if (!count) add_record(results, q.name, kTypeA, NULL, 0);
+    for (size_t i = 0; i < count; ++i)
+      add_record(results, q.name, kTypeA, &addresses[i], sizeof(addresses[i]));
     xpc_object_t event = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_uint64(event, "id", q.req_id);
     xpc_dictionary_set_value(event, "results", results);
@@ -132,8 +161,8 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
   });
 }
 
-// DNS queries (RFC 1035) on 127.0.0.1:53, for mDNSResponder: an A question is answered from
-// Android's resolver, any other with no records (IPv4 only, as Network.framework's answers).
+// DNS queries (RFC 1035) on 127.0.0.1:53, for mDNSResponder: both loopback families are local.
+// For other names, ask Android's resolver for A records, as for Network.framework's answers.
 // The kernel keeps the port to iDroid (a local socket in the app's own directory).
 enum { kDnsHeader = 12, kDnsMax = 512, kDnsTtl = 60 };
 
@@ -144,6 +173,17 @@ struct Query {
   size_t len;
   uint8_t packet[kDnsMax + 1];  // distinguish an oversized datagram from an exact fit
 };
+
+static bool append_address(uint8_t* out, size_t* len, uint16_t type, const void* addr, size_t size) {
+  // The owner is the question's name (a pointer to offset 12).
+  const uint8_t rr[12] = {0xc0, kDnsHeader, 0, (uint8_t)type, 0, kClassIN,
+                          0, 0, 0, kDnsTtl, 0, (uint8_t)size};
+  if (*len + sizeof(rr) + size > kDnsMax) return false;
+  memcpy(out + *len, rr, sizeof(rr));
+  memcpy(out + *len + sizeof(rr), addr, size);
+  *len += sizeof(rr) + size;
+  return true;
+}
 
 static void reply(struct Query* q) {
   const uint8_t* p = q->packet;
@@ -184,17 +224,18 @@ static void reply(struct Query* q) {
   size_t len = rcode ? kDnsHeader : (size_t)qend;
   uint16_t type = rcode ? 0 : (uint16_t)(p[at + 1] << 8 | p[at + 2]);
   uint16_t qclass = rcode ? 0 : (uint16_t)(p[at + 3] << 8 | p[at + 4]);
-  if (!rcode && type == 1 && qclass == 1 && name_len) {
-    uint32_t addresses[16];
-    size_t size = sizeof addresses;
+  if (!rcode && qclass == kClassIN && name_len) {
     name[name_len] = 0;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) size = 0;
-    for (size_t i = 0; i < size / 4 && len + 16 <= sizeof out; ++i, ++count) {
-      // The name is the question's (a pointer to offset 12), class IN, a minute.
-      const uint8_t rr[12] = {0xc0, kDnsHeader, 0, 1, 0, 1, 0, 0, 0, kDnsTtl, 0, 4};
-      memcpy(out + len, rr, sizeof rr);
-      memcpy(out + len + sizeof rr, &addresses[i], 4);
-      len += 16;
+    bool local = localhost_name(name, name_len);
+    if (type == kTypeA) {
+      uint32_t addresses[16];
+      size_t found = resolve_ipv4(name, name_len, local, addresses);
+      for (size_t i = 0; i < found; ++i) {
+        if (!append_address(out, &len, type, &addresses[i], sizeof(addresses[i]))) break;
+        ++count;
+      }
+    } else if (type == kTypeAAAA && local) {
+      count = append_address(out, &len, type, &loopback6, sizeof(loopback6));
     }
   }
   out[7] = (uint8_t)count;

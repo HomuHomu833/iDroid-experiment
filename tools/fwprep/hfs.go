@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -320,6 +321,9 @@ type hfsFork struct {
 }
 
 func (f *hfsFork) ReadAt(p []byte, off int64) (int, error) {
+	if f.size < 0 {
+		return 0, errors.New("HFS+ fork with negative size")
+	}
 	if off < 0 {
 		return 0, io.EOF
 	}
@@ -407,11 +411,15 @@ func openHFS(disk io.ReaderAt, size int64) (*hfsVolume, error) {
 	}
 	v := &hfsVolume{disk: disk, size: size, blockSize: be.Uint32(hdr[40:]), total: be.Uint32(hdr[44:]),
 		free: be.Uint32(hdr[48:])}
-	if v.blockSize < 512 || v.blockSize&(v.blockSize-1) != 0 {
+	if v.blockSize < 512 || v.blockSize > 16<<20 || v.blockSize&(v.blockSize-1) != 0 {
 		return nil, errors.New("HFS+ volume with a bad block size")
 	}
 	// The extents overflow file's own extents are all in the header (it has no overflow).
-	if ext := v.fork(hdr[192:272], 3, 0); ext.size > 0 {
+	ext := v.fork(hdr[192:272], 3, 0)
+	if ext.size < 0 {
+		return nil, errors.New("HFS+ extents file with negative size")
+	}
+	if ext.size > 0 {
 		v.overflow = map[uint64][]hfsExtent{}
 		err := hfsWalkLeaves(ext, func(key, data []byte) error {
 			// HFSPlusExtentKey: keyLength, forkType, pad, fileID, startBlock.
@@ -434,10 +442,14 @@ func openHFS(disk io.ReaderAt, size int64) (*hfsVolume, error) {
 		}
 	}
 	v.catalog = v.fork(hdr[272:352], 4, 0)
-	if a := v.fork(hdr[352:432], 8, 0); a.size > 0 {
+	a := v.fork(hdr[352:432], 8, 0)
+	if a.size < 0 {
+		return nil, errors.New("HFS+ attributes file with negative size")
+	}
+	if a.size > 0 {
 		v.attrs = a
 	}
-	if v.catalog.size == 0 {
+	if v.catalog.size <= 0 {
 		return nil, errors.New("HFS+ volume without a catalog")
 	}
 	return v, nil
@@ -453,16 +465,17 @@ func hfsWalkLeaves(t *hfsFork, fn func(key, data []byte) error) error {
 	}
 	nodeSize := int64(be.Uint16(head[32:]))
 	first := be.Uint32(head[24:])
-	total := be.Uint32(head[36:])
-	if nodeSize < 512 || nodeSize > 65536 {
+	if nodeSize < 512 || nodeSize > 65536 || nodeSize&(nodeSize-1) != 0 {
 		return errors.New("B-tree with a bad node size")
 	}
+	maxNodes := t.size / nodeSize
 	node := make([]byte, nodeSize)
-	seen := 0
+	visited := make(map[uint32]struct{})
 	for n := first; n != 0; n = be.Uint32(node[0:]) {
-		if seen++; seen > int(total)+1 {
+		if _, ok := visited[n]; ok || int64(len(visited)) >= maxNodes {
 			return errors.New("B-tree leaf chain loops")
 		}
+		visited[n] = struct{}{}
 		if _, err := t.ReadAt(node, int64(n)*nodeSize); err != nil {
 			return err
 		}
@@ -470,19 +483,25 @@ func hfsWalkLeaves(t *hfsFork, fn func(key, data []byte) error) error {
 			return errors.New("B-tree leaf chain reaches a node that is not a leaf")
 		}
 		count := int(be.Uint16(node[10:]))
+		end := nodeSize - 2*int64(count+1)
+		if end < 14 {
+			return errors.New("B-tree record count outside its node")
+		}
 		for i := 0; i < count; i++ {
 			at := int64(be.Uint16(node[nodeSize-2*int64(i+1):]))
-			if at+2 > nodeSize {
+			if at < 14 || at+2 > end {
 				return errors.New("B-tree record outside its node")
 			}
 			klen := int64(be.Uint16(node[at:]))
-			end := nodeSize - 2*int64(count+1)
 			if at+2+klen > end {
 				return errors.New("B-tree key outside its node")
 			}
 			// Records are 2-byte aligned.
 			dataAt := at + 2 + klen
 			dataAt += dataAt & 1
+			if dataAt > end {
+				return errors.New("B-tree record data outside its node")
+			}
 			next := end
 			if i+1 < count {
 				next = int64(be.Uint16(node[nodeSize-2*int64(i+2):]))
@@ -562,11 +581,11 @@ func (v *hfsVolume) readAttributes() (map[uint32][]*hfsAttr, error) {
 			if len(data) < 16 {
 				return nil
 			}
-			size := int(be.Uint32(data[12:]))
-			if 16+size > len(data) {
+			size := uint64(be.Uint32(data[12:]))
+			if size > uint64(len(data)-16) {
 				return nil
 			}
-			attrs[id] = append(attrs[id], &hfsAttr{name: name, value: append([]byte(nil), data[16:16+size]...)})
+			attrs[id] = append(attrs[id], &hfsAttr{name: name, value: append([]byte(nil), data[16:16+int(size)]...)})
 		case 0x20: // kHFSPlusAttrForkData: reserved, HFSPlusForkData
 			if len(data) < 88 {
 				return nil
@@ -600,7 +619,7 @@ func (a *hfsAttr) attrValue() ([]byte, error) {
 	if a.fork == nil {
 		return a.value, nil
 	}
-	if a.fork.size > hfsMaxAttr {
+	if a.fork.size < 0 || a.fork.size > hfsMaxAttr {
 		return nil, fmt.Errorf("attribute %s of %d bytes", a.name, a.fork.size)
 	}
 	b := make([]byte, a.fork.size)
@@ -641,13 +660,29 @@ func (u *hfsUnpack) size(e *hfsEntry) int64 {
 	if u.compressed(e) {
 		if b, err := findAttr(u.attrs[e.id], decmpfsName).attrValue(); err == nil {
 			if _, n, err := decmpfsHeader(b); err == nil {
+				if n > uint64(math.MaxInt64) {
+					return math.MaxInt64
+				}
 				return int64(n)
 			}
 		}
 		return 0
 	}
 	size, _, _ := hfsForkData(e.data)
+	if size < 0 {
+		return 0
+	}
 	return size
+}
+
+func addNeed(total, add int64) int64 {
+	if add <= 0 {
+		return total
+	}
+	if total > math.MaxInt64-add {
+		return math.MaxInt64
+	}
+	return total + add
 }
 
 // need is about what the volume's files take on the host: their contents, rounded up to
@@ -658,24 +693,36 @@ func (u *hfsUnpack) need(skip map[string]bool) int64 {
 	var total int64
 	onPath := map[uint32]bool{}
 	file := func(e *hfsEntry) {
-		total += (u.size(e) + 4095) &^ 4095
+		sz := u.size(e)
+		if sz > math.MaxInt64-4095 {
+			total = math.MaxInt64
+			return
+		}
+		total = addNeed(total, (sz+4095)&^4095)
 		if !u.compressed(e) {
 			rs, _, _ := hfsForkData(e.rsrc)
-			total += rs
+			total = addNeed(total, rs)
 		}
 	}
 	var walk func(id uint32)
 	walk = func(id uint32) {
 		onPath[id] = true
 		defer delete(onPath, id)
+		seen := map[string]bool{}
 		for _, e := range u.children[id] {
 			if id == hfsRootID && (skip[e.name] || strings.HasPrefix(e.name, "\x00")) {
 				continue
 			}
-			total += 4096
+			if e.name == "" || e.name == "." || e.name == ".." || strings.ContainsRune(e.name, 0) || seen[e.name] {
+				continue
+			}
+			seen[e.name] = true
+			total = addNeed(total, 4096)
 			switch {
 			case e.folder:
-				walk(e.id)
+				if !onPath[e.id] {
+					walk(e.id)
+				}
 			case e.kind == "slnkrhap":
 			case e.kind == "hlnkhfs+":
 				// Each link as a copy: where Android refuses the hard link, linkOrCopy copies.
@@ -697,6 +744,9 @@ func (u *hfsUnpack) need(skip map[string]bool) int64 {
 
 // checkSpace refuses an extraction into dest that would not fit (with 64 MiB to spare).
 func checkSpace(dest string, need int64) error {
+	if need < 0 || need > math.MaxInt64-(64<<20) {
+		return fmt.Errorf("not enough space to open the disk image: invalid size")
+	}
 	dir := filepath.Dir(filepath.Clean(dest))
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
@@ -831,19 +881,32 @@ func (v *hfsVolume) extract(dest string, q []byte) error {
 	walk = func(id uint32, dir string) {
 		onPath[id] = true
 		defer delete(onPath, id)
+		seen := map[string]bool{}
 		for _, e := range u.children[id] {
 			if id == hfsRootID && (skip[e.name] || strings.HasPrefix(e.name, "\x00")) {
 				continue
 			}
-			if e.name == "" || e.name == "." || e.name == ".." {
+			if e.name == "" || e.name == "." || e.name == ".." || strings.ContainsRune(e.name, 0) || seen[e.name] {
 				continue
 			}
+			seen[e.name] = true
 			p := filepath.Join(dir, e.name)
 			switch {
 			case e.folder:
-				if err := os.Mkdir(p, 0o755); err != nil && !os.IsExist(err) {
-					fail(err)
+				if onPath[e.id] {
 					continue
+				}
+				if err := os.Mkdir(p, 0o755); err != nil {
+					if os.IsExist(err) {
+						fi, lerr := os.Lstat(p)
+						if lerr != nil || !fi.IsDir() {
+							fail(fmt.Errorf("%s: existing entry is not a directory", p))
+							continue
+						}
+					} else {
+						fail(err)
+						continue
+					}
 				}
 				walk(e.id, p)
 				dirs = append(dirs, job{e, p})
@@ -857,7 +920,7 @@ func (v *hfsVolume) extract(dest string, q []byte) error {
 						continue
 					}
 				}
-				os.Remove(p)
+				unlink(p)
 				if err := os.Symlink(string(target), p); err != nil {
 					fail(err)
 				}
@@ -870,9 +933,17 @@ func (v *hfsVolume) extract(dest string, q []byte) error {
 				if target == nil || onPath[target.id] {
 					continue
 				}
-				if err := os.Mkdir(p, 0o755); err != nil && !os.IsExist(err) {
-					fail(err)
-					continue
+				if err := os.Mkdir(p, 0o755); err != nil {
+					if os.IsExist(err) {
+						fi, lerr := os.Lstat(p)
+						if lerr != nil || !fi.IsDir() {
+							fail(fmt.Errorf("%s: existing entry is not a directory", p))
+							continue
+						}
+					} else {
+						fail(err)
+						continue
+					}
 				}
 				walk(target.id, p)
 				cp := *target
@@ -934,7 +1005,7 @@ func (v *hfsVolume) extract(dest string, q []byte) error {
 }
 
 func (u *hfsUnpack) writeFile(e *hfsEntry, path string) error {
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return err
 	}
@@ -951,8 +1022,12 @@ func (u *hfsUnpack) writeFile(e *hfsEntry, path string) error {
 		}
 	} else {
 		fk := u.v.fork(e.data, e.id, 0)
-		buf := make([]byte, 1<<20)
-		_, err = io.CopyBuffer(out, io.NewSectionReader(fk, 0, fk.size), buf)
+		if fk.size < 0 {
+			err = errors.New("HFS+ fork with negative size")
+		} else {
+			buf := make([]byte, 1<<20)
+			_, err = io.CopyBuffer(out, io.NewSectionReader(fk, 0, fk.size), buf)
+		}
 	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
@@ -1075,6 +1150,8 @@ type appHFSVolume struct {
 	hfsVolume
 	children map[uint64][]apfs.Entry
 	files    map[uint64][]byte
+	attrDesc []byte                // the attributes file's HFSPlusForkData
+	xattrs   map[uint32][]*hfsAttr // read for the first compressed file
 }
 
 // UDIF's block tables already delimit the partitions, including those of
@@ -1099,7 +1176,8 @@ func hfsCatalog(d *udif) (*appHFSVolume, error) {
 		}
 		v := &appHFSVolume{hfsVolume: hfsVolume{disk: vol, blockSize: be.Uint32(hdr[40:]), total: be.Uint32(hdr[44:])},
 			children: make(map[uint64][]apfs.Entry),
-			files:    make(map[uint64][]byte)}
+			files:    make(map[uint64][]byte),
+			attrDesc: hdr[352:432]}
 		if int64(v.blockSize) < 512 || int64(v.blockSize)&(int64(v.blockSize)-1) != 0 || int64(v.total) > part.length/int64(v.blockSize) {
 			return nil, errHFS
 		}
@@ -1229,15 +1307,61 @@ func (v *appHFSVolume) ReadDirID(id uint64) ([]apfs.Entry, error) {
 
 func (v *appHFSVolume) open(item apfs.Entry) (appFile, error) {
 	// HFSPlusCatalogFile and HFSPlusBSDInfo. Refuse partial copies of
-	// compressed files, resource forks and hard-link records.
+	// resource forks and hard-link records.
 	be := binary.BigEndian
 	r := v.files[item.ID]
-	if len(r) < 248 || r[41]&0x20 != 0 || be.Uint64(r[168:]) != 0 || string(r[48:56]) == "hlnkhfs+" || string(r[48:56]) == "fdrpMACS" {
+	if len(r) < 248 || string(r[48:56]) == "hlnkhfs+" || string(r[48:56]) == "fdrpMACS" {
+		return appFile{}, errDMGFormat
+	}
+	if r[41]&hfsCompressed != 0 && item.Type == uint16(types.DT_REG) {
+		return v.openCompressed(uint32(item.ID), r)
+	}
+	if r[41]&hfsCompressed != 0 || be.Uint64(r[168:]) != 0 {
 		return appFile{}, errDMGFormat
 	}
 	fork, err := v.fork(r[88:168])
 	if err != nil {
 		return appFile{}, err
 	}
-	return appFile{fork, fork.size, be.Uint16(r[42:])&0111 != 0}, nil
+	return appFile{ReaderAt: fork, size: fork.size, executable: be.Uint16(r[42:])&0111 != 0}, nil
+}
+
+// openCompressed opens a file compressed by HFS+: its contents are in its
+// com.apple.decmpfs attribute or its resource fork (decmpfs.go).
+func (v *appHFSVolume) openCompressed(id uint32, r []byte) (appFile, error) {
+	be := binary.BigEndian
+	if v.xattrs == nil {
+		tree, err := v.fork(v.attrDesc)
+		if err != nil {
+			return appFile{}, err
+		}
+		if tree.size == 0 || tree.size > 96<<20 {
+			return appFile{}, errDMGFormat
+		}
+		v.attrs = tree
+		if v.xattrs, err = v.readAttributes(); err != nil {
+			return appFile{}, err
+		}
+	}
+	a := findAttr(v.xattrs[id], decmpfsName)
+	if a == nil {
+		return appFile{}, errDMGFormat
+	}
+	attr, err := a.attrValue()
+	if err != nil {
+		return appFile{}, err
+	}
+	kind, size, err := decmpfsHeader(attr)
+	if err != nil {
+		return appFile{}, err
+	}
+	rsrc, err := v.fork(r[168:248])
+	if err != nil {
+		return appFile{}, err
+	}
+	if rsrc.size != 0 && !decmpfsInResource(kind) {
+		return appFile{}, errDMGFormat // a resource fork of its own
+	}
+	return appFile{size: int64(size), executable: be.Uint16(r[42:])&0111 != 0,
+		unpack: func(w io.Writer) error { return decmpfsWrite(w, attr, rsrc, rsrc.size) }}, nil
 }

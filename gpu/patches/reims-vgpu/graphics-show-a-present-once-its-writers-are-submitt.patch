@@ -85,17 +85,17 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  .../src/rt_platform/command.rs                | 133 +++++++-
  crates/reims-vgpu/src/graphics.rs             |  80 ++++-
  .../reims-vgpu/src/graphics/decode/cmdbuf.rs  |  11 +
- crates/reims-vgpu/src/graphics/decode/mod.rs  |  51 ++++
- .../reims-vgpu/src/graphics/decode/shares.rs  |  42 ++-
- crates/reims-vgpu/src/graphics/present.rs     | 288 +++++++++++++++++-
- crates/reims-vgpu/src/graphics/tests.rs       | 172 +++++++++--
- 19 files changed, 869 insertions(+), 41 deletions(-)
+ crates/reims-vgpu/src/graphics/decode/mod.rs  |  51 +++
+ .../reims-vgpu/src/graphics/decode/shares.rs  |  43 ++-
+ crates/reims-vgpu/src/graphics/present.rs     | 299 +++++++++++++++++-
+ crates/reims-vgpu/src/graphics/tests.rs       | 178 +++++++++--
+ 19 files changed, 885 insertions(+), 43 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/cbindgen.toml b/crates/reims-vgpu-graphics/cbindgen.toml
-index 74dfbf8e2027dccc69a5b50305ec385f14704fb6..2b0d5e078aef6fd5857430c9bab0e51c0bd029fa 100644
+index 3e2c4282e6a3ffc9c0a40214791412fe4256b77e..606991c1b345b9e2466ce86d848f2a799f422fc4 100644
 --- a/crates/reims-vgpu-graphics/cbindgen.toml
 +++ b/crates/reims-vgpu-graphics/cbindgen.toml
-@@ -299,6 +299,7 @@ include = [
+@@ -300,6 +300,7 @@ include = [
      "RgfxPrivateTake",
      "RgfxPresentSurface",
      "RgfxPresentSurfaceGen",
@@ -104,10 +104,10 @@ index 74dfbf8e2027dccc69a5b50305ec385f14704fb6..2b0d5e078aef6fd5857430c9bab0e51c
      "RgfxQueueCreateFlags",
      "RgfxRateMapAnswer",
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index 8461eeb4d414d355bb8002ac7b45e4ce201d81f3..2ce88047b2f67eb9c501070641a9a19ee65334a4 100644
+index 7afe3570eacb61f50f9a042a7a016ed89c53e1d6..25fcbd171d94cf08233f9daf244860a31f3262e8 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-@@ -3250,6 +3250,16 @@
+@@ -3324,6 +3324,16 @@
  // `RGFX_PRESENT_SURFACE_GEN_OFFSET + size_of::<RgfxPresentSurfaceGen>()` carries it.
  #define RGFX_PRESENT_SURFACE_GEN_OFFSET 32
  
@@ -124,7 +124,7 @@ index 8461eeb4d414d355bb8002ac7b45e4ce201d81f3..2ce88047b2f67eb9c501070641a9a19e
  // [`RgfxDisplayColor::stage`]: plane 0's gamma table, the display pipe's
  // `IOAccelDisplayPlaneGammaTable`, the first stage.
  #define RGFX_COLOR_PLANE_GAMMA 0
-@@ -7869,6 +7879,24 @@ typedef struct {
+@@ -8002,6 +8012,24 @@ typedef struct {
    uint64_t cpu_gen;
  } RgfxPresentSurfaceGen;
  
@@ -150,10 +150,10 @@ index 8461eeb4d414d355bb8002ac7b45e4ce201d81f3..2ce88047b2f67eb9c501070641a9a19e
  // a [`RgfxRingHeader`] followed by a byte ring of the given data size (a power
  // of two) at the given region offset. The completion ring raises `vector`.
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
-index ef330d4d3ff2d464241e6bc81d62c149c2ba5fcd..ea57b52242e08f0e5fb7294afd9b7488fd31f28d 100644
+index 44329aef5a39b95fd3a694b43a6c5c4a4e080b41..e10f7dc969191895add4f84cf8584168dd11df66 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
-@@ -287,6 +287,7 @@ RGFX_WIRE_SIZE(RgfxPoolGive, 40)
+@@ -288,6 +288,7 @@ RGFX_WIRE_SIZE(RgfxPoolGive, 40)
  RGFX_WIRE_SIZE(RgfxPoolTake, 32)
  RGFX_WIRE_SIZE(RgfxPresentSurface, 32)
  RGFX_WIRE_SIZE(RgfxPresentSurfaceGen, 8)
@@ -162,7 +162,7 @@ index ef330d4d3ff2d464241e6bc81d62c149c2ba5fcd..ea57b52242e08f0e5fb7294afd9b7488
  RGFX_WIRE_SIZE(RgfxPrivateGive, 40)
  RGFX_WIRE_SIZE(RgfxPrivateTake, 32)
 diff --git a/crates/reims-vgpu-graphics/src/control.rs b/crates/reims-vgpu-graphics/src/control.rs
-index 121cd2abdeafd7a7ba59756d0c1abe65c2695710..3ae79bb235d4492e330d37824cdc2829e50c78e2 100644
+index 4b4d701ecb9eef2d5b7b3eb617ff720195aa60c0..86e7d7cdb0a61e512a152602ece6895694730300 100644
 --- a/crates/reims-vgpu-graphics/src/control.rs
 +++ b/crates/reims-vgpu-graphics/src/control.rs
 @@ -644,10 +644,13 @@ fn present(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> {
@@ -197,10 +197,10 @@ index 121cd2abdeafd7a7ba59756d0c1abe65c2695710..3ae79bb235d4492e330d37824cdc2829
      );
  }
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
-index 52daf6c13178851f968fb30e6c65709813558eb9..e0cc595c94783d690489740fb90e2d8c3027aac3 100644
+index bae0a6073f2ce7ddad4dfd86e82be6bfa12bc782..d53e1ece38f27aab5f50824f417027d657e84906 100644
 --- a/crates/reims-vgpu-graphics/src/device.rs
 +++ b/crates/reims-vgpu-graphics/src/device.rs
-@@ -1014,16 +1014,19 @@ pub trait Host: Send + Sync + 'static {
+@@ -1022,16 +1022,19 @@ pub trait Host: Send + Sync + 'static {
      /// pipe completes its transaction on that answer, so it is given when the surface is shown,
      /// not before. `generation`, where the present carries one, is the CPU's generation of the
      /// surface ([`RgfxPresentSurfaceGen`]): a surface with a device cache shows its pages as of
@@ -223,10 +223,10 @@ index 52daf6c13178851f968fb30e6c65709813558eb9..e0cc595c94783d690489740fb90e2d8c
              RGFX_STATUS_OK
          } else {
 diff --git a/crates/reims-vgpu-graphics/src/device/tests.rs b/crates/reims-vgpu-graphics/src/device/tests.rs
-index 3ddd54ca0dbba2531c7d666519f4b05be3f49fbf..d2cfc24f0bc5c6ec2be485e8ddb8859ed305b0d1 100644
+index b0be95e7eaea0fe26092ef5ef379d0825fdf1637..bf9456757fb0615f0f3a7c7713f9a22e962813f8 100644
 --- a/crates/reims-vgpu-graphics/src/device/tests.rs
 +++ b/crates/reims-vgpu-graphics/src/device/tests.rs
-@@ -188,8 +188,10 @@ impl Host for TestHost {
+@@ -195,8 +195,10 @@ impl Host for TestHost {
          display: u32,
          iosurface_id: u32,
          generation: Option<u64>,
@@ -237,7 +237,7 @@ index 3ddd54ca0dbba2531c7d666519f4b05be3f49fbf..d2cfc24f0bc5c6ec2be485e8ddb8859e
          self.presented.lock().push((iosurface_id, generation));
          self.seen.lock().push(Seen::Present(iosurface_id));
          (self.by_display.lock()).push((display, Some(Seen::Present(iosurface_id))));
-@@ -813,7 +815,8 @@ fn malformed_colors_and_kept_presents_are_refused() {
+@@ -849,7 +851,8 @@ fn malformed_colors_and_kept_presents_are_refused() {
  /// `PRESENT_SURFACE` hands display 0's surface to the host and answers whether it shows it: a
  /// surface it holds, and 0 (the scanout again), succeed; one it holds no texture over is an
  /// invalid argument; another display is refused before the host is asked. A present that carries
@@ -247,7 +247,7 @@ index 3ddd54ca0dbba2531c7d666519f4b05be3f49fbf..d2cfc24f0bc5c6ec2be485e8ddb8859e
  #[test]
  fn present_surface_asks_the_host_and_answers_its_word() {
      let mut rig = Rig::new();
-@@ -830,13 +833,28 @@ fn present_surface_asks_the_host_and_answers_its_word() {
+@@ -866,13 +869,28 @@ fn present_surface_asks_the_host_and_answers_its_word() {
      with_generation.extend_from_slice(RgfxPresentSurfaceGen { cpu_gen: 12 }.as_bytes());
      let seqno = rig.send(with_generation);
      assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
@@ -277,7 +277,7 @@ index 3ddd54ca0dbba2531c7d666519f4b05be3f49fbf..d2cfc24f0bc5c6ec2be485e8ddb8859e
          ]
      );
  }
-@@ -865,6 +883,7 @@ impl Host for ResettingHost {
+@@ -901,6 +919,7 @@ impl Host for ResettingHost {
          _display: u32,
          _iosurface_id: u32,
          _generation: Option<u64>,
@@ -285,7 +285,7 @@ index 3ddd54ca0dbba2531c7d666519f4b05be3f49fbf..d2cfc24f0bc5c6ec2be485e8ddb8859e
          answer: PresentAnswer,
      ) {
          answer.answer(RGFX_STATUS_OK);
-@@ -5756,6 +5775,7 @@ impl Host for OrderHost {
+@@ -5926,6 +5945,7 @@ impl Host for OrderHost {
          _display: u32,
          _iosurface_id: u32,
          _generation: Option<u64>,
@@ -294,7 +294,7 @@ index 3ddd54ca0dbba2531c7d666519f4b05be3f49fbf..d2cfc24f0bc5c6ec2be485e8ddb8859e
      ) {
          self.record(RGFX_CMD_PRESENT_SURFACE);
 diff --git a/crates/reims-vgpu-graphics/src/device/tests/connect.rs b/crates/reims-vgpu-graphics/src/device/tests/connect.rs
-index 4444473847ab2e33c611f3998634680ff81a4e34..9d9025182709d64d4ae01ec25f5f28e4585d5c61 100644
+index d7690d81e3b475fcb4ce35341ded1ded6fc51dcf..171a45b9996cf9a7b225a08d3145263469123d8c 100644
 --- a/crates/reims-vgpu-graphics/src/device/tests/connect.rs
 +++ b/crates/reims-vgpu-graphics/src/device/tests/connect.rs
 @@ -471,6 +471,7 @@ impl Host for AnswersAtRefresh {
@@ -306,10 +306,10 @@ index 4444473847ab2e33c611f3998634680ff81a4e34..9d9025182709d64d4ae01ec25f5f28e4
      ) {
          self.held.lock().push((display, answer));
 diff --git a/crates/reims-vgpu-graphics/src/device/tests/lanes_fuzz.rs b/crates/reims-vgpu-graphics/src/device/tests/lanes_fuzz.rs
-index f6f91189ed5109c7a874f5bb700cf59a3c563cc4..351a1767a70dd2839d48a2af6fa06bfceacc8301 100644
+index 294d90ce5c4c7f7581f60d9583eeb7b70eada765..1cc5ab8a72191c1e6e2999ca8df2ba97ea5b8fa2 100644
 --- a/crates/reims-vgpu-graphics/src/device/tests/lanes_fuzz.rs
 +++ b/crates/reims-vgpu-graphics/src/device/tests/lanes_fuzz.rs
-@@ -121,6 +121,7 @@ impl Host for FuzzHost {
+@@ -122,6 +122,7 @@ impl Host for FuzzHost {
          _display: u32,
          iosurface_id: u32,
          _generation: Option<u64>,
@@ -318,10 +318,10 @@ index f6f91189ed5109c7a874f5bb700cf59a3c563cc4..351a1767a70dd2839d48a2af6fa06bfc
      ) {
          let mut shown = iosurface_id == 0;
 diff --git a/crates/reims-vgpu-graphics/src/device/tests/posting.rs b/crates/reims-vgpu-graphics/src/device/tests/posting.rs
-index 71ac555637ef7d0dfe07a2a8cdd73688c5533606..998727a60e0ac09d202c078dabd239a5e213f69a 100644
+index d0b1edbc9cb7cbe8308bd36a82c30583cce315ae..b99769ad15550280608837a8fb8110a229cb11ff 100644
 --- a/crates/reims-vgpu-graphics/src/device/tests/posting.rs
 +++ b/crates/reims-vgpu-graphics/src/device/tests/posting.rs
-@@ -819,6 +819,7 @@ impl Host for AnsweringHost {
+@@ -909,6 +909,7 @@ impl Host for AnsweringHost {
          _display: u32,
          _iosurface_id: u32,
          _generation: Option<u64>,
@@ -330,10 +330,10 @@ index 71ac555637ef7d0dfe07a2a8cdd73688c5533606..998727a60e0ac09d202c078dabd239a5
      ) {
          self.answers.lock().push(answer);
 diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
-index 1a5ac70a51e0ba27fc7c0c22f8061af02fe5bc92..d2688d201775de1d75f228c9b11f27612f633d46 100644
+index 93e5cf443949399dc82f01cf05244ebc43aab662..3cba5af3ec16853289acefe824d8162d382205eb 100644
 --- a/crates/reims-vgpu-graphics/src/wire.rs
 +++ b/crates/reims-vgpu-graphics/src/wire.rs
-@@ -2226,6 +2226,38 @@ pub struct RgfxPresentSurfaceGen {
+@@ -2294,6 +2294,38 @@ pub struct RgfxPresentSurfaceGen {
      pub cpu_gen: u64,
  }
  
@@ -372,7 +372,7 @@ index 1a5ac70a51e0ba27fc7c0c22f8061af02fe5bc92..d2688d201775de1d75f228c9b11f2761
  /// [`RgfxDisplayColor::stage`]: plane 0's gamma table, the display pipe's
  /// `IOAccelDisplayPlaneGammaTable`, the first stage.
  pub const RGFX_COLOR_PLANE_GAMMA: u32 = 0;
-@@ -2695,6 +2727,11 @@ const _: () = {
+@@ -2842,6 +2874,11 @@ const _: () = {
      assert!(size_of::<RgfxSurfaceDownload>() == 24);
      assert!(size_of::<RgfxPresentSurface>() == RGFX_PRESENT_SURFACE_GEN_OFFSET as usize);
      assert!(size_of::<RgfxPresentSurfaceGen>() == 8);
@@ -385,10 +385,10 @@ index 1a5ac70a51e0ba27fc7c0c22f8061af02fe5bc92..d2688d201775de1d75f228c9b11f2761
      assert!(size_of::<RgfxBufferOverPages>() == 72);
      assert!(offset_of!(RgfxBufferOverPages, options) == 64);
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/command.rs b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
-index 8f6d9a13c36e82663eb292642820d3d14cded188..605c519afebe323986fb4d8680f783da5cfe9cbb 100644
+index cbb045c6a00135b481fbdbdf829e0e1a779ce323..6dc8b571cbeb4f9621db056ff480d76a5b4b52c4 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
-@@ -359,6 +359,16 @@ pub trait CommandBuffer<P: Platform>: Handle {
+@@ -343,6 +343,16 @@ pub trait CommandBuffer<P: Platform>: Handle {
      /// no point before scheduling, so its scheduled handler stands for it there. Reached both
      /// under a handler and with none: `on` says which this call is.
      fn add_submission_handler(&self, on: OnFault, block: ScheduledHandler) -> RaiseResult<()>;
@@ -406,10 +406,10 @@ index 8f6d9a13c36e82663eb292642820d3d14cded188..605c519afebe323986fb4d8680f783da
      /// completed or failed, with what a completed handler is given, on the platform's thread
      /// that saw it, before the buffer's completed handlers, in its queue's commit order; a buffer
 diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/impls/command.rs b/crates/reims-vgpu-vulkan/src/core/testkit/impls/command.rs
-index 6c4f378ed379e8e0db489a35df3b8353f1d73005..b44c927ed1816dd3119e98596ecdfbd8c37dcf4d 100644
+index 2fe00276540bd44737360fc7b4146436af67f249..6b9ebe0c068e73bd104e61d4121aca557530a423 100644
 --- a/crates/reims-vgpu-vulkan/src/core/testkit/impls/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/testkit/impls/command.rs
-@@ -137,6 +137,21 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
+@@ -148,6 +148,21 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
          Ok(())
      }
  
@@ -432,10 +432,10 @@ index 6c4f378ed379e8e0db489a35df3b8353f1d73005..b44c927ed1816dd3119e98596ecdfbd8
      /// the refusal scope it was added in, as a completed handler's are
      /// ([`complete_obj`](super::super::objects::complete_obj)).
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index ed3286fefabc3869ada47209f9f8f7f57e735b6d..496c0b2baaf203270bd71e45a3e91d273d89446f 100644
+index 9e1e98466f9fd325b2c917b81e6310f6b1bcb249..0176e2b112f1760f4adc7086120a150f004e5ea8 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -886,6 +886,8 @@ struct Held {
+@@ -941,6 +941,8 @@ struct Held {
      submission: Vec<Handler>,
      /// Core's scheduled handlers, and the scheduled signals.
      scheduled: Vec<Handler>,
@@ -444,7 +444,7 @@ index ed3286fefabc3869ada47209f9f8f7f57e735b6d..496c0b2baaf203270bd71e45a3e91d27
      /// Core's completion-seen handlers.
      seen: Vec<Handler>,
      /// Core's completed handlers.
-@@ -1364,6 +1366,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1449,6 +1451,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
          Ok(())
      }
  
@@ -461,16 +461,16 @@ index ed3286fefabc3869ada47209f9f8f7f57e735b6d..496c0b2baaf203270bd71e45a3e91d27
      /// Run first of the completed handlers, on rt's completion thread.
      fn add_completion_seen_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
          let _ = on;
-@@ -1423,7 +1435,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1510,7 +1522,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
              }
              // Before the handlers are taken: the recorder's hook joins them (`rec_on_seen`).
              crate::recorder::before_commit(&recorded_call, self);
--            let (mut submission, scheduled, mut seen, completed, recorder) = {
-+            let (mut submission, scheduled, submitted, mut seen, completed, recorder) = {
+-            let (mut submission, scheduled, mut seen, completed, recorder, signals) = {
++            let (mut submission, scheduled, submitted, mut seen, completed, recorder, signals) = {
                  let mut held = self.held.lock();
                  if held.committed {
                      drop(held);
-@@ -1435,6 +1447,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1522,6 +1534,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                  (
                      take(&mut held.submission),
                      take(&mut held.scheduled),
@@ -478,7 +478,7 @@ index ed3286fefabc3869ada47209f9f8f7f57e735b6d..496c0b2baaf203270bd71e45a3e91d27
                      take(&mut held.seen),
                      take(&mut held.completed),
                      held.recorder.take(),
-@@ -1504,6 +1517,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -1598,6 +1611,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                      };
                      self.rt.add_scheduled_handler(asking)?;
                  }
@@ -488,7 +488,7 @@ index ed3286fefabc3869ada47209f9f8f7f57e735b6d..496c0b2baaf203270bd71e45a3e91d27
                  let handed = Arc::clone(&self.handed);
                  let card = crate::core::trip::card();
                  let settle = SettleMark::new(&self.failure.loss.flights);
-@@ -3190,4 +3206,119 @@ mod tests {
+@@ -3482,4 +3498,119 @@ mod tests {
          let unfilled = vec![0x11; READ.to_usize()];
          assert_eq!(bytes(&out), unfilled, "the copy read before the fills");
      }
@@ -609,26 +609,27 @@ index ed3286fefabc3869ada47209f9f8f7f57e735b6d..496c0b2baaf203270bd71e45a3e91d27
 +    }
  }
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5d887ba0e 100644
+index 1c873c22c864d44548b53e0a64a4f29bcf1bbc1e..a359d4db8e54bc492a9c796cd89a9e630043242c 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -63,12 +63,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
- use std::sync::{Arc, OnceLock, Weak};
- use std::time::{Duration, Instant};
- 
-+use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
-+
- use metal2vulkan_runtime::host_time;
- use parking_lot::lock_api::ArcRwLockReadGuard;
- use parking_lot::{RawRwLock, RwLock};
- use reims_vgpu_graphics::clock::runtime;
+@@ -73,6 +73,7 @@ use reims_vgpu_graphics::clock::runtime;
  use reims_vgpu_graphics::ops::RgfxCommandBuffer;
  use reims_vgpu_graphics::region::Region;
+ use reims_vgpu_graphics::snapshot::DisplaySnapshot;
 +use reims_vgpu_graphics::wire::RgfxPresentSurfaceWait;
  use reims_vgpu_graphics::wire::{
      RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_COMMAND_BUFFER,
      RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
-@@ -5489,6 +5492,19 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -2913,7 +2914,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                     if iosurface_id != 0 {
+                         let generation = decoder.surface_generation(iosurface_id);
+                         let none = PresentAnswer::of_none();
+-                        control.present_surface(display, iosurface_id, generation, none);
++                        control.present_surface(display, iosurface_id, generation, None, none);
+                     }
+                 }
+             }
+@@ -6068,6 +6069,19 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                  };
                  // Its walk makes, at its first dispatch, the shapes no compile thread took.
                  decoder.make_at_first_dispatch(prepass.as_ref().map(Prepass::untaken));
@@ -646,9 +647,9 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
 +                    }));
 +                }
                  let outcome = match begun {
-                     Ok(Ok(begun)) => {
-                         refusing(|| decoder.finish_command_buffer(&control.device, &message, begun))
-@@ -6671,12 +6687,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                     Ok(Ok(mut begun)) => {
+                         if !made {
+@@ -7283,12 +7297,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
      /// ([`ColorStaging::take`]), answering once its window shows it; answered invalid at once,
      /// with nothing changed and the colour still staged, where the decoder holds no texture over
      /// it, counted ([`PRESENT_SURFACE_NO_TEXTURE`]), or the device has no such display (which the
@@ -665,7 +666,7 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
          answer: PresentAnswer,
      ) {
          let (Some(presented), Some(staging)) =
-@@ -6688,7 +6707,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -7300,7 +7317,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          if iosurface_id == 0 {
              let color = staging.lock().take();
              self.presents
@@ -674,7 +675,7 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
              return;
          }
          let decoder = self.decoder();
-@@ -6707,6 +6726,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -7319,6 +7336,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              })
          });
          let found = decoder.surface_present(iosurface_id);
@@ -682,7 +683,7 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
          drop(decoder);
          match found {
              Some(SurfacePresent {
-@@ -6731,6 +6751,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -7343,6 +7361,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                      shown.hold.answers.lock().copied = Some(answer.android_copy_notice());
                  }
                  let color = staging.lock().take();
@@ -690,7 +691,7 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
                  self.presents.present(
                      display,
                      iosurface_id,
-@@ -6739,7 +6760,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -7351,7 +7370,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                      answer,
                      writers,
                      fill,
@@ -704,7 +705,7 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
              }
              None => {
                  present_without_texture(display, iosurface_id);
-@@ -6748,6 +6775,52 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -7360,6 +7385,52 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          }
      }
  
@@ -757,7 +758,7 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
      /// A present that keeps what display `display` shows (`RGFX_PRESENT_KEEP`), with the colour
      /// stages staged for it since its last present, after its presents before it, answered once
      /// its window shows it; at once where the device has no such display (which the device never
-@@ -6991,11 +7064,12 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
+@@ -7608,11 +7679,12 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
          display: u32,
          iosurface_id: u32,
          generation: Option<u64>,
@@ -772,18 +773,18 @@ index c60fe9b79af67eb723c523b417845b6d6301f167..3a8a6188becc3308251ae2c98eb265f5
      }
  
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 855f6e308db4ae8e5c5142e8426206035ee227b4..afaa7fc52f6665e7f67fd802d9b931813c20419a 100644
+index 0eb4eae6b90036e2da1960ee83c9bff8887d26d5..e173438a12aaa105fb027098bdc2b75de933e14f 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -174,6 +174,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
- use zerocopy::{FromBytes, IntoBytes};
- 
- use super::super::completion::{cb_complete, cb_failed, cb_refused_named, cb_unlanded};
+@@ -199,6 +199,7 @@ use zerocopy::{FromBytes, IntoBytes};
+ use super::super::completion::{
+     cb_complete, cb_failed, cb_out_of_memory, cb_refused_named, cb_unlanded,
+ };
 +use super::super::present::SharedSignal;
  use super::super::{present, rt_now};
  use super::commit_order::Until;
  use super::completions::{CompletionTurn, Completions, Post};
-@@ -2677,6 +2678,10 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2821,6 +2822,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                  cb.add_submission_handler(ON, submission)?;
              }
              cb.add_completion_seen_handler(ON, leaving(handler, in_flight.commits()))?;
@@ -794,7 +795,7 @@ index 855f6e308db4ae8e5c5142e8426206035ee227b4..afaa7fc52f6665e7f67fd802d9b93181
              if let Some(order_hold) = &order_hold {
                  order_hold.queue.fetch_add(1, Ordering::AcqRel);
              }
-@@ -3313,6 +3318,12 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -3462,6 +3467,12 @@ impl<P: Platform> GraphicsDecoder<P> {
          op: RgfxOpEvent,
          mid: bool,
      ) -> RaiseResult<()> {
@@ -808,7 +809,7 @@ index 855f6e308db4ae8e5c5142e8426206035ee227b4..afaa7fc52f6665e7f67fd802d9b93181
          let signals = events.signals.signals(self.sinks.signal.as_ref(), &fan_out);
          let at = signals.push(op.event_obj_id, op.value);
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index b81caf59fe6e05c565a8db6e7f909032a3a6d15b..0ea6d477e82b442de83f1ea4f0af9b4a5f268134 100644
+index 139492ada9df9fd557c26fe90d26e90c373e698c..8aad94ac3794b47085768d4b15ca057cb24a1da6 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
 @@ -105,6 +105,7 @@ use std::ptr::NonNull;
@@ -816,10 +817,10 @@ index b81caf59fe6e05c565a8db6e7f909032a3a6d15b..0ea6d477e82b442de83f1ea4f0af9b4a
  use std::sync::{Arc, OnceLock, Weak};
  
 +use super::present::SharedSignal;
- use crate::pool::{BlockId, PoolLedger, PrivateBlocks};
+ use crate::pool::{PoolLedger, PrivateBlocks};
  use reims_vgpu_graphics::region::Region;
  use reims_vgpu_graphics::wire::{
-@@ -1664,6 +1665,13 @@ pub struct GraphicsDecoder<P: Platform> {
+@@ -1813,6 +1814,13 @@ pub struct GraphicsDecoder<P: Platform> {
      /// Whether the command buffer being begun or walked holds a video op, from its begin's parse;
      /// false between messages: what its queue's prepared mark takes ([`Self::note_prepared`]).
      walks_video: Cell<bool>,
@@ -833,7 +834,7 @@ index b81caf59fe6e05c565a8db6e7f909032a3a6d15b..0ea6d477e82b442de83f1ea4f0af9b4a
      /// The uses of device caches counted when the command buffer being walked was begun
      /// ([`surface_cache::Begin::counted`]), from its walk's start; `u64::MAX` between messages:
      /// the host's video's waits on the CPU wait for no copy of a cache asked after it
-@@ -2023,6 +2031,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2178,6 +2186,8 @@ impl<P: Platform> GraphicsDecoder<P> {
              posted_at_doorbell: Cell::new(false),
              walk_queue: Cell::new(0),
              walks_video: Cell::new(false),
@@ -842,7 +843,7 @@ index b81caf59fe6e05c565a8db6e7f909032a3a6d15b..0ea6d477e82b442de83f1ea4f0af9b4a
              walk_counted: Cell::new(u64::MAX),
              walk_pages: RefCell::new(Vec::new()),
              scheduled_at_doorbell: Cell::new(false),
-@@ -2074,6 +2084,45 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2243,6 +2253,45 @@ impl<P: Platform> GraphicsDecoder<P> {
          Decoders(Arc::clone(&self.shared))
      }
  
@@ -888,7 +889,7 @@ index b81caf59fe6e05c565a8db6e7f909032a3a6d15b..0ea6d477e82b442de83f1ea4f0af9b4a
      /// Ends the message carried out on this handle: what it named is let go of, and its place in
      /// the commit order given back.
      pub(crate) fn end_message(&mut self) {
-@@ -2091,6 +2140,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2261,6 +2310,8 @@ impl<P: Platform> GraphicsDecoder<P> {
          self.posted_at_doorbell.set(false);
          self.walk_queue.set(0);
          self.walks_video.set(false);
@@ -898,7 +899,7 @@ index b81caf59fe6e05c565a8db6e7f909032a3a6d15b..0ea6d477e82b442de83f1ea4f0af9b4a
          self.walk_pages.get_mut().clear();
          self.scheduled_at_doorbell.set(false);
 diff --git a/crates/reims-vgpu/src/graphics/decode/shares.rs b/crates/reims-vgpu/src/graphics/decode/shares.rs
-index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e68325562cd77cd2 100644
+index b94cc0dc1d575df64b8d7ddc68a56bfb2a12ad19..8bd8245cb191cf78f02be8280b7c57af2a7a7376 100644
 --- a/crates/reims-vgpu/src/graphics/decode/shares.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/shares.rs
 @@ -36,7 +36,7 @@
@@ -910,7 +911,7 @@ index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e6832556
  use std::time::Duration;
  
  use reims_vgpu_graphics::wire::{
-@@ -98,6 +98,10 @@ struct Share<P: Platform> {
+@@ -123,6 +123,10 @@ struct Share<P: Platform> {
      /// A context closed while it held the event and another hold was left: its value was not set
      /// past every value then, so the last hold's going sets it.
      released_late: bool,
@@ -921,7 +922,7 @@ index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e6832556
  }
  
  impl<P: Platform> Share<P> {
-@@ -188,6 +192,7 @@ impl<P: Platform> Shares<P> {
+@@ -219,6 +223,7 @@ impl<P: Platform> Shares<P> {
                          holders: Vec::new(),
                          names: Vec::new(),
                          released_late: false,
@@ -929,7 +930,15 @@ index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e6832556
                      },
                  );
                  state.by_obj.insert(obj_id, number);
-@@ -314,6 +319,18 @@ impl<P: Platform> Shares<P> {
+@@ -388,6 +393,7 @@ impl<P: Platform> Shares<P> {
+                 event: event.clone_ref(),
+                 holders,
+                 names: saved.names.clone(),
++                submitted: Arc::default(),
+                 released_late: saved.released_late,
+             },
+         );
+@@ -427,6 +433,18 @@ impl<P: Platform> Shares<P> {
          self.reached(obj_id, value);
      }
  
@@ -948,7 +957,7 @@ index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e6832556
      /// Whether `obj_id` holds a named event (the tests' look).
      #[cfg(test)]
      pub(crate) fn holds(&self, obj_id: u64) -> bool {
-@@ -631,6 +648,29 @@ mod tests {
+@@ -789,6 +807,29 @@ mod tests {
          );
      }
  
@@ -958,9 +967,9 @@ index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e6832556
 +    fn a_share_s_submitted_value_is_its_holders_and_goes_with_it() {
 +        let shares = Shares::<FakePlatform>::default();
 +        assert!(shares.submitted_of(A).is_none(), "no event is shared");
-+        shares.name(A, &event(), 5, sink().0);
-+        assert!(shares.import(B, 5, sink().0, |_| 0).is_some());
-+        shares.name(C, &event(), 6, sink().0);
++        shares.name(A, &event(), 5, (0, sink().0));
++        assert!(shares.import(B, 5, (0, sink().0), |_| 0).is_some());
++        shares.name(C, &event(), 6, (0, sink().0));
 +        let of_a = shares.submitted_of(A).unwrap();
 +        of_a.fetch_max(3, Ordering::AcqRel);
 +        assert_eq!(shares.submitted_of(B).unwrap().load(Ordering::Acquire), 3);
@@ -979,7 +988,7 @@ index d7333be6534d0ba739e4104940ceb79d625fa235..78a330848de03046e5c013b1e6832556
      /// event of it, as a Mac's port does, and its unname, the last hold's going, forgets it, so a
      /// later import finds none. An event of one holder posts nothing.
 diff --git a/crates/reims-vgpu/src/graphics/present.rs b/crates/reims-vgpu/src/graphics/present.rs
-index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6c2b65a17 100644
+index 1cd1f79471150cfef23bb4fa780fa9f0499cf76f..a65bb071ec58461fa4befb27afff28c75508fd4d 100644
 --- a/crates/reims-vgpu/src/graphics/present.rs
 +++ b/crates/reims-vgpu/src/graphics/present.rs
 @@ -16,9 +16,43 @@
@@ -1053,10 +1062,10 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
      state: Mutex<State<P>>,
 +    /// The signal waits' deadlines.
 +    deadlines: Arc<Deadlines>,
- }
- 
- /// [`PresentQueue`]'s state.
-@@ -148,6 +185,11 @@ struct State<P: Platform> {
+     /// The tests can stop one present after it has read its writers' rings.
+     #[cfg(test)]
+     pub(super) before_push: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+@@ -168,6 +205,11 @@ struct State<P: Platform> {
      /// queue's order, each after those of the buffers before it ([`PresentQueue::finished`]),
      /// so every buffer at or below it has finished.
      finished: HashMap<u64, u64>,
@@ -1068,7 +1077,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
      /// By queue id: the seqnos past `finished`'s whose failure the host posted at once, ahead of
      /// buffers before them that may still run ([`PresentQueue::failed_at_once`]): each is
      /// finished, and says nothing of the buffers before it. They go as `finished` passes them, or
-@@ -175,6 +217,8 @@ struct Waiting<P: Platform> {
+@@ -195,6 +237,8 @@ struct Waiting<P: Platform> {
      writers: Vec<RgfxSurfaceWriter>,
      /// The fill of its surface's device cache it waits for, where it asked one.
      fill: Option<FillWait>,
@@ -1077,7 +1086,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
      /// When it was taken.
      taken: Taken,
      /// Its writer that finished last after its take, for its late-show line, where that line is
-@@ -184,6 +228,65 @@ struct Waiting<P: Platform> {
+@@ -204,6 +248,65 @@ struct Waiting<P: Platform> {
      fill_done: Option<MonoTime>,
  }
  
@@ -1143,8 +1152,8 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
  impl<P: Platform> PresentQueue<P> {
      /// The presents of the displays `presented` shows, display `i` by `presented[i]`.
      pub(crate) fn new(presented: Vec<Arc<Presented<P>>>) -> Self {
-@@ -192,11 +295,13 @@ impl<P: Platform> PresentQueue<P> {
-             presented,
+@@ -214,11 +317,13 @@ impl<P: Platform> PresentQueue<P> {
+             before_push: Mutex::new(None),
              state: Mutex::new(State {
                  finished: HashMap::new(),
 +                submitted: HashMap::new(),
@@ -1157,7 +1166,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
          }
      }
  
-@@ -235,6 +340,41 @@ impl<P: Platform> PresentQueue<P> {
+@@ -257,6 +362,41 @@ impl<P: Platform> PresentQueue<P> {
          seen.push_back((seqno, now));
      }
  
@@ -1199,7 +1208,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
      /// The command buffer at `seqno` of queue `queue`, whose walk began at `walked`, is committed
      /// to rt now: where the late-show lines are on, both are kept until it finishes, for the line
      /// of a present it is the last writer of (the module doc).
-@@ -302,6 +442,7 @@ impl<P: Platform> PresentQueue<P> {
+@@ -324,6 +464,7 @@ impl<P: Platform> PresentQueue<P> {
          answer: PresentAnswer,
          writers: Vec<RgfxSurfaceWriter>,
          fill: Option<FillWait>,
@@ -1207,7 +1216,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
      ) {
          let Some(presented) = self.presented.get(display) else {
              return;
-@@ -316,6 +457,7 @@ impl<P: Platform> PresentQueue<P> {
+@@ -337,6 +478,7 @@ impl<P: Platform> PresentQueue<P> {
                  answer,
                  writers,
                  fill,
@@ -1215,7 +1224,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
                  taken,
                  last: None,
                  fill_done: None,
-@@ -344,6 +486,7 @@ impl<P: Platform> PresentQueue<P> {
+@@ -365,6 +507,7 @@ impl<P: Platform> PresentQueue<P> {
                  answer,
                  writers: Vec::new(),
                  fill: None,
@@ -1223,7 +1232,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
                  taken,
                  last: None,
                  fill_done: None,
-@@ -367,6 +510,41 @@ impl<P: Platform> PresentQueue<P> {
+@@ -406,6 +549,41 @@ impl<P: Platform> PresentQueue<P> {
          drop(gone);
      }
  
@@ -1265,7 +1274,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
      /// A fill of a device cache finished: the presents at the front waiting for nothing more are
      /// shown. Where the late-show lines are on, each present whose fill is done is seen so now,
      /// where it was not before.
-@@ -432,10 +610,13 @@ impl<P: Platform> PresentQueue<P> {
+@@ -472,10 +650,13 @@ impl<P: Platform> PresentQueue<P> {
                  }
              }
          }
@@ -1283,7 +1292,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
              }
          }
          if state.waits() {
-@@ -550,6 +731,7 @@ impl<P: Platform> PresentQueue<P> {
+@@ -592,6 +773,7 @@ impl<P: Platform> PresentQueue<P> {
          let waiting = {
              let mut state = self.state.lock();
              state.finished.clear();
@@ -1291,7 +1300,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
              state.apart.clear();
              state.queues.clear();
              state.late = Late::default();
-@@ -573,6 +755,7 @@ impl<P: Platform> PresentQueue<P> {
+@@ -615,6 +797,7 @@ impl<P: Platform> PresentQueue<P> {
      fn forget(&self, gone: impl Fn(u64) -> bool) {
          let mut state = self.state.lock();
          state.finished.retain(|&q, _| !gone(q));
@@ -1299,7 +1308,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
          state.apart.retain(|&q, _| !gone(q));
          state.late.seen.retain(|&q, _| !gone(q));
          state.late.walks.retain(|&q, _| !gone(q));
-@@ -591,8 +774,10 @@ impl<P: Platform> PresentQueue<P> {
+@@ -633,8 +816,10 @@ impl<P: Platform> PresentQueue<P> {
      fn show_ready(&self, state: &mut State<P>) -> Vec<Arc<DisplayHold>> {
          let mut gone = Vec::new();
          let now = late_lines().then(|| self.now()).flatten();
@@ -1310,7 +1319,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
              apart,
              waiting,
              late,
-@@ -603,11 +788,8 @@ impl<P: Platform> PresentQueue<P> {
+@@ -645,11 +830,8 @@ impl<P: Platform> PresentQueue<P> {
              loop {
                  let ready = presents.front().is_some_and(|front| {
                      front.fill.as_ref().is_none_or(FillWait::done)
@@ -1324,7 +1333,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
                  });
                  if !ready {
                      break;
-@@ -637,6 +819,11 @@ impl<P: Platform> PresentQueue<P> {
+@@ -679,6 +861,11 @@ impl<P: Platform> PresentQueue<P> {
                  gone.extend(presented.show(shown.shows, shown.color, shown.answer, shown.taken));
              }
          }
@@ -1336,7 +1345,7 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
          gone
      }
  
-@@ -647,6 +834,46 @@ impl<P: Platform> PresentQueue<P> {
+@@ -702,6 +889,46 @@ impl<P: Platform> PresentQueue<P> {
      }
  }
  
@@ -1383,16 +1392,16 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
  impl<P: Platform> State<P> {
      /// Whether a present of any display waits.
      fn waits(&self) -> bool {
-@@ -1430,7 +1657,7 @@ mod tests {
+@@ -1518,7 +1745,7 @@ mod tests {
  
      use super::{
          Answer, Cut, Drawing, FillSeen, Handled, LATE_LEAST, LastWriter, Late, LetGo,
--        PresentAnswers, PresentQueue, Ran, TIMING, Taken, handled, with_handled,
+-        PresentAnswers, Ran, TIMING, Taken, handled, with_handled,
 +        PresentAnswers, PresentQueue, Ran, TIMING, Taken, handled, with_handled, written,
      };
  
      /// The device's grid's period, a refresh's length.
-@@ -1485,6 +1712,39 @@ mod tests {
+@@ -1573,6 +1800,50 @@ mod tests {
          Hidden,
      }
  
@@ -1429,14 +1438,34 @@ index 714a6ed37ca341a4c9824c03d88552f1a7a53c45..addc9efbc0d6ba22697d3aff316cc0f6
 +        assert!(written(&finished, &submitted, &apart, &w), "finished");
 +    }
 +
-     #[test]
-     fn a_single_absent_writer_is_dropped_like_multiple_absent_writers() {
-         let queue = PresentQueue::<crate::DefaultPlatform>::new(Vec::new());
++    #[test]
++    fn a_single_absent_writer_is_dropped_like_multiple_absent_writers() {
++        let queue = PresentQueue::<crate::DefaultPlatform>::new(Vec::new());
++        let writer = |queue_obj_id| RgfxSurfaceWriter {
++            queue_obj_id,
++            seqno: 7,
++        };
++        assert!(queue.published(vec![writer(99)]).is_empty());
++        assert!(queue.published(vec![writer(99), writer(100)]).is_empty());
++    }
++
+     /// A guest that presents once each refresh, after it, with at most two presents unanswered
+     /// (the kext's display pipe), over `refreshes` refreshes: the refreshes at which it would have
+     /// had to wait, and each frame's answer as (frame, refresh it was shown after, refresh it
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
-index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a2044dee928 100644
+index 62da13bd7a887bed5d43ba00a2d6578c753b7753..b11a30e54112f7a1732f128965821474fe749985 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs
 +++ b/crates/reims-vgpu/src/graphics/tests.rs
-@@ -10258,8 +10258,9 @@ fn surface_and_queue(device: &GraphicsDevice<FakePlatform>) -> (Guest, QueueRing
+@@ -10789,6 +10789,8 @@ fn a_batch_of_destroys_waits_for_neither_the_presents_nor_the_queue_sinks() {
+     }
+     assert_eq!(device.decoder_object_count(), 3 + 64);
+ 
++    // Keep the writer committed but unsubmitted until the queue's destroy.
++    platform.world().hold_submissions();
+     // The queue's own ring refuses a destroy and goes on to the buffer behind it.
+     ring.publish(object_destroy(queue));
+     ring.send(&device, command_buffer_at(queue, 100, 4));
+@@ -10850,8 +10852,9 @@ fn a_restored_queue_s_destroy_releases_a_present_without_a_decoder_handle() {
  }
  
  /// A present of a surface is shown only once the command buffer committed before it that writes
@@ -1448,7 +1477,7 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
  /// that made the surface's texture owns the scanout from the present on: its compiles go first,
  /// until its close
  #[test]
-@@ -10279,22 +10280,26 @@ fn a_present_waits_for_the_command_buffer_that_wrote_its_surface() {
+@@ -10871,22 +10874,26 @@ fn a_present_waits_for_the_command_buffer_that_wrote_its_surface() {
      assert!(quiet(&guest), "answered before it was shown");
      assert_eq!(shown_width(&device), None);
  
@@ -1479,7 +1508,7 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
      assert_eq!(
          answered(&device, &mut guest, context_close(1)),
          RGFX_STATUS_OK
-@@ -10318,7 +10323,8 @@ fn the_summary_counts_a_present_at_its_first_draw_s_end() {
+@@ -10910,7 +10917,8 @@ fn the_summary_counts_a_present_at_its_first_draw_s_end() {
      let (mut guest, mut ring) = surface_and_queue(&device);
      let world = platform.world();
      let ms = Duration::from_millis;
@@ -1489,7 +1518,7 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
      ring.publish(command_buffer_at(obj(1, 1), 100, 4));
      ring.publish(command_buffer_at(obj(1, 1), 101, 5));
      write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
-@@ -10327,9 +10333,10 @@ fn the_summary_counts_a_present_at_its_first_draw_s_end() {
+@@ -10919,9 +10927,10 @@ fn the_summary_counts_a_present_at_its_first_draw_s_end() {
      device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
      let ids = committed(&platform, 2);
      world.clock.advance(ms(3));
@@ -1501,7 +1530,7 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
      assert_eq!(shown_width(&device), Some(64));
  
      // The window draws it, the draw ending 5 ms after the show, then draws it again.
-@@ -10371,6 +10378,8 @@ fn a_present_shown_late_logs_its_last_writer_to_finish() {
+@@ -10963,6 +10972,8 @@ fn a_present_shown_late_logs_its_last_writer_to_finish() {
      platform.world().clock.advance(Duration::from_nanos(now));
      let (mut guest, mut ring) = surface_and_queue(&device);
      let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
@@ -1510,7 +1539,7 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
      ring.publish(command_buffer_at(obj(1, 1), 100, 4));
      ring.publish(command_buffer_at(obj(1, 1), 101, 5));
      write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
-@@ -10496,7 +10505,7 @@ fn a_present_shown_at_a_completion_lets_go_of_the_texture_before_off_the_handler
+@@ -11088,7 +11099,7 @@ fn a_present_shown_at_a_completion_lets_go_of_the_texture_before_off_the_handler
  /// decoder make the handle. With the service thread of process 1's new queue held there, as a
  /// no-copy buffer of the process being made holds it (`pages_buffers`), a present whose writer is
  /// the queue's first buffer, published on its ring, waits for it; once the thread goes on, the
@@ -1519,7 +1548,7 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
  #[test]
  fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
      const RING_DATA: u32 = 0x1_0000;
-@@ -10540,32 +10549,36 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
+@@ -11132,32 +11143,36 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
          "the new queue's handle was made"
      );
  
@@ -1564,7 +1593,7 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
      // Buffer 4 draws the surface; buffer 5, on the same ring, names a queue that is not the
      // ring's, so the host neither carries it out nor stands in for it, and fails it at once.
      ring.publish(command_buffer_at(obj(1, 1), 100, 4));
-@@ -10597,6 +10610,131 @@ fn a_later_buffer_failed_at_once_shows_no_present_of_an_earlier_writer() {
+@@ -11189,6 +11204,131 @@ fn a_later_buffer_failed_at_once_shows_no_present_of_an_earlier_writer() {
      presents_waiting(&device, 0);
  }
  
@@ -1696,3 +1725,14 @@ index bba2fac7bd5d9365f5ce68abb42359f66d633e70..ebb87fd54031d89f1b53cece25962a20
  /// A presented surface's block is given back only once the display is done with it, as a
  /// compositor holds the IOSurface it shows: its release, after the texture's and its buffer's
  /// destroys, waits while the display shows the texture, and then while a window draw of it (a
+@@ -13753,7 +13893,9 @@ fn a_completion_across_a_reset_shows_no_present_of_the_rebooted_guest_early() {
+         );
+         assert_eq!(shown_width(&device), None);
+ 
+-        // The new queue's destroy releases the present once its writer has begun, too.
++        // The new queue's destroy releases the present after the writer commits,
++        // before submission would release it.
++        world.hold_submissions();
+         device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
+         committed(&platform, 1);
+         let present = guest.seqno;

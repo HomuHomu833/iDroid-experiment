@@ -530,6 +530,33 @@ static int datagram(struct sockaddr* addr) {
   int bad = sendto(fd, "ping", 4, 0, addr, size) != 4 || poll(&p, 1, 2000) != 1 ||
             recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr*)&from, &len) != 4 ||
             memcmp(buf, "ping", 4) || len != size || memcmp(&from, addr, len);
+  if (!bad && addr->sa_family == AF_INET) {
+    const void* bad_ptrs[] = {(const void*)0x1000, (const void*)0x7fffff000000ULL};
+    for (size_t i = 0; i < 2 && !bad; ++i) {
+      errno = 0;
+      if (recvfrom(fd, (void*)bad_ptrs[i], 4, MSG_DONTWAIT, NULL, NULL) != -1 || errno != EAGAIN) bad = 1;
+      errno = 0;
+      if (sendto(fd, bad_ptrs[i], 4, 0, addr, size) != -1 || errno != EFAULT) bad = 1;
+      // Queue a datagram first so non-blocking recvfrom reaches copyout (XNU returns EAGAIN when empty).
+      if (sendto(fd, "ping", 4, 0, addr, size) != 4 || poll(&p, 1, 2000) != 1) bad = 1;
+      errno = 0;
+      if (recvfrom(fd, (void*)bad_ptrs[i], 4, MSG_DONTWAIT, NULL, NULL) != -1 || errno != EFAULT) bad = 1;
+      // Drain the queued packet if the failed recvfrom left it (MSG_PEEK isn't needed: EFAULT may consume or leave it).
+      (void)recvfrom(fd, buf, sizeof buf, MSG_DONTWAIT, NULL, NULL);
+    }
+    if (!bad && fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
+      for (size_t i = 0; i < 2 && !bad; ++i) {
+        errno = 0;
+        if (recvfrom(fd, (void*)bad_ptrs[i], 4, 0, NULL, NULL) != -1 || errno != EAGAIN) bad = 1;
+        if (sendto(fd, "ping", 4, 0, addr, size) != 4 || poll(&p, 1, 2000) != 1) bad = 1;
+        errno = 0;
+        if (recvfrom(fd, (void*)bad_ptrs[i], 4, 0, NULL, NULL) != -1 || errno != EFAULT) bad = 1;
+        (void)recvfrom(fd, buf, sizeof buf, 0, NULL, NULL);
+      }
+    } else if (!bad) {
+      bad = 1;
+    }
+  }
   printf("UDP family %u: %s\n", addr->sa_family, bad ? "failed" : "ok");
   close(fd);
   return bad;

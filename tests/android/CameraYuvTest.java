@@ -108,12 +108,44 @@ public final class CameraYuvTest {
         if (frame[w * h + w + 7] != 99) throw new AssertionError("fallback Cr");
     }
 
+    private static void argbToNv12AndExif() {
+        int[][] cases = new int[][]{
+            // {r, g, b, expectedY (16..235), expectedCb (16..240), expectedCr (16..240)}
+            {0, 0, 0, 16, 128, 128},
+            {255, 255, 255, 235, 128, 128},
+            {128, 128, 128, 126, 128, 128},
+            {255, 0, 0, 81, 90, 240},
+            {0, 255, 0, 145, 54, 34},
+            {0, 0, 255, 41, 240, 110},
+            {255, 255, 0, 210, 16, 146},
+            {0, 255, 255, 170, 166, 16},
+        };
+        for (int[] c : cases) {
+            int argb = (0xff << 24) | (c[0] << 16) | (c[1] << 8) | c[2];
+            int[] twoRows = new int[]{argb, argb, argb, argb};
+            byte[] dst = new byte[6];
+            CameraYuv.argbRowPairToNv12(twoRows, 2, dst, 0, 4);
+            for (int i = 0; i < 4; i++)
+                if ((dst[i] & 0xff) != c[3]) throw new AssertionError("Y mismatch");
+            if ((dst[4] & 0xff) != c[4] || (dst[5] & 0xff) != c[5])
+                throw new AssertionError("CbCr mismatch");
+        }
+        int[] expectedRot = new int[]{0, 0, 0, 180, 180, 270, 90, 90, 270};
+        boolean[] expectedFlip = new boolean[]{false, false, true, false, true, true, false, true, false};
+        for (int exif = 1; exif <= 8; exif++) {
+            if (CameraYuv.exifRotationDegrees(exif) != expectedRot[exif]
+                    || CameraYuv.exifFlipHorizontal(exif) != expectedFlip[exif])
+                throw new AssertionError("EXIF transform mismatch for " + exif);
+        }
+    }
+
     public static void main(String[] args) {
         if (args.length == 1) {
             System.load(args[0]);
             nativeAvailable = true;
         }
         separateChroma();
+        argbToNv12AndExif();
         for (int rotation : new int[]{0, 90, 180, 270}) {
             for (int[] size : new int[][]{{2, 2}, {4, 4}, {18, 14}, {32, 32}, {34, 38}, {640, 480}}) {
                 int w = size[0], h = size[1];

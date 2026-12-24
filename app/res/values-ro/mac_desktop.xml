@@ -24,12 +24,12 @@
     <string name="mac_desktop_check_android_mirror">Android %1$s (API %2$d): se recomandă Oglindire + UHID sau Ecran extern (Android 15+ necesar pentru mouse UHID pe ecran virtual)</string>
     <string name="mac_desktop_check_android_sdk">Android %1$s (API %2$d): mod Ecran virtual SDK sau Ecran extern (Android 11+ necesar pentru UHID și audio)</string>
     <string name="mac_desktop_check_android_mirror_sdk">Android %1$s (API %2$d): mod Oglindire (SDK) sau Ecran extern (Android 10+ necesar pentru ecran virtual, Android 11+ pentru UHID și audio)</string>
-    <string name="mac_desktop_check_dev">Opțiuni dezvoltator</string>
+    <string name="mac_desktop_check_dev">Opțiuni pentru dezvoltatori</string>
     <string name="mac_desktop_check_dev_on">Activat</string>
-    <string name="mac_desktop_check_dev_off">Dezactivat: activează din Despre telefon (atinge Număr versiune de 7 ori) pentru a folosi ADB și scrcpy</string>
-    <string name="mac_desktop_check_adb">Depanare USB</string>
+    <string name="mac_desktop_check_dev_off">Dezactivat: activează-le din Despre telefon (atinge Numărul versiunii de 7 ori) pentru a folosi ADB și scrcpy</string>
+    <string name="mac_desktop_check_adb">Remedierea erorilor prin USB</string>
     <string name="mac_desktop_check_adb_on">Activată</string>
-    <string name="mac_desktop_check_adb_off">Dezactivată: activează Depanare USB în Opțiuni dezvoltator pentru ca scrcpy să se poată conecta de pe un computer</string>
+    <string name="mac_desktop_check_adb_off">Dezactivată: activează Remedierea erorilor prin USB în Opțiuni pentru dezvoltatori ca scrcpy să se poată conecta de pe un computer</string>
     <string name="mac_desktop_check_display">Ecran extern</string>
     <string name="mac_desktop_check_display_found">Conectat: %1$s</string>
     <string name="mac_desktop_check_display_none">Niciunul conectat încă — conectează USB-C HDMI/DP sau rulează scrcpy pe computer</string>
@@ -121,6 +121,6 @@
     <string name="mac_desktop_restart_title">Repornești macOS la %1$s?</string>
     <string name="mac_desktop_restart_body">macOS rulează acum la %1$s. Îl repornești acum pentru ca noua rezoluție și raportul de aspect să intre în vigoare?</string>
     <string name="mac_desktop_restart_body_unknown">macOS rulează deja dintr-o sesiune anterioară. Îl repornești acum pentru ca %1$s să intre în vigoare?</string>
-    <string name="mac_desktop_restart_now">Repornește și pornește</string>
+    <string name="mac_desktop_restart_now">Repornește și deschide</string>
     <string name="mac_desktop_open_without_restart">Deschide sesiunea curentă</string>
 </resources>

@@ -312,8 +312,10 @@ superuser's (`EPERM` otherwise) and `quotactl` looks the path up and then answer
 as a file system without `vfs_quotactl` does (shortcuts, marked: APFS's vfsops are closed).
 `sendfile` in macOS mode follows `uipc_syscalls.c`: a regular file open for reading to a
 connected stream socket, headers and trailers, the bytes sent written back whatever the
-outcome, its argument checks, and `EPIPE` without SIGPIPE (its file part skips `sosend`);
-test `tests/guest/sendfile.c`, run in macOS mode by hand. `searchfs` in macOS mode takes
+outcome, its argument checks, and `EPIPE` without SIGPIPE (its file part skips `sosend`;
+the headers and trailers go by `writev`, which raises it). The transfer is upstream's: a
+signal, `SO_SNDTIMEO` or a `dup2` onto either descriptor ends its wait. Test
+`tests/guest/sendfile.c`, run in macOS mode by hand (its iOS build checks for `ENOSYS`). `searchfs` in macOS mode takes
 XNU's front end (`vfs_syscalls.c`) and has the volume do what `searchfs(2)` says, APFS's
 `VNOP_SEARCHFS` being closed: the whole volume walked (the Data volume's firmlinks under
 their visible names), matches by name, kind, `FNDRINFO` mask and attribute ranges, packed
@@ -517,8 +519,8 @@ may only upgrade it (`KERN_DENIED`).
 `_qos` and `_full` make a receive right or port set at the name asked (`KERN_NAME_EXISTS`
 where one is) or at one picked, with XNU's order of checks (a name given to `_qos`, a proto
 port, prealloc only for a receive right and taken back); a dead name takes any name.
-shortcut: names here all have generation 3, so one of another generation is
-`KERN_INVALID_VALUE`. `set_mscount`, `set_seqno` and `get_srights` work on a receive right
+A name may be of any generation and keeps it; an entry in use under another generation's
+name is `KERN_FAILURE`. `set_mscount`, `set_seqno` and `get_srights` work on a receive right
 (`KERN_INVALID_NAME` / `KERN_INVALID_RIGHT` as `ipc_port_translate_receive` answers);
 `dnrequest_info` checks the right and counts no requests (shortcut); `task_set_port_space`
 succeeds on a task. `mach_port_guard_with_flags` and `mach_port_swap_guard` keep the

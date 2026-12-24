@@ -13,10 +13,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 53 insertions(+), 23 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index c5cea9055e5d3b7d497c888a259171e233519208..84a97e66816f3577d3ee0ed5352b74ced4742234 100644
+index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f4880a5a694 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -1799,22 +1799,29 @@ impl Copied {
+@@ -1801,22 +1801,29 @@ impl Copied {
          for chunk in chunks.flatten() {
              scanned += CHUNK.to_u64();
              let at = chunk * CHUNK;
@@ -56,7 +56,7 @@ index c5cea9055e5d3b7d497c888a259171e233519208..84a97e66816f3577d3ee0ed5352b74ce
                  // SAFETY: `now` and `was` are both `CHUNK`-byte 8-aligned quiescent slices.
                  if let Some(start) = unsafe {
                      first_diff_words(now.as_ptr().cast::<u8>(), was.as_ptr().cast::<u8>())
-@@ -1830,9 +1837,8 @@ impl Copied {
+@@ -1832,9 +1839,8 @@ impl Copied {
                      }
                  }
              } else {
@@ -68,7 +68,7 @@ index c5cea9055e5d3b7d497c888a259171e233519208..84a97e66816f3577d3ee0ed5352b74ce
                  // SAFETY: `now` is local and `copy_at` is quiescent, both `CHUNK`-byte 8-aligned.
                  if let Some(start) = unsafe { first_diff_words(now.as_ptr().cast::<u8>(), copy_at) }
                  {
-@@ -1845,7 +1851,7 @@ impl Copied {
+@@ -1847,7 +1853,7 @@ impl Copied {
                          }
                      }
                  }
@@ -77,7 +77,7 @@ index c5cea9055e5d3b7d497c888a259171e233519208..84a97e66816f3577d3ee0ed5352b74ce
                      #[cfg(test)]
                      BEFORE_GIVE.with_borrow_mut(|hook| {
                          if let Some(hook) = hook {
-@@ -2126,13 +2132,12 @@ impl Runs {
+@@ -2128,13 +2134,12 @@ impl Runs {
  ///
  /// # Safety
  ///
@@ -93,7 +93,7 @@ index c5cea9055e5d3b7d497c888a259171e233519208..84a97e66816f3577d3ee0ed5352b74ce
          let mut off = 0usize;
          while off < CHUNK {
              // SAFETY: `from` and `b` hold `CHUNK` readable bytes; `off + 64 <= CHUNK`.
-@@ -2153,9 +2158,10 @@ unsafe fn chunk_matches(from: *const u8, was: &[u64; WORDS]) -> bool {
+@@ -2155,9 +2160,10 @@ unsafe fn chunk_matches(from: *const u8, was: &[u64; WORDS]) -> bool {
      #[cfg(not(target_arch = "aarch64"))]
      {
          let src = from.cast::<u64>();
@@ -107,7 +107,7 @@ index c5cea9055e5d3b7d497c888a259171e233519208..84a97e66816f3577d3ee0ed5352b74ce
                  return false;
              }
          }
-@@ -3576,6 +3582,30 @@ mod tests {
+@@ -3658,6 +3664,30 @@ mod tests {
          assert_eq!(runs.whole, Some(0..last + 5));
      }
  
@@ -138,7 +138,7 @@ index c5cea9055e5d3b7d497c888a259171e233519208..84a97e66816f3577d3ee0ed5352b74ce
      #[test]
      fn chunk_matches_detects_single_byte_diffs_at_any_position() {
          let mut was = [0u64; WORDS];
-@@ -3585,16 +3615,16 @@ mod tests {
+@@ -3667,16 +3697,16 @@ mod tests {
          }
          // SAFETY: the buffer holds one full chunk for each read below.
          unsafe { read_chunk(buf.as_ptr(), &mut was) };

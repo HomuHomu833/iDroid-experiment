@@ -14,12 +14,13 @@ Signed-off-by: RodrigoTomeES <hi@rodrigotome.es>
 Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 Signed-off-by: Everett <everettjf@live.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/cache.rs | 102 +++++++++++++++++++----
  1 file changed, 85 insertions(+), 17 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d4601b00d67 100644
+index bcf891e70e1e4b8da6a66c000c1678085dc5193c..28e2b30b7ca2c6f9551b41eb03720fd9c0216133 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
 @@ -21,16 +21,21 @@
@@ -50,7 +51,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
  //! write.
  //!
  //! **Reads exclude creations.** Every creation holds a lock shared ([`Caches::creations`]) from
-@@ -167,6 +172,13 @@ pub(crate) const PIPELINE_CACHE_BOUND: u64 = 256 << 20;
+@@ -200,6 +205,13 @@ pub(crate) const PIPELINE_CACHE_BOUND: u64 = 256 << 20;
  /// How long pipeline creation stays quiet, no creation running and none ending, before the
  /// reaper looks at the cache: 20 ms, in nanoseconds of [`host_time`].
  const QUIET_NANOS: u64 = 20_000_000;
@@ -61,10 +62,10 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
 +const WRITE_GROWTH_QUARTERS: u64 = 1;
 +/// Coalesce the smaller additions from opening several screens. Only the reaper waits.
 +const IDLE_NANOS: u64 = 10_000_000_000;
- /// The age past which a blob's temporary file ([`write_whole`]) is a write's that ended before its
- /// rename, its process killed or crashed, and the seed's prune removes it ([`prune_blobs`]): a
- /// write's file lives only for that write. A younger one, of a write another process may still
-@@ -1063,6 +1075,8 @@ pub(crate) struct Caches {
+ /// The age past which a blob's or a stage entry's temporary file ([`write_whole`]) is a write's
+ /// that ended before its rename, its process killed or crashed, and the prune of its directory
+ /// removes it ([`prune_blobs`], `crate::stage`'s): a write's file lives only for that write. A
+@@ -1358,6 +1370,8 @@ pub(crate) struct Caches {
      created: AtomicU64,
      /// Set by a creation's end, cleared by the reaper's look at the cache.
      grown: AtomicBool,
@@ -73,7 +74,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
      /// [`PIPELINE_CACHE_BOUND`], lower in a test.
      bound: AtomicU64,
      /// The lowerings, refusals and records waiting for the reaper to write them.
-@@ -1173,6 +1187,8 @@ struct Pipelines {
+@@ -1468,6 +1482,8 @@ struct Pipelines {
      /// The size of the current cache's data when the blob was last written from it, or its write
      /// skipped past the bound, or when it was made: what the next write must grow past.
      written: u64,
@@ -82,7 +83,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
  }
  
  /// A `VkPipelineCache` of the device's, held by each creation through it.
-@@ -1379,12 +1395,14 @@ impl Caches {
+@@ -1756,12 +1772,14 @@ impl Caches {
                  current: None,
                  retired: Vec::new(),
                  written: 0,
@@ -97,7 +98,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
              bound: AtomicU64::new(PIPELINE_CACHE_BOUND),
              pending: Mutex::new(Pending::new(PENDING_BYTES)),
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -1723,16 +1741,19 @@ impl Caches {
+@@ -2125,16 +2143,19 @@ impl Caches {
      }
  
      /// When the reaper is to look at the cache ([`Caches::look`]), at `now` in nanoseconds of
@@ -122,7 +123,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
          Some(Duration::from_nanos(quiet.saturating_sub(now)))
      }
  
-@@ -1763,7 +1784,7 @@ impl Caches {
+@@ -2162,7 +2183,7 @@ impl Caches {
  
      /// On the reaper, creation quiet: where no creation began since, holds [`Caches::creations`]
      /// exclusive while it reads the cache's size, and past the bound starts a fresh cache, else
@@ -131,7 +132,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
      /// creations go on, writes the blob, and destroys each replaced cache no creation holds. Where
      /// a creation began since creation was quiet, the look is skipped and counted
      /// (`Metrics::pipeline_cache_looks_skipped`), and the reaper looks again once creation is quiet
-@@ -1779,11 +1800,13 @@ impl Caches {
+@@ -2178,11 +2199,13 @@ impl Caches {
              counters.pipeline_cache_look_skipped();
              return;
          };
@@ -147,7 +148,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          self.held_alone(false);
          drop(alone);
-@@ -1808,6 +1831,7 @@ impl Caches {
+@@ -2207,6 +2230,7 @@ impl Caches {
          &self,
          device: &ash::Device,
          counters: &Counters,
@@ -155,7 +156,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
      ) -> Option<(&Path, Vec<u8>, u64)> {
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          self.alone_hold.pass();
-@@ -1830,9 +1854,10 @@ impl Caches {
+@@ -2229,9 +2253,10 @@ impl Caches {
              return None;
          }
          let written = lock(&self.pipelines).written;
@@ -169,7 +170,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          counters.read_cache_data();
          // SAFETY: the cache is the device's.
-@@ -1840,6 +1865,26 @@ impl Caches {
+@@ -2239,6 +2264,26 @@ impl Caches {
          Some((path, data, size))
      }
  
@@ -196,7 +197,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..86873d268ab6108a11626bc37f5f4d46
      /// Destroys each replaced cache that no creation holds.
      ///
      /// # Safety
-@@ -1991,3 +2036,26 @@ unsafe fn destroy(device: &ash::Device, caches: impl IntoIterator<Item = Arc<Pip
+@@ -2390,3 +2435,26 @@ unsafe fn destroy(device: &ash::Device, caches: impl IntoIterator<Item = Arc<Pip
          unsafe { device.destroy_pipeline_cache(cache.0, None) };
      }
  }

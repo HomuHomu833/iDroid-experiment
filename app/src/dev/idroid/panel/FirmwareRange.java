@@ -67,8 +67,16 @@ final class FirmwareRange {
         Matcher range = RANGE.matcher(header == null ? "" : header.trim());
         if (!range.matches()) throw new IOException("invalid firmware Content-Range");
         try {
-            if (!"*".equals(range.group(3)) && Long.parseLong(range.group(3)) != size) return false;
-            if (Long.parseLong(range.group(1)) != from || Long.parseLong(range.group(2)) != to)
+            long first = Long.parseLong(range.group(1));
+            long last = Long.parseLong(range.group(2));
+            // Only a valid range can establish a different archive length (RFC 9110, 14.4).
+            if (last < first) throw new IOException("invalid firmware Content-Range");
+            if (!"*".equals(range.group(3))) {
+                long length = Long.parseLong(range.group(3));
+                if (length <= last) throw new IOException("invalid firmware Content-Range");
+                if (length != size) return false;
+            }
+            if (first != from || last != to)
                 throw new IOException("unexpected firmware byte range");
             return true;
         } catch (NumberFormatException e) {

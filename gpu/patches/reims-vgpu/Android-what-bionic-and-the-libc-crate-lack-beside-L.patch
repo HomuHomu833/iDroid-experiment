@@ -3,9 +3,8 @@ From: weishu <twsxtd@gmail.com>
 Date: Wed, 9 Dec 2026 09:19:45 +0800
 Subject: [PATCH] Android: what bionic and the libc crate lack beside Linux's
 
-Use bionic's 64-bit sigaction layout and libc::pthread_t in the test
-bindings. Supply MAP_FIXED_NOREPLACE and pthread_getname_np where the
-libc crate lacks the Android declarations. Its name for the normal
+Supply MAP_FIXED_NOREPLACE and pthread_getname_np where the libc
+crate lacks the Android declarations. Its name for the normal
 scheduling policy on Android is SCHED_NORMAL.
 
 iDroid: c4c9bb0
@@ -175,10 +174,10 @@ index 82a32454ac65cc51194c5fbf55c8d0ed0e827680..d53773948788b13ee9a8630c6149315c
          .any(|fair| u32::try_from(*fair).is_ok_and(|fair| fair == request.sched_policy))
      {
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
-index 4a7af436e48a1b810b5f1980ae763120ae494ebf..af1ffe7bbcc2ccb72ab53910445404dc5be2c27e 100644
+index 6675f6ce34ca50fef8969ba5534a0b48618729d2..813af02ad2bb8ba098daaa0243a344f408669a73 100644
 --- a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
 +++ b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
-@@ -110,6 +110,19 @@ mod tests {
+@@ -114,6 +114,19 @@ mod tests {
  
      const WAIT: Duration = Duration::from_secs(10);
  

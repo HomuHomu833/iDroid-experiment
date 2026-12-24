@@ -95,6 +95,7 @@ func extractOTA(im *image, treeName, treePath, dest string, opts otaOptions, pro
 			progress(w.files.Load(), w.bytes.Load())
 		}
 	}()
+	defer w.wg.Wait()
 
 	inner := newAAReader(&otaSegments{outer: newAAReader(io.NewSectionReader(im.source, 0, im.size))})
 	var links []byte
@@ -213,10 +214,29 @@ func safeRel(p string) (string, error) {
 		return "", nil
 	}
 	clean := path.Clean(p)
-	if path.IsAbs(p) || clean != p || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsRune(p, 0) {
+	if path.IsAbs(p) || clean != p || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsRune(p, 0) {
 		return "", fmt.Errorf("unsafe path %q", p)
 	}
 	return clean, nil
+}
+
+func rejectSymlinkParents(root, rel string) error {
+	cur := root
+	parts := strings.Split(rel, "/")
+	for i := 0; i < len(parts)-1; i++ {
+		cur = filepath.Join(cur, parts[i])
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s: symlink parent %q", rel, parts[i])
+		}
+	}
+	return nil
 }
 
 // entryMode is the entry's mode, set-ID bits and all, as unixMode is an APFS file's.
@@ -242,23 +262,33 @@ func (w *otaWriter) entry(a *aaReader, e *aaEntry) error {
 	if rel == "" || (w.skip != nil && w.skip(rel)) {
 		return nil
 	}
+	if err := rejectSymlinkParents(w.dest, rel); err != nil {
+		return err
+	}
 	p := filepath.Join(w.dest, rel)
 	switch e.typ {
 	case 'D':
 		mode := entryMode(e, 0o755) | 0o700
 		err := os.Mkdir(p, mode)
-		if err != nil && !os.IsExist(err) {
-			return err
+		if err != nil {
+			if os.IsExist(err) {
+				fi, lerr := os.Lstat(p)
+				if lerr != nil || !fi.IsDir() {
+					return fmt.Errorf("%s: existing entry is not a directory", rel)
+				}
+			} else {
+				return err
+			}
 		}
 		if err != nil || mode&extractMask != 0 {
 			w.dirs = append(w.dirs, dirMode{path: p, mode: mode})
 		}
 	case 'L':
-		os.Remove(p)
+		unlink(p)
 		return os.Symlink(e.link, p)
 	case 'F':
 		mode := entryMode(e, 0o644) | 0o600
-		out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+		out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode)
 		if err != nil {
 			return err
 		}
@@ -321,6 +351,12 @@ func (w *otaWriter) links(list []byte) error {
 		case '+':
 			if from == "" || (w.skip != nil && (w.skip(rel) || w.skip(from))) {
 				continue
+			}
+			if err := rejectSymlinkParents(w.dest, from); err != nil {
+				return fmt.Errorf("links.txt: %w", err)
+			}
+			if err := rejectSymlinkParents(w.dest, rel); err != nil {
+				return fmt.Errorf("links.txt: %w", err)
 			}
 			if err := linkOrCopy(filepath.Join(w.dest, from), filepath.Join(w.dest, rel)); err != nil {
 				return fmt.Errorf("links.txt: %s: %w", rel, err)

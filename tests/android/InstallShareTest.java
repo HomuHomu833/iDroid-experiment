@@ -10,8 +10,8 @@ import java.util.Arrays;
 /** Run with app_process and the panel classes, using Android's Intent and ClipData. */
 public final class InstallShareTest {
     private static void expect(Intent intent, Uri... expected) {
-        if (!InstallActivity.files(intent).equals(Arrays.asList(expected)))
-            throw new AssertionError(intent.getAction() + " " + InstallActivity.files(intent));
+        if (!SharedFiles.files(intent).equals(Arrays.asList(expected)))
+            throw new AssertionError(intent.getAction() + " " + SharedFiles.files(intent));
     }
 
     public static void main(String[] args) {

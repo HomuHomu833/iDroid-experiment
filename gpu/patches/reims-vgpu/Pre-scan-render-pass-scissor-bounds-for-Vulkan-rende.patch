@@ -23,6 +23,7 @@ Test: render_scissor_bounds_computes_union_and_bails_when_unbounded.
 
 Upstream-Status: Pending
 Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/core/platform/descriptor.rs           |   3 +
  .../src/rt_platform/descriptor.rs             |   8 +
@@ -31,10 +32,10 @@ Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
  4 files changed, 283 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-index 51040331b5b90d2d9d25763ba675134b225a08e0..dc87c01a6670e77a686e2d7f4747b58d36071176 100644
+index c151b91d5ad388fc7f05e8c46d54eeb7ca2b0428..aa180b8b09063cd3d40449dfd237f3fea6fc9d73 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-@@ -82,4 +82,7 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
+@@ -67,4 +67,7 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
      fn depth_attachment_state(&self) -> AttachmentState;
      /// The stencil attachment's load and store actions as Metal reads them (zeros for nil).
      fn stencil_attachment_state(&self) -> AttachmentState;
@@ -43,10 +44,10 @@ index 51040331b5b90d2d9d25763ba675134b225a08e0..dc87c01a6670e77a686e2d7f4747b58d
 +    fn set_render_area_hint(&self, _hint: [u32; 4]) {}
  }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index 79463af1ad052546c3eb2d66d23469048ab5822b..11fb8473de4a2dc50678116042b4ec27867737fb 100644
+index b201e479d361eb3ddfe50d97691607da06da15fc..8d88bbe6e9ad01b74915103f3bc96ec74550b8ce 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -410,6 +410,8 @@ struct Pass {
+@@ -367,6 +367,8 @@ struct Pass {
      visibility_result_buffer: Option<RtObj<RtBuffer>>,
      /// `MTLVisibilityResultType`, Metal's raw value.
      visibility_result_type: u64,
@@ -55,7 +56,7 @@ index 79463af1ad052546c3eb2d66d23469048ab5822b..11fb8473de4a2dc50678116042b4ec27
  }
  
  impl Default for Pass {
-@@ -436,6 +438,7 @@ impl Default for Pass {
+@@ -394,6 +396,7 @@ impl Default for Pass {
              default_raster_sample_count: 0,
              visibility_result_buffer: None,
              visibility_result_type: VISIBILITY_RESET,
@@ -63,7 +64,7 @@ index 79463af1ad052546c3eb2d66d23469048ab5822b..11fb8473de4a2dc50678116042b4ec27
          }
      }
  }
-@@ -526,6 +529,7 @@ impl PassFields {
+@@ -488,6 +491,7 @@ impl PassFields {
              VISIBILITY_ACCUMULATE => rt::VisibilityResultType::Accumulate,
              raw => return Err(format!("the visibility result type {raw}")),
          };
@@ -71,7 +72,7 @@ index 79463af1ad052546c3eb2d66d23469048ab5822b..11fb8473de4a2dc50678116042b4ec27
          Ok(out)
      }
  
-@@ -781,6 +785,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
+@@ -744,6 +748,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
      fn stencil_attachment_state(&self) -> AttachmentState {
          self.lock().stencil.state()
      }
@@ -83,10 +84,10 @@ index 79463af1ad052546c3eb2d66d23469048ab5822b..11fb8473de4a2dc50678116042b4ec27
  
  /// `MTLRasterizationRateMapDescriptor`, unbuilt ([`Unbuilt::RateMap`]): no layer exists to set
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index a655fb13f20c12188cc63ab44b8fc21d2f5ab8d4..06a01838412f7ea31e2497c008de42e9bf2dd82b 100644
+index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4545,6 +4545,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4884,6 +4884,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                      }
                      built => built?,
                  };
@@ -96,7 +97,7 @@ index a655fb13f20c12188cc63ab44b8fc21d2f5ab8d4..06a01838412f7ea31e2497c008de42e9
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
                  *encoder = Some(match cb.render_encoder(ON, &pass)? {
                      Some(enc) => {
-@@ -4955,6 +4958,59 @@ fn unknown_op(tag: u16) -> Raise {
+@@ -5294,6 +5297,59 @@ fn unknown_op(tag: u16) -> Raise {
      op_fault(format_args!("unknown op {tag:#06x}"))
  }
  
@@ -156,7 +157,7 @@ index a655fb13f20c12188cc63ab44b8fc21d2f5ab8d4..06a01838412f7ea31e2497c008de42e9
  /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
  /// header is cut short, or its length is under the body's offset, no multiple of 8, or past the
  /// stream's end, a malformed op.
-@@ -16690,4 +16746,155 @@ mod tests {
+@@ -17852,4 +17908,155 @@ mod tests {
              assert!(taken.work && taken.predicates, "{tag:#x}");
          }
      }
@@ -313,11 +314,11 @@ index a655fb13f20c12188cc63ab44b8fc21d2f5ab8d4..06a01838412f7ea31e2497c008de42e9
 +    }
  }
 diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
-index e5ddcb3b035032744541ea1185dabc4f80db85b8..3905822ee72b14b7a95a7876018b460ea8e63a3c 100644
+index 9247ee9dd87acaa077fc318e68b0f0f2e4e20e91..5f46fb254c676fbd6a1df3190ec5a033e8b316c2 100644
 --- a/crates/reims-vgpu/src/graphics/decode/render.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/render.rs
-@@ -309,6 +309,71 @@ fn resolve_resources<'a, P: Platform>(
-     Ok(resources)
+@@ -145,6 +145,71 @@ pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
+     }
  }
  
 +/// Classification of one render op for pre-pass scissor bounding-box scanning.

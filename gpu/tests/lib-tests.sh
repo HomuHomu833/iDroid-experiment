@@ -8,7 +8,7 @@
 # `. gpu/env.sh`:
 #   cargo test --no-run --target aarch64-linux-android -p reims-vgpu-vulkan \
 #     -p reims-vgpu-graphics -p reims-vgpu -p reims-vgpu-c -p reims-vgpu-window \
-#     --features reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu/vulkan,reims-vgpu-c/vulkan \
+#     --features reims-vgpu-vulkan/testkit,reims-vgpu/testkit \
 #     --message-format=json-render-diagnostics > build.json
 set -eu
 SERIAL=$1; JSON=$2; OUT=$3; JOBS=${4:-4}; ONLY=${5:-}

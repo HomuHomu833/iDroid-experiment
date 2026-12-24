@@ -27,17 +27,17 @@ Upstream-Status: Pending
 Signed-off-by: Misaka-Zhao <129380099+Misaka-Zhao@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/tests/extended_range.rs               | 175 ++++++++++++++++++
+ .../src/tests/extended_range.rs               | 172 ++++++++++++++++++
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../metal2vulkan-runtime/src/tests/present.rs |  15 +-
  crates/metal2vulkan-runtime/src/texture.rs    |   7 +-
- 4 files changed, 188 insertions(+), 10 deletions(-)
+ 4 files changed, 185 insertions(+), 10 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/tests/extended_range.rs b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
-index 048c174740b35dd7418c48c2abb31b27ca888af9..7847002df24a2b1b16be32105112fbe7a12fcc64 100644
+index 6f26ef2681b4167cf8a1263618694484a9486389..ec6c2e95e796c43f9f2b682c7a5869bcaab8b816 100644
 --- a/crates/metal2vulkan-runtime/src/tests/extended_range.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
-@@ -1559,4 +1559,179 @@ mod on_device {
+@@ -2463,4 +2463,176 @@ pub(crate) mod on_device {
              println!("{name}: extended-range targets render as Metal stores them");
          });
      }
@@ -52,8 +52,8 @@ index 048c174740b35dd7418c48c2abb31b27ca888af9..7847002df24a2b1b16be32105112fbe7
 +        use crate::tests::draw::on_device::{run, Buffers};
 +        use crate::texture::TextureObject;
 +        use crate::{
-+            ClearColor, ColorAttachmentDescriptor, Error, LoadAction, PrimitiveType,
-+            RenderPassDescriptor, RenderPipelineDescriptor, StoreAction,
++            ClearColor, ColorAttachmentDescriptor, LoadAction, PrimitiveType, RenderPassDescriptor,
++            RenderPipelineDescriptor, StoreAction,
 +        };
 +        use metal2vulkan::metal::{BlendFactor, BlendOperation};
 +        let Some(library) = library_at(&engine_dir().join("rt6_samples.ll")) else {
@@ -70,7 +70,7 @@ index 048c174740b35dd7418c48c2abb31b27ca888af9..7847002df24a2b1b16be32105112fbe7
 +        let src = [1.0f32, 0.25, -0.25, 1.0];
 +        // DestinationAlpha / OneMinusDestinationAlpha / Add:
 +        // dst.a = 0.5 => result = 0.5 * src + 0.5 * dst = [0.625, 0.375, 0.25, 0.75].
-+        let want = codes([0.625, 0.375, 0.25, 0.75]);
++        let want = codes(PixelFormat::BGRA10XR, [0.625, 0.375, 0.25, 0.75]);
 +
 +        let mut pd = RenderPipelineDescriptor::new(function("rt6_fill_vertex"));
 +        pd.fragment = Some(function("rt6_fill_rgba16float"));
@@ -96,8 +96,16 @@ index 048c174740b35dd7418c48c2abb31b27ca888af9..7847002df24a2b1b16be32105112fbe7
 +            msaa_desc.sample_count = SAMPLES;
 +            msaa_desc.usage = TextureUsage::RENDER_TARGET;
 +            msaa_desc.storage_mode = StorageMode::Private;
-+            let msaa = (device.new_texture_for_views(&msaa_desc))
-+                .unwrap_or_else(|e| panic!("{name}: 4x BGRA10_XR target: {e}"));
++            // A feedback read needs the sampled element of the multisampled
++            // texture itself. An input-only pass needs no texture index.
++            let _textures = device.grant_indices(IndexClass::Texture, 1, 1).unwrap();
++            let msaa = if core.render_pass_inputs || core.tile_image_color_read {
++                device.new_texture_for_views(&msaa_desc)
++            } else {
++                msaa_desc.usage |= TextureUsage::SHADER_READ;
++                device.new_texture(&msaa_desc, Some(1))
++            }
++            .unwrap_or_else(|e| panic!("{name}: 4x BGRA10_XR target: {e}"));
 +
 +            let view = msaa
 +                .attachment(0, 0, None, 1)
@@ -117,18 +125,7 @@ index 048c174740b35dd7418c48c2abb31b27ca888af9..7847002df24a2b1b16be32105112fbe7
 +            }
 +            drop(view);
 +
-+            if !core.render_pass_inputs && !core.tile_image_color_read {
-+                match device.new_render_pipeline_state(&pd, crate::tests::no_constexpr_samplers) {
-+                    Err(Error::Translation { .. }) => return,
-+                    Err(other) => {
-+                        panic!("{name}: unexpected refusal without inputs/tile-image: {other:?}")
-+                    }
-+                    Ok(_) => panic!(
-+                        "{name}: uncovered BGRA10_XR blend requires input attachments or coherent \
-+                         tile images"
-+                    ),
-+                }
-+            }
++            // Dynamic rendering can blend through the feedback loop too.
 +            if core.render_pass_inputs && !msaa.takes_input() {
 +                return;
 +            }
@@ -218,24 +215,24 @@ index 048c174740b35dd7418c48c2abb31b27ca888af9..7847002df24a2b1b16be32105112fbe7
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 2ceb7d8420bbc2528ea78306c9f5fd714bf1bb5f..8723c0cdc72e5e5f986bdc0f4fe09e83fc22afc8 100644
+index 74d5dde60bc69c47f53952eb63dc23d7243eb6fc..e1fc2a13e7347c3b1d7cc618230a69841bbf8a51 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -465,6 +465,7 @@ labels! {
-     ExtendedRangeArgumentBuffer = "extended_range_argument_buffer",
+@@ -544,6 +544,7 @@ labels! {
+     ExtendedRangeBgraSamplesInput = "extended_range_bgra_samples_input",
      ExtendedRangeKernels = "extended_range_kernels",
      ExtendedRangePrivate = "extended_range_private",
 +    ExtendedRangeShaderBlendMsaa = "extended_range_shader_blend_msaa",
-     ExtendedRangeSrgbTwins = "extended_range_srgb_twins",
-     ExtendedRangeTargets = "extended_range_targets",
-     FailedIdleWait = "failed_idle_wait",
+     ExtendedRangeSourceColorBlend = "extended_range_source_color_blend",
+     ExtendedRangeSourceColorFunction = "extended_range_source_color_function",
+     ExtendedRangeSourceColorInput = "extended_range_source_color_input",
 diff --git a/crates/metal2vulkan-runtime/src/tests/present.rs b/crates/metal2vulkan-runtime/src/tests/present.rs
-index 82a187db4c4428b9b7201315094c2258cf13daeb..6b8da92a153ecc4cacffaab1ce59cbeaae15c217 100644
+index f8acfc10069ef73418d50c61ce789d391461513b..62fe9b799587cba619be99c9c8b1fc36efb6bc1e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/present.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/present.rs
-@@ -30,8 +30,8 @@
- //!   guide says: its command buffers complete, its texture dropped, then the image destroyed,
- //!   before the texture's views go.
+@@ -34,8 +34,8 @@
+ //!   first and before it in the second, whose pass is open across the acquire and loads the first's
+ //!   texels. The stand-in reads both frames' texels.
  //! - A drawable over images with the input attachment usage, a consumer's swapchain's choice, is
 -//!   viewed as an attachment with that usage only on a device without the attachment feedback
 -//!   loop; one frame into it presents its clear.
@@ -244,7 +241,7 @@ index 82a187db4c4428b9b7201315094c2258cf13daeb..6b8da92a153ecc4cacffaab1ce59cbea
  //! - Where the device presents to a headless surface: twice as many frames as a real swapchain
  //!   has images, each image's drawable acquired after a fenced acquire, cleared at the image's
  //!   first acquire and loaded at a later one, its texels copied out and held to that clear, and
-@@ -527,9 +527,9 @@ mod on_device {
+@@ -742,9 +742,9 @@ mod on_device {
      }
  
      /// A drawable whose swapchain gives its images the input attachment usage, as a consumer's
@@ -257,7 +254,7 @@ index 82a187db4c4428b9b7201315094c2258cf13daeb..6b8da92a153ecc4cacffaab1ce59cbea
      /// (`VkImageViewUsageCreateInfo`): no read goes through an input attachment there, and a
      /// driver may take an attachment view of that usage in the general layout, under
      /// `dynamicRenderingLocalRead`, as one a read may reach through an input attachment, and
-@@ -537,7 +537,7 @@ mod on_device {
+@@ -752,7 +752,7 @@ mod on_device {
      /// takes it on neither. One frame into each drawable clears it, and its present shows the
      /// clear.
      #[test]
@@ -266,7 +263,7 @@ index 82a187db4c4428b9b7201315094c2258cf13daeb..6b8da92a153ecc4cacffaab1ce59cbea
          each_device(Label::PresentInputViews, |name, _, device| {
              device
                  .grant_indices(IndexClass::Texture, 4096, 2)
-@@ -550,7 +550,8 @@ mod on_device {
+@@ -765,7 +765,8 @@ mod on_device {
              // `BGRA8Unorm`'s bytes: blue, green, red, alpha.
              let cleared = [0u8, 153, 51, 255].repeat(32);
              let input = vk::ImageUsageFlags::INPUT_ATTACHMENT;
@@ -277,10 +274,10 @@ index 82a187db4c4428b9b7201315094c2258cf13daeb..6b8da92a153ecc4cacffaab1ce59cbea
                  let stand_in = StandIn::new(&device, &info);
                  // SAFETY: the stand-in is made with `info` on the device, in the undefined
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index d53a5dbe243560683415accd8af1a52e215a7e3d..60a9237bfdbe04be7279f9f3d822b69d0792b390 100644
+index 44301d7cfcda97b3f7523457109c9ae7f6a22bd5..b7bb43e0cb8ffad456f3bbb9264d697ccb48ece2 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -9776,8 +9776,9 @@ pub(crate) trait TextureObject {
+@@ -10641,8 +10641,9 @@ pub(crate) trait TextureObject {
                  }))
              }
          };
@@ -292,10 +289,10 @@ index d53a5dbe243560683415accd8af1a52e215a7e3d..60a9237bfdbe04be7279f9f3d822b69d
          // no input attachment usage, whatever its image's, as a drawable's takes the usage its
          // consumer's swapchain gives it: under `dynamicRenderingLocalRead`, a rendering that does
          // not state its attachments' concurrent accesses takes every attachment whose layout and
-@@ -9786,7 +9787,7 @@ pub(crate) trait TextureObject {
+@@ -10651,7 +10652,7 @@ pub(crate) trait TextureObject {
          // for which a driver may prepare the image as each rendering begins.
          let input = vk::ImageUsageFlags::INPUT_ATTACHMENT;
-         let usage = match usage.unwrap_or(image.made_usage) {
+         let usage = match usage.unwrap_or(image.usage) {
 -            viewed if self.object().core.feedback_loop && viewed.contains(input) => {
 +            viewed if !self.object().core.render_pass_inputs && viewed.contains(input) => {
                  Some(viewed & !input)

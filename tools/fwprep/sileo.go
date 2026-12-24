@@ -82,6 +82,9 @@ func sileoCmd(args []string) error {
 // sileoTar writes the archive of /private/var/jb made of the downloads in dir. Nothing is
 // written before both files are known to be the ones sileoInputs names.
 func sileoTar(dir string, inputs []sileoInput, w io.Writer) error {
+	if len(inputs) != 2 {
+		return fmt.Errorf("expected 2 sileo inputs, got %d", len(inputs))
+	}
 	for _, in := range inputs {
 		if err := sileoVerify(filepath.Join(dir, in.name), in); err != nil {
 			return err
@@ -125,6 +128,7 @@ func sileoTar(dir string, inputs []sileoInput, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer dr.Close()
 	files, err := copyJB(tw, tar.NewReader(dr), nil)
 	if err != nil {
 		return fmt.Errorf("%s: %w", inputs[1].name, err)
@@ -186,6 +190,9 @@ func copyJB(tw *tar.Writer, tr *tar.Reader, rewrite func(name string, body []byt
 		if err != nil {
 			return nil, err
 		}
+		if strings.IndexByte(h.Name, 0) >= 0 || strings.IndexByte(h.Linkname, 0) >= 0 || h.Size < 0 {
+			return nil, fmt.Errorf("invalid tar entry %q", h.Name)
+		}
 		name := jbName(h.Name)
 		if name == "" {
 			continue
@@ -203,6 +210,9 @@ func copyJB(tw *tar.Writer, tr *tar.Reader, rewrite func(name string, body []byt
 		case tar.TypeDir:
 			out.Name += "/"
 		case tar.TypeSymlink:
+			if out.Linkname == "" {
+				return nil, fmt.Errorf("empty symlink target for %q", h.Name)
+			}
 		case tar.TypeLink:
 			if out.Linkname = jbName(h.Linkname); out.Linkname == "" {
 				continue
@@ -292,8 +302,9 @@ func debMembers(path string) (control, data debMember, err error) {
 		hdr := raw[off : off+60]
 		name := strings.TrimSuffix(strings.TrimRight(string(hdr[:16]), " "), "/")
 		size, perr := strconv.Atoi(strings.TrimRight(string(hdr[48:58]), " "))
+		trailer := string(hdr[58:60])
 		off += 60
-		if perr != nil || size < 0 || size > len(raw)-off {
+		if perr != nil || trailer != "`\n" || size < 0 || size > len(raw)-off {
 			return control, data, fmt.Errorf("%s: damaged Debian package", filepath.Base(path))
 		}
 		m := debMember{name, raw[off : off+size]}
@@ -311,20 +322,39 @@ func debMembers(path string) (control, data debMember, err error) {
 	return control, data, nil
 }
 
-func decompressed(name string, body []byte) (io.Reader, error) {
+type zstdReadCloser struct {
+	*zstd.Decoder
+}
+
+func (z zstdReadCloser) Close() error {
+	z.Decoder.Close()
+	return nil
+}
+
+func decompressed(name string, body []byte) (io.ReadCloser, error) {
 	r := bytes.NewReader(body)
 	switch filepath.Ext(name) {
 	case ".tar":
-		return r, nil
+		return io.NopCloser(r), nil
 	case ".xz":
-		return xz.NewReader(r)
+		xr, err := xz.NewReader(r)
+		if err != nil {
+			return nil, err
+		}
+		return io.NopCloser(xr), nil
 	case ".gz":
 		return gzip.NewReader(r)
 	case ".zst":
-		return zstd.NewReader(r)
+		zr, err := zstd.NewReader(r)
+		if err != nil {
+			return nil, err
+		}
+		return zstdReadCloser{zr}, nil
 	}
 	return nil, fmt.Errorf("%s: compression not known", name)
 }
+
+const sileoMaxControlSize = 1 << 20
 
 // debControl is the package's stanza for dpkg's status database: its control file, as installed.
 func debControl(control debMember) (string, error) {
@@ -332,18 +362,22 @@ func debControl(control debMember) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer r.Close()
 	tr := tar.NewReader(r)
 	for {
 		h, err := tr.Next()
 		if err != nil {
 			return "", errors.New("Debian package without a control file")
 		}
-		if filepath.Clean(h.Name) != "control" {
+		if (h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA) || filepath.Clean(h.Name) != "control" {
 			continue
 		}
-		raw, err := io.ReadAll(tr)
+		raw, err := io.ReadAll(io.LimitReader(tr, sileoMaxControlSize+1))
 		if err != nil {
 			return "", err
+		}
+		if len(raw) > sileoMaxControlSize {
+			return "", errors.New("Debian package control file is too large")
 		}
 		var b strings.Builder
 		for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {

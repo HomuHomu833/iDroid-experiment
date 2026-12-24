@@ -470,9 +470,15 @@ struct AttrOut {
   uint32_t var;    // write position of variable data (after all fixed ones)
   bool overflow;
   void put(const void* p, uint32_t n) {
-    if (fixed + n <= cap) memcpy(buf + fixed, p, n);
-    else overflow = true;
-    fixed += (n + 3) & ~3u;
+    uint32_t aligned = (n + 3) & ~3u;
+    if (n <= cap && fixed <= cap - n) {
+      memcpy(buf + fixed, p, n);
+      if (aligned > n && aligned - n <= cap - (fixed + n))
+        memset(buf + fixed + n, 0, aligned - n);
+    } else {
+      overflow = true;
+    }
+    fixed += aligned;
   }
   void put32(uint32_t v) { put(&v, 4); }
   void put64(uint64_t v) { put(&v, 8); }
@@ -481,9 +487,15 @@ struct AttrOut {
     uint32_t len = n;
     uint32_t pair[2] = {static_cast<uint32_t>(off), len};
     put(pair, 8);
-    if (var + n <= cap) memcpy(buf + var, p, n);
-    else overflow = true;
-    var += (n + 3) & ~3u;
+    uint32_t aligned = (n + 3) & ~3u;
+    if (n <= cap && var <= cap - n) {
+      memcpy(buf + var, p, n);
+      if (aligned > n && aligned - n <= cap - (var + n))
+        memset(buf + var + n, 0, aligned - n);
+    } else {
+      overflow = true;
+    }
+    var += aligned;
   }
 };
 
@@ -676,7 +688,7 @@ struct InoCacheSlot {
 };
 struct InoCacheStripe {
   shm::Lock lock;
-  uint8_t pad[60];
+  uint8_t pad[64 - sizeof(shm::Lock)];
 };
 struct PrebootIndex;
 struct InoCache {
@@ -693,7 +705,7 @@ InoCache* g_ino_cache = nullptr;
 constexpr size_t kAttrStripes = 64, kNameStripes = 512;
 struct AttrStripe {
   shm::Lock lock;
-  uint8_t pad[60];
+  uint8_t pad[64 - sizeof(shm::Lock)];
 };
 AttrStripe* g_attr_stripes = nullptr;
 class AttrHold {
@@ -895,7 +907,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
   if (ext & kCmnExtRealDev) fixed += 4;
   if (ext & kCmnExtRealFsid) fixed += 8;
 
-  AttrOut o{gp<uint8_t>(buf), static_cast<uint32_t>(size), 4, fixed, false};
+  AttrOut o{reinterpret_cast<uint8_t*>(buf), static_cast<uint32_t>(std::min<uint64_t>(size, UINT32_MAX)), 4, fixed, false};
   // ATTR_CMN_ERROR comes right after the returned set, out of bit order, and only when
   // the caller cannot tell from the returned set what is there (no returned set asked
   // for, or FSOPT_PACK_INVAL_ATTRS): otherwise it is neither packed nor reported, though
@@ -927,7 +939,10 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
     st.st_ino = 2;
   else
     record_inode_path(devid, st.st_ino, guest_path, listed);
-  uint64_t parent_ino = vol_root ? 1 : 2;
+  // On macOS the two roots of the joined System/Data tree report themselves
+  // as their parent. Keep object 1 for the roots of other volumes.
+  const bool joined_volume = d::g_macos_ssv && (mnt.fsid == kMacMounts[0].fsid || mnt.fsid == kMacData.fsid);
+  uint64_t parent_ino = vol_root && !joined_volume ? 1 : 2;
   if (!vol_root && (rc & (0x80u | 0x4000000u))) {
     const char* slash = strrchr(guest_path, '/');
     if (slash && slash > guest_path) {
@@ -1166,7 +1181,8 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
     o.put(fs, sizeof fs);
   }
   uint32_t total = o.var;
-  if (o.overflow && !(options & 0x4 /*FSOPT_REPORT_FULLSIZE*/)) total = static_cast<uint32_t>(size);
+  if (o.overflow && !(options & 0x4 /*FSOPT_REPORT_FULLSIZE*/))
+    total = static_cast<uint32_t>(std::min<uint64_t>(size, UINT32_MAX));
   if (size >= 4) memcpy(gp<uint8_t>(buf), &total, 4);
   return Sys::ok();
 }
@@ -1260,6 +1276,7 @@ constexpr uint32_t kCasBsdFlags = 0xc00c4114;
 struct CasBsdFlags { uint32_t expected, desired, actual; };
 
 Sys change_flags(int held, uint64_t arg, bool cas) {
+  if (sandbox::fd_denied(held, true)) return Sys::fail(d::EPERM_);
   if (d::is_read_only_fd(held)) return Sys::fail(d::EROFS_);
   struct stat st;
   if (fstat(held, &st) != 0) return Sys::fail(d::err(errno));
@@ -1624,6 +1641,7 @@ Sys quarantine_attr(int held, bool write, const QuarantineFileArgs& a) {
   constexpr char name[] = "user.com.apple.quarantine";
   char buf[384] = "q/";
   if (write) {
+    if (sandbox::host_path_denied(hp, true)) return Sys::fail(d::EPERM_);
     if (d::is_read_only_host_path(hp)) return Sys::fail(d::EROFS_);
     if (a.size <= 3 || a.size > sizeof buf) return Sys::fail(d::EINVAL_);
     if (!copy_in(buf, a.data, a.size)) return Sys::fail(d::EFAULT_);
@@ -3284,6 +3302,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_fchmod_extended: {
       // (fd, uid, gid, mode, xsecurity): chmod_extended() on a descriptor.
+      if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
       int r = fchmod_extended(static_cast<int>(a[0]), static_cast<uint32_t>(a[1]),
                               static_cast<uint32_t>(a[2]), static_cast<int32_t>(a[3]));
       *out = r ? Sys::fail(r) : Sys::ok();
@@ -3397,6 +3416,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       int held;
       if (n == B_futimes) {
         int fd = static_cast<int>(a[0]);
+        if (sandbox::fd_denied(fd, true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(fd)) { *out = Sys::fail(d::EROFS_); return true; }
         held = hold_file(fd);
         if (held < 0) { *out = Sys::fail(d::EBADF_); return true; }
@@ -3428,6 +3448,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = checked_truncate(hp, static_cast<off_t>(a[1]));
       return true;
     case B_ftruncate:
+      if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
       if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
       if (is_log_file(static_cast<int>(a[0]))) {
         logf("ikernel: pid %d (%s) truncates the kernel log (fd %d): refused", proc::self_pid(), g_exe_path,
@@ -3959,18 +3980,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_setattrlist: case B_setattrlistat: case B_fsetattrlist: {
       if (n == B_fsetattrlist) {
-        int fd = static_cast<int>(a[0]);
-        // The file as it is now, whatever becomes of the number meanwhile.
-        int held = hold_file(fd);
-        if (held < 0) { *out = Sys::fail(d::EBADF_); return true; }
-        // Of a file: XNU refuses what is no vnode (a socket, a pipe, a kqueue) before it reads
-        // the list. Those have no path on the host either: /proc names them "kind:[...]".
-        char link[32], target[8];
-        path::format_proc_self_fd(link, sizeof link, held);
-        if (readlink(link, target, sizeof target) > 0 && target[0] != '/') *out = Sys::fail(d::EINVAL_);
-        else if (d::is_read_only_fd(held)) *out = Sys::fail(d::EROFS_);
-        else *out = do_setattrlist(held, a[1], a[2], a[3], a[4]);
-        close(held);
+        *out = fsetattrlist_fd(static_cast<int>(a[0]), a[1], a[2], a[3], a[4]);
         return true;
       }
       bool isat = n == B_setattrlistat;
@@ -4224,13 +4234,16 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (a[2] && a[3] && !vm::range_in_guest(a[2], a[3])) { *out = Sys::fail(d::EFAULT_); return true; }
       char nm[5 + kXattrNameMax + 1];
       if ((e = xattr_name(a[1], nm))) { *out = Sys::fail(e); return true; }
-      ssize_t r;
-      if (n == B_fgetxattr) r = fgetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3]);
-      else {
+      if (n == B_getxattr) {
         if ((e = at(d::AT_FDCWD_, a[0], !(a[5] & 1), hp))) { *out = Sys::fail(e); return true; }
         if (sandbox::host_path_denied(hp, false, "file-read-xattr")) { *out = Sys::fail(d::EPERM_); return true; }
-        r = (a[5] & 1) ? lgetxattr(hp, nm, gp<void>(a[2]), a[3]) : getxattr(hp, nm, gp<void>(a[2]), a[3]);
       }
+      auto fetch = [&]() -> ssize_t {
+        if (n == B_fgetxattr) return fgetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3]);
+        return (a[5] & 1) ? lgetxattr(hp, nm, gp<void>(a[2]), a[3]) : getxattr(hp, nm, gp<void>(a[2]), a[3]);
+      };
+      ssize_t r = fetch();
+      if (r < 0 && errno == EFAULT && a[2] && a[3] && memobj::prepare_write(a[2], a[3])) r = fetch();
       if (r < 0 && (errno == ENODATA || errno == ENOTSUP || errno == EOPNOTSUPP)) { *out = Sys::fail(d::ENOATTR_); return true; }
       *out = host(r);
       return true;
@@ -4249,6 +4262,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       int flags = (a[5] & 2) ? XATTR_CREATE : (a[5] & 4) ? XATTR_REPLACE : 0;
       int r;
       if (n == B_fsetxattr) {
+        if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
         r = fsetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3], flags);
       } else {
@@ -4268,6 +4282,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if ((e = xattr_name(a[1], nm))) { *out = Sys::fail(e); return true; }
       int r;
       if (n == B_fremovexattr) {
+        if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
         r = fremovexattr(static_cast<int>(a[0]), nm);
       } else {
@@ -4569,6 +4584,23 @@ Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_
   uint32_t al[6];
   if (!copy_in(al, alist, sizeof al)) return Sys::fail(d::EFAULT_);
   return do_getattrlist(hp, gpath, al, buf, size, options, -1, dir_only);
+}
+
+Sys fsetattrlist_fd(int fd, uint64_t alist, uint64_t buf, size_t size, uint64_t options) {
+  // The file as it is now, whatever becomes of the number meanwhile.
+  int held = hold_file(fd);
+  if (held < 0) return Sys::fail(d::EBADF_);
+  // Of a file: XNU refuses what is no vnode (a socket, a pipe, a kqueue) before it reads
+  // the list. Those have no path on the host either: /proc names them "kind:[...]".
+  char link[32], target[8];
+  path::format_proc_self_fd(link, sizeof link, held);
+  Sys res;
+  if (readlink(link, target, sizeof target) > 0 && target[0] != '/') res = Sys::fail(d::EINVAL_);
+  else if (sandbox::fd_denied(held, true)) res = Sys::fail(d::EPERM_);
+  else if (d::is_read_only_fd(held)) res = Sys::fail(d::EROFS_);
+  else res = do_setattrlist(held, alist, buf, size, options);
+  close(held);
+  return res;
 }
 
 }  // namespace idroid::trap

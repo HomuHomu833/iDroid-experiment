@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dajiben <yesiliwulan@gmail.com>
+Date: Thu, 24 Dec 2026 09:49:53 +0500
+Subject: [PATCH] kbase: limit command stream waits to reported scoreboard
+ slots
+
+Zircon reports eight slots. A sixteen-slot FLUSH_CACHE2/WAIT sequence fails on that hardware while the same sequence with an eight-slot mask completes. Use CS_FEATURES for both masks.
+
+Upstream-Status: Pending
+Signed-off-by: Dajiben <yesiliwulan@gmail.com>
+---
+ src/panfrost/lib/kmod/kbase_kmod.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index df9edbfb05e81a9f2947f0d7315e219e312c91b2..0a5d0b970974e17ab394258d86e2e2d83b545c77 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -2679,11 +2679,17 @@ kbase_csf_dev_init(struct kbase_kmod_dev *kdev)
+     * 128 registers, 16 scoreboards). Four unpreserved registers, as panthor's firmware
+     * interface reports. */
+    const uint32_t cs_features = streams[0].features;
++   const unsigned scoreboard_slots = (cs_features >> 8) & 0xff;
++   if (!scoreboard_slots || scoreboard_slots > 16) {
++      mesa_loge("kbase: invalid CSF scoreboard slot count (%u)", scoreboard_slots);
++      return false;
++   }
++
+    kdev->csif = (struct drm_panthor_csif_info){
+       .csg_slot_count = req.out.group_num,
+       .cs_slot_count = groups[0].stream_num,
+       .cs_reg_count = (cs_features & 0xff) + 1,
+-      .scoreboard_slot_count = (cs_features >> 8) & 0xff,
++      .scoreboard_slot_count = scoreboard_slots,
+       .unpreserved_cs_reg_count = 4,
+    };
+ 
+@@ -3153,6 +3159,8 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
+    struct kbase_csf_dev *c = kdev->csfq;
+    const unsigned K = kdev->csif.cs_reg_count - 4;
+    const uint64_t A = (uint64_t)K, V = (uint64_t)K + 2;
++   /* v10 can report eight slots. Waiting on absent slots faults the queue. */
++   const uint64_t wait_all = (uint64_t)BITFIELD_MASK(kdev->csif.scoreboard_slot_count) << 16;
+ 
+    uint32_t mask = signal_queue_mask;
+    for (unsigned i = 0; i < nr_calls; i++)
+@@ -3228,8 +3236,8 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
+          return 0;
+       kbase_csf_emit(r, cs_ins(CS_OP_MOVE32, V << 48));
+       kbase_csf_emit(r, cs_ins(CS_OP_FLUSH_CACHE2,
+-                               (V << 40) | (0xffffull << 16) | (1u << 4) | 1u)); /* clean */
+-      kbase_csf_emit(r, cs_ins(CS_OP_WAIT, 0xffffull << 16));
++                               (V << 40) | wait_all | (1u << 4) | 1u)); /* clean */
++      kbase_csf_emit(r, cs_ins(CS_OP_WAIT, wait_all));
+       kbase_csf_emit(r, cs_ins(CS_OP_ERROR_BARRIER, 0));
+       kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (A << 48) | (g->seq_va + q * 64)));
+       kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (V << 48) | 1));

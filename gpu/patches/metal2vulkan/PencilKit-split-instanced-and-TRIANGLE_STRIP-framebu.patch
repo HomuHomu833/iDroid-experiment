@@ -8,19 +8,21 @@ Extend framebuffer-fetch draw splitting to cover instanced draws (excluding pipe
 
 Upstream-Status: Pending
 Signed-off-by: tqmane <nomu78@iwink.jp>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/render.rs     | 41 +++++++++
- .../src/render_encoder.rs                     | 89 +++++++++++++------
- .../metal2vulkan-runtime/src/render_pass.rs   |  6 +-
- .../metal2vulkan-runtime/src/tests/fetch.rs   | 21 +++--
+ .../src/render_encoder.rs                     | 85 +++++++++++++------
+ .../metal2vulkan-runtime/src/render_pass.rs   |  7 +-
+ .../metal2vulkan-runtime/src/tests/fetch.rs   | 32 ++++---
+ .../src/tests/in_place_reads.rs               |  8 +-
  .../src/tests/indirect.rs                     |  1 +
- 5 files changed, 120 insertions(+), 38 deletions(-)
+ 6 files changed, 131 insertions(+), 43 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 1ea0bd91f34fc9dcc0179bd518c2f7cd13f1ab44..b77be80d0402b766691a795c524d4af7b02a7b2c 100644
+index 84d0557115f457e65d43e383d4ed1eb5722411cf..292a52b206e184b071d11f690b70ae35497c028f 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -490,6 +490,8 @@ pub(crate) struct Draws {
+@@ -699,6 +699,8 @@ pub(crate) struct Draws {
      pub(crate) selects_viewport: bool,
      /// The fragment function reads the primitive's index within the draw.
      pub(crate) reads_primitive_id: bool,
@@ -29,7 +31,7 @@ index 1ea0bd91f34fc9dcc0179bd518c2f7cd13f1ab44..b77be80d0402b766691a795c524d4af7
      /// A vertex function reads a draw base, which may be its `[[base_vertex]]`.
      pub(crate) reads_draw_bases: bool,
      /// The push offset of the bit the fragment function keeps its fragments for
-@@ -1971,6 +1973,7 @@ fn draws(
+@@ -2278,6 +2280,7 @@ fn draws(
          .collect::<Vec<_>>();
      let strides = (bindings.iter()).any(|b| matches!(b.stride, BindingStride::PerBind { .. }));
      let divided = (pipeline.vertex_input.bindings.iter()).any(|binding| binding.divisor != 1);
@@ -37,15 +39,15 @@ index 1ea0bd91f34fc9dcc0179bd518c2f7cd13f1ab44..b77be80d0402b766691a795c524d4af7
      // Only a fragment stage states them.
      let mut own_pixel: Vec<u32> = (pipeline.stages.iter())
          .flat_map(|stage| stage.own_pixel_textures.iter().copied())
-@@ -2037,6 +2040,7 @@ fn draws(
-             }),
+@@ -2375,6 +2378,7 @@ fn draws(
+             && pipeline.graphics.tessellation.is_some(),
          selects_viewport: pipeline.graphics.writes_viewport_index,
          reads_primitive_id: pipeline.graphics.reads_primitive_id,
 +        reads_front_facing,
          reads_draw_bases: pipeline
              .dependencies
              .iter()
-@@ -2046,6 +2050,43 @@ fn draws(
+@@ -2384,6 +2388,43 @@ fn draws(
      Ok((draws, (numbered, constexprs)))
  }
  
@@ -90,10 +92,10 @@ index 1ea0bd91f34fc9dcc0179bd518c2f7cd13f1ab44..b77be80d0402b766691a795c524d4af7
  /// per bind: the largest vertex alignment of the attributes it holds, and where they end.
  fn per_bind(pipeline: &RenderPipeline, binding: u32) -> BindingStride {
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9a11799ea 100644
+index e5683f8e4885637458ad9451977bdf26dbffee14..72d5ee23f4cde250ee59828d15f3b571cbcf7980 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -426,7 +426,7 @@ impl Facts {
+@@ -466,7 +466,7 @@ impl Facts {
                  Some(Bound::Buffer { buffer, offset, .. }) => vertex_range(index, buffer, *offset)?,
                  Some(Bound::Bytes(placed, ..)) => (placed.buffer, placed.offset),
                  Some(Bound::Empty) | None => {
@@ -102,7 +104,7 @@ index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9
                  }
              };
              let stride = match stride {
-@@ -3014,7 +3014,7 @@ impl RenderCommandEncoder {
+@@ -3845,7 +3845,7 @@ impl RenderCommandEncoder {
              _ => {
                  return Err(Error::Unsupported(Gap::Draw {
                      kind: DrawKind::FillMode,
@@ -111,17 +113,7 @@ index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9
              }
          };
          Ok(())
-@@ -3415,7 +3415,8 @@ impl RenderCommandEncoder {
-         // after draws whose pipeline carries no rasterization-order flag (a fragment function
-         // that reads no input attachment): their writes need a by-region barrier first.
-         self.pixel_owed = self.in_place_first_pending
--            || (self.pixel_owed && !self.core.raster_order)
-+            // Qualcomm's two-subpass path also needs the by-region barrier between reads.
-+            || (self.pixel_owed && (!self.core.raster_order || self.core.adreno_two_subpasses))
-             || (self.in_place_unflagged && self.core.raster_order);
-         self.pixel_ordered(vk::AccessFlags2::INPUT_ATTACHMENT_READ)?;
-         self.in_place_first_pending = false;
-@@ -4733,12 +4734,14 @@ impl RenderCommandEncoder {
+@@ -5830,8 +5830,8 @@ impl RenderCommandEncoder {
              }
          };
          // Without rasterization ordering, preserve the order of framebuffer fetches, and of the
@@ -132,14 +124,7 @@ index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9
          // Restart before the draw to store and reload the attachments. On Adreno 750 this
          // avoids black edges on in-place reads, without copying attachments per piece.
          // Skip draws whose shaders can observe the split or whose results prevent it.
--        if self.can_upgrade_own_inputs && !draws.in_place_colors.is_empty() {
-+        if self.can_upgrade_own_inputs
-+            && (!draws.in_place_colors.is_empty() || !draws.fetched.is_empty())
-+        {
-             self.ensure_own_inputs(true)?;
-         }
-         let Some(state) = &self.pipeline else {
-@@ -4750,7 +4753,7 @@ impl RenderCommandEncoder {
+@@ -5839,7 +5839,7 @@ impl RenderCommandEncoder {
              && !self.core.raster_order
              && self.pass.samples == vk::SampleCountFlags::TYPE_1
              && !self.results.open()
@@ -148,7 +133,7 @@ index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9
              && draws.planes_fetched.is_empty()
              && !draws.patches
              && !draws.reads_primitive_id
-@@ -4777,11 +4780,16 @@ impl RenderCommandEncoder {
+@@ -5866,11 +5866,16 @@ impl RenderCommandEncoder {
                      ..
                  }
              );
@@ -169,7 +154,7 @@ index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9
                  || !(split_instances || instances.is_some_and(|[count, _]| count == 1)) =>
              {
                  None
-@@ -4792,33 +4800,46 @@ impl RenderCommandEncoder {
+@@ -5881,33 +5886,46 @@ impl RenderCommandEncoder {
              } if !draws.reads_draw_bases && vertex_start.checked_add(vertex_count).is_some() => {
                  Some(vertex_count)
              }
@@ -227,18 +212,19 @@ index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9
                                      ..indices
                                  },
                                  base_vertex,
-@@ -4826,11 +4847,19 @@ impl RenderCommandEncoder {
+@@ -5915,11 +5933,20 @@ impl RenderCommandEncoder {
                          }
                          whole => whole,
                      };
--                    self.draw((topology, restart), piece, Some([1, base + instance]))?;
+-                    self.draw::<true>((topology, restart), piece, Some([1, base + instance]))?;
 +                    if strip && facing_observable && i % 2 == 1 {
 +                        self.set_front_facing_winding(match saved {
 +                            Winding::Clockwise => Winding::CounterClockwise,
 +                            Winding::CounterClockwise => Winding::Clockwise,
 +                        });
 +                    }
-+                    let result = self.draw((topology, restart), piece, Some([1, base + instance]));
++                    let result =
++                        self.draw::<true>((topology, restart), piece, Some([1, base + instance]));
 +                    if self.winding != saved {
 +                        self.set_front_facing_winding(saved);
 +                    }
@@ -250,123 +236,154 @@ index a4443046e6bc34fd1a3f431d1b64b58fab3c602b..a313335b010b199dc1f23f35ba5f79d9
              self.fetch_split_tail = true;
              return Ok(());
          }
-@@ -4980,7 +5009,9 @@ impl RenderCommandEncoder {
-         // (`pixel_regions`), in place or through the feedback loop, else, through the loop, the
+@@ -6102,7 +6129,11 @@ impl RenderCommandEncoder {
+         // (`fetch_regions`), in place or through the feedback loop, else, through the loop, the
          // global one a memory barrier owes; without the loop it copies again what it reads of
          // what the earlier draws left out of date in the shadow.
--        if (!draws.fetched.is_empty() || (self.own_inputs() && !draws.in_place_colors.is_empty()))
+-        if (!draws.fetched.is_empty() || !draws.in_place_colors.is_empty()) && self.drew {
 +        if (!draws.fetched.is_empty()
 +            || (self.own_inputs()
 +                && (!draws.in_place_colors.is_empty() || !draws.in_place_textures.is_empty())))
-             && self.drew
-         {
++            && self.drew
++        {
              self.pixel_owed = true;
-@@ -6993,7 +7024,11 @@ impl RenderCommandEncoder {
-             building.unseen.memory();
-             return;
-         }
--        let resolves = pass.resolving.then(|| pass.resolves()).into_iter().flatten();
-+        let resolves = pass
-+            .resolving
-+            .then(|| pass.resolves())
-+            .into_iter()
-+            .flatten();
-         for texture in (pass.targets().map(|t| &t.texture)).chain(resolves.map(|r| &r.texture)) {
-             match texture.bytes_alone() {
-                 Some(placed) => building.unseen.texture(texture.hazard_id(), placed),
+             self.owed |= !self.fetch_regions();
+             if !self.shadowed.is_empty() {
+@@ -6401,6 +6432,7 @@ impl RenderCommandEncoder {
+             self.in_place_first_pending = false;
+             if clear
+                 || !self.core.raster_order
++                || self.core.separate_input_stores
+                 || self.misses_unflagged && self.in_place.reads_any(self.unflagged)
+             {
+                 self.pixel_owed |= clear;
+@@ -7177,7 +7209,10 @@ impl RenderCommandEncoder {
+             return Ok(false);
+         };
+         let draws = &state.inner.compiled.draws;
+-        let ordered = self.core.tile_image_color_read || self.core.raster_order;
++        // The separate stores subpass still needs an explicit barrier
++        // between fetching draws. A multi-draw leaves no place to record it.
++        let ordered = self.core.tile_image_color_read
++            || (self.core.raster_order && !self.core.separate_input_stores);
+         let in_place = self.attachment_reads(draws)?.in_place;
+         Ok((draws.fetched.iter().chain(&draws.in_place_colors))
+             .any(|&color| !(ordered && in_place.reads_color(color))))
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 4acb919a349d3939c5523e55cd998544341cf054..1724ceae2fb4fac9dbdd274a346eec40fe401cb9 100644
+index 18a1f888467dbe50c9b881cd9584b70016bbed5a..9d09339ee0d6f58f0d2f9f6a83c01b5ad48f0472 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -350,7 +350,8 @@ impl Shape {
-             let mut src_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
-             let mut dst_stage = vk::PipelineStageFlags::FRAGMENT_SHADER
-                 | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
--            let mut src_access = vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
-+            let mut src_access =
-+                vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
-             let mut dst_access = vk::AccessFlags::INPUT_ATTACHMENT_READ
-                 | vk::AccessFlags::COLOR_ATTACHMENT_READ
-                 | vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
-@@ -359,7 +360,8 @@ impl Shape {
-                     | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
-                 src_stage |= ds_stage;
-                 dst_stage |= ds_stage;
--                src_access |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
-+                src_access |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
-+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
-                 dst_access |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
-                     | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
-             }
+@@ -400,7 +400,12 @@ impl Shape {
+             .input_attachments(&inputs)
+             .preserve_attachments(&preserved);
+         let subpasses = [subpass, stores];
+-        let dependencies = [reads, writes, reads.dst_subpass(1)];
++        // The stores follow the drawing subpass's colour reads as well
++        // as its writes. No depth attachment is used in the stores subpass.
++        let stores_after_draws = reads.dst_subpass(1).src_access_mask(
++            vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
++        );
++        let dependencies = [reads, writes, stores_after_draws];
+         let dependency_count = if separate {
+             3
+         } else if self.inputs.is_some() {
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index e14a773a04b7e279222afbb41783e8d5d3c77da8..b05d06945e23cbd91a7384b2d8b3c252e1366b7e 100644
+index 3eab2e896c09293be5e4e7f43d394470921a13af..61bc897e0492c1e515f88d4183283945820a672c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-@@ -78,7 +78,7 @@ pub(crate) mod on_device {
-         /// Through the attachment feedback loop.
-         Loop,
-         /// In place, through the attachment's input attachment.
--        InPlace { ordered: bool },
-+        InPlace { barrier: bool },
-         /// In place, through coherent `VK_EXT_shader_tile_image` reads.
-         TileImage,
-         /// Through a copy into the image's shadow.
-@@ -89,8 +89,8 @@ pub(crate) mod on_device {
-         fn name(self) -> &'static str {
-             match self {
-                 Form::Loop => "the feedback loop",
--                Form::InPlace { ordered: true } => "the ordered input attachment, in place",
--                Form::InPlace { ordered: false } => "the input attachment, in place",
-+                Form::InPlace { barrier: false } => "the ordered input attachment, in place",
-+                Form::InPlace { barrier: true } => "the input attachment with per-draw barriers",
-                 Form::TileImage => "shader tile image, in place",
-                 Form::Copy => "copies into the shadow",
-             }
-@@ -101,12 +101,15 @@ pub(crate) mod on_device {
-     /// device without the loop, the input attachment usage, where the read may go in place
-     /// (`inputs`).
-     fn form(device: &Device, looped: bool, inputs: bool) -> Form {
-+        // Qualcomm's two-subpass path keeps a by-region barrier between reads
-+        // even when the driver offers rasterization order.
-+        let in_place = Form::InPlace {
-+            barrier: !device.core().raster_order || device.core().adreno_two_subpasses,
-+        };
+@@ -16,20 +16,20 @@ pub(crate) mod on_device {
+         each_device, each_device_and_without, each_device_with, Without,
+     };
+     use crate::tests::draw::on_device::{
+-        Buffers, SIDE, descriptor, examples, floats, library, read, readable, run, state,
++        descriptor, examples, floats, library, read, readable, run, state, Buffers, SIDE,
+     };
+     use crate::tests::indirect::on_device::{commands, each_form, ok};
+     use crate::tests::labels::Label;
+     use crate::texture::TextureObject;
+     use crate::{
+-        Buffer, BufferLayout, ClearColor, ColorAttachmentDescriptor, CommandQueue, Device, DeviceOptions, DrawKind, Error,
+-        ExportHandle, FunctionDescriptor, Gap, IndexBuffer, IndexClass, IndexType, IndirectCommandBufferDescriptor,
+-        IndirectCommandType, Instance, Library, LoadAction, MemoryClass, PixelFormat, PlaneSpec,
+-        PrimitiveType, Refusal, Region, RenderPassDescriptor, RenderPipelineDescriptor,
+-        StageSource, SurfaceForm, SurfaceSpec, Texture, TextureDescriptor, TexturePlace,
+-        TextureType, TextureUsage, VisibilityResultMode,
++        Buffer, BufferLayout, ClearColor, ColorAttachmentDescriptor, CommandQueue, Device,
++        DeviceOptions, DrawKind, Error, ExportHandle, FunctionDescriptor, Gap, IndexBuffer,
++        IndexClass, IndexType, IndirectCommandBufferDescriptor, IndirectCommandType, Instance,
++        Library, LoadAction, MemoryClass, PixelFormat, PlaneSpec, PrimitiveType, Refusal, Region,
++        RenderPassDescriptor, RenderPipelineDescriptor, StageSource, SurfaceForm, SurfaceSpec,
++        Texture, TextureDescriptor, TexturePlace, TextureType, TextureUsage, VisibilityResultMode,
+     };
+-    use metal2vulkan_devtools::{AssembleError, engine_dir, llvm_assemble_text};
++    use metal2vulkan_devtools::{engine_dir, llvm_assemble_text, AssembleError};
+ 
+     /// The draw counts of the passes, each over a target of its own.
+     const DRAWS: [u32; 2] = [1, 4];
+@@ -110,7 +110,11 @@ pub(crate) mod on_device {
          match (device.core().tile_image_color_read, looped, inputs) {
              (true, _, true) => Form::TileImage,
              (_, true, _) => Form::Loop,
--            (_, false, true) => Form::InPlace {
--                ordered: device.core().raster_order,
--            },
-+            (_, false, true) => in_place,
+-            (_, false, true) if device.core().raster_order => Form::Ordered,
++            (_, false, true)
++                if device.core().raster_order && !device.core().separate_input_stores =>
++            {
++                Form::Ordered
++            }
+             (_, false, true) => Form::InPlace,
              (_, false, false) => Form::Copy,
          }
+@@ -1479,10 +1483,16 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
+             );
+             assert_eq!(counted.copies, 0, "{name}");
+             assert_eq!(counted.interrupts, 0, "{name}");
+-            // The clear's alone: no fragment wrote it, so the pipeline's order does not reach it.
++            // An ordered input needs the clear's barrier. The separate
++            // stores path also orders each later read with a barrier.
++            let barriers = if ordered && device.core().separate_input_stores {
++                u64::from(draws)
++            } else {
++                u64::from(ordered)
++            };
+             assert_eq!(
+                 counted.in_pass_barriers,
+-                u64::from(ordered),
++                barriers,
+                 "{name}: {draws} draws' barriers inside the rendering"
+             );
+             let bytes = read(&color, 4);
+diff --git a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
+index 4c05acc338595ccd0de45699b9f32b875daa6285..868843b71272fb4dca6c139f6be6fe5e5a03ab09 100644
+--- a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
++++ b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
+@@ -36,7 +36,7 @@ mod on_device {
+         let row = core
+             .raster_order_writes_row
+             .load(std::sync::atomic::Ordering::Relaxed);
+-        core.raster_order && !core.raster_order_writes && !row
++        core.raster_order && !core.separate_input_stores && !core.raster_order_writes && !row
      }
-@@ -271,8 +274,8 @@ pub(crate) mod on_device {
-                 },
-                 u64::from(draws),
-             ),
--            // Without rasterization order every draw pays a barrier.
--            Form::InPlace { ordered: false } => (
-+            // Every draw pays a barrier without rasterization order or with two subpasses.
-+            Form::InPlace { barrier: true } => (
-                 Counted {
-                     barriers: later,
-                     in_place_reads: later,
-@@ -283,7 +286,7 @@ pub(crate) mod on_device {
-             ),
-             // An ordered input attachment pays only for the load. A coherent tile-image
-             // read needs no barrier. Neither adds a barrier beyond the first draw.
--            Form::InPlace { ordered: true } | Form::TileImage => (
-+            Form::InPlace { barrier: false } | Form::TileImage => (
-                 Counted {
-                     in_place_reads: later,
-                     ..none
+ 
+     /// Runs `body`, told whether a read in place needs no barrier ([`orders`]), as `device`'s driver
+@@ -157,11 +157,7 @@ mod on_device {
+                      store subpasses {stores}, restarts {restarts}, {wrong} pixels differ"
+                 );
+                 assert_eq!(reads, u64::from(WIDTH * WIDTH), "{name}");
+-                assert_eq!(
+-                    barriers,
+-                    if orders(&device) { 1 } else { reads },
+-                    "{name}"
+-                );
++                assert_eq!(barriers, if orders(&device) { 1 } else { reads }, "{name}");
+                 assert_eq!(wrong, 0, "{name}: the read after the write at each pixel");
+             },
+         );
 diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-index b16723f223d13213380acc3bd417bd65bf3f0a92..029e3b7878e10cf660582fd16e8613239c3a43ef 100644
+index a973df30175420e3a0de5dd7e8df8dbaaf4a6fd6..355c8e80d5536c44dc8b8f4d83bca4db0abf9a42 100644
 --- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-@@ -132,6 +132,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
-         control_point_index_type: metal2vulkan::metal::TessellationControlPointIndexType::None,
+@@ -163,6 +163,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
+         patch_records: false,
          selects_viewport: false,
          reads_primitive_id: false,
 +        reads_front_facing: false,

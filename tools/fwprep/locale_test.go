@@ -369,3 +369,53 @@ func TestPhoneSalesRegion(t *testing.T) {
 		check(other, false)
 	}
 }
+
+func TestApplyLocaleAfterAccessibilityFailure(t *testing.T) {
+	for _, action := range []string{"revert", "retry"} {
+		t.Run(action, func(t *testing.T) {
+			root := t.TempDir()
+			prefs := filepath.Join(root, "private/var/mobile/Library/Preferences")
+			global := filepath.Join(prefs, ".GlobalPreferences.plist")
+			ax := filepath.Join(prefs, "com.apple.Accessibility.plist")
+			old := localeSettings{Locale: "en_US", Hour24: "yes", BoldText: "no", ReduceTransparency: "yes"}
+			if err := applyLocale(root, old); err != nil {
+				t.Fatal(err)
+			}
+			if err := mergePlist(global, map[string]any{"AppleLocale": "fr_FR"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ax, []byte("bplist00 not really"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			update := localeSettings{Hour24: "no", BoldText: "yes", ReduceTransparency: "no"}
+			if err := applyLocale(root, update); err == nil {
+				t.Fatal("expected accessibility merge to fail")
+			}
+			if got := readDict(t, global)["AppleICUForce24HourTime"]; got != false {
+				t.Fatalf("clock change did not reach global preferences: %v", got)
+			}
+			if err := writePlist(ax, map[string]any{"EnhancedTextLegibilityEnabled": false, "EnhancedBackgroundContrastEnabled": true}); err != nil {
+				t.Fatal(err)
+			}
+			want := old
+			if action == "retry" {
+				// The guest changed the clock after the successful global merge.
+				if err := mergePlist(global, map[string]any{"AppleICUForce24HourTime": true, "AppleICUForce12HourTime": false}); err != nil {
+					t.Fatal(err)
+				}
+				want = update
+				want.Locale = old.Locale
+			}
+			if err := applyLocale(root, want); err != nil {
+				t.Fatal(err)
+			}
+			if doc := readDict(t, global); doc["AppleICUForce24HourTime"] != true || doc["AppleICUForce12HourTime"] != false || doc["AppleLocale"] != "fr_FR" {
+				t.Errorf("global preferences after %s: %#v", action, doc)
+			}
+			if doc := readDict(t, ax); doc["EnhancedTextLegibilityEnabled"] != (want.BoldText == "yes") ||
+				doc["EnhancedBackgroundContrastEnabled"] != (want.ReduceTransparency == "yes") {
+				t.Errorf("accessibility after %s: %#v", action, doc)
+			}
+		})
+	}
+}

@@ -12,16 +12,17 @@ reference or the queue could check encoder lifetimes.
 
 Upstream-Status: Inappropriate [test fixtures for iDroid render pass patches]
 Signed-off-by: Everett <everettjf@live.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/tests/queue_tests.mm | 2 ++
  guest/bundle/tests/shell_tests.mm | 2 ++
  2 files changed, 4 insertions(+)
 
 diff --git a/guest/bundle/tests/queue_tests.mm b/guest/bundle/tests/queue_tests.mm
-index b74299d38a8a1e864db326aa8f4ce74af3b96c9f..a4622446c6eea6b9676f784cabcae35322c8a041 100644
+index 85e32c3902b17e4f7ae6c9b7fcb56d3ed5ba4c7e..00bd09eaadb8f133f4520432837ebe2297a4741a 100644
 --- a/guest/bundle/tests/queue_tests.mm
 +++ b/guest/bundle/tests/queue_tests.mm
-@@ -65,6 +65,8 @@ - (dispatch_queue_t)completionQueue;
+@@ -69,6 +69,8 @@ - (dispatch_queue_t)completionQueue;
  @end
  
  @implementation QueueTestHandle
@@ -31,10 +32,10 @@ index b74299d38a8a1e864db326aa8f4ce74af3b96c9f..a4622446c6eea6b9676f784cabcae353
  
  // A handle that answers its pixel format, as a fill from a color asks the texture's.
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 9e491cb10546ef8e9464f57f34e1bba31f141a8a..9f8bfed371c901bce3fd26068bb1f25536f57270 100644
+index 8e34db8a2a9431b0416d65c6713d4e7ad8514d06..057ec8104a459e54faaf8b1325b58ac3a0f5fa95 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -122,6 +122,8 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt
+@@ -129,6 +129,8 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt
  
  @implementation TestHandle
  - (MTLPixelFormat)pixelFormat { return MTLPixelFormatBGRA8Unorm; }

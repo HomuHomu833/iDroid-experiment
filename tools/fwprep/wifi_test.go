@@ -394,3 +394,80 @@ func TestSyncWifiServiceSkipsMissingAndNonEn0Services(t *testing.T) {
 		t.Fatalf("ServiceOrder = %#v, want %#v", order, want)
 	}
 }
+
+func TestWifiRemoveAcrossSets(t *testing.T) {
+	networkSet := func(withWifi bool) map[string]any {
+		links := map[string]any{
+			"real": map[string]any{"__LINK__": "/NetworkServices/real"},
+			"vpn":  map[string]any{"__LINK__": "/NetworkServices/vpn"},
+		}
+		order := []any{"vpn", "real"}
+		if withWifi {
+			links[wifiServiceID] = map[string]any{"__LINK__": "/NetworkServices/" + wifiServiceID}
+			order = []any{wifiServiceID, "vpn", wifiServiceID, "real"}
+		}
+		return map[string]any{"Network": map[string]any{
+			"Service": links,
+			"Global":  map[string]any{"IPv4": map[string]any{"ServiceOrder": order}},
+		}}
+	}
+	for _, tc := range []struct {
+		name, current string
+		registered    bool
+	}{
+		{"registered in both", "/Sets/B", true},
+		{"only inactive references remain", "/Sets/B", false},
+		{"malformed current set", "/Sets/broken", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, scPrefsRelPath)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			services := map[string]any{
+				"real": map[string]any{"Proxies": map[string]any{"HTTPProxy": "192.0.2.10"}},
+				"vpn":  map[string]any{},
+			}
+			if tc.registered {
+				services[wifiServiceID] = map[string]any{}
+			}
+			sets := map[string]any{"A": networkSet(true), "B": networkSet(tc.registered), "broken": "invalid"}
+			want := map[string]any{"CurrentSet": tc.current, "NetworkServices": services, "Sets": sets}
+			if err := writePlist(path, want); err != nil {
+				t.Fatal(err)
+			}
+			if tc.current == "/Sets/B" {
+				delete(services, wifiServiceID)
+				sets["A"], sets["B"] = networkSet(false), networkSet(false)
+			}
+			for attempt := 1; attempt <= 2; attempt++ {
+				before, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := wifiCmd([]string{"-root", root, "-remove"}); err != nil {
+					t.Fatal(err)
+				}
+				after, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (attempt == 2 || tc.current == "/Sets/broken") && !os.SameFile(before, after) {
+					t.Fatal("no-op removal rewrote preferences")
+				}
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got map[string]any
+				if _, err := plist.Unmarshal(raw, &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("after removal %d got %#v, want %#v", attempt, got, want)
+				}
+			}
+		})
+	}
+}

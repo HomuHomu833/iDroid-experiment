@@ -100,6 +100,18 @@ public final class MacDesktopTest {
         checkEq(MacDesktop.panelSpec(MacDesktop.resolvePanelGeometry(desktopOn, false, 1440, 1800, 2880, 320)),
                 "1920x1080@160", "desktop mode overrides local cap");
 
+        // Portrait changes only the local dimensions, never the chosen DPI or the
+        // effective geometry of Desktop-on-a-computer or an external monitor.
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(1440, 1800, 2880, 320, true)),
+                "900x1440@144", "portrait local cap");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(0, 1800, 2880, 320, true)),
+                "1600x2560@320", "portrait AUTO preserves DPI");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolvePanelGeometry(localOff, false, 1440, 1800, 2880, 320, true)),
+                "900x1440@144", "portrait on local display");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolvePanelGeometry(localOff, true, 1440, 3840, 2160, 300, true)),
+                "2560x1440@300", "external display overrides portrait");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolvePanelGeometry(desktopOn, false, 1440, 1800, 2880, 320, true)),
+                "1920x1080@160", "Desktop overrides portrait");
         // Chooser deduplication and selection on different display sizes
         int[] allCaps = {0, 1920, 1600, 1440, 1280};
         int[] tabletChoices = MacDesktop.localResolutionChoiceCaps(allCaps, 1800, 2880, 320);

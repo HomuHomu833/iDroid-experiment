@@ -5,14 +5,19 @@
 // container keeps the original own container, acts only as a sandbox extension, and leaves a
 // third container denied.
 //   scripts/test-host.sh
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+#include "../../kernel/darwin.h"
+#include "../../kernel/path.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/sandbox.h"
 #include "../../kernel/shm.h"
@@ -40,6 +45,14 @@ void logf(const char* fmt, ...) {
 
 namespace idroid::trap {
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  memcpy(dst, reinterpret_cast<const void*>(src), n);
+  return true;
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  memcpy(reinterpret_cast<void*>(dst), src, n);
+  return true;
+}
 }  // namespace idroid::trap
 
 using namespace idroid;
@@ -222,6 +235,105 @@ int main() {
   check(sandbox::issue_extension("com.apple.sandbox.container", 0, over_dir, 0, pid, over_tok,
                                  sizeof over_tok) != 0,
         "over-limit container subject is rejected at issue");
+
+  // macOS SIP write protection: sandbox queries and write enforcement paths agree even for root.
+  {
+    const char* tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+    char root_dir[path::kMax];
+    snprintf(root_dir, sizeof root_dir, "%s/owncontainertest.XXXXXX", tmp);
+    if (!mkdtemp(root_dir)) {
+      fprintf(stderr, "FAIL create temporary guest root for SIP test (%s)\n", strerror(errno));
+      ++failures;
+    } else {
+      char lib_dir[path::kMax], apple_dir[path::kMax], xp_file[path::kMax];
+      char app_dir[path::kMax], app_file[path::kMax];
+      snprintf(lib_dir, sizeof lib_dir, "%s/Library", root_dir);
+      snprintf(apple_dir, sizeof apple_dir, "%s/Library/Apple", root_dir);
+      snprintf(xp_file, sizeof xp_file, "%s/Library/Apple/XProtect.meta.plist", root_dir);
+      snprintf(app_dir, sizeof app_dir, "%s/Applications", root_dir);
+      snprintf(app_file, sizeof app_file, "%s/Applications/writable", root_dir);
+      mkdir(lib_dir, 0755);
+      mkdir(apple_dir, 0755);
+      mkdir(app_dir, 0755);
+      int fd = open(xp_file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      int app_fd = open(app_file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      check(fd >= 0 && app_fd >= 0, "seed SIP and writable test files on host");
+      if (fd >= 0) (void)darwin::set_guest_mode(nullptr, fd, 0644);
+      if (app_fd >= 0) (void)darwin::set_guest_mode(nullptr, app_fd, 0644);
+      path::set_root(root_dir);
+      darwin::g_macos_ssv = true;
+      static constexpr char kXP[] = "/Library/Apple/XProtect.meta.plist";
+      static constexpr char kXPUpdate[] = "/private/var/protected/xprotect/XProtect.bundle";
+      static constexpr char kSealed[] = "/System/Library/CoreServices/Finder.app";
+      check(sandbox::guest_path_denied(kXP, true), "root guest write denied on /Library/Apple");
+      check(sandbox::guest_path_denied(kXPUpdate, true),
+            "root guest write denied on /private/var/protected/xprotect");
+      check(!sandbox::guest_path_denied(kXP, false), "root guest read allowed on /Library/Apple");
+      check(sandbox::host_path_denied(xp_file, true), "root host write denied on /Library/Apple");
+      check(!sandbox::host_path_denied(xp_file, false), "root host read allowed on /Library/Apple");
+      check(sandbox::fd_denied(fd, true), "root fd write denied on /Library/Apple");
+      check(!sandbox::fd_denied(fd, false), "root fd read allowed on /Library/Apple");
+      check(sandbox::check_path_for_pid(pid, kXP, true) == sandbox::CheckResult::kDeny,
+            "check_path_for_pid denies write on /Library/Apple");
+      check(sandbox::check_path_for_pid(0, kXPUpdate, true) == sandbox::CheckResult::kDeny,
+            "check_path_for_pid denies write on /private/var/protected/xprotect");
+      check(sandbox::check_path_for_pid(pid, kXP, false) == sandbox::CheckResult::kAllow,
+            "check_path_for_pid allows read on /Library/Apple");
+      check(sandbox::check_path_for_pid(pid, kSealed, true) == sandbox::CheckResult::kDeny,
+            "check_path_for_pid denies write on sealed /System path");
+      check(!sandbox::guest_path_denied(kSealed, true),
+            "sealed /System path left to is_read_only_host_path (EROFS)");
+      check(!sandbox::guest_path_denied("/private/var/protected/other", true),
+            "non-xprotect /private/var/protected path stays writable for root");
+      char rw_tok[sandbox::kMaxTokenLen];
+      check(sandbox::issue_extension("com.apple.app-sandbox.read-write", 0, kXP, 0, pid, rw_tok,
+                                     sizeof rw_tok) == darwin::EPERM_,
+            "issuing read-write extension for /Library/Apple returns EPERM");
+      if (fd >= 0 && app_fd >= 0) {
+        // Actual metadata mutation through B_fsetattrlist must be denied on SIP-protected paths
+        // without leaking the held descriptor, while remaining allowed on writable paths.
+        uint32_t al[6] = {5 /*ATTR_BIT_MAP_COUNT*/, 0x20000u /*ATTR_CMN_ACCESSMASK*/, 0, 0, 0, 0};
+        uint32_t new_mode = 0600u;
+        int probe_before = dup(fd);
+        if (probe_before >= 0) close(probe_before);
+        trap::Sys sip_res = trap::fsetattrlist_fd(
+            fd, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(&new_mode),
+            sizeof new_mode, 0);
+        int probe_after = dup(fd);
+        if (probe_after >= 0) close(probe_after);
+        struct stat xp_st{};
+        bool xp_unchanged = fstat(fd, &xp_st) == 0;
+        if (xp_unchanged) {
+          darwin::apply_guest_mode(xp_st, nullptr, fd);
+          xp_unchanged = (xp_st.st_mode & 07777) == 0644;
+        }
+        check(sip_res.err == darwin::EPERM_ && xp_unchanged && probe_before == probe_after,
+              "fsetattrlist denies root mode mutation on /Library/Apple without leaking fd");
+
+        trap::Sys ok_res = trap::fsetattrlist_fd(
+            app_fd, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(&new_mode),
+            sizeof new_mode, 0);
+        struct stat app_st{};
+        bool app_changed = fstat(app_fd, &app_st) == 0;
+        if (app_changed) {
+          darwin::apply_guest_mode(app_st, nullptr, app_fd);
+          app_changed = (app_st.st_mode & 07777) == 0600;
+        }
+        check(ok_res.err == 0 && app_changed,
+              "fsetattrlist allows root mode mutation on writable /Applications path");
+      }
+      darwin::g_macos_ssv = false;
+      if (app_fd >= 0) close(app_fd);
+      if (fd >= 0) close(fd);
+      unlink(app_file);
+      unlink(xp_file);
+      rmdir(app_dir);
+      rmdir(apple_dir);
+      rmdir(lib_dir);
+      rmdir(root_dir);
+    }
+  }
 
   if (failures) {
     printf("%d checks failed\n", failures);

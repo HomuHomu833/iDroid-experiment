@@ -139,6 +139,12 @@ function answers(comments, env) {
     return triageComments(comments, env).filter(comment => !isStaleComment(comment));
 }
 
+function completedAnswers(comments, env) {
+    // A pending comment is an attempt whose closing failed. A retry finishes that round.
+    const pending = new RegExp(`^${marker('[a-f0-9]{64}', 'pending')}$`, 'm');
+    return answers(comments, env).filter(comment => !pending.test(comment.body));
+}
+
 function hasTriage(comments, id, env) {
     return triageComments(comments, env).some(comment =>
         comment.body.includes(marker(id)) || comment.body.includes(marker(id, 'closed')));
@@ -146,6 +152,12 @@ function hasTriage(comments, id, env) {
 
 function pendingTriage(comments, id, env) {
     return triageComments(comments, env).find(comment => comment.body.includes(marker(id, 'pending')));
+}
+
+function logPrefix(filename) {
+    if (filename === 'ikernel.log') return /^ikernel:\s+\S/;
+    if (filename === 'gpu-probe.log') return /^(gpu-host|libidroid_vulkan):\s+\S/;
+    return null;
 }
 
 // LogShare.excerpt emits up to 100 lines per section. A heading or one quoted error
@@ -157,9 +169,7 @@ function containsLogs(body) {
     for (const line of body.split(/\r?\n/)) {
         const text = line.trim();
         if (text.startsWith('--- ')) {
-            if (text === '--- ikernel.log ---') prefix = /^ikernel:\s+\S/;
-            else if (text === '--- gpu-probe.log ---') prefix = /^(gpu-host|libidroid_vulkan):\s+\S/;
-            else prefix = null;
+            prefix = logPrefix(/^--- (\S+) ---$/.exec(text)?.[1]);
             remaining = 100;
             matches = 0;
         } else if (prefix && remaining > 0) {
@@ -177,9 +187,39 @@ function rawKernelLog(text) {
     return lines.length === 3 && lines.every(line => /^ikernel:\s+\S/.test(line));
 }
 
+// Reporters also put a filename on its own line just above a fenced excerpt.
+// Only count diagnostics inside the same complete block.
+function fencedLog(text) {
+    let fence, prefix, remaining, matches;
+    for (const line of (text ?? '').split(/\r?\n/)) {
+        const content = line.trim();
+        const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fence) {
+            if (marker && marker[1].startsWith(fence) && /^[ \t]*$/.test(marker[2])) {
+                if (remaining >= 0 && matches >= 2) return true;
+                fence = prefix = null;
+            } else if (--remaining >= 0 && prefix?.test(content)) {
+                matches++;
+            }
+        } else if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+            fence = marker[1];
+            remaining = 100;
+            matches = 0;
+        } else if (content) {
+            const heading = /^`([^`]+)`(?:\s+\(tail(?:, [^()]+)?\))?$/.exec(content);
+            prefix = logPrefix(heading?.[1]);
+        }
+    }
+    return false;
+}
+
 function hasLogs(issue, comments) {
-    return containsLogs(issue.body) || rawKernelLog(parseFields(issue.body).logs)
-        || authorComments(issue, comments).some(comment => containsLogs(comment.body) || rawKernelLog(comment.body));
+    if (containsLogs(issue.body)) return true;
+    const logs = fieldValue(issue.body, FIELDS.logs);
+    // Only the fenced check needs to see a closing delimiter beyond the snapshot limit.
+    return rawKernelLog(clip(logs, MAX_COMMENT_CONTEXT)) || fencedLog(logs)
+        || authorComments(issue, comments).some(comment =>
+            containsLogs(comment.body) || rawKernelLog(comment.body) || fencedLog(comment.body));
 }
 
 // Separate uploads often arrive alphabetically, putting ikernel.log and
@@ -200,13 +240,18 @@ function attachments(issue, comments) {
     return unique.sort((a, b) => attachmentPriority(a) - attachmentPriority(b)).slice(0, MAX_ATTACHMENTS);
 }
 
+function fieldValue(body, heading) {
+    const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`^###[ \\t]*${escaped}[ \\t]*$([\\s\\S]*?)(?=^###\\s|(?![\\s\\S]))`, 'm').exec(body || '');
+    const value = match ? match[1].trim() : '';
+    return value && value !== '_No response_' ? value : null;
+}
+
 function parseFields(body) {
     const fields = {};
     for (const [key, heading] of Object.entries(FIELDS)) {
-        const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const match = new RegExp(`^###[ \\t]*${escaped}[ \\t]*$([\\s\\S]*?)(?=^###\\s|(?![\\s\\S]))`, 'm').exec(body || '');
-        const value = match ? match[1].trim() : '';
-        fields[key] = value && value !== '_No response_' ? clip(value, MAX_COMMENT_CONTEXT) : null;
+        const value = fieldValue(body, heading);
+        fields[key] = value ? clip(value, MAX_COMMENT_CONTEXT) : null;
     }
     return fields;
 }
@@ -251,7 +296,7 @@ function skipReason(issue, comments, { skipError = false, env = process.env, tim
     const exempt = exemptReason(issue, comments, timeline);
     if (exempt) return exempt;
     if (skipError && labelNames(issue).includes(TRIAGE_LABELS.error.name)) return `it has the ${TRIAGE_LABELS.error.name} label`;
-    if (answers(comments, env).length >= MAX_ROUNDS) return `it was triaged ${MAX_ROUNDS} times already`;
+    if (completedAnswers(comments, env).length >= MAX_ROUNDS) return `it was triaged ${MAX_ROUNDS} times already`;
     if (issue.state !== 'open') return reopenable(issue, comments, env, timeline) ? null : 'it is closed';
     return null;
 }
@@ -492,8 +537,7 @@ function releaseReason(issue, comments, release, env) {
     if (!version) return 'its form gives no readable version';
     if (!olderThan(version, release.tag)) return `it was reported on ${release.tag} or later`;
     if (!hasLogs(issue, comments)) return 'it has no logs';
-    // A pending comment is an attempt whose closing failed, not an answer: a retry finishes it.
-    const triaged = answers(comments, env).filter(comment => !/:pending -->/.test(comment.body));
+    const triaged = completedAnswers(comments, env);
     if (!triaged.length) return 'the bot never triaged it';
     const published = Date.parse(release.published_at || 0);
     if (triaged.some(comment => Date.parse(comment.created_at || 0) >= published)) return `it was triaged since ${release.tag}`;
@@ -1152,7 +1196,7 @@ function reopenReason(thread, env) {
     if (!closedByBot(issue, env)) return 'the bot did not close it';
     const last = triageComments(comments, env)[0];
     if (!last || !isStaleComment(last)) return 'the stale rule did not close it';
-    if (!projectAnswered(comments) && answers(comments, env).length < MAX_ROUNDS && hasLogs(issue, comments)) {
+    if (!projectAnswered(comments) && completedAnswers(comments, env).length < MAX_ROUNDS && hasLogs(issue, comments)) {
         return 'triage answers the reply';
     }
     const exempt = exemptReason(issue, comments, timeline, { projectThreads: true });

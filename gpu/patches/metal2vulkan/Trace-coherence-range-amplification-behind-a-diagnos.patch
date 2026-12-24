@@ -18,6 +18,7 @@ D3D11 test Label import is excluded.
 
 Upstream-Status: Pending
 Signed-off-by: basic049 <198170029+basic049@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/Cargo.toml       |   4 +
  crates/metal2vulkan-runtime/README.md        |  11 ++
@@ -40,10 +41,10 @@ index 95e7e64967b38547417f2d96b09555f0a9ebb62d..5f823ce3779e9274b792e68f5930bd4c
  # The Vulkan API. Nothing is linked at build time: the instance opens the loader with `dlopen`.
  ash = { workspace = true, features = ["std", "loaded"] }
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index da3990336a15f14aa5b64abdeeeee815e65aafa4..43d7aea0b2209e627d2ec150fa22d8bb83b17f0f 100644
+index 9e7094d213c6cf52eeed5befbff40ca50c1ce6a8..16b52370e1f727f37a2eb0a1537a0234c335d476 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -871,6 +871,17 @@ the host time inside the calls, read at each call and its return. These are the
+@@ -1051,6 +1051,17 @@ the host time inside the calls, read at each call and its return. These are the
  measures; Metal has no counterpart. On a device whose Shared type is host-coherent all eleven stay
  0, and no clock is read for them.
  
@@ -62,7 +63,7 @@ index da3990336a15f14aa5b64abdeeeee815e65aafa4..43d7aea0b2209e627d2ec150fa22d8bb
  through an address needs a binding or a declaration covering its buffer or block. Otherwise
  the runtime has no range to flush or invalidate. The consumer manages its own host accesses.
 diff --git a/crates/metal2vulkan-runtime/src/coherence.rs b/crates/metal2vulkan-runtime/src/coherence.rs
-index cfd1a2abef0cfd558842fade58e7ede1f26fd685..34fdda2b29477434dac3a1a2d9697789124f3e01 100644
+index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7a39ab6f1 100644
 --- a/crates/metal2vulkan-runtime/src/coherence.rs
 +++ b/crates/metal2vulkan-runtime/src/coherence.rs
 @@ -79,11 +79,41 @@ const ON_STACK: usize = 8;

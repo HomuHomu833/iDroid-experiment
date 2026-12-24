@@ -16,10 +16,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 44 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index e4ede2209ebd57071e7ec25aa0ffb2e592954485..c4ae5cce58dc80f619ce4e088e02f842a6cda4a0 100644
+index 178990d95f0c8b0eefe44550d41140359d009e62..8dc4c55b8c561ecb3be9ed457909997069ab5175 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -3533,24 +3533,50 @@ impl RenderCompiled {
+@@ -3976,24 +3976,50 @@ impl RenderCompiled {
                  vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT,
              ),
          });
@@ -81,7 +81,7 @@ index e4ede2209ebd57071e7ec25aa0ffb2e592954485..c4ae5cce58dc80f619ce4e088e02f842
      }
  }
  
-@@ -3609,6 +3635,13 @@ fn stage_module(
+@@ -4052,6 +4078,13 @@ fn stage_module(
      // translator's are, for the features device creation enabled.
      let module = unsafe { core.device.create_shader_module(&info, None) }
          .map_err(Error::vulkan("vkCreateShaderModule"))?;

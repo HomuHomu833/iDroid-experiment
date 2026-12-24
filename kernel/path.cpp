@@ -13,10 +13,12 @@
 #endif
 #include <string>
 #include <string_view>
+#include <vector>
 #include <sys/file.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
 #include <cstdlib>
+#include <vector>
 
 #include <cstring>
 #include <sys/stat.h>
@@ -584,13 +586,17 @@ int publish_blob(int fd, const char* src, const char* dst) {
   return error;
 }
 
-}  // namespace
+bool in_guest_root(const char* p) {
+  return g_root_len && strncmp(p, g_root, g_root_len) == 0 && p[g_root_len] == '/';
+}
 
 bool jb_rootless_path(const char* p) {
-  if (!g_root_len || strncmp(p, g_root, g_root_len) || p[g_root_len] != '/') return false;
+  if (!in_guest_root(p)) return false;
   const char* rel = p + g_root_len;
   return strncmp(rel, "/private/var/jb", 15) == 0 && (rel[15] == 0 || rel[15] == '/');
 }
+
+}  // namespace
 
 bool link_partner(const char* body, char* name) {
   char second[256], first[256];
@@ -668,14 +674,147 @@ int rename_linked(const char* from, const char* to, unsigned flags) {
   return error;
 }
 
-// Android SELinux denies file:link on app_data_file. Publish a sibling copy atomically
-// so extraction and backup tools can read the result without losing EEXIST semantics.
-int copy_denied_link(const char* src, const char* dst) {
-  struct stat dst_st;
-  if (lstat(dst, &dst_st) == 0) return EEXIST;
+namespace {
+
+// Matches target-derived sibling temp filenames used for atomic no-clobber publication
+// (`<dst>.tmp`, `<dst>.<suffix>.tmp`, `.<dst>.tmp`, or `.<dst>.<suffix>.tmp` -> `<dst>`).
+bool target_derived_tmp_name(std::string_view src_name, std::string_view dst_name) {
+  if (dst_name.empty() || dst_name == "." || dst_name == "..") return false;
+  if (dst_name.ends_with(".tmp") || !src_name.ends_with(".tmp")) return false;
+  std::string_view stem = src_name.substr(0, src_name.size() - 4);
+  auto matches = [&](std::string_view candidate) {
+    if (candidate == dst_name) return true;
+    if (candidate.size() <= dst_name.size() + 1) return false;
+    if (!candidate.starts_with(dst_name) || candidate[dst_name.size()] != '.') return false;
+    std::string_view suffix = candidate.substr(dst_name.size() + 1);
+    return !suffix.empty() && suffix.front() != '.' && suffix.back() != '.';
+  };
+  if (matches(stem)) return true;
+  return dst_name.front() != '.' && stem.starts_with('.') && matches(stem.substr(1));
+}
+
+bool staged_tmp_publish_link(const char* src, const char* dst) {
+  if (!in_guest_root(src) || !in_guest_root(dst)) return false;
+  if (webkit_cache_dir(src + g_root_len)) return false;
+  const char* src_slash = strrchr(src, '/');
+  const char* dst_slash = strrchr(dst, '/');
+  if (!src_slash || !dst_slash) return false;
+  const size_t dir_len = static_cast<size_t>(src_slash - src);
+  if (dir_len != static_cast<size_t>(dst_slash - dst) || memcmp(src, dst, dir_len) != 0)
+    return false;
+  return target_derived_tmp_name(src_slash + 1, dst_slash + 1);
+}
+
+// On macOS, BOMCopier (installd / ditto) stages framework symlinks (.BC.D_*) and payload
+// files (.BC.T_*) under a temporary ".BC.*" name in the destination directory and publishes
+// them with linkat(2) followed by unlink(2), which Android SELinux denies with EACCES.
+bool macos_bomcopier_link(const char* src, const char* dst) {
+  if (!darwin::g_macos_ssv || !in_guest_root(src) || !in_guest_root(dst)) return false;
+  if (webkit_cache_dir(src + g_root_len) || webkit_cache_dir(dst + g_root_len)) return false;
+  const char* src_slash = strrchr(src, '/');
+  const char* dst_slash = strrchr(dst, '/');
+  if (!src_slash || !dst_slash) return false;
+  const size_t dir_len = static_cast<size_t>(src_slash - src);
+  if (dir_len != static_cast<size_t>(dst_slash - dst) || memcmp(src, dst, dir_len) != 0)
+    return false;
+  return strncmp(src_slash + 1, ".BC.", 4) == 0;
+}
+
+int darwin_to_linux_errno(int de) {
+  if (de >= 1 && de <= 34 && de != darwin::EDEADLK_) return de;
+  switch (de) {
+    case darwin::EDEADLK_: return EDEADLK;
+    case darwin::EAGAIN_: return EAGAIN;
+    case darwin::ENOTSUP_:
+    case darwin::EOPNOTSUPP_: return EOPNOTSUPP;
+    case darwin::ELOOP_: return ELOOP;
+    case darwin::ENAMETOOLONG_: return ENAMETOOLONG;
+    case 69: return EDQUOT;
+    case 70: return ESTALE;
+    case darwin::EOVERFLOW_: return EOVERFLOW;
+    case darwin::ENOATTR_: return ENODATA;
+    default: return EIO;
+  }
+}
+
+// Copies guest-visible `user.*` xattrs (excluding internal `user.idroid.*`
+// bookkeeping) directly across the opened descriptors so staged publication
+// never drops attributes such as quarantine metadata or resource forks.
+int copy_guest_xattrs(int in, int out) {
+  std::vector<char> names;
+  ssize_t list_len = 0;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    ssize_t need = flistxattr(in, nullptr, 0);
+    if (need < 0) return (errno == ENOTSUP || errno == EOPNOTSUPP) ? 0 : errno;
+    if (need == 0) return 0;
+    names.resize(static_cast<size_t>(need));
+    list_len = flistxattr(in, names.data(), names.size());
+    if (list_len >= 0) break;
+    if (errno != ERANGE) return errno;
+  }
+  if (list_len < 0) return ERANGE;
+
+  std::vector<char> value;
+  for (ssize_t i = 0; i < list_len;) {
+    const char* key = names.data() + i;
+    const size_t avail = static_cast<size_t>(list_len - i);
+    const size_t key_len = strnlen(key, avail);
+    if (key_len == avail) break;
+    i += static_cast<ssize_t>(key_len) + 1;
+    if (key_len < 5 || strncmp(key, "user.", 5) != 0 ||
+        (key_len >= 12 && strncmp(key, "user.idroid.", 12) == 0)) {
+      continue;
+    }
+    ssize_t val_len = -1;
+    bool missing = false;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      ssize_t need = fgetxattr(in, key, nullptr, 0);
+      if (need < 0) {
+        if (errno == ENODATA) {
+          missing = true;
+          break;
+        }
+        return errno;
+      }
+      if (need == 0) {
+        val_len = 0;
+        break;
+      }
+      value.resize(static_cast<size_t>(need));
+      val_len = fgetxattr(in, key, value.data(), value.size());
+      if (val_len >= 0) break;
+      if (errno == ENODATA) {
+        missing = true;
+        break;
+      }
+      if (errno != ERANGE) return errno;
+    }
+    if (missing) continue;
+    if (val_len < 0) return ERANGE;
+    const void* data = val_len > 0 ? value.data() : "";
+    if (fsetxattr(out, key, data, static_cast<size_t>(val_len), 0) != 0) return errno;
+  }
+  return 0;
+}
+
+// Android SELinux denies file:link / lnk_file:link on app_data_file (EACCES), which breaks
+// dpkg's status-old and .dpkg-tmp backup hard links under /private/var/jb, same-directory
+// staged `.tmp` atomic publication, and macOS BOMCopier `.BC.*` symlink/file publication.
+// Materialize an atomic sibling copy (or symlink) with preserved guest metadata/xattrs
+// and publish via RENAME_NOREPLACE so EEXIST semantics stay intact.
+int copy_file_link(const char* src, const char* dst, bool allow_symlink, bool single_link_only,
+                   int fallback_error) {
   struct stat st;
   if (lstat(src, &st) != 0) return errno;
-  if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) return EPERM;
+  if (S_ISLNK(st.st_mode)) {
+    if (!allow_symlink) return fallback_error;
+  } else if (!S_ISREG(st.st_mode)) {
+    return (allow_symlink || S_ISDIR(st.st_mode)) ? EPERM : fallback_error;
+  } else if (single_link_only && st.st_nlink != 1) {
+    return fallback_error;
+  }
+  struct stat dst_st;
+  if (lstat(dst, &dst_st) == 0) return EEXIST;
 
   static std::atomic<uint64_t> seq{0};
   const char* slash = strrchr(dst, '/');
@@ -692,6 +831,8 @@ int copy_denied_link(const char* src, const char* dst) {
     if (len < 0) return errno;
     target[len] = '\0';
     if (symlink(target, tmp.c_str()) != 0) return errno;
+    struct timespec ts[2] = {st.st_atim, st.st_mtim};
+    (void)utimensat(AT_FDCWD, tmp.c_str(), ts, AT_SYMLINK_NOFOLLOW);
     if (syscall(SYS_renameat2, AT_FDCWD, tmp.c_str(), AT_FDCWD, dst, 1u /*RENAME_NOREPLACE*/) != 0) {
       int e = errno;
       unlink(tmp.c_str());
@@ -700,18 +841,33 @@ int copy_denied_link(const char* src, const char* dst) {
     return 0;
   }
 
-  darwin::apply_guest_mode(st, src, -1, false);
-  int in = open(src, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (in < 0) return errno;
+  int in = open(src, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (in < 0) return (!allow_symlink && errno == ELOOP) ? fallback_error : errno;
+  if (fstat(in, &st) != 0) {
+    int e = errno;
+    close(in);
+    return e;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(in);
+    return (allow_symlink || S_ISDIR(st.st_mode)) ? EPERM : fallback_error;
+  }
+  if (single_link_only && st.st_nlink != 1) {
+    close(in);
+    return fallback_error;
+  }
+  darwin::apply_guest_mode(st, src, in, false);
   int out = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   if (out < 0) {
     int e = errno;
     close(in);
     return e;
   }
+  // Ensure owner rw even under a restrictive umask (e.g. 0222), since Linux requires
+  // owner write permission on the inode to write user.* extended attributes.
+  int copy_err = fchmod(out, 0600) != 0 ? errno : 0;
   char buf[65536];
-  int copy_err = 0;
-  for (;;) {
+  while (!copy_err) {
     ssize_t n = read(in, buf, sizeof buf);
     if (n < 0) {
       if (errno == EINTR) continue;
@@ -730,11 +886,47 @@ int copy_denied_link(const char* src, const char* dst) {
     }
     if (copy_err) break;
   }
-  close(in);
+  if (!copy_err) copy_err = copy_guest_xattrs(in, out);
   if (!copy_err) {
-    (void)darwin::set_owner(tmp.c_str(), out, st.st_uid, st.st_gid, false, true);
-    (void)darwin::set_guest_mode(tmp.c_str(), out, st.st_mode & 07777, false);
+    int64_t cr_sec = st.st_ctim.tv_sec, cr_nsec = st.st_ctim.tv_nsec;
+    (void)darwin::get_guest_crtime(src, in, false, &cr_sec, &cr_nsec);
+    if (int de = darwin::set_guest_crtime(tmp.c_str(), out, cr_sec, cr_nsec, false))
+      copy_err = darwin_to_linux_errno(de);
   }
+  if (!copy_err) {
+    uint32_t flags = 0;
+    int de = darwin::read_guest_flags(src, in, false, &flags, nullptr);
+    if (de == 0) {
+      if (darwin::g_macos_ssv) flags &= ~darwin::UF_TRACKED_;
+      if (flags) {
+        if (int sde = darwin::set_guest_flags(tmp.c_str(), out, flags, false))
+          copy_err = darwin_to_linux_errno(sde);
+      }
+    } else if (de != darwin::ENOTSUP_ && de != darwin::EOPNOTSUPP_) {
+      copy_err = darwin_to_linux_errno(de);
+    }
+  }
+  if (!copy_err) {
+    if (int de = darwin::set_owner(tmp.c_str(), out, st.st_uid, st.st_gid, false, true))
+      copy_err = darwin_to_linux_errno(de);
+  }
+  if (!copy_err) {
+    const uint32_t perms = st.st_mode & 07777;
+    if (int de = darwin::set_guest_mode(tmp.c_str(), out, perms, false)) {
+      copy_err = darwin_to_linux_errno(de);
+    } else if (((perms & 0777) | 0600) != perms) {
+      uint16_t v = static_cast<uint16_t>(perms);
+      if (fsetxattr(out, darwin::kModeAttr, &v, sizeof v, 0) != 0 &&
+          errno != ENOTSUP && errno != EOPNOTSUPP) {
+        copy_err = errno;
+      }
+    }
+  }
+  if (!copy_err) {
+    const struct timespec times[2] = {st.st_atim, st.st_mtim};
+    if (futimens(out, times) != 0) copy_err = errno;
+  }
+  close(in);
   if (close(out) != 0 && !copy_err) copy_err = errno;
   if (copy_err) {
     unlink(tmp.c_str());
@@ -748,9 +940,11 @@ int copy_denied_link(const char* src, const char* dst) {
   return 0;
 }
 
+}  // namespace
+
 int link_fallback(const char* src, const char* dst, int error) {
   if (error != EACCES && error != EPERM) return error;
-  if (strncmp(src, g_root, g_root_len) || src[g_root_len] != '/') return error;
+  if (!in_guest_root(src) || !in_guest_root(dst)) return error;
   if (network_cache_link(src, dst)) {
     struct stat st;
     if (!lstat(dst, &st)) return EEXIST;
@@ -761,7 +955,15 @@ int link_fallback(const char* src, const char* dst, int error) {
     return error;
   }
   if (jb_rootless_path(src) && jb_rootless_path(dst)) {
-    return copy_denied_link(src, dst);
+    return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/false, error);
+  }
+  // shortcut: a file published under its final name is a copy, so while both names are there they
+  // are two files; use add_second_name for these too if a program compares them.
+  if (staged_tmp_publish_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
+  }
+  if (macos_bomcopier_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/true, error);
   }
   // shortcut: XIP archive entries receive independent copies until guest hard links are available.
   if (darwin::g_macos_ssv) {
@@ -774,7 +976,7 @@ int link_fallback(const char* src, const char* dst, int error) {
       const size_t operation_end = source.find('/', start + staging.size());
       if (operation_end != source.npos && std::string_view(dst).starts_with(
               std::string_view(src, g_root_len + operation_end + 1)))
-        return copy_denied_link(src, dst);
+        return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/false, error);
     }
   }
   return add_second_name(src, dst, error);

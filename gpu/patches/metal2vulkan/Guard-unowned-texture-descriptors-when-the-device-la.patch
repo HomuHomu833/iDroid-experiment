@@ -15,7 +15,7 @@ On the runtime floor, unbound-handle LOD now also needs fragment
 subgroup operations to keep those queries quad-uniform. Both public
 fixture encodings record this requirement.
 
-The new Occupancy handle class raises ARTIFACT_FORMAT_VERSION to 638.
+The new Occupancy handle class raises ARTIFACT_FORMAT_VERSION to 646.
 
 Upstream-Status: Pending
 Co-authored-by: LemonFan-maker <cyan2254650260@gmail.com>
@@ -23,39 +23,39 @@ Signed-off-by: 刘企翔 <iwyxdxl@gmail.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/README.md         |   8 +-
- crates/metal2vulkan-runtime/src/arrays.rs     | 619 ++++++++++++++++--
+ crates/metal2vulkan-runtime/src/arrays.rs     | 642 ++++++++++++++++--
  crates/metal2vulkan-runtime/src/device.rs     |  19 +-
  crates/metal2vulkan-runtime/src/floor.rs      |  34 +-
  crates/metal2vulkan-runtime/src/pipeline.rs   |  31 +-
  crates/metal2vulkan-runtime/src/render.rs     |  30 +-
  crates/metal2vulkan-runtime/src/submit.rs     |   9 +-
  .../metal2vulkan-runtime/src/tests/arrays.rs  |  71 +-
- crates/metal2vulkan-runtime/src/tests/draw.rs | 188 +++++-
+ crates/metal2vulkan-runtime/src/tests/draw.rs | 204 +++++-
  .../metal2vulkan-runtime/src/tests/floor.rs   |  95 ++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../src/tests/null_descriptor.rs              |   8 +-
+ .../src/tests/pass_barriers.rs                |   5 +
  .../src/tests/translate.rs                    |  15 +-
  .../profiles/runtime-floor.json               |   8 +-
- .../platform/enables/opened_chains.txt        |   4 +-
  .../src/coverage/tests.rs                     |   3 +-
  crates/metal2vulkan/src/cache/codec.rs        |   2 +-
  crates/metal2vulkan/src/cache/mod.rs          |   6 +-
  crates/metal2vulkan/src/device/profile.rs     |   9 +-
  crates/metal2vulkan/src/lower/fragment/mod.rs |   6 +-
- crates/metal2vulkan/src/lower/sampler/emit.rs | 130 +++-
- .../src/lower/sampler/extended.rs             |  31 +-
+ crates/metal2vulkan/src/lower/sampler/emit.rs | 139 +++-
+ .../src/lower/sampler/extended.rs             |  34 +-
  .../metal2vulkan/src/lower/sampler/select.rs  |   5 +
  .../metal2vulkan/src/lower/sampler/shared.rs  |  49 +-
  crates/metal2vulkan/src/lower/simd/mod.rs     |   8 +
  .../metal2vulkan/src/lower/texture/atomic.rs  |  33 +-
- crates/metal2vulkan/src/lower/texture/emit.rs | 231 ++++++-
+ crates/metal2vulkan/src/lower/texture/emit.rs | 233 ++++++-
  crates/metal2vulkan/src/lower/texture/mod.rs  |  23 +-
  .../metal2vulkan/src/lower/texture/planes.rs  |  22 +
  crates/metal2vulkan/src/lower/texture/slot.rs |   1 +
  .../metal2vulkan/src/lower/texture/words.rs   |  40 +-
  crates/metal2vulkan/src/pipeline/link.rs      |  78 ++-
  .../src/pipeline/link/contract.rs             |   5 +-
- .../metal2vulkan/src/pipeline/link/tests.rs   |  38 +-
+ .../metal2vulkan/src/pipeline/link/tests.rs   |  42 +-
  crates/metal2vulkan/src/pipeline/mod.rs       |   5 +-
  crates/metal2vulkan/src/pipeline/sym.rs       |  10 +-
  crates/metal2vulkan/src/spirv/interp/sched.rs |  58 +-
@@ -68,15 +68,14 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  .../metal2vulkan/src/tests/engine_identity.rs | 354 +++++++++-
  .../metal2vulkan/src/tests/engine_sampler.rs  |  23 +-
  crates/metal2vulkan/tests/api_surface.rs      |   7 +
- .../public_fixture_expectations_engine.tsv    |   4 +-
  .../regen_device_profiles.py                  |   6 +-
- 48 files changed, 2234 insertions(+), 248 deletions(-)
+ 47 files changed, 2294 insertions(+), 242 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index f7c2ed70b617c453a5702c81c206b929b57686f7..e982d275a6bc2dc53bf3fe896ae15624d7339aef 100644
+index 72051118b3efb9ef48a40f284103c21c1d2290e3..b8ad502412e4fd9175a6210d0aa86e3d93046bca 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -8667,7 +8667,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -10065,7 +10065,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  |---|---|---|
  | `VK_KHR_surface` | instance | presenting |
  | `VK_KHR_swapchain` | device | presenting |
@@ -85,7 +84,7 @@ index f7c2ed70b617c453a5702c81c206b929b57686f7..e982d275a6bc2dc53bf3fe896ae15624
  | `VK_KHR_calibrated_timestamps` | device, the first listed whose query holds both time domains | GPU times on the host clock: the device reads its own clock (`VK_TIME_DOMAIN_DEVICE_KHR`) and the host's (`floor::TIME_DOMAINS`) together; a device whose query qualifies neither extension places them by its completions (Chosen by a query) |
  | `VK_EXT_calibrated_timestamps` | device, the first listed whose query holds both time domains | the same, where the KHR, which was promoted from it with the same commands and structures, does not qualify |
  | `VK_EXT_line_rasterization` | device | lines drawn by Bresenham's rule, through `bresenhamLines` below; every venue's driver lists this name (RADV, ANV, lavapipe, NVIDIA's, KosmicKrisp, and the UHD 630's Windows driver, a Vulkan 1.3 device) |
-@@ -8730,7 +8730,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -10128,7 +10128,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `shaderUniformTexelBufferArrayNonUniformIndexing` | `VkPhysicalDeviceVulkan12Features` | a texture buffer's `gpuResourceID` that differs between threads |
  | `shaderStorageTexelBufferArrayNonUniformIndexing` | `VkPhysicalDeviceVulkan12Features` | a texture buffer's `gpuResourceID` that differs between threads |
  | `shaderStorageImageWriteWithoutFormat` | `VkPhysicalDeviceFeatures` | writes to array elements of any pixel format |
@@ -93,7 +92,7 @@ index f7c2ed70b617c453a5702c81c206b929b57686f7..e982d275a6bc2dc53bf3fe896ae15624
  | `samplerAnisotropy` | `VkPhysicalDeviceFeatures` | a sampler state's `maxAnisotropy`, which the device's own filter takes |
  | `shaderStorageImageExtendedFormats` | `VkPhysicalDeviceFeatures` | a read-write texture of a format Vulkan lists among the storage image extended formats (`RG16Float`, `RG11B10Float`, `R8Unorm` and the rest), declared with its format where a shader reads it; Vulkan 1.4 and Roadmap 2022 require it |
  | `samplerMirrorClampToEdge` | `VkPhysicalDeviceVulkan12Features` | a sampler state's `MTLSamplerAddressModeMirrorClampToEdge`; Vulkan 1.4 and Roadmap 2022 require it |
-@@ -8983,8 +8982,8 @@ indirect command reaches fewer vertex slots (Known gaps of indirect command buff
+@@ -10386,8 +10385,8 @@ indirect command reaches fewer vertex slots (Known gaps of indirect command buff
  | `maxPerStageDescriptorUpdateAfterBindSamplers` | `24000` | the three sampler arrays; the lab's least is 500,000 |
  | `maxDescriptorSetUpdateAfterBindSamplers` | `24000` | the three sampler arrays; the lab's least is 500,000 |
  | `maxSamplerAllocationCount` | `4000` | Vulkan's minimum: live samplers |
@@ -104,19 +103,19 @@ index f7c2ed70b617c453a5702c81c206b929b57686f7..e982d275a6bc2dc53bf3fe896ae15624
  | `maxComputeWorkGroupInvocations` | `1024` | Metal's most threads per threadgroup |
  | `maxComputeWorkGroupSize[0]` | `1024` | a threadgroup's width |
  | `maxComputeWorkGroupSize[1]` | `1024` | a threadgroup's height |
-@@ -9098,6 +9097,7 @@ The other six are one feature each:
- | `shaderMaximalReconvergence` | `VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR` | SIMD groups that reconverge as Metal's do |
+@@ -10502,6 +10501,7 @@ The others, but unified image layouts, are one feature each:
  | `shaderSubgroupUniformControlFlow` | `VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR` | SIMD groups' reconvergence where maximal reconvergence is not offered |
  | `maintenance8` | `VkPhysicalDeviceMaintenance8FeaturesKHR` | a sample at a texel offset the shader computes, with the offset as the sample's own `Offset` operand; where it is false, the sample branches over the offset's values, each branch with its value as `ConstOffset`, which costs compile time (Known gaps of pipeline states) |
+ | `dualSrcBlend` | `VkPhysicalDeviceFeatures` | a fragment's second output for colour attachment 0, either Metal's `[[color(0), index(1)]]` for `Source1` factors or an output the translator adds for `ARGB8Unorm`, `BGR10_XR` or `BGRA10_XR`. Without it, a blend requiring that added output on either linear XR format runs in the fragment function (Known gaps of textures). Other states that require a second output are refused (Known gaps of render pipeline states) |
 +| `nullDescriptor` | `VkPhysicalDeviceRobustness2FeaturesEXT` | unowned texture slots use native null descriptors where enabled. Otherwise shader-side occupancy checks guard reads and writes; updates to the bitset precede the submission on the runtime queue. |
  | `robustImageAccess2` | `VkPhysicalDeviceRobustness2FeaturesEXT` | an image read or fetch out of range, past the view's levels included, answering Metal's texel (zero, alpha 1 for a format without alpha), with no check in the shader; where it is false, the translator emits an in-shader bounds check |
  
  `sparseBinding` (`VkPhysicalDeviceFeatures`) chooses no form: device creation enables it only
 diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
-index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e0611625db9edae 100644
+index 417dc8547a40fbc99caf0037ee7c4d616d08ea4f..a62a277055d579adbe309c31b3665648baf44ccb 100644
 --- a/crates/metal2vulkan-runtime/src/arrays.rs
 +++ b/crates/metal2vulkan-runtime/src/arrays.rs
-@@ -80,7 +80,12 @@ use crate::floor::{
+@@ -83,7 +83,12 @@ use crate::floor::{
  use crate::Device;
  use ash::vk;
  use metal2vulkan::device::KERNEL_BUFFER_BINDINGS;
@@ -130,7 +129,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
  use std::ops::Range;
  use std::sync::Mutex;
  
-@@ -379,6 +384,394 @@ impl Elements {
+@@ -399,6 +404,394 @@ impl Elements {
      }
  }
  
@@ -525,7 +524,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
  /// Set 1, its layouts, its default samplers, and the grants of its indices.
  pub(crate) struct Arrays {
      /// Set 0's layout: empty, or, on a device that binds a kernel's buffer arguments
-@@ -408,6 +801,9 @@ pub(crate) struct Arrays {
+@@ -428,6 +821,9 @@ pub(crate) struct Arrays {
      pub(crate) compare: vk::Sampler,
      /// Optional fetch-tail elements past [`SAMPLED_ELEMENTS`] in set 1's sampled-texture array.
      pub(crate) fetch_elements: u32,
@@ -535,7 +534,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
      pub(crate) grants: Mutex<Grants>,
      /// The sampler each sampler array's element at each index holds, plain, comparison and
      /// integer texture, as last written: a default, or a sampler the index's owner holds, so a
-@@ -432,17 +828,17 @@ impl Arrays {
+@@ -452,17 +848,17 @@ impl Arrays {
      ///
      /// # Safety
      ///
@@ -557,7 +556,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
          if arrays.is_err() {
              // SAFETY: nothing else holds what was made.
              unsafe { made.destroy(device, counters) };
-@@ -450,6 +846,26 @@ impl Arrays {
+@@ -470,6 +866,26 @@ impl Arrays {
          arrays
      }
  
@@ -584,7 +583,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
      /// Set 1, which each command buffer binds once, before its first pipeline.
      pub(crate) fn set(&self) -> vk::DescriptorSet {
          self.set
-@@ -515,7 +931,7 @@ impl Arrays {
+@@ -535,7 +951,7 @@ impl Arrays {
              return Ok(Some(set));
          }
          // SAFETY: the caller's contract; the layout is the device's.
@@ -593,7 +592,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
          counters.rise(Gauge::SecondPlaneSets);
          *planes = Some((pool, set));
          Ok(Some(set))
-@@ -738,22 +1154,51 @@ impl Arrays {
+@@ -754,16 +1170,44 @@ impl Arrays {
      /// layout whenever work uses it; and `elements` names the second element only where the set
      /// was made with the second elements.
      unsafe fn write(&self, device: &ash::Device, index: u32, elements: &Elements) {
@@ -643,77 +642,84 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
          let (sampled_type, storage_type) = (
              vk::DescriptorType::SAMPLED_IMAGE,
              vk::DescriptorType::STORAGE_IMAGE,
-         );
--        let null_image =
--            |info: &[vk::DescriptorImageInfo; 1]| info[0].image_view == vk::ImageView::null();
-+        let null_image = |info: &[vk::DescriptorImageInfo; 1]| {
-+            info[0].image_view == self.null_sampled() || info[0].image_view == self.null_storage()
-+        };
-         let named = [
-             (second.as_ref()).map(|info| {
-                 let write = write(self.set, SAMPLED_BINDING, sampled_type, info);
-@@ -776,7 +1221,7 @@ impl Arrays {
-                 let write = texel_write(self.set, UNIFORM_TEXELS_BINDING, ty, uniform);
-                 (
-                     write.dst_array_element(index),
--                    uniform[0] == vk::BufferView::null(),
-+                    uniform[0] == self.null_texel(),
-                 )
-             }),
-             (texels.as_ref()).map(|(_, storage)| {
-@@ -784,10 +1229,25 @@ impl Arrays {
-                 let write = texel_write(self.set, STORAGE_TEXELS_BINDING, ty, storage);
-                 (
-                     write.dst_array_element(index),
--                    storage[0] == vk::BufferView::null(),
-+                    storage[0] == self.null_texel(),
-                 )
+@@ -790,6 +1234,42 @@ impl Arrays {
+                 texel_write(self.set, STORAGE_TEXELS_BINDING, ty, storage).dst_array_element(index)
              }),
          ];
 +        if let Some(bits) = &mut occupancy {
-+            let bases = [
-+                OCCUPANCY_SAMPLED_WORD_BASE,
-+                OCCUPANCY_SAMPLED_WORD_BASE,
-+                OCCUPANCY_STORAGE_WORD_BASE,
-+                OCCUPANCY_SECOND_PLANE_WORD_BASE,
-+                OCCUPANCY_UNIFORM_TEXEL_WORD_BASE,
-+                OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
++            let states = [
++                elements
++                    .second
++                    .map(|s| (OCCUPANCY_SAMPLED_WORD_BASE, s.0 != vk::ImageView::null())),
++                elements
++                    .sampled
++                    .map(|s| (OCCUPANCY_SAMPLED_WORD_BASE, s.0 != vk::ImageView::null())),
++                elements
++                    .storage
++                    .map(|v| (OCCUPANCY_STORAGE_WORD_BASE, v != vk::ImageView::null())),
++                elements.plane.map(|(_, p)| {
++                    (
++                        OCCUPANCY_SECOND_PLANE_WORD_BASE,
++                        p.0 != vk::ImageView::null(),
++                    )
++                }),
++                elements.texels.map(|t| {
++                    (
++                        OCCUPANCY_UNIFORM_TEXEL_WORD_BASE,
++                        t[0] != vk::BufferView::null(),
++                    )
++                }),
++                elements.texels.map(|t| {
++                    (
++                        OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
++                        t[1] != vk::BufferView::null(),
++                    )
++                }),
 +            ];
-+            for (base, entry) in bases.into_iter().zip(&named) {
-+                if let Some((write, null)) = entry {
-+                    bits.set(base, write.dst_array_element, !null);
++            for (state, write) in states.into_iter().zip(&named) {
++                if let (Some((base, live)), Some(write)) = (state, write) {
++                    bits.set(base, write.dst_array_element, live);
 +                }
 +            }
 +        }
-         let mut writes = [vk::WriteDescriptorSet::default(); 6];
+         let mut writes = [vk::WriteDescriptorSet::default(); ELEMENT_WRITES];
          let mut count = 0;
-         for nulls in [false, true] {
-@@ -809,8 +1269,11 @@ impl Arrays {
-                     // is a local of this call, alive through it.
-                     let null = unsafe {
-                         match write.p_image_info.is_null() {
--                            false => (*write.p_image_info).image_view == vk::ImageView::null(),
--                            true => *write.p_texel_buffer_view == vk::BufferView::null(),
-+                            false => {
-+                                let view = (*write.p_image_info).image_view;
-+                                view == self.null_sampled() || view == self.null_storage()
-+                            }
-+                            true => *write.p_texel_buffer_view == self.null_texel(),
+         for write in named.into_iter().flatten() {
+@@ -830,10 +1310,17 @@ impl Arrays {
+             };
+             // SAFETY: an image write points at as many infos as it writes, one at least.
+             let last = unsafe { *write.p_image_info.add(write.descriptor_count as usize - 1) };
+-            views[array] = (last.image_view != vk::ImageView::null()).then_some(write.dst_set);
++            views[array] = (last.image_view != self.null_sampled()
++                && last.image_view != self.null_storage())
++            .then_some(write.dst_set);
+         }
+-        let sampled = [vk::DescriptorImageInfo::default().image_layout(NULL_SAMPLED.1)];
+-        let storage = [vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::GENERAL)];
++        // On the guarded path a null descriptor must name a valid stand-in.
++        let sampled = [vk::DescriptorImageInfo::default()
++            .image_view(self.null_sampled())
++            .image_layout(NULL_SAMPLED.1)];
++        let storage = [vk::DescriptorImageInfo::default()
++            .image_view(self.null_storage())
++            .image_layout(vk::ImageLayout::GENERAL)];
+         let nulls = [
+             (
+                 SAMPLED_BINDING,
+@@ -882,9 +1369,10 @@ impl Arrays {
+                 let null = unsafe {
+                     match write.p_image_info.is_null() {
+                         false => {
+-                            (*write.p_image_info.add(last)).image_view == vk::ImageView::null()
++                            let view = (*write.p_image_info.add(last)).image_view;
++                            view == self.null_sampled() || view == self.null_storage()
                          }
-                     };
-                     let at = (write.dst_set, write.dst_binding, write.dst_array_element);
-@@ -820,8 +1283,8 @@ impl Arrays {
-         );
-         // SAFETY: the caller's contract; the bindings are update-after-bind and
-         // update-unused-while-pending, so elements of other owners may be written meanwhile, each
--        // element written is the index's owner's alone, and a null image or buffer view is a null
--        // descriptor under `nullDescriptor`.
-+        // element written is the index's owner's alone. Where null descriptors are unavailable
-+        // each null slot uses the arrays' fallback view.
-         unsafe { device.update_descriptor_sets(&writes[..count], &[]) };
-     }
- 
-@@ -1068,7 +1531,7 @@ impl Arrays {
+-                        true => *write.p_texel_buffer_view.add(last) == vk::BufferView::null(),
++                        true => *write.p_texel_buffer_view.add(last) == self.null_texel(),
+                     }
+                 };
+                 (
+@@ -1158,7 +1646,7 @@ impl Arrays {
      pub(crate) unsafe fn vacate_fetched(&self, device: &ash::Device, element: u32) {
          let mut grants = lock(&self.grants);
          // SAFETY: the caller's contract; the lock is held.
@@ -722,7 +728,18 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
          grants.fetches.push(element);
      }
  
-@@ -1104,8 +1567,14 @@ impl Arrays {
+@@ -1200,7 +1688,9 @@ impl Arrays {
+         let mut grants = lock(&self.grants);
+         if let Some(set) = set {
+             // SAFETY: the caller's contract; the lock is held.
+-            unsafe { self.write_plane(device, set, element, NULL_SAMPLED) };
++            unsafe {
++                self.write_plane(device, set, element, (self.null_sampled(), NULL_SAMPLED.1))
++            };
+         }
+         grants.plane_fetches.push(element);
+     }
+@@ -1258,8 +1748,14 @@ impl Arrays {
          if views.is_empty() {
              return;
          }
@@ -737,10 +754,10 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
                  vk::DescriptorImageInfo::default()
                      .image_view(view)
                      .image_layout(vk::ImageLayout::GENERAL)
-@@ -1122,6 +1591,16 @@ impl Arrays {
+@@ -1276,6 +1772,16 @@ impl Arrays {
          // update-unused-while-pending, so elements of other owners may be written meanwhile, and
          // a null image view is a null descriptor under `nullDescriptor`.
-         unsafe { device.update_descriptor_sets(&[write], &[]) };
+         unsafe { self.update(device, &[write]) };
 +        if let Some(bits) = &self.occupancy {
 +            let mut bits = lock(bits);
 +            for (i, &view) in views.iter().enumerate() {
@@ -753,8 +770,8 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
 +        }
      }
  
-     /// Writes elements at `index` of the sampler arrays, each `(array, sampler)`, the array 0
-@@ -1215,6 +1694,7 @@ impl Arrays {
+     /// Writes elements at `index` of the sampler arrays, each `(array, sampler)`, an array listed
+@@ -1346,6 +1852,7 @@ impl Arrays {
              compare: Some(self.compare),
              planes_layout: self.planes_layout,
              inputs: self.inputs,
@@ -762,7 +779,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
          };
          // SAFETY: the caller's contract; destroying set 2's pool frees its set.
          unsafe {
-@@ -1238,6 +1718,7 @@ struct Made {
+@@ -1369,6 +1876,7 @@ struct Made {
      planes_layout: Option<vk::DescriptorSetLayout>,
      /// Set 3's layout and set 2's in a pipeline that reads it ([`Arrays`]'s `inputs`).
      inputs: Option<[vk::DescriptorSetLayout; 2]>,
@@ -770,7 +787,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
  }
  
  impl Made {
-@@ -1249,6 +1730,7 @@ impl Made {
+@@ -1380,6 +1888,7 @@ impl Made {
          device: &ash::Device,
          counters: &Counters,
          (buffers, planes, inputs, mut fetch_elements): (u32, bool, bool, u32),
@@ -778,7 +795,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
      ) -> Result<Arrays, Error> {
          let bindings = buffer_bindings(buffers);
          let first = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-@@ -1260,10 +1742,11 @@ impl Made {
+@@ -1391,10 +1900,11 @@ impl Made {
          self.first = Some(first);
          // SAFETY: the device is live, with the update-after-bind features of each binding's type
          // (the floor's). Fall back to no fetch tail if layout support refuses the extra slots.
@@ -791,7 +808,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
                  supported(device, info, 1)?;
                  device
                      .create_descriptor_set_layout(info, None)
-@@ -1323,7 +1806,7 @@ impl Made {
+@@ -1454,7 +1964,7 @@ impl Made {
                  }
              }
          }
@@ -800,7 +817,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
              vk::DescriptorPoolSize {
                  ty: vk::DescriptorType::SAMPLED_IMAGE,
                  descriptor_count: SAMPLED_ELEMENTS + fetch_elements,
-@@ -1345,6 +1828,12 @@ impl Made {
+@@ -1476,6 +1986,12 @@ impl Made {
                  descriptor_count: TEXTURES,
              },
          ];
@@ -813,7 +830,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
          let info = vk::DescriptorPoolCreateInfo::default()
              .flags(vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND)
              .max_sets(1)
-@@ -1381,13 +1870,17 @@ impl Made {
+@@ -1512,13 +2028,17 @@ impl Made {
          self.plain = Some(plain);
          let compare = default(true)?;
          self.compare = Some(compare);
@@ -832,7 +849,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
              first,
              layout,
              pool,
-@@ -1397,6 +1890,7 @@ impl Made {
+@@ -1528,6 +2048,7 @@ impl Made {
              planes: Mutex::new(None),
              plain,
              compare,
@@ -840,7 +857,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
              fetch_elements,
              grants: Mutex::new(grants),
              samplers: Mutex::new(
-@@ -1417,6 +1911,9 @@ impl Made {
+@@ -1548,6 +2069,9 @@ impl Made {
                  device.destroy_sampler(sampler, None);
                  counters.fall(Gauge::DeviceSamplers);
              }
@@ -850,7 +867,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
              if let Some(pool) = self.pool {
                  device.destroy_descriptor_pool(pool, None);
              }
-@@ -1463,22 +1960,40 @@ pub(crate) fn buffer_bindings(count: u32) -> Vec<vk::DescriptorSetLayoutBinding<
+@@ -1594,22 +2118,40 @@ pub(crate) fn buffer_bindings(count: u32) -> Vec<vk::DescriptorSetLayoutBinding<
          .collect()
  }
  
@@ -902,7 +919,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
      let mut binding_flags =
          vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
      let info = vk::DescriptorSetLayoutCreateInfo::default()
-@@ -1562,10 +2077,12 @@ pub(crate) fn with_inputs_layout<R>(f: impl FnOnce(&vk::DescriptorSetLayoutCreat
+@@ -1693,10 +2235,12 @@ pub(crate) fn with_inputs_layout<R>(f: impl FnOnce(&vk::DescriptorSetLayoutCreat
  ///
  /// # Safety
  ///
@@ -916,7 +933,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
  ) -> Result<(vk::DescriptorPool, vk::DescriptorSet), Error> {
      let sizes = [vk::DescriptorPoolSize {
          ty: vk::DescriptorType::SAMPLED_IMAGE,
-@@ -1596,8 +2113,8 @@ pub(crate) unsafe fn make_plane_set(
+@@ -1727,8 +2271,8 @@ pub(crate) unsafe fn make_plane_set(
      };
      let nulls = vec![
          vk::DescriptorImageInfo::default()
@@ -924,10 +941,10 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
 -            .image_layout(NULL_SAMPLED.1);
 +            .image_view(null_sampled)
 +            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-         TEXTURES as usize
+         PLANE_ELEMENTS as usize
      ];
      let writes = [write(set, 0, vk::DescriptorType::SAMPLED_IMAGE, &nulls)];
-@@ -1643,22 +2160,35 @@ unsafe fn fill(
+@@ -1774,22 +2318,35 @@ unsafe fn fill(
      plain: vk::Sampler,
      compare: vk::Sampler,
      fetch_elements: u32,
@@ -966,7 +983,7 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
          write(
              set,
              SAMPLED_BINDING,
-@@ -1702,6 +2232,15 @@ unsafe fn fill(
+@@ -1833,6 +2390,15 @@ unsafe fn fill(
              &texels,
          ),
      ];
@@ -983,10 +1000,10 @@ index 35757aec2605e0733255553a4b2473bff07f1ba4..d28a3c94858a20091b83dabf7e061162
      // `nullDescriptor`, and each sampler is the device's.
      unsafe { device.update_descriptor_sets(&writes, &[]) };
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index de7ac7d2aaebae8a5932c78e972bc28c0482634f..b272f80e75d025744773d4374331e6e3f7a2b4d4 100644
+index 8a7a69ee348628ef8e2d7c6c5248536526514984..99bc05c56af1a9cd1f72097865ab4e93b5879116 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -926,10 +926,12 @@ impl Device {
+@@ -1050,10 +1050,12 @@ impl Device {
              .push_next(&mut vulkan11)
              .push_next(&mut vulkan12)
              .push_next(&mut vulkan13)
@@ -1000,7 +1017,7 @@ index de7ac7d2aaebae8a5932c78e972bc28c0482634f..b272f80e75d025744773d4374331e6e3
          if enabled(ash::khr::shader_maximal_reconvergence::NAME) {
              features = features.push_next(&mut maximal_reconvergence);
          }
-@@ -1074,8 +1076,15 @@ impl Device {
+@@ -1198,8 +1200,15 @@ impl Device {
          // A device without the attachment feedback loop reads a colour attachment at the
          // fragment's own pixel through its input attachment, set 3 (`crate::render_pass`).
          let inputs = !capabilities.feedback_loop;
@@ -1018,7 +1035,7 @@ index de7ac7d2aaebae8a5932c78e972bc28c0482634f..b272f80e75d025744773d4374331e6e3
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          let fetch_elements = match options.fetch_elements_cap {
              Some(cap) => fetch_elements.min(cap),
-@@ -2181,7 +2190,9 @@ unsafe fn objects(
+@@ -2459,7 +2468,9 @@ unsafe fn objects(
      let made = unsafe { Done::new(device) }.and_then(|mut done| {
          // SAFETY: the device is live, with the floor's features.
          let args = (buffers, planes, inputs, fetch_elements);
@@ -1030,7 +1047,7 @@ index de7ac7d2aaebae8a5932c78e972bc28c0482634f..b272f80e75d025744773d4374331e6e3
              Err(error) => {
                  // SAFETY: the completion objects are unused.
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77fa9f32e07 100644
+index 682242cc6d74032f63ef63a6a19bd75ca2b4c263..0a52f226b6443ce5321506ce20eddc2d1191515c 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -25,12 +25,10 @@ pub const INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::surface::NAME];
@@ -1055,7 +1072,7 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
      ash::khr::shader_maximal_reconvergence::NAME,
      ash::khr::shader_subgroup_uniform_control_flow::NAME,
      ash::khr::shader_quad_control::NAME,
-@@ -564,9 +563,8 @@ pub struct Features {
+@@ -614,9 +613,8 @@ pub struct Features {
      /// `VK_KHR_fragment_shader_barycentric`: read where the device lists it, and enabled where it
      /// reports `fragmentShaderBarycentric` ([`BARYCENTRIC_EXTENSIONS`]).
      pub barycentric: vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR<'static>,
@@ -1067,7 +1084,7 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
      pub robustness2: vk::PhysicalDeviceRobustness2FeaturesEXT<'static>,
      /// `VkPhysicalDevicePortabilitySubsetFeaturesKHR`, of `VK_KHR_portability_subset`: read and
      /// enabled only where the device lists it, and then only the portability features the floor asks
-@@ -794,10 +792,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -844,10 +842,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // A gather at an offset the shader computes, as Metal's `gather` takes one. Vulkan 1.4
      // requires it of every device.
      feature!(core.shader_image_gather_extended => ShaderImageGatherExtended),
@@ -1078,7 +1095,7 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
      // The translator's shaders: 8-, 16- and 64-bit integers, 8- and 16-bit values in buffers,
      // scalar and std430 layout of buffer, uniform and push-constant blocks, and the Vulkan memory
      // model with device scope for atomics and barriers. Threadgroup memory is implicitly laid
-@@ -956,6 +950,7 @@ pub(crate) const OPTIONAL: &[Feature] = &[
+@@ -1008,6 +1002,7 @@ pub(crate) const OPTIONAL: &[Feature] = &[
      // alpha, a fetch past the view's levels included, so a read takes no check in the shader where
      // reported; elsewhere the translator emits an in-shader bounds check.
      feature!(robustness2.robust_image_access2 => RobustImageAccess2),
@@ -1086,7 +1103,7 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
  ];
  
  /// The features of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): its layout, its
-@@ -2328,6 +2323,11 @@ pub(crate) fn flag_names(flags: vk::MemoryPropertyFlags) -> String {
+@@ -2510,6 +2505,11 @@ pub(crate) fn flag_names(flags: vk::MemoryPropertyFlags) -> String {
          .join(" | ")
  }
  
@@ -1098,7 +1115,7 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
  /// Whether `maxPerStageUpdateAfterBindResources` holds the compute stage's descriptors with set 0's
  /// kernel storage buffers (`crate::arrays::buffer_bindings`): set 1's arrays (a uniform texel
  /// buffer counting as a sampled image, a storage one as a storage image), and
-@@ -2337,22 +2337,25 @@ pub(crate) fn flag_names(flags: vk::MemoryPropertyFlags) -> String {
+@@ -2519,22 +2519,25 @@ pub(crate) fn flag_names(flags: vk::MemoryPropertyFlags) -> String {
  /// [`KERNEL_BUFFER_BINDINGS`], and [`Capabilities::constant_views`] answers it for twice that.
  fn kernel_buffers_fit(device: &Queried, bindings: u32) -> bool {
      let storage = 2 * TEXTURES + LEVEL_ELEMENTS;
@@ -1121,13 +1138,13 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
      inputs: bool,
 +    occupancy: bool,
  ) -> u32 {
-     let sampled = SAMPLED_IMAGES + u32::from(second_planes) * TEXTURES + FETCH_ELEMENTS;
+     let sampled = SAMPLED_IMAGES + u32::from(second_planes) * PLANE_ELEMENTS + FETCH_ELEMENTS;
 -    let arrays = sampled + 2 * TEXTURES + LEVEL_ELEMENTS;
 +    let arrays = sampled + 2 * TEXTURES + LEVEL_ELEMENTS + u32::from(occupancy);
      let fragment = max_color_attachments.saturating_add(u32::from(inputs) * IN_PLACE_COLORS);
      let extra = fragment.max(buffers);
      let fits = vulkan12.max_per_stage_descriptor_update_after_bind_sampled_images >= sampled
-@@ -2367,6 +2370,7 @@ pub(crate) fn fetch_elements(
+@@ -2549,6 +2552,7 @@ pub(crate) fn fetch_elements(
  pub(crate) fn limits(device: &Queried) -> [(&'static str, u32, u32); 17] {
      let limits = &device.limits;
      let descriptors = &device.vulkan12;
@@ -1135,7 +1152,7 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
      // A uniform texel buffer counts as a sampled image, and a storage one as a storage image; the
      // storage-texture array holds its level elements past its textures.
      let storage = 2 * TEXTURES + LEVEL_ELEMENTS;
-@@ -2410,12 +2414,12 @@ pub(crate) fn limits(device: &Queried) -> [(&'static str, u32, u32); 17] {
+@@ -2592,12 +2596,12 @@ pub(crate) fn limits(device: &Queried) -> [(&'static str, u32, u32); 17] {
          (
              "maxPerStageUpdateAfterBindResources",
              descriptors.max_per_stage_update_after_bind_resources,
@@ -1151,10 +1168,10 @@ index a8ea27f68f063bfe592a73d71755839dd174c443..e0b444156e1868bd1bc64c3b419df77f
          (
              "maxComputeWorkGroupInvocations",
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index e05fa0e1b3f173d45b36ed7a7a7417272b03e709..587cc7350d75ec1be4c4cbc45604601a85091deb 100644
+index 1ad8493becdc0f1c24ef1d37b395b21ba271eb21..a63d7bb3a4cbd25e0988e5be640cbf84914d4719 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -1933,6 +1933,7 @@ pub(crate) fn interface(
+@@ -2071,6 +2071,7 @@ pub(crate) fn interface(
      pipeline: &ComputePipeline,
      required_size: Option<[u32; 3]>,
      window: u32,
@@ -1162,7 +1179,7 @@ index e05fa0e1b3f173d45b36ed7a7a7417272b03e709..587cc7350d75ec1be4c4cbc45604601a
  ) -> Result<Interface, KernelInputKind> {
      let translated = &pipeline.interface;
      let stage = &pipeline.stage;
-@@ -1955,7 +1956,7 @@ pub(crate) fn interface(
+@@ -2093,7 +2094,7 @@ pub(crate) fn interface(
          (
              views.is_none()
                  || !(pipeline.layout.sets.iter())
@@ -1171,7 +1188,7 @@ index e05fa0e1b3f173d45b36ed7a7a7417272b03e709..587cc7350d75ec1be4c4cbc45604601a
              KernelInputKind::DescriptorSet,
          ),
          (
-@@ -2423,12 +2424,28 @@ pub(crate) fn kernel_robustness(
+@@ -2570,12 +2571,28 @@ pub(crate) fn kernel_robustness(
  /// `Core::inputs_layout`), which only a device without the attachment feedback loop holds: a
  /// content of a pipeline whose fragment function reads one is lowered only there
  /// (`VariantKey::input_attachments`).
@@ -1202,7 +1219,7 @@ index e05fa0e1b3f173d45b36ed7a7a7417272b03e709..587cc7350d75ec1be4c4cbc45604601a
          }),
          SECOND_PLANE_SET => set.bindings.iter().all(|binding| {
              let ty: vk::DescriptorType = binding.ty.into();
-@@ -3199,7 +3216,13 @@ impl Kernel {
+@@ -3449,7 +3466,13 @@ impl Kernel {
          required_size: Option<[u32; 3]>,
      ) -> Result<Kernel, KernelInputKind> {
          let window = core.translator.profile().push_window();
@@ -1218,10 +1235,10 @@ index e05fa0e1b3f173d45b36ed7a7a7417272b03e709..587cc7350d75ec1be4c4cbc45604601a
          // makes such a texture.
          if interface.planes && core.planes_layout.is_none() {
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index d7df4b19460404b6e40b01ae36614ceb429fa85f..06869d475fcf54e681e20040b7278800af744ccf 100644
+index d300b0070d32fc7c5ace4f8e1dfa03278cfd8a7c..23d93157f4a22217651954346f2b30bbc6cd6e49 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -933,7 +933,13 @@ impl Bare {
+@@ -1142,7 +1142,13 @@ impl Bare {
          content: &Content,
      ) -> Result<(Vec<Module>, Vec<Module>), Error> {
          let mesh = content.mesh;
@@ -1236,7 +1253,7 @@ index d7df4b19460404b6e40b01ae36614ceb429fa85f..06869d475fcf54e681e20040b7278800
          let agree = !of_bare.inputs
              && of_bare.buffers == own.buffers
              && of_bare.textures == own.textures
-@@ -1591,9 +1597,15 @@ fn draws(
+@@ -1873,9 +1879,15 @@ fn draws(
      (nonzero_first_instance, window): (bool, u32),
      arrays: u8,
      mesh: bool,
@@ -1253,7 +1270,7 @@ index d7df4b19460404b6e40b01ae36614ceb429fa85f..06869d475fcf54e681e20040b7278800
          return Err(draw_input(DrawInputCause::DescriptorSet));
      }
      let table = |stage| match (stage, mesh) {
-@@ -2601,8 +2613,18 @@ impl RenderCompiled {
+@@ -2978,8 +2990,18 @@ impl RenderCompiled {
              .supports_non_zero_first_instance;
          let window = translator.profile().push_window();
          let window = (nonzero_first_instance, window);
@@ -1275,10 +1292,10 @@ index d7df4b19460404b6e40b01ae36614ceb429fa85f..06869d475fcf54e681e20040b7278800
          // makes such a texture.
          if draws.planes && core.planes_layout.is_none() {
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 0a5602629814ea7f1a063d21d8940e65c3d9cef6..82112cedc188330d3bd9498edb7faeef5fa99c21 100644
+index 51d1abd77e3ed9d7a391774edffccd9f5b38a955..861a48cf08baace4758ecece4e53cd50df3a260e 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -3686,7 +3686,8 @@ fn submit(
+@@ -3825,7 +3825,8 @@ fn submit(
          .collect();
      // An upload begun for textures gone before their move records nothing; one is kept, or begun,
      // for the copies into textures over a buffer in an image of their own.
@@ -1288,7 +1305,7 @@ index 0a5602629814ea7f1a063d21d8940e65c3d9cef6..82112cedc188330d3bd9498edb7faeef
      // The first failed call, which loses the device, and, where it is a `vkQueueSubmit2`, its own
      // time and whether a free ran beside it, for the loss's timing (`LossTiming::call_nanos`).
      let mut ok: Result<(), DeviceLoss> = lost.map_or(Ok(()), Err);
-@@ -3715,6 +3716,12 @@ fn submit(
+@@ -3854,6 +3855,12 @@ fn submit(
          (false, None) => {}
      }
      let mut uploads = kept;
@@ -1302,11 +1319,11 @@ index 0a5602629814ea7f1a063d21d8940e65c3d9cef6..82112cedc188330d3bd9498edb7faeef
      // The command buffers withdrawn from the submission ([`withdraw`]).
      let mut withdrawn: Vec<u64> = Vec::new();
 diff --git a/crates/metal2vulkan-runtime/src/tests/arrays.rs b/crates/metal2vulkan-runtime/src/tests/arrays.rs
-index d9017ce1dd5821b442f9f4d9e8420450031b9991..2e67c58f80c946e108204dd1364bd519266d9f0c 100644
+index df62096138fd108d3506ebd8cf2881a3a3307aea..bd0a0828d85415ad73a1618b2211d703d90bd617 100644
 --- a/crates/metal2vulkan-runtime/src/tests/arrays.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/arrays.rs
-@@ -101,6 +101,53 @@ fn an_index_has_one_grant_at_a_time() {
-     grants.grant(class, 15, 1).expect("the next index");
+@@ -123,6 +123,53 @@ fn every_later_write_of_set_1_and_set_2_goes_through_one_call() {
+     assert_eq!(calls, want, "each source and its calls");
  }
  
 +#[test]
@@ -1359,7 +1376,7 @@ index d9017ce1dd5821b442f9f4d9e8420450031b9991..2e67c58f80c946e108204dd1364bd519
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  mod on_device {
      use super::refusal;
-@@ -391,7 +438,13 @@ mod on_device {
+@@ -424,7 +471,13 @@ mod on_device {
              unsafe { supported(raw, &empty, 0) }.unwrap_or_else(|error| panic!("{name}: {error}"));
              let mut counts = layout_counts();
              counts[crate::arrays::SAMPLED_BINDING as usize] += device.core().arrays.fetch_elements;
@@ -1374,7 +1391,7 @@ index d9017ce1dd5821b442f9f4d9e8420450031b9991..2e67c58f80c946e108204dd1364bd519
                  // SAFETY: the device is live, with the floor's features.
                  unsafe { supported(raw, info, 1) }
              })
-@@ -448,7 +501,14 @@ mod on_device {
+@@ -481,7 +534,14 @@ mod on_device {
              let planes = core.translator.profile().second_planes();
              let inputs = !core.feedback_loop;
              let made = (buffers, planes, inputs, core.arrays.fetch_elements);
@@ -1390,7 +1407,7 @@ index d9017ce1dd5821b442f9f4d9e8420450031b9991..2e67c58f80c946e108204dd1364bd519
                  .unwrap_or_else(|error| panic!("{name}: a second set 1: {error}"));
              let micros = start.elapsed().as_micros();
              assert_eq!(counters.gauges().device_samplers, 4, "{name}");
-@@ -554,9 +614,10 @@ mod on_device {
+@@ -587,9 +647,10 @@ mod on_device {
              let mut grown = [(0i64, 0i64); 3];
              for run in grown.iter_mut() {
                  let before = memory_in_use(&instance, physical.raw());
@@ -1405,10 +1422,10 @@ index d9017ce1dd5821b442f9f4d9e8420450031b9991..2e67c58f80c946e108204dd1364bd519
                  // SAFETY: nothing used the set; destroying the pool frees it.
                  unsafe { core.device.destroy_descriptor_pool(pool, None) };
 diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
-index 4db0a9aa2ce6493f472b7acbaad484cebbd4890f..07470c3fc0d3d17754019e3b7a1f5005f4cb5fd1 100644
+index 7c9f8eb62c20a032ed79e9c5939e643e6e5bea1a..900c5f1f1bee078c422eed3c5b73d9e57bfe71e0 100644
 --- a/crates/metal2vulkan-runtime/src/tests/draw.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
-@@ -3005,22 +3005,186 @@ pub(crate) mod on_device {
+@@ -3274,22 +3274,202 @@ pub(crate) mod on_device {
                  TextureUsage::RENDER_TARGET,
              );
              let queue = device.new_command_queue(4).expect("a queue");
@@ -1534,7 +1551,12 @@ index 4db0a9aa2ce6493f472b7acbaad484cebbd4890f..07470c3fc0d3d17754019e3b7a1f5005
 +            library.function("mixed_lod").expect("the fragment"),
 +        )));
 +        d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA32Float));
-+        each_device(Label::MixedLod, |name, _, device| {
++        // Exercise the guard even on devices with native null descriptors.
++        let guarded = || DeviceOptions {
++            reported: Some(|f| f.robustness2.null_descriptor = ash::vk::FALSE),
++            ..DeviceOptions::default()
++        };
++        each_device_with(Label::MixedLod, guarded, |name, _, device| {
 +            let state = state(name, &device, &d);
 +            device
 +                .grant_indices(IndexClass::Texture, 1, 2)
@@ -1557,7 +1579,6 @@ index 4db0a9aa2ce6493f472b7acbaad484cebbd4890f..07470c3fc0d3d17754019e3b7a1f5005
 +                .flat_map(u64::to_le_bytes)
 +                .collect();
 +            let mut buffers = Buffers::new(&device);
-+            let ab = buffers.of(&device, &ids);
 +            let (positions, colors) = vertices(&device, &mut buffers);
 +            let color = target(
 +                &device,
@@ -1565,26 +1586,36 @@ index 4db0a9aa2ce6493f472b7acbaad484cebbd4890f..07470c3fc0d3d17754019e3b7a1f5005
 +                TextureUsage::RENDER_TARGET,
 +            );
 +            let queue = device.new_command_queue(4).expect("a queue");
-+            let cb = queue.command_buffer().expect("a command buffer");
-+            let mut e = cb
-+                .render_command_encoder(&pass(&color, None))
-+                .expect("encoder");
-+            let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
-+            ok(e.set_render_pipeline_state(&state));
-+            ok(e.set_vertex_buffer(Some(&positions), 0, 0));
-+            ok(e.set_vertex_buffer(Some(&colors), 0, 1));
-+            ok(e.set_fragment_buffer(Some(&ab), 0, 1));
-+            ok(e.set_fragment_sampler_state(Some(&sampler), 0));
-+            ok(e.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
-+            e.end_encoding();
-+            run(name, &cb);
-+            let native = device
-+                .core()
-+                .translator
-+                .profile()
-+                .descriptors()
-+                .null_descriptor;
-+            for (i, pixel) in read(&color, 16).as_chunks::<16>().0.iter().enumerate() {
++            // Check the live lane against the same query with all lanes live.
++            let mut draw = |ids: &[u8]| {
++                let ab = buffers.of(&device, ids);
++                let cb = queue.command_buffer().expect("a command buffer");
++                let mut e = cb
++                    .render_command_encoder(&pass(&color, None))
++                    .expect("encoder");
++                let ok =
++                    |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
++                ok(e.set_render_pipeline_state(&state));
++                ok(e.set_vertex_buffer(Some(&positions), 0, 0));
++                ok(e.set_vertex_buffer(Some(&colors), 0, 1));
++                ok(e.set_fragment_buffer(Some(&ab), 0, 1));
++                ok(e.set_fragment_sampler_state(Some(&sampler), 0));
++                ok(e.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
++                e.end_encoding();
++                run(name, &cb);
++                read(&color, 16)
++            };
++            let reference = draw(&id.to_bits().to_le_bytes().repeat(4));
++            let mixed = draw(&ids);
++            assert!(
++                !device
++                    .core()
++                    .translator
++                    .profile()
++                    .descriptors()
++                    .null_descriptor
++            );
++            for (i, pixel) in mixed.as_chunks::<16>().0.iter().enumerate() {
 +                let (x, y) = (i % SIDE as usize, i / SIDE as usize);
 +                let channel =
 +                    |n: usize| f32::from_le_bytes(pixel[n * 4..][..4].try_into().unwrap());
@@ -1592,12 +1623,14 @@ index 4db0a9aa2ce6493f472b7acbaad484cebbd4890f..07470c3fc0d3d17754019e3b7a1f5005
 +                if x % 4 == 0 && y % 2 == 0 {
 +                    // One normalized unit spans eight texels. The sampler clamps level 3 to 2.
 +                    assert_eq!(channel(0), 2.0, "{name}: ({x}, {y})");
++                    let at = 16 * i;
++                    let control = f32::from_le_bytes(reference[at + 4..at + 8].try_into().unwrap());
 +                    assert!(
-+                        (channel(1) - 3.0).abs() < 0.1,
-+                        "{name}: ({x}, {y}) LOD {}",
-+                        channel(1)
++                        (control - 3.0).abs() < 0.1,
++                        "{name}: ({x}, {y}) control LOD {control}"
 +                    );
-+                } else if !native {
++                    assert_eq!(channel(1), control, "{name}: ({x}, {y}) mixed LOD");
++                } else {
 +                    assert_eq!([channel(0), channel(1)], [0.0; 2], "{name}: ({x}, {y})");
 +                }
 +            }
@@ -1608,10 +1641,10 @@ index 4db0a9aa2ce6493f472b7acbaad484cebbd4890f..07470c3fc0d3d17754019e3b7a1f5005
      /// (0, 0) on its one path, and returns the texel plus (0, 1, 0, 0).
      pub(crate) const ABSENT_READ: &str = r#"target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d216f0548 100644
+index 2b6f18426a4c3192561d5221ca5d5662b76cf06e..6488994a572874e3dfd19017052140ff9074f56d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
-@@ -122,7 +122,6 @@ pub(super) fn at_the_floor() -> Queried {
+@@ -121,7 +121,6 @@ pub(super) fn at_the_floor() -> Queried {
      features.vulkan13.dynamic_rendering = vk::TRUE;
      features.vulkan13.pipeline_creation_cache_control = vk::TRUE;
      features.vulkan13.maintenance4 = vk::TRUE;
@@ -1619,7 +1652,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
      features.line_rasterization.bresenham_lines = vk::TRUE;
  
      Queried {
-@@ -143,8 +142,8 @@ pub(super) fn at_the_floor() -> Queried {
+@@ -142,8 +141,8 @@ pub(super) fn at_the_floor() -> Queried {
              .max_descriptor_set_update_after_bind_storage_images(3 * 65_536)
              .max_per_stage_descriptor_update_after_bind_samplers(3 * 8000)
              .max_descriptor_set_update_after_bind_samplers(3 * 8000)
@@ -1630,7 +1663,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
          features,
          extensions: DEVICE_EXTENSIONS
              .iter()
-@@ -362,6 +361,10 @@ fn the_translator_sees_only_what_device_creation_enables() {
+@@ -432,6 +431,10 @@ fn the_translator_sees_only_what_device_creation_enables() {
      let mut device = at_the_floor();
      device.features.core.geometry_shader = vk::TRUE;
      device.features.vulkan13.robust_image_access = vk::TRUE;
@@ -1641,18 +1674,18 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
      device.features.robustness2.robust_buffer_access2 = vk::TRUE;
      let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
      assert_eq!(
-@@ -530,9 +533,8 @@ fn each_missing_feature_is_named() {
+@@ -599,9 +602,8 @@ fn each_missing_feature_is_named() {
      const V12: &str = "VkPhysicalDeviceVulkan12Features";
      const V13: &str = "VkPhysicalDeviceVulkan13Features";
      const CORE: &str = "VkPhysicalDeviceFeatures";
 -    const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
      type Clear = fn(&mut Features);
--    let cases: [(Clear, Missing); 61] = [
-+    let cases: [(Clear, Missing); 60] = [
+-    let cases: [(Clear, Missing); 60] = [
++    let cases: [(Clear, Missing); 59] = [
          (
              |f| f.vulkan12.buffer_device_address = vk::FALSE,
              feature(V12, "bufferDeviceAddress"),
-@@ -745,10 +747,6 @@ fn each_missing_feature_is_named() {
+@@ -810,10 +812,6 @@ fn each_missing_feature_is_named() {
              |f| f.vulkan13.maintenance4 = vk::FALSE,
              feature(V13, "maintenance4"),
          ),
@@ -1663,7 +1696,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
          (
              |f| f.core.sampler_anisotropy = vk::FALSE,
              feature(CORE, "samplerAnisotropy"),
-@@ -814,6 +812,20 @@ fn each_missing_feature_is_named() {
+@@ -879,6 +877,20 @@ fn each_missing_feature_is_named() {
      }
  }
  
@@ -1684,7 +1717,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
  #[test]
  fn each_low_limit_is_named() {
      type Lower = fn(&mut Queried);
-@@ -869,14 +881,14 @@ fn each_low_limit_is_named() {
+@@ -934,14 +946,14 @@ fn each_low_limit_is_named() {
              4000,
          ),
          (
@@ -1703,7 +1736,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
          ),
          (
              |d| d.limits.max_compute_work_group_invocations = 1023,
-@@ -1334,7 +1346,6 @@ fn every_missing_item_is_named_at_once() {
+@@ -1399,7 +1411,6 @@ fn every_missing_item_is_named_at_once() {
          below.missing,
          [
              Missing::Extension(ash::khr::swapchain::NAME),
@@ -1711,7 +1744,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
              Missing::Extension(ash::ext::line_rasterization::NAME),
              feature("VkPhysicalDeviceFeatures", "shaderInt64"),
              feature("VkPhysicalDeviceVulkan13Features", "dynamicRendering"),
-@@ -1357,7 +1368,7 @@ fn every_missing_item_is_named_at_once() {
+@@ -1422,7 +1433,7 @@ fn every_missing_item_is_named_at_once() {
      assert_eq!(
          below.to_string(),
          "the device is below the runtime's floor: it lacks VK_KHR_swapchain; \
@@ -1720,16 +1753,16 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
           maxColorAttachments 4, below 8; a queue family with graphics and compute; a memory \
           type with VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | \
           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT for buffers (the device offers buffers: type 0 \
-@@ -2193,7 +2204,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
+@@ -2280,7 +2291,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
  #[test]
  fn the_optional_features_decide_the_capabilities() {
      type Set = fn(&mut Features);
--    let cases: [(Set, &str); 9] = [
-+    let cases: [(Set, &str); 10] = [
+-    let cases: [(Set, &str); 10] = [
++    let cases: [(Set, &str); 11] = [
          (|f| f.vulkan12.shader_float16 = vk::TRUE, "float16"),
          (
              |f| f.core.shader_storage_image_read_without_format = vk::TRUE,
-@@ -2227,6 +2238,10 @@ fn the_optional_features_decide_the_capabilities() {
+@@ -2315,6 +2326,10 @@ fn the_optional_features_decide_the_capabilities() {
              |f| f.robustness2.robust_image_access2 = vk::TRUE,
              "robust_image_access2",
          ),
@@ -1740,9 +1773,9 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
      ];
      assert_eq!(
          cases.len(),
-@@ -2253,6 +2268,10 @@ fn the_optional_features_decide_the_capabilities() {
-             ),
+@@ -2342,6 +2357,10 @@ fn the_optional_features_decide_the_capabilities() {
              ("texel_offset_operand", capabilities.texel_offset_operand),
+             ("dual_source_blend", capabilities.dual_source_blend),
              ("robust_image_access2", capabilities.robust_image_access2),
 +            (
 +                "null_descriptor",
@@ -1751,7 +1784,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
          ];
          for (name, value) in answers {
              assert_eq!(
-@@ -3131,10 +3150,13 @@ fn fetch_elements_follows_available_descriptor_headroom() {
+@@ -3226,10 +3245,13 @@ fn fetch_elements_follows_available_descriptor_headroom() {
      };
      let colors = at_the_floor().limits.max_color_attachments;
      let base = at_the_floor();
@@ -1760,16 +1793,16 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
 +        fetch_elements(&base.vulkan12, colors, false, 0, false, false),
 +        0
 +    );
-     let exact_set2 = with_limits(4 * TEXTURES, colors);
+     let exact_set2 = with_limits(3 * TEXTURES + PLANE_ELEMENTS, colors);
      assert_eq!(
 -        fetch_elements(&exact_set2.vulkan12, colors, true, 0, false),
 +        fetch_elements(&exact_set2.vulkan12, colors, true, 0, false, false),
          0
      );
  
-@@ -3146,45 +3168,50 @@ fn fetch_elements_follows_available_descriptor_headroom() {
+@@ -3241,45 +3263,50 @@ fn fetch_elements_follows_available_descriptor_headroom() {
      ];
-     for (tp, sampled) in [(false, 3 * TEXTURES), (true, 4 * TEXTURES)] {
+     for (tp, sampled) in [(false, 3 * TEXTURES), (true, 3 * TEXTURES + PLANE_ELEMENTS)] {
          let fetched = sampled + FETCH_ELEMENTS;
 -        let fit = with_limits(fetched, colors);
 -        assert_eq!(
@@ -1832,7 +1865,7 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
          0
      );
  }
-@@ -3245,6 +3272,10 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
+@@ -3340,6 +3367,10 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
  #[test]
  fn a_mali_g715_shaped_device_is_above_the_floor() {
      let mut device = at_the_floor();
@@ -1844,10 +1877,10 @@ index b83693008d2448d33ac226a9e2e9d3e58fdf8cf8..68db5999757918a919efafbef5ea232d
          .extensions
          .push(ash::ext::rasterization_order_attachment_access::NAME.to_owned());
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 67dabe74a35f99100d939dca885690503690ad3b..63fe40c9590ec5384fcbb7fa544c8f042099353f 100644
+index 42e0661af078a87dde11a1a8aaad1e4d58d38699..7f8bd33d1f4d77a4937deff29ff0446934d6dc27 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -747,6 +747,7 @@ labels! {
+@@ -925,6 +925,7 @@ labels! {
      Mipmaps = "mipmaps",
      MismatchedVaryings = "mismatched_varyings",
      MismatchedVaryingsHalfToFloat = "mismatched_varyings_half_to_float",
@@ -1874,11 +1907,27 @@ index ce6f50287a1e0da84fcce0afd821e12308f65354..81dda1979e21e596b87e7c157acbb0f8
              // SAFETY: as above, and the device offers `nullDescriptor`.
              let got = unsafe { run(vk_instance, physical.raw()) }
                  .unwrap_or_else(|error| panic!("{name} ({info}): {error}"));
+diff --git a/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs b/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs
+index 27df305e0324721a566b98535f853b387c9192f1..9862158621f20a0da09cfba11fd25fc84c5f492e 100644
+--- a/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs
++++ b/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs
+@@ -138,6 +138,11 @@ const WRITES: &[(&str, &str, Ordered)] = &[
+     ("encoded.rs", "record", Ordered::Caller),
+     ("indirect.rs", "command_buffer", Ordered::Caller),
+     ("indirect.rs", "template", Ordered::Caller),
++    // The first upload updates the occupancy words before the last
++    // upload's barrier. The stand-ins' own command orders its fills and
++    // clears before shader access and finishes before the arrays are used.
++    ("submit.rs", "submit", Ordered::Caller),
++    ("arrays.rs", "init", Ordered::Caller),
+     ("submit.rs", "restore", Ordered::Caller),
+     ("texture.rs", "record", Ordered::Caller),
+     ("contents.rs", "export_samples", Ordered::Caller),
 diff --git a/crates/metal2vulkan-runtime/src/tests/translate.rs b/crates/metal2vulkan-runtime/src/tests/translate.rs
-index e066835b0a5c8f0faecf0c4b2809694d6e915804..e95ae3e2d07465eaf74292d9ff8c5609121826c8 100644
+index e725cd5ab0547df943cae812104aa87e2525688f..440a7fcb7940b73f06a3460ad3f2ecbf18b78041 100644
 --- a/crates/metal2vulkan-runtime/src/tests/translate.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/translate.rs
-@@ -2888,8 +2888,9 @@ attributes #1 = { convergent nounwind willreturn }
+@@ -3006,8 +3006,9 @@ attributes #1 = { convergent nounwind willreturn }
              pipeline: &metal2vulkan::pipeline::ComputePipeline,
              imageblock: Option<bool>,
              window: u32,
@@ -1889,7 +1938,7 @@ index e066835b0a5c8f0faecf0c4b2809694d6e915804..e95ae3e2d07465eaf74292d9ff8c5609
              let mut notes = pipeline.stage.precision_notes.clone();
              notes.sort_unstable();
              notes.dedup();
-@@ -3059,8 +3060,18 @@ attributes #1 = { convergent nounwind willreturn }
+@@ -3177,8 +3178,18 @@ attributes #1 = { convergent nounwind willreturn }
                              continue;
                          }
                      };
@@ -1910,10 +1959,10 @@ index e066835b0a5c8f0faecf0c4b2809694d6e915804..e95ae3e2d07465eaf74292d9ff8c5609
                      match (of(&plain), of(&variant)) {
                          (Ok(plain), Ok(mut variant)) => {
 diff --git a/crates/metal2vulkan-validation/profiles/runtime-floor.json b/crates/metal2vulkan-validation/profiles/runtime-floor.json
-index fe54ac2e946ed0ed145bcb6eea093e4a23a954e6..c85ec520781ca4328b68eed0d3e8478f25190584 100644
+index cdb948c13ede240db131c8c02384673348b894ac..77153580747ec678be0e369a6c5d5cf59cc882f7 100644
 --- a/crates/metal2vulkan-validation/profiles/runtime-floor.json
 +++ b/crates/metal2vulkan-validation/profiles/runtime-floor.json
-@@ -1119,7 +1119,6 @@
+@@ -1118,7 +1118,6 @@
      "m2v_runtime_floor": {
        "extensions": {
          "VK_KHR_swapchain": 1,
@@ -1921,7 +1970,7 @@ index fe54ac2e946ed0ed145bcb6eea093e4a23a954e6..c85ec520781ca4328b68eed0d3e8478f
          "VK_EXT_line_rasterization": 1
        },
        "features": {
-@@ -1190,9 +1189,6 @@
+@@ -1188,9 +1187,6 @@
            "pipelineCreationCacheControl": true,
            "maintenance4": true
          },
@@ -1931,7 +1980,7 @@ index fe54ac2e946ed0ed145bcb6eea093e4a23a954e6..c85ec520781ca4328b68eed0d3e8478f
          "VkPhysicalDeviceLineRasterizationFeaturesEXT": {
            "bresenhamLines": true
          }
-@@ -1220,8 +1216,8 @@
+@@ -1218,8 +1214,8 @@
            "maxDescriptorSetUpdateAfterBindStorageImages": 196608,
            "maxPerStageDescriptorUpdateAfterBindSamplers": 24000,
            "maxDescriptorSetUpdateAfterBindSamplers": 24000,
@@ -1942,18 +1991,6 @@ index fe54ac2e946ed0ed145bcb6eea093e4a23a954e6..c85ec520781ca4328b68eed0d3e8478f
          }
        }
      },
-diff --git a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
-index 412bbdf59b2a8006dffc58c6f3a72847fa028acc..57e03a6c543f7524f1a6792afd0afe2d90281616 100644
---- a/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
-+++ b/crates/metal2vulkan-validation/src/candidate/platform/enables/opened_chains.txt
-@@ -26,5 +26,5 @@ nvidia-rtx50-linux device 3e60daa1ade446f3c04750a0930210e119a4a0985ceb037d97d129
- nvidia-rtx50-linux restricted f6b4c55f30c850b2b48c39137957e40af78fae32ba87adad0cb59061910195cb members=84 extensions=12
- nvidia-rtx5080-laptop device 3e60daa1ade446f3c04750a0930210e119a4a0985ceb037d97d129d229c13a5a members=85 extensions=24
- nvidia-rtx5080-laptop restricted f6b4c55f30c850b2b48c39137957e40af78fae32ba87adad0cb59061910195cb members=84 extensions=12
--runtime-floor device 34840e9aa595abe82de8c056f9d352a55022ac8be7cf583016c38c3c5c5dda3d members=48 extensions=2
--runtime-floor restricted 047ec43d9a5259a7d5a16d53b571360e51293f427fce4790184d9ca6862239d1 members=56 extensions=2
-+runtime-floor device 1048e0b46d2961812dd6934c2a1cc45dd88d238065b82a88011134d4b331f55a members=47 extensions=1
-+runtime-floor restricted d254991aebe634725830d7c04a120df53f6331833134af50b76561887c20580f members=55 extensions=1
 diff --git a/crates/metal2vulkan-validation/src/coverage/tests.rs b/crates/metal2vulkan-validation/src/coverage/tests.rs
 index 67481cf3d966353987de07d171776e7b1acf2ea4..5f104b3723e6ba0c6663d4d376f03fcc8ec6f114 100644
 --- a/crates/metal2vulkan-validation/src/coverage/tests.rs
@@ -1976,51 +2013,51 @@ index 67481cf3d966353987de07d171776e7b1acf2ea4..5f104b3723e6ba0c6663d4d376f03fcc
      let derive = |description: DeviceDescription| {
          metal2vulkan::device::Device::from_queries(description)
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
-index f35aec056353f3c95d4807ede3a519532d4275bd..f168ee0a5cae7a1eb325ca37a17fc0a844e4b33c 100644
+index 556f533356f126fb19f266db76a6e64a3cfb3c3c..218b9bbe211cb32e78cb3a8c3c9cbe7d20d25262 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
 +++ b/crates/metal2vulkan/src/cache/codec.rs
-@@ -839,7 +839,7 @@ codec_enum! {
+@@ -838,7 +838,7 @@ codec_enum! {
      SampledType { Float, Sint, Uint, Uint64 }
      ImageAccess { Sampled, Storage }
      StorageFormatClass { NotStorage, Unknown, Format(f0) }
 -    HandleClass { Image(f0), SecondPlane(f0), Sampler { compare, integer }, FunctionTable }
 +    HandleClass { Image(f0), SecondPlane(f0), Sampler { compare, integer }, FunctionTable, Occupancy }
-     SyntheticBinding {
-         Imageblock, FunctionTableDirectory, TileMemory, FunctionTableSnapshot,
+     ResourceKind {
+         Buffer, Heap(f0), AccelerationStructure(f0), InputAttachment(f0),
      }
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 47522173eaeaea31ffdef68cb707be5fb8ceb031..a64f00fa7813e5f619198e27b8a34d20f2939b1e 100644
+index 92d9aa2b642c907f03b71eec23cff97b96257fbd..8d245f5afb49e2f555a2768350545661e3d689ac 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2494;
-+pub const SEMANTICS_VERSION: u32 = 2495;
+-pub const SEMANTICS_VERSION: u32 = 2521;
++pub const SEMANTICS_VERSION: u32 = 2522;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2494;
+@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2521;
  /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
  /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
  /// bumps it says what changed; this comment keeps no history.
--pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
-+pub const ARTIFACT_FORMAT_VERSION: u32 = 638;
+-pub const ARTIFACT_FORMAT_VERSION: u32 = 645;
++pub const ARTIFACT_FORMAT_VERSION: u32 = 646;
  
  /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
  /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 645;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2642;
-+pub const RUNTIME_VERSION: u32 = 2643;
+-pub const RUNTIME_VERSION: u32 = 2695;
++pub const RUNTIME_VERSION: u32 = 2696;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/src/device/profile.rs b/crates/metal2vulkan/src/device/profile.rs
-index 494774099a95675fa9f00edd11f5b4c719f71913..094f06e7c968d1d57c68d2b9241786756a5116f5 100644
+index f5ab7a167ffbb11e2f5d5795f56bedb49db47db9..830596cfa14b6dbab32cf8432ed1c3069b152d60 100644
 --- a/crates/metal2vulkan/src/device/profile.rs
 +++ b/crates/metal2vulkan/src/device/profile.rs
 @@ -147,6 +147,7 @@ impl DeviceProfile {
@@ -2031,9 +2068,9 @@ index 494774099a95675fa9f00edd11f5b4c719f71913..094f06e7c968d1d57c68d2b924178675
              && l.robust_buffer_access2
              && l.robust_buffer_access_update_after_bind
              && buffers.iter().all(|&limit| limit >= KERNEL_BUFFER_BINDINGS)
-@@ -160,7 +161,8 @@ impl DeviceProfile {
-     /// and per set, 262,144 sampled images (the sampled-image array's textures and second
-     /// elements, the uniform texel buffers, and the second planes, 65,536 each); per stage, the
+@@ -161,7 +162,8 @@ impl DeviceProfile {
+     /// elements, the uniform texel buffers, and the second planes, 65,536 each, and 256 elements a
+     /// consumer's array may hold past those, whose index it pushes); per stage, the
      /// resources those, 196,608 storage images (the storage-image array's textures and level
 -    /// elements and the storage texel buffers) and the device's `maxColorAttachments`; and in all
 +    /// elements and the storage texel buffers), the occupancy buffer without native nulls,
@@ -2041,7 +2078,7 @@ index 494774099a95675fa9f00edd11f5b4c719f71913..094f06e7c968d1d57c68d2b924178675
      /// pools those with 24,000 sampler descriptors. A device that answers otherwise holds no such
      /// array: the format mapping refuses it a texture of a format held in two planes, naming the
      /// first limit it misses, and a layout whose stages read a second plane is refused the same
-@@ -178,7 +180,8 @@ impl DeviceProfile {
+@@ -179,7 +181,8 @@ impl DeviceProfile {
              SECOND_PLANE_SAMPLED_IMAGES as SAMPLED,
          };
          let l = &self.fields.limits;
@@ -2051,7 +2088,7 @@ index 494774099a95675fa9f00edd11f5b4c719f71913..094f06e7c968d1d57c68d2b924178675
          [
              (
                  VkLimit::MaxPerStageDescriptorUpdateAfterBindSampledImages,
-@@ -197,7 +200,7 @@ impl DeviceProfile {
+@@ -198,7 +201,7 @@ impl DeviceProfile {
              ),
              (
                  VkLimit::MaxUpdateAfterBindDescriptorsInAllPools,
@@ -2061,18 +2098,18 @@ index 494774099a95675fa9f00edd11f5b4c719f71913..094f06e7c968d1d57c68d2b924178675
              ),
          ]
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
-index 67e66ac2e723da0bfabbfe1a8bb9b00569b29553..6098f98593ea9d4b7d53e38bc0e741595c80ba41 100644
+index e5701ece4051c89959350c18459481b521a97282..19fc0093d29e70047e9c4039e7f23bd1a59e6c1b 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
-@@ -58,7 +58,6 @@ use crate::air::abi::{AbiInt, ParamBinding, ParamRole};
+@@ -65,7 +65,6 @@ use crate::air::abi::{AbiInt, ParamBinding, ParamRole};
  use crate::air::intrinsics::{AirIntrinsic, Fragment};
- use crate::air::ir::{Callee, Const, Inst, InstId, InstKind, Value};
+ use crate::air::ir::{Callee, Const, Inst, InstId, InstKind, Value, ValueId};
  use crate::budget::Meter;
 -use crate::device::subgroup::OpBits;
  use crate::error::{Attachment, Error, Feature, ImageblockCause, LowerFamily, Unsupported};
- use crate::lower::arith::legal::{form_on, Form};
+ use crate::lower::arith::legal::{form_on, FloatFmt, Form, Held};
  use crate::lower::arith::ops;
-@@ -299,10 +298,7 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
+@@ -337,10 +336,7 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
      }
      if !quad_exits.is_empty() {
          // The exits' quad swaps are quad operations of the simd family's class.
@@ -2085,23 +2122,23 @@ index 67e66ac2e723da0bfabbfe1a8bb9b00569b29553..6098f98593ea9d4b7d53e38bc0e74159
      // The requirement is the feature alone: a Vulkan 1.3 device has it in core, and below 1.3
      // the description lists it only with its extension.
 diff --git a/crates/metal2vulkan/src/lower/sampler/emit.rs b/crates/metal2vulkan/src/lower/sampler/emit.rs
-index eb225d59458b404c29588ab813193b8197a51474..8b697539cf6d1fd8589d222b24fec775208ee683 100644
+index 3ebf77232f35e4009a3db9e1f469a646bebca281..7d42739ded5b72f9354ad35d0a39443a0fde234b 100644
 --- a/crates/metal2vulkan/src/lower/sampler/emit.rs
 +++ b/crates/metal2vulkan/src/lower/sampler/emit.rs
 @@ -1,7 +1,10 @@
  //! Emission of the sampling strategies.
  
  use crate::lower::emit::EmitCx;
--use crate::lower::texture::{heap_element, held_texel, live_or_zero, with_word};
+-use crate::lower::texture::{held_texel, sampled_heap_element, with_word};
 +use crate::lower::texture::{
-+    heap_element, heap_element_index, held_texel, identity_id, live_or_zero, occupancy_live,
-+    with_word, zero_of_demote,
++    heap_element_index, held_texel, identity_id, occupancy_live, sampled_heap_element, with_word,
++    zero_of_demote,
 +};
  use crate::spirv::builder::constructs::{ArmEnd, ArmFn, Merged};
  use crate::spirv::builder::ops::image::ArmedOffset;
  use crate::spirv::builder::FunctionBuilder;
 @@ -9,7 +12,7 @@ use crate::spirv::error::{BResult, BuildError, OperandRule};
- use crate::spirv::ids::{TypeId, Value as SValue};
+ use crate::spirv::ids::{GlobalId, TypeId, Value as SValue};
  use crate::spirv::ir::{
      BinOp, ConstBits, Constant, Contraction, ConvOp, DerivOp, GlslOp, ImageOperands, ImageQuery,
 -    MemAccess, Type as SType, UnOp,
@@ -2109,51 +2146,51 @@ index eb225d59458b404c29588ab813193b8197a51474..8b697539cf6d1fd8589d222b24fec775
  };
  
  use crate::air::ir::ValueId;
-@@ -591,7 +594,7 @@ pub(super) fn sampled_image(
+@@ -590,7 +593,7 @@ pub(super) fn sampled_image(
      fb: &mut FunctionBuilder<'_>,
      source: Source,
- ) -> BResult<(SValue, CombinedImage, Option<SValue>)> {
--    let (parts, image, live) = sampled_parts(cx, fb, source)?;
-+    let (parts, image, live) = sampled_parts(cx, fb, source, None)?;
-     Ok((fb.sampled_image(parts.img, parts.sampler)?, image, live))
+ ) -> BResult<(SValue, CombinedImage)> {
+-    let (parts, image) = sampled_parts(cx, fb, source, false)?;
++    let (parts, image) = sampled_parts(cx, fb, source, false, None)?;
+     Ok((fb.sampled_image(parts.img, parts.sampler)?, image))
  }
  
-@@ -608,6 +611,7 @@ pub(super) fn sampled_parts(
-     cx: &mut EmitCx<'_>,
+@@ -609,6 +612,7 @@ pub(super) fn sampled_parts(
      fb: &mut FunctionBuilder<'_>,
      source: Source,
+     padded: bool,
 +    index: Option<SValue>,
- ) -> BResult<(Parts, CombinedImage, Option<SValue>)> {
+ ) -> BResult<(Parts, CombinedImage)> {
      match source {
          Source::Combined(key) => {
-@@ -621,7 +625,7 @@ pub(super) fn sampled_parts(
+@@ -635,7 +639,7 @@ pub(super) fn sampled_parts(
              let Some(use_) = cx.plan.families.sampler.heap_identity.get(&key).copied() else {
                  return Err(cx.fail(format!("heap sampler {key:?} has no identity use")));
              };
--            let element = heap_element(cx, fb, key.group, handle)?;
-+            let element = heap_element(cx, fb, key.group, handle, index)?;
+-            let element = sampled_heap_element(cx, fb, (key.group, handle), padded)?;
++            let element = sampled_heap_element(cx, fb, (key.group, handle), padded, index)?;
              let sampler = identity_sampler(cx, fb, key.sampler, use_)?;
              let image = CombinedImage {
                  plane: super::plane_of(element.decl.dim),
-@@ -642,7 +646,7 @@ pub(super) fn sampled_parts(
+@@ -656,7 +660,7 @@ pub(super) fn sampled_parts(
              let Some(g) = cx.decl.families.sampler.heap_samplers.get(&key).copied() else {
                  return Err(cx.fail(format!("argument sampler array {key:?} is not declared")));
              };
--            let element = heap_element(cx, fb, key.group, handle)?;
-+            let element = heap_element(cx, fb, key.group, handle, index)?;
-             // The element of the sampler handle's table entry; a missed or null handle is the null
-             // entry's element 0, the neutral sampler.
-             let index = heap_sampler_field(cx, fb, sampler, EntryField::Element)?;
-@@ -679,7 +683,7 @@ pub(super) fn sampled_parts(
+-            let element = sampled_heap_element(cx, fb, (key.group, handle), padded)?;
++            let element = sampled_heap_element(cx, fb, (key.group, handle), padded, index)?;
+             let sampler = heap_sampler(cx, fb, sampler, g)?;
+             let image = CombinedImage {
+                 plane: super::plane_of(element.decl.dim),
+@@ -688,7 +692,7 @@ pub(super) fn sampled_parts(
              let Some(g) = cx.decl.families.sampler.identity.get(&use_).copied() else {
                  return Err(cx.fail(format!("the sampler array of {use_:?} is not declared")));
              };
--            let element = heap_element(cx, fb, key.group, handle)?;
-+            let element = heap_element(cx, fb, key.group, handle, index)?;
+-            let element = sampled_heap_element(cx, fb, (key.group, handle), padded)?;
++            let element = sampled_heap_element(cx, fb, (key.group, handle), padded, index)?;
              let index = identity_element(cx, fb, sampler, key, use_)?;
              let base = fb.module().global_value(g)?;
              let p = fb.access_chain_non_uniform(base, index)?;
-@@ -788,14 +792,124 @@ pub fn sampling_value(
+@@ -797,22 +801,138 @@ pub fn sampling_value(
      Ok(value)
  }
  
@@ -2169,6 +2206,7 @@ index eb225d59458b404c29588ab813193b8197a51474..8b697539cf6d1fd8589d222b24fec775
 +    }
 +    let element = match source {
 +        Source::Combined(key) => identity_id(cx, fb, key.texture)?.0,
++        Source::SlotSampler { key, .. } => identity_id(cx, fb, key.texture)?.0,
 +        Source::Heap { handle, .. }
 +        | Source::HeapSampler { handle, .. }
 +        | Source::HeapArray { handle, .. } => {
@@ -2206,15 +2244,14 @@ index eb225d59458b404c29588ab813193b8197a51474..8b697539cf6d1fd8589d222b24fec775
 +}
 +
  /// [`sampling_value`] of a sampling `s`, before a constexpr sampler array's null select.
--pub(super) fn sampled_value(
-+pub(super) fn sampled_value<'c>(
-+    cx: &mut EmitCx<'c>,
-+    fb: &mut FunctionBuilder<'_>,
-+    s: &Sampling,
-+    grads: Option<(SValue, SValue)>,
+ pub(super) fn sampled_value<'c>(
+     cx: &mut EmitCx<'c>,
+     fb: &mut FunctionBuilder<'_>,
+     s: &Sampling,
+     grads: Option<(SValue, SValue)>,
 +) -> BResult<SValue> {
 +    if let Some((element, live)) = source_occupancy(cx, fb, s.source)? {
-+        let heap = !matches!(s.source, Source::Combined(_));
++        let heap = s.source.heap_element().is_some();
 +        let quad_lod = heap && matches!(s.op, SampleOp::Lod { .. });
 +        let (guard, index) = if quad_lod {
 +            quad_lod_index(fb, element, live)?
@@ -2261,40 +2298,65 @@ index eb225d59458b404c29588ab813193b8197a51474..8b697539cf6d1fd8589d222b24fec775
 +        });
 +        let Merged(merged) = fb.if_(cx, guard, then, Some(zero))?;
 +        return match merged[..] {
-+            [v] => live_or_zero(fb, quad_lod.then_some(live), v),
++            [v] if quad_lod => {
++                let zero = zero_of_demote(cx, fb, &s_ref.result)?;
++                fb.select(live, v, zero)
++            }
++            [v] => Ok(v),
 +            _ => Err(cx.fail("a guarded sampling without its merged value")),
 +        };
 +    }
 +    sampled_value_live(cx, fb, s, grads, None)
 +}
 +
-+fn sampled_value_live(
-     cx: &mut EmitCx<'_>,
++/// [`sampling_value`] of a sampling `s`, before a constexpr sampler array's null select.
++fn sampled_value_live<'c>(
++    cx: &mut EmitCx<'c>,
++    fb: &mut FunctionBuilder<'_>,
++    s: &Sampling,
++    grads: Option<(SValue, SValue)>,
++    index: Option<SValue>,
+ ) -> BResult<SValue> {
+     let (Some(_), Some((group, handle))) = (s.padded, s.source.heap_element()) else {
+-        return sampled_native(cx, fb, s, grads);
++        return sampled_native(cx, fb, s, grads, index);
+     };
+     let h = cx.operand(fb, handle)?;
+     let slopes = super::extended::padded_slopes(cx, fb, s, grads)?;
+     // The device's sample keeps its place, so an implicit level's derivatives stay in the
+     // fragment's uniform control flow: of the null element where the handle names a plane, whose
+     // value the plane's own replaces.
+-    let native = sampled_native(cx, fb, s, grads)?;
++    let native = sampled_native(cx, fb, s, grads, index)?;
+     let test = crate::lower::texture::padded_mark(fb, h)?;
+     let plane: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+         let v = super::extended::padded_sample(cx, fb, s, (group, h), slopes)?;
+@@ -833,8 +953,9 @@ fn sampled_native(
      fb: &mut FunctionBuilder<'_>,
      s: &Sampling,
      grads: Option<(SValue, SValue)>,
 +    index: Option<SValue>,
  ) -> BResult<SValue> {
--    let (parts, image, live) = sampled_parts(cx, fb, s.source)?;
-+    let (parts, image, live) = sampled_parts(cx, fb, s.source, index)?;
+-    let (parts, image) = sampled_parts(cx, fb, s.source, s.padded.is_some())?;
++    let (parts, image) = sampled_parts(cx, fb, s.source, s.padded.is_some(), index)?;
      let si = fb.sampled_image(parts.img, parts.sampler)?;
      if let SampleOp::QueryLevel { min } = &s.op {
-         let x = query_level(cx, fb, si, *min)?;
+         return query_level(cx, fb, si, *min);
 diff --git a/crates/metal2vulkan/src/lower/sampler/extended.rs b/crates/metal2vulkan/src/lower/sampler/extended.rs
-index ec723166b1386e72a4dd7aba01318627cc0803d3..3695c5aeab2993631518ead24bceb0a89de8501a 100644
+index af540e061530b79a767072e186f6cf9f027361bd..5c30696659e3c1745c8d6cb28c59f4a7ad2e44c0 100644
 --- a/crates/metal2vulkan/src/lower/sampler/extended.rs
 +++ b/crates/metal2vulkan/src/lower/sampler/extended.rs
-@@ -488,11 +488,38 @@ pub(super) struct At<'a> {
- /// docs): its shape's routine's value (`routine::Extended`), called with the coordinate, the
- /// layer and the level its mip filter reads at, each taken in the sample's own position (a level
+@@ -368,7 +368,39 @@ pub(super) struct At<'a> {
+ /// docs): its shape's routine's value (`routine::Extended`), called with the coordinate
+ /// and the level its mip filter reads at, each taken in the sample's own position (a level
  /// from derivatives or gradients too, so no implicit derivative crosses a call).
 -pub(crate) fn emit(
--    cx: &mut EmitCx<'_>,
 +pub(crate) fn emit<'c>(
 +    cx: &mut EmitCx<'c>,
-     fb: &mut FunctionBuilder<'_>,
-     e: &Sample,
- ) -> BResult<SValue> {
++    fb: &mut FunctionBuilder<'_>,
++    e: &Sample,
++    grads: Option<(SValue, SValue)>,
++) -> BResult<SValue> {
 +    if cx.decl.families.texture.occupancy.is_some() {
 +        let (element, _) = crate::lower::texture::identity_id(cx, fb, e.texture)?;
 +        if let Some(live) = crate::lower::texture::occupancy_live(
@@ -2304,7 +2366,7 @@ index ec723166b1386e72a4dd7aba01318627cc0803d3..3695c5aeab2993631518ead24bceb0a8
 +            element,
 +        )? {
 +            let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
-+                let v = emit_live(cx, fb, e)?;
++                let v = emit_live(cx, fb, e, grads)?;
 +                Ok(ArmEnd::FallThrough(vec![v]))
 +            });
 +            let zero: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
@@ -2318,18 +2380,18 @@ index ec723166b1386e72a4dd7aba01318627cc0803d3..3695c5aeab2993631518ead24bceb0a8
 +            };
 +        }
 +    }
-+    emit_live(cx, fb, e)
++    emit_live(cx, fb, e, grads)
 +}
 +
-+fn emit_live(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, e: &Sample) -> BResult<SValue> {
-     let coord = cx.operand(fb, e.coord)?;
-     let layer = match e.layer {
-         Some(l) => Some(cx.operand(fb, l)?),
++fn emit_live(
+     cx: &mut EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
+     e: &Sample,
 diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
-index dfddb75df3ef576ec459e74e95383d9bb6c53a24..292b014a3316ca256eae60d478ea83ff07cbaf72 100644
+index a00099db876989a108911a2fc749806fb28c618f..d41eaeb479e899cebaa378bb1ec38863997352bf 100644
 --- a/crates/metal2vulkan/src/lower/sampler/select.rs
 +++ b/crates/metal2vulkan/src/lower/sampler/select.rs
-@@ -1696,6 +1696,11 @@ fn select_one(
+@@ -1751,6 +1751,11 @@ fn select_one(
              )
          }
          TexOp::CalculateLod { clamped } if fragment => {
@@ -2423,10 +2485,10 @@ index 133e683de516e140cbd8586e8306bc6182182150..8a5fc3d6771fdaeb677b8ce6fda656ee
          let level = fb.module().const_value(zero)?;
          let size = fb.query(ImageQuery::SizeLod(level), img)?;
 diff --git a/crates/metal2vulkan/src/lower/simd/mod.rs b/crates/metal2vulkan/src/lower/simd/mod.rs
-index e9eb95a9049f32b2d986d8f481c863e492f903df..fbd0083f17e4aa894765ef14c50c890909b383ce 100644
+index 17286889e799bd95a68d3af7bd7f5add13e3fd42..d8e854185d420e962b6b6056df90733c777e1257 100644
 --- a/crates/metal2vulkan/src/lower/simd/mod.rs
 +++ b/crates/metal2vulkan/src/lower/simd/mod.rs
-@@ -416,6 +416,14 @@ pub struct SimdPlan {
+@@ -450,6 +450,14 @@ pub struct SimdPlan {
      pub quad_free: bool,
  }
  
@@ -2439,8 +2501,8 @@ index e9eb95a9049f32b2d986d8f481c863e492f903df..fbd0083f17e4aa894765ef14c50c8909
 +}
 +
  /// Whether every cross-lane operation of a function stays inside its quad: some group operation,
- /// each of quad scope, and no simdgroup-scope operation, multiply-add, barrier or fence. Such a
- /// function needs no 32-lane group: its quads are four aligned subgroup lanes at any subgroup
+ /// each of quad scope and none a fill past its quad ([`group::wide_fill`]), and no simdgroup-scope
+ /// operation, multiply-add, barrier or fence (a threadgroup barrier may order memory at that
 diff --git a/crates/metal2vulkan/src/lower/texture/atomic.rs b/crates/metal2vulkan/src/lower/texture/atomic.rs
 index ca966a4b3c6e665fc3024df66f84a7f2692fb168..7c3784f7e5f9f72f949cbeeb5420d7a2cacda22a 100644
 --- a/crates/metal2vulkan/src/lower/texture/atomic.rs
@@ -2486,19 +2548,19 @@ index ca966a4b3c6e665fc3024df66f84a7f2692fb168..7c3784f7e5f9f72f949cbeeb5420d7a2
      fb: &mut FunctionBuilder<'_>,
      a: &TexAtomic,
 diff --git a/crates/metal2vulkan/src/lower/texture/emit.rs b/crates/metal2vulkan/src/lower/texture/emit.rs
-index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a0774d888d7 100644
+index 732937f900a51df6547569cb3a1eb5ff08b36a94..454f76542ab9c955d783a1272eadab8f9e0a74d8 100644
 --- a/crates/metal2vulkan/src/lower/texture/emit.rs
 +++ b/crates/metal2vulkan/src/lower/texture/emit.rs
-@@ -387,7 +387,7 @@ fn image(
-     let index = match *image {
-         ImageRef::Slot(index) => index,
-         ImageRef::Heap { group, handle } => {
+@@ -408,7 +408,7 @@ fn image_as(
+                     flagged: None,
+                 });
+             }
 -            let h = heap_element(cx, fb, group, handle)?;
 +            let h = heap_element(cx, fb, group, handle, None)?;
              return Ok(Loaded {
                  decl: h.decl,
                  img: h.img,
-@@ -665,9 +665,10 @@ pub(crate) fn heap_element(
+@@ -671,9 +671,10 @@ pub(crate) fn heap_element(
      fb: &mut FunctionBuilder<'_>,
      group: u32,
      handle: ValueId,
@@ -2509,48 +2571,44 @@ index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a07
 +    heap_element_of(cx, fb, declared, handle, index)
  }
  
- /// The pointer to the element of heap handle `handle` in the array of heap group `group`'s `R32`
-@@ -682,7 +683,7 @@ pub(crate) fn heap_element_pointer(
-     let Some((class, decl)) = h.and_then(|h| h.atomic) else {
-         return Err(cx.fail(format!("heap group {group} has no atomic class")));
-     };
--    let (pointer, _) = heap_pointer_of(cx, fb, class, handle)?;
-+    let (pointer, _) = heap_pointer_of(cx, fb, class, handle, None)?;
-     Ok((decl, pointer))
- }
- 
-@@ -693,13 +694,17 @@ fn heap_pointer_of(
+ /// [`heap_element`] of a texel access of a sampler's: where `padded`, the null element for a
+@@ -684,13 +685,17 @@ pub(crate) fn sampled_heap_element(
      fb: &mut FunctionBuilder<'_>,
-     class: crate::pipeline::sym::ImageHandleClass,
-     handle: ValueId,
+     (group, handle): (u32, ValueId),
+     padded: bool,
 +    index: Option<SValue>,
- ) -> BResult<(SValue, SValue)> {
-     let Some(g) = cx.decl.families.texture.heap.get(&class).copied() else {
-         return Err(cx.fail(format!("heap class {class:?} is not declared")));
-     };
-     let base = fb.module().global_value(g)?;
+ ) -> BResult<HeapElement> {
+     if !padded {
+-        return heap_element(cx, fb, group, handle);
++        return heap_element(cx, fb, group, handle, index);
+     }
+     let declared = heap_declared(cx, group)?;
      let h = cx.operand(fb, handle)?;
 -    let element = heap_element_index(cx, fb, h)?;
 +    let element = match index {
 +        Some(index) => index,
 +        None => heap_element_index(cx, fb, h)?,
 +    };
-     Ok((fb.access_chain_non_uniform(base, element)?, h))
- }
- 
-@@ -709,8 +714,9 @@ fn heap_element_of(
+     let plane = padded_mark(fb, h)?;
+     let null = u32s(fb, 1, 0)?;
+     let element = fb.select(plane, null, element)?;
+@@ -778,9 +783,13 @@ fn heap_element_of(
      fb: &mut FunctionBuilder<'_>,
-     (class, decl): (crate::pipeline::sym::ImageHandleClass, ImageDecl),
+     declared: (crate::pipeline::sym::ImageHandleClass, ImageDecl),
      handle: ValueId,
 +    index: Option<SValue>,
  ) -> BResult<HeapElement> {
--    let (p, h) = heap_pointer_of(cx, fb, class, handle)?;
-+    let (p, h) = heap_pointer_of(cx, fb, class, handle, index)?;
-     let flagged = match cx.plan.families.access.heap_alpha {
-         true => Some(HeapFlags(h)),
-         false => None,
-@@ -737,6 +743,148 @@ pub(crate) fn live_or_zero(
-     fb.select(live, v, z)
+     let h = cx.operand(fb, handle)?;
+-    let element = heap_element_index(cx, fb, h)?;
++    let element = match index {
++        Some(index) => index,
++        None => heap_element_index(cx, fb, h)?,
++    };
+     heap_element_at(cx, fb, declared, (element, h))
+ }
+ 
+@@ -800,6 +809,148 @@ fn heap_element_at(
+     Ok(HeapElement { decl, img, flagged })
  }
  
 +/// The zero constant of lowered type `result`.
@@ -2698,16 +2756,15 @@ index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a07
  /// The number of coordinate components of `decl`: its plane plus the array layer.
  pub(super) fn coord_len(decl: &ImageDecl) -> u8 {
      let plane = match decl.dim {
-@@ -1479,7 +1627,24 @@ struct ReadTexel {
-     live: Option<SValue>,
+@@ -1523,7 +1674,23 @@ pub(crate) fn with_word(
+     }
  }
  
 -fn read(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, r: &Read) -> BResult<SValue> {
 +fn read<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, r: &Read) -> BResult<SValue> {
 +    if let Some(live) = image_ref_live(cx, fb, &r.image, r.level, true)? {
 +        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
-+            let ReadTexel { texel, live } = read_texel(cx, fb, r)?;
-+            let texel = live_or_zero(fb, live, texel)?;
++            let texel = read_texel(cx, fb, r)?;
 +            let v = with_word(cx, fb, &r.result, texel, None)?;
 +            Ok(ArmEnd::FallThrough(vec![v]))
 +        });
@@ -2721,14 +2778,13 @@ index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a07
 +            _ => Err(cx.fail("a guarded read without its merged value")),
 +        };
 +    }
-     let ReadTexel { texel, live } = read_texel(cx, fb, r)?;
-     let texel = live_or_zero(fb, live, texel)?;
+     let texel = read_texel(cx, fb, r)?;
      // `{T, i8}`: the status word is 0, Metal's for a resident access.
-@@ -1879,7 +2044,19 @@ fn read_texel<'c>(
-     Ok(ReadTexel { texel, live })
+     with_word(cx, fb, &r.result, texel, None)
+@@ -1942,9 +2109,21 @@ fn read_as<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, r: &Read) -> B
+     }
  }
  
--fn write(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
 +fn write<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
 +    if let Some(live) = image_ref_live(cx, fb, &w.image, w.level, false)? {
 +        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
@@ -2741,11 +2797,14 @@ index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a07
 +    write_live(cx, fb, w)
 +}
 +
-+fn write_live(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
-     let Loaded {
-         decl,
-         img,
-@@ -2066,6 +2243,23 @@ fn slice<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, s: &Slice) -> BR
+ /// Write `w`: a padded plane's codes through its unsigned image where its handle names one
+ /// ([`padded_test`]), else the texel as any other texture stores it.
+-fn write<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
++fn write_live<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
+     let Some(test) = padded_test(cx, fb, w.image)? else {
+         return write_as(cx, fb, w);
+     };
+@@ -2141,6 +2320,23 @@ fn slice<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, s: &Slice) -> BR
  /// The cells of slice `s` this invocation writes ([`slice()`]): all of them, or a cooperative
  /// slice's share.
  fn slice_cells<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, s: &Slice) -> BResult<()> {
@@ -2767,9 +2826,9 @@ index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a07
 +    s: &Slice,
 +) -> BResult<()> {
      let Loaded {
-         decl,
-         img,
-@@ -2181,7 +2375,26 @@ fn shares(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<(SValue,
+         decl, img, within, ..
+     } = image(cx, fb, &s.image, s.level)?;
+@@ -2251,7 +2447,26 @@ fn shares(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<(SValue,
      Ok((lin, n))
  }
  
@@ -2797,7 +2856,7 @@ index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a07
      // A size query at a level answers from the image's first level ([`level_extent`]): a storage
      // slot's first level view, a sampled image's level 0.
      let storage = decl_of(cx, &q.image).is_some_and(|d| d.usage == ImageUsage::Storage);
-@@ -2276,7 +2489,7 @@ fn query_value(
+@@ -2343,7 +2558,7 @@ fn query_value(
                          let Some(levels) = planned.and_then(|h| h.levels) else {
                              return Err(cx.fail("a heap storage image's level count is unplanned"));
                          };
@@ -2807,32 +2866,32 @@ index d0d781a6ee14abb05362a681c1093a724043c2e6..66fa5f9ce20bcc3201bead4b14ff8a07
                      }
                  },
 diff --git a/crates/metal2vulkan/src/lower/texture/mod.rs b/crates/metal2vulkan/src/lower/texture/mod.rs
-index 3dfe4972238292cbf27ce0d1eda792732c00f1d9..95f7b2cb34beb88dada1935e1d00416c61477db9 100644
+index 67fe3d296ca35077f8645b737db7d27e856d38de..919d83b2a1b3927bf2a79afce4da37d2e5e9a9b5 100644
 --- a/crates/metal2vulkan/src/lower/texture/mod.rs
 +++ b/crates/metal2vulkan/src/lower/texture/mod.rs
-@@ -214,8 +214,9 @@ mod words;
+@@ -232,8 +232,9 @@ pub(crate) const PADDED_GREEN: u32 = 1 << (HANDLE_WORD_SHIFT + 5);
  
  pub use atomic::TexAtomic;
  pub(crate) use emit::{
--    dispatch, heap_element, identity_word, live_or_zero, rgb9e5_word, slot_image, with_word,
--    NullLeaf, SRGB_DECODE_WORDS,
-+    dispatch, heap_element, heap_element_index, identity_id, identity_word, live_or_zero,
-+    occupancy_live, rgb9e5_word, slot_image, with_word, zero_of_demote, NullLeaf,
-+    SRGB_DECODE_WORDS,
+-    dispatch, identity_id, identity_word, padded_image, padded_mark, rgb9e5_word,
+-    sampled_heap_element, slot_image, with_word, NullLeaf, SRGB_DECODE_WORDS,
++    dispatch, heap_element_index, identity_id, identity_word, occupancy_live, padded_image,
++    padded_mark, rgb9e5_word, sampled_heap_element, slot_image, with_word, zero_of_demote,
++    NullLeaf, SRGB_DECODE_WORDS,
  };
- pub use emit::{emit, held_texel, to_image};
+ pub use emit::{emit, held_texel};
  pub(crate) use slot::depth_comparison;
-@@ -893,6 +894,9 @@ pub struct TexturePlan {
-     pub words: words::WordsPlan,
-     /// The textures that are rows of their buffers the function's accesses reach (`rows`).
-     pub rows: rows::RowsPlan,
+@@ -949,6 +950,9 @@ pub struct TexturePlan {
+     /// The function writes a plain 2D `float` texture through a handle, which may be a padded
+     /// plane (`StageInterface::handle_float_writes`).
+     pub handle_float_writes: bool,
 +    /// Guard set-1 and set-2 accesses against the occupancy bitset because the device lacks
 +    /// `VK_EXT_robustness2::nullDescriptor`.
 +    pub check_occupancy: bool,
  }
  
  impl TexturePlan {
-@@ -937,6 +941,9 @@ pub struct Declared {
+@@ -993,6 +997,9 @@ pub struct Declared {
      /// The input attachment of each color the function reads in place, by color
      /// (`FragmentPlan::inputs`, `fragment::input`).
      pub inputs: BTreeMap<u32, GlobalId>,
@@ -2842,8 +2901,8 @@ index 3dfe4972238292cbf27ce0d1eda792732c00f1d9..95f7b2cb34beb88dada1935e1d00416c
  }
  
  /// Declare the set-1 heap arrays the plan's texture slots, sampled classes, fetched colour
-@@ -1071,6 +1078,18 @@ pub fn declare(
-         };
+@@ -1120,6 +1127,18 @@ pub fn declare(
+     if !(r.uniform.is_empty() && r.storage.is_empty()) {
          d.rows = rows::declare(mb, r, &mut d.heap, &mut array, volatile)?;
      }
 +    if plan.families.texture.check_occupancy && (!d.heap.is_empty() || d.planes.is_some()) {
@@ -2862,10 +2921,10 @@ index 3dfe4972238292cbf27ce0d1eda792732c00f1d9..95f7b2cb34beb88dada1935e1d00416c
  }
  
 diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
-index aa9aa542a56559d300919d1990ce2a3ad6345cae..9b23747c3bed8296dbd84ce5aa501bdb284d7f0e 100644
+index e273727f96bc966065d9f62eac251491846bf4a2..debf12d7280372fe9e90387fc517ce76abe079bf 100644
 --- a/crates/metal2vulkan/src/lower/texture/planes.rs
 +++ b/crates/metal2vulkan/src/lower/texture/planes.rs
-@@ -500,6 +500,28 @@ pub(crate) fn held(
+@@ -513,6 +513,28 @@ pub(crate) fn held(
      let shift = ku(fb, matrix_shift)?;
      let matrix = fb.binary(BinOp::ShiftRightLogical, bits, shift)?;
      let matrix = fb.binary(BinOp::BitwiseAnd, matrix, three)?;
@@ -2895,10 +2954,10 @@ index aa9aa542a56559d300919d1990ce2a3ad6345cae..9b23747c3bed8296dbd84ce5aa501bdb
          test,
          full,
 diff --git a/crates/metal2vulkan/src/lower/texture/slot.rs b/crates/metal2vulkan/src/lower/texture/slot.rs
-index 6656c819621b49d14d0ce28c07e479c3d53ad09b..c63a87ddc242e8a5967fab984f28de21ebea68ce 100644
+index 59fe7034b86439b532d075b6e1c08173c089477e..0d2ca7b0ba520568ff588c6ac455ff2f60b834d1 100644
 --- a/crates/metal2vulkan/src/lower/texture/slot.rs
 +++ b/crates/metal2vulkan/src/lower/texture/slot.rs
-@@ -1205,6 +1205,7 @@ pub(crate) fn depth_comparison(cx: &mut SelectCx<'_>) {
+@@ -1222,6 +1222,7 @@ pub(crate) fn depth_comparison(cx: &mut SelectCx<'_>) {
  /// Complete the texture family's plan: declare every slot the function reads, writes, or
  /// queries, or whose faces it fetches, and contribute its descriptors and runtime facts.
  pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
@@ -2907,10 +2966,10 @@ index 6656c819621b49d14d0ce28c07e479c3d53ad09b..c63a87ddc242e8a5967fab984f28de21
      let mut push = Vec::new();
      let mut decls = Vec::new();
 diff --git a/crates/metal2vulkan/src/lower/texture/words.rs b/crates/metal2vulkan/src/lower/texture/words.rs
-index cb0d9798592ee2a5b9abaf4b0295ed857d95bc3e..eb4a69bd7078dc87766e3ca000d0c370e9051e77 100644
+index db128079aa2b24f4e1882241e2971163c0a16606..aa4d7886e557db8b450e8180af4ca319e2db52a4 100644
 --- a/crates/metal2vulkan/src/lower/texture/words.rs
 +++ b/crates/metal2vulkan/src/lower/texture/words.rs
-@@ -472,12 +472,48 @@ fn element_word(
+@@ -480,12 +480,48 @@ fn element_word(
  
  /// The site of [`Words`] `w`: the routine's access where the texture's word names a format held
  /// as words, else `w.native`'s.
@@ -2962,10 +3021,10 @@ index cb0d9798592ee2a5b9abaf4b0295ed857d95bc3e..eb4a69bd7078dc87766e3ca000d0c370
      let gate = gate(cx, fb)?;
      let held = fb.binary(BinOp::LogicalAnd, gate, test)?;
 diff --git a/crates/metal2vulkan/src/pipeline/link.rs b/crates/metal2vulkan/src/pipeline/link.rs
-index b4bb326977c33d87e50812106b7c6b3881f3eefc..6bdce38041dfabc95e35031552d1d13b0afd4a0e 100644
+index bdb0946bd93d7511d774552a0450dea51fa6cc01..9651b72f8ec3e9cc466fbd6ea4238d16ee15ee72 100644
 --- a/crates/metal2vulkan/src/pipeline/link.rs
 +++ b/crates/metal2vulkan/src/pipeline/link.rs
-@@ -780,8 +780,10 @@ fn layout(
+@@ -731,8 +731,10 @@ fn layout(
                  )));
              }
              if let ResourceKind::Heap(class) = d.slot.kind {
@@ -2975,10 +3034,10 @@ index b4bb326977c33d87e50812106b7c6b3881f3eefc..6bdce38041dfabc95e35031552d1d13b
 +                // one storage buffer descriptor (count 1).
 +                let expected = u32::from(class == HandleClass::Occupancy);
 +                if d.count != expected {
-                     return Err(Error::Internal(InternalError::new(
-                         InternalKind::Invariant,
-                         format!("heap binding {:?} with count {}", d.slot, d.count),
-@@ -859,7 +861,7 @@ fn layout(
+                     return Err(crate::error::invariant(format!(
+                         "heap binding {:?} with count {}",
+                         d.slot, d.count
+@@ -805,7 +807,7 @@ fn layout(
      let planes_set = second_plane_set(&heap, table, p)?;
      let heap_set = match heap.is_empty() {
          true => None,
@@ -2986,8 +3045,8 @@ index b4bb326977c33d87e50812106b7c6b3881f3eefc..6bdce38041dfabc95e35031552d1d13b
 +        false => Some(identity_set(&heap, table, p)?),
      };
      if planes_set.is_some() && heap_set.is_none() {
-         return Err(Error::Internal(InternalError::new(
-@@ -1033,12 +1035,29 @@ pub(crate) const IDENTITY_SAMPLERS: u32 = 4_000;
+         return Err(crate::error::invariant(
+@@ -976,12 +978,29 @@ pub(crate) const IDENTITY_SAMPLERS: u32 = 4_000;
  /// type's binding, as the variables of one set and binding may be (Vulkan's "DescriptorSet and
  /// Binding Assignment"). Bindings 2, 3 and 4 are the sampler arrays of the three uses, each element
  /// the device's sampler of that use made of the sampler whose resource ID holds its index: plain
@@ -3020,7 +3079,7 @@ index b4bb326977c33d87e50812106b7c6b3881f3eefc..6bdce38041dfabc95e35031552d1d13b
  ) -> Result<DescriptorSetLayout, Error> {
      for (class, h) in heap {
          let binding = match (h.ty, class) {
-@@ -1047,6 +1066,7 @@ fn identity_set(
+@@ -990,6 +1009,7 @@ fn identity_set(
              (vk::DescriptorType::STORAGE_IMAGE, _) => 1,
              (vk::DescriptorType::UNIFORM_TEXEL_BUFFER, _) => 5,
              (vk::DescriptorType::STORAGE_TEXEL_BUFFER, _) => 6,
@@ -3028,7 +3087,7 @@ index b4bb326977c33d87e50812106b7c6b3881f3eefc..6bdce38041dfabc95e35031552d1d13b
              (
                  vk::DescriptorType::SAMPLER,
                  HandleClass::Sampler {
-@@ -1086,25 +1106,37 @@ fn identity_set(
+@@ -1029,25 +1049,37 @@ fn identity_set(
          flags,
          variables: 0,
      };
@@ -3084,10 +3143,10 @@ index b4bb326977c33d87e50812106b7c6b3881f3eefc..6bdce38041dfabc95e35031552d1d13b
      })
  }
 diff --git a/crates/metal2vulkan/src/pipeline/link/contract.rs b/crates/metal2vulkan/src/pipeline/link/contract.rs
-index 95fbbdc0646969617f5ce905cd84e1ad9b5b9c94..3f4c1580013390340b46446fe73d31b5257bac98 100644
+index c2f6959735bc58f2cbc980aa6dfd959437ba3073..dfee8dfc686628d0b0f3af94ec2c27bf9748e79c 100644
 --- a/crates/metal2vulkan/src/pipeline/link/contract.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/contract.rs
-@@ -165,7 +165,10 @@ fn descriptor(
+@@ -162,7 +162,10 @@ fn descriptor(
      // A descriptor array's elements share one binding (count = its length). A runtime descriptor
      // array is exactly a set-1 heap array, whose count link sets from the profile: its contract
      // count is 0.
@@ -3100,10 +3159,10 @@ index 95fbbdc0646969617f5ce905cd84e1ad9b5b9c94..3f4c1580013390340b46446fe73d31b5
          Type::Array {
              elem,
 diff --git a/crates/metal2vulkan/src/pipeline/link/tests.rs b/crates/metal2vulkan/src/pipeline/link/tests.rs
-index 7f86c8fb2a18db7a0ce9230f1696c093e1965f90..e7e52bd53b3c9e4759461c1f0cb1edc67d0cd12d 100644
+index bb444abd2977bb6271f882993786ee6cce642f54..bdadbbea5d81b90f3bc5fad2069fafbce72f5496 100644
 --- a/crates/metal2vulkan/src/pipeline/link/tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/tests.rs
-@@ -1264,7 +1264,7 @@ fn heap_arrays_are_set_one_s_identity_arrays() {
+@@ -1226,7 +1226,7 @@ fn heap_arrays_are_set_one_s_identity_arrays() {
      let got: Vec<_> = (set1.bindings.iter())
          .map(|b| (b.binding, b.ty, b.count, b.stages, b.source, b.flags))
          .collect();
@@ -3112,7 +3171,7 @@ index 7f86c8fb2a18db7a0ce9230f1696c093e1965f90..e7e52bd53b3c9e4759461c1f0cb1edc6
          .zip(want)
          .map(|(n, (ty, count))| {
              (
-@@ -1279,7 +1279,22 @@ fn heap_arrays_are_set_one_s_identity_arrays() {
+@@ -1241,7 +1241,22 @@ fn heap_arrays_are_set_one_s_identity_arrays() {
              )
          })
          .collect();
@@ -3135,7 +3194,7 @@ index 7f86c8fb2a18db7a0ce9230f1696c093e1965f90..e7e52bd53b3c9e4759461c1f0cb1edc6
      // Both stages' symbols of the shared class name one binding.
      assert_eq!(
          l.table.bindings[&res(v, ResourceKind::Heap(sampled), 0)],
-@@ -1390,6 +1405,27 @@ fn a_second_plane_class_is_set_two_s_array() {
+@@ -1352,6 +1367,31 @@ fn a_second_plane_class_is_set_two_s_array() {
      );
  }
  
@@ -3154,38 +3213,42 @@ index 7f86c8fb2a18db7a0ce9230f1696c093e1965f90..e7e52bd53b3c9e4759461c1f0cb1edc6
 +            .profile()
 +            .second_planes()
 +    };
-+    assert!(fits(458_752, 482_752, true));
-+    assert!(!fits(458_752, 482_753, false));
-+    assert!(!fits(458_753, 482_752, false));
-+    assert!(fits(458_753, 482_753, false));
++    // Seven 65,536-element arrays and the second plane's 256 extra
++    // descriptors. The pool must also hold 24,000 sampler descriptors.
++    let stage = 7 * 65_536 + 256;
++    let pool = stage + 24_000;
++    assert!(fits(stage, pool, true));
++    assert!(!fits(stage, pool + 1, false));
++    assert!(!fits(stage + 1, pool, false));
++    assert!(fits(stage + 1, pool + 1, false));
 +}
 +
  // ---- Stage-interface locations ----
  
  /// A stage artifact of `io` whose module declares exactly its variables.
 diff --git a/crates/metal2vulkan/src/pipeline/mod.rs b/crates/metal2vulkan/src/pipeline/mod.rs
-index 987b414ab5464ad129ec24fd6ee879866c619807..d81f194174d5ead94595f87c477c72a54be94499 100644
+index 4f64e10de558e43abc9f69570fec01740885b5fe..ff7343e5cd29b99b3981a394e65f7a21d5a76081 100644
 --- a/crates/metal2vulkan/src/pipeline/mod.rs
 +++ b/crates/metal2vulkan/src/pipeline/mod.rs
-@@ -132,7 +132,10 @@ pub use layout::{
+@@ -128,7 +128,10 @@ pub use layout::{
  };
  pub use link::{
-     heap_sampler_capacity, heap_unused_while_pending, in_place_word, INPUT_ATTACHMENT_SET,
--    IN_PLACE, IN_PLACE_COLORS, IN_PLACE_COLOR_SHIFT, SECOND_PLANE_SET,
-+    IN_PLACE, IN_PLACE_COLORS, IN_PLACE_COLOR_SHIFT, OCCUPANCY_BINDING,
-+    OCCUPANCY_SAMPLED_WORD_BASE, OCCUPANCY_SECOND_PLANE_WORD_BASE,
-+    OCCUPANCY_STORAGE_TEXEL_WORD_BASE, OCCUPANCY_STORAGE_WORD_BASE,
-+    OCCUPANCY_UNIFORM_TEXEL_WORD_BASE, OCCUPANCY_WORDS, SECOND_PLANE_SET,
+     heap_unused_while_pending, in_place_word, INPUT_ATTACHMENT_SET, IN_PLACE, IN_PLACE_COLORS,
+-    IN_PLACE_COLOR_SHIFT, SECOND_PLANE_SET,
++    IN_PLACE_COLOR_SHIFT, OCCUPANCY_BINDING, OCCUPANCY_SAMPLED_WORD_BASE,
++    OCCUPANCY_SECOND_PLANE_WORD_BASE, OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
++    OCCUPANCY_STORAGE_WORD_BASE, OCCUPANCY_UNIFORM_TEXEL_WORD_BASE, OCCUPANCY_WORDS,
++    SECOND_PLANE_SET,
  };
  pub use lower_inputs::{
-     AliasView, AmplificationDraws, ChannelWrite, ExtendedRangeColor, ExtendedUnormBlend,
+     AliasView, ChannelWrite, ExtendedRangeColor, ExtendedUnormBlend, ExtendedUnormColor,
 diff --git a/crates/metal2vulkan/src/pipeline/sym.rs b/crates/metal2vulkan/src/pipeline/sym.rs
-index 7dd4f06cd94c286f986685bd294c55308627b58a..7251e7aadd2ad3853238db080b43aa29bbdc849b 100644
+index e350ced0625a4bff27e29c96de0be22db2b31aba..9b383253ced8f3edf99e7aeae455f397aad0643d 100644
 --- a/crates/metal2vulkan/src/pipeline/sym.rs
 +++ b/crates/metal2vulkan/src/pipeline/sym.rs
 @@ -145,6 +145,9 @@ pub enum HandleClass {
-     /// The visible-function tables an argument buffer can name: a read-only storage buffer of
-     /// one table's words (`pipeline::table`) per element.
+     /// The visible-function tables an argument buffer names, whose resource IDs are their words'
+     /// device addresses: the class of a pointer to one, which no array holds.
      FunctionTable,
 +    /// Set 1's resource-occupancy bitset on devices without `nullDescriptor` (binding 7): a
 +    /// read-only storage buffer of `u32` words marking each owned image and texel-buffer slot.
@@ -3302,7 +3365,7 @@ index 376286d9822b01be56027fc588597c0748755830..9625e65526b1412e184019c22e8075bf
          invocations: stats.into_iter().map(|(_, s)| s).collect(),
      };
 diff --git a/crates/metal2vulkan/src/spirv/requirements/own_pixel.rs b/crates/metal2vulkan/src/spirv/requirements/own_pixel.rs
-index d1218e5aa3cae41df1bb6a34523fad4b87784da7..81047d2fd733181bd726576a91b19be7fe2d4f77 100644
+index c5bb08239782063091ae319fbb194992d8e8b7b0..bb8a2cd82a4101c64f21c48968c133a56fee0623 100644
 --- a/crates/metal2vulkan/src/spirv/requirements/own_pixel.rs
 +++ b/crates/metal2vulkan/src/spirv/requirements/own_pixel.rs
 @@ -55,7 +55,8 @@
@@ -3345,9 +3408,9 @@ index d1218e5aa3cae41df1bb6a34523fad4b87784da7..81047d2fd733181bd726576a91b19be7
              GlobalKind::Resource(slot)
                  if matches!(
                      slot.kind,
-@@ -200,6 +208,10 @@ pub fn own_pixel_textures(
-     if !pushed.is_empty() {
-         places = Some(placed_results(m, meter)?);
+@@ -201,6 +209,10 @@ pub fn own_pixel_textures(
+         meter.charge(4 * m.values().len())?;
+         places = Some(m.places());
      }
 +    let other_uses = match occupancy.filter(|_| !pushed.is_empty()) {
 +        Some(buffer) => occupancy_other_uses(m, buffer, meter)?,
@@ -3356,7 +3419,7 @@ index d1218e5aa3cae41df1bb6a34523fad4b87784da7..81047d2fd733181bd726576a91b19be7
      let ids = Ids {
          m,
          push_block,
-@@ -292,7 +304,24 @@ pub fn own_pixel_textures(
+@@ -293,7 +305,24 @@ pub fn own_pixel_textures(
              for v in id_uses.drain(..) {
                  let places = places.as_deref().unwrap_or(&[]);
                  if let Some((part, slot)) = ids.part(places, v)? {
@@ -3382,7 +3445,7 @@ index d1218e5aa3cae41df1bb6a34523fad4b87784da7..81047d2fd733181bd726576a91b19be7
                          out.insert(slot);
                      }
                  }
-@@ -328,10 +357,70 @@ pub fn own_pixel_textures(
+@@ -330,10 +359,70 @@ pub fn own_pixel_textures(
      if places.is_some() {
          meter.release(4 * m.values().len());
      }
@@ -3450,9 +3513,9 @@ index d1218e5aa3cae41df1bb6a34523fad4b87784da7..81047d2fd733181bd726576a91b19be7
 +    Ok(uses)
 +}
 +
- /// Where each instruction's result lies in its block's instructions, by value (`u32::MAX` for a
- /// value no instruction defines), charged to `meter`.
- fn placed_results(m: &TypedModule, meter: &mut Meter) -> Result<Vec<u32>, Error> {
+ /// Whether `v` is the result of an `OpLoad` (found by `places`).
+ fn loaded(m: &TypedModule, places: &[u32], v: Value) -> bool {
+     m.placed(places, v)
 diff --git a/crates/metal2vulkan/src/spirv/requirements/own_pixel/tests.rs b/crates/metal2vulkan/src/spirv/requirements/own_pixel/tests.rs
 index d7dca8538260d92d738eff50069c992066d8a975..9b3c706a8ccfb2131087cc2da7afaef20544176e 100644
 --- a/crates/metal2vulkan/src/spirv/requirements/own_pixel/tests.rs
@@ -3556,10 +3619,10 @@ index d145eb52787b38c4805b06fa64c2bc91fb284f08..8875a5e0f5df787cb745139d4cd4e7e6
          outs.push(o.buffers);
      }
 diff --git a/crates/metal2vulkan/src/tests/engine_fragment.rs b/crates/metal2vulkan/src/tests/engine_fragment.rs
-index df04c373db82640877b87394e1ab0e55b3035af1..62bdd1baec2a00bb7089898012837d7522e72d3b 100644
+index f292647a8a383dca6ae172cff7df19c33a8dd16e..73d61917c8da5ff85430e2c870912609e6021e86 100644
 --- a/crates/metal2vulkan/src/tests/engine_fragment.rs
 +++ b/crates/metal2vulkan/src/tests/engine_fragment.rs
-@@ -1465,9 +1465,9 @@ fn every_access_inside_the_interlock_is_coherent() {
+@@ -1464,9 +1464,9 @@ fn every_access_inside_the_interlock_is_coherent() {
          }
      }
      // Every kind is checked under each model that can hold it (`GLSL450` has no coherent device
@@ -3572,10 +3635,10 @@ index df04c373db82640877b87394e1ab0e55b3035af1..62bdd1baec2a00bb7089898012837d75
      );
      assert!(seen[1][1] > 0 && seen[1][2] > 0, "{seen:?}");
 diff --git a/crates/metal2vulkan/src/tests/engine_handles.rs b/crates/metal2vulkan/src/tests/engine_handles.rs
-index 5164d5db3c4331aa80946c1cb9d17de305a956e1..4336ebd10c99acc4f3df9c411860d284bb9e3276 100644
+index d46d850182d9b95f8f89e8cc57e19c2164c70034..234b2a7193c0e9fa08efb7cbc9d157699ecb6b39 100644
 --- a/crates/metal2vulkan/src/tests/engine_handles.rs
 +++ b/crates/metal2vulkan/src/tests/engine_handles.rs
-@@ -241,7 +241,7 @@ fn selected_samplers_switch_per_combination() {
+@@ -245,7 +245,7 @@ fn selected_samplers_switch_per_combination() {
      assert_eq!(uses(&a, "sampler.sample.switch"), 2);
      assert_eq!(count(&a, OP_SWITCH), 1 + 1 + 2);
      // Every slot is its element of a set-1 array: the stage's descriptors are the sampled class's
@@ -3584,7 +3647,7 @@ index 5164d5db3c4331aa80946c1cb9d17de305a956e1..4336ebd10c99acc4f3df9c411860d284
      let kinds: Vec<ResourceKind> = (a.interface.descriptors.iter())
          .map(|d| d.slot.kind)
          .collect();
-@@ -250,7 +250,8 @@ fn selected_samplers_switch_per_combination() {
+@@ -254,7 +254,8 @@ fn selected_samplers_switch_per_combination() {
              kinds.as_slice(),
              [
                  ResourceKind::Heap(HandleClass::Image(_)),
@@ -3594,7 +3657,7 @@ index 5164d5db3c4331aa80946c1cb9d17de305a956e1..4336ebd10c99acc4f3df9c411860d284
              ]
          ),
          "{:?}",
-@@ -1740,6 +1741,7 @@ fn one_heap(a: &FunctionArtifact) -> Vec<(u32, u32)> {
+@@ -1754,6 +1755,7 @@ fn one_heap(a: &FunctionArtifact) -> Vec<(u32, u32)> {
                  (vk::DescriptorType::SAMPLER, _) => 2,
                  (vk::DescriptorType::UNIFORM_TEXEL_BUFFER, _) => 5,
                  (vk::DescriptorType::STORAGE_TEXEL_BUFFER, _) => 6,
@@ -3602,10 +3665,10 @@ index 5164d5db3c4331aa80946c1cb9d17de305a956e1..4336ebd10c99acc4f3df9c411860d284
                  (ty, _) => panic!("a heap class of descriptor type {ty:?}"),
              };
              Some((1, binding))
-@@ -2135,7 +2137,11 @@ fn an_argument_buffer_depth_texture_reads_through_the_float_class() {
-                 assert_eq!(lookups(&a, "access.handle.lookup"), 2, "{stem}");
-                 assert_eq!(uses(&a, heap_read(&p)), 1, "{stem}");
-                 assert_eq!(uses(&a, "texture.write.heap"), 1, "{stem}");
+@@ -2201,7 +2203,11 @@ fn an_argument_buffer_depth_texture_reads_through_the_float_class() {
+                 // A depth texel is the device's: no map of an extended-range texture's codes, whose
+                 // first product is by this word (`extended_unorm`'s `KH`).
+                 assert!(!a.module.words.contains(&0x3b00_8000), "{stem}");
 -                assert_eq!(bindings_of(&t, is_heap).len(), 2, "{stem}");
 +                assert_eq!(
 +                    bindings_of(&t, is_heap).len(),
@@ -3632,10 +3695,10 @@ index 2ee82851c67cefbe6b8329946a6b2f92b8e2387d..5488a83ba947eb7bd481e75785dbe11d
              _ => None,
          })
 diff --git a/crates/metal2vulkan/src/tests/engine_identity.rs b/crates/metal2vulkan/src/tests/engine_identity.rs
-index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018aef4fe8924 100644
+index 5abe10fd108711d22f0eb4846259dd9c03699402..ba6cd6505e983826794a429fee2bf7b16fd412f7 100644
 --- a/crates/metal2vulkan/src/tests/engine_identity.rs
 +++ b/crates/metal2vulkan/src/tests/engine_identity.rs
-@@ -505,14 +505,19 @@ fn a_runtime_sampler_is_the_set_1_element_its_resource_id_names() {
+@@ -678,14 +678,19 @@ fn a_runtime_sampler_is_the_set_1_element_its_resource_id_names() {
                  (s.set, b)
              })
              .collect();
@@ -3658,7 +3721,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
      }
  }
  
-@@ -547,7 +552,11 @@ fn a_texture_buffer_is_the_texel_buffer_element_its_resource_id_names() {
+@@ -720,7 +725,11 @@ fn a_texture_buffer_is_the_texel_buffer_element_its_resource_id_names() {
                  .collect();
              used.sort();
              used.dedup();
@@ -3671,7 +3734,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
          }
      }
  }
-@@ -718,7 +727,11 @@ fn a_constexpr_sampler_is_the_set_1_element_its_pushed_index_names() {
+@@ -891,7 +900,11 @@ fn a_constexpr_sampler_is_the_set_1_element_its_pushed_index_names() {
                  .map(|(_, binding)| *binding)
                  .collect();
              used.sort();
@@ -3684,7 +3747,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
          }
      }
  }
-@@ -1067,8 +1080,8 @@ fn a_storage_slot_written_at_a_run_time_level_is_an_element_of_its_run() {
+@@ -1240,8 +1253,8 @@ fn a_storage_slot_written_at_a_run_time_level_is_an_element_of_its_run() {
  }
  
  /// Set 1's fixed arrays under the identity domains: binding, descriptor type and count.
@@ -3695,7 +3758,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
          (0, vk::DescriptorType::SAMPLED_IMAGE, 65_536),
          (1, vk::DescriptorType::STORAGE_IMAGE, 65_536),
          (2, vk::DescriptorType::SAMPLER, 4_000),
-@@ -1076,7 +1089,15 @@ fn identity_arrays() -> Vec<(u32, vk::DescriptorType, u32)> {
+@@ -1249,7 +1262,15 @@ fn identity_arrays() -> Vec<(u32, vk::DescriptorType, u32)> {
          (4, vk::DescriptorType::SAMPLER, 4_000),
          (5, vk::DescriptorType::UNIFORM_TEXEL_BUFFER, 65_536),
          (6, vk::DescriptorType::STORAGE_TEXEL_BUFFER, 65_536),
@@ -3712,7 +3775,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
  }
  
  /// `bcu_formats`' texture slots: ten 2D textures, the last two sampled with `half` results.
-@@ -1325,14 +1346,18 @@ fn an_argument_buffer_textures_sample_takes_its_sampler_from_the_identity_arrays
+@@ -1498,14 +1519,18 @@ fn an_argument_buffer_textures_sample_takes_its_sampler_from_the_identity_arrays
                      (s.set, b)
                  })
                  .collect();
@@ -3733,7 +3796,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
          }
      }
  }
-@@ -1614,14 +1639,18 @@ fn an_argument_buffers_sampler_samples_through_the_identity_arrays_by_its_resour
+@@ -1787,14 +1812,18 @@ fn an_argument_buffers_sampler_samples_through_the_identity_arrays_by_its_resour
                      (s.set, b)
                  })
                  .collect();
@@ -3754,7 +3817,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
          }
      }
  }
-@@ -1982,7 +2011,7 @@ fn textures_at_their_resource_ids(ab: bool) {
+@@ -2155,7 +2184,7 @@ fn textures_at_their_resource_ids(ab: bool) {
                  (s.set, b)
              })
              .collect();
@@ -3763,7 +3826,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
              .map(|(binding, ty, count)| (binding, ty, count, BindingSource::IdentityArray))
              .collect();
          assert_eq!(sets, [(0, vec![]), (1, arrays)], "{stem}");
-@@ -4685,3 +4714,302 @@ fn a_storage_choice_reads_its_alias_from_the_run_and_a_declared_own_format_is_re
+@@ -4859,3 +4888,302 @@ fn a_storage_choice_reads_its_alias_from_the_run_and_a_declared_own_format_is_re
          "compiled {compiled}, swizzled {swizzled}, declared {declared}: a case of each"
      );
  }
@@ -4067,7 +4130,7 @@ index 68216bffe045c6726ef1030188de073502c426e5..1b1c9fd885a1ed404cac118e26a018ae
 +    }
 +}
 diff --git a/crates/metal2vulkan/src/tests/engine_sampler.rs b/crates/metal2vulkan/src/tests/engine_sampler.rs
-index 5456d1ab491b191e3d87fd30836c572561bf39b9..0186817bb3bdd29e5914c41a5ce14345f9b4d550 100644
+index cdb7b2b38084db887e95b74bd9526c44814f5b61..7764fd8ae43e26ef895635c91093cd70d0077226 100644
 --- a/crates/metal2vulkan/src/tests/engine_sampler.rs
 +++ b/crates/metal2vulkan/src/tests/engine_sampler.rs
 @@ -406,15 +406,14 @@ declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr a
@@ -4108,11 +4171,11 @@ index 5456d1ab491b191e3d87fd30836c572561bf39b9..0186817bb3bdd29e5914c41a5ce14345
              uncontracted_differences(&a.module.words),
              (1, 1),
 diff --git a/crates/metal2vulkan/tests/api_surface.rs b/crates/metal2vulkan/tests/api_surface.rs
-index 2dc2c5cf081b0ae87d670fc9856d764a3e429ecb..4cc012a27ebc9e73d9191567c0854d6384408ba5 100644
+index 208371c36e4688253dceac7d0f3b82b3be8efd8f..edf766f38e8f146a4143c0d6b3ed88e77859cf67 100644
 --- a/crates/metal2vulkan/tests/api_surface.rs
 +++ b/crates/metal2vulkan/tests/api_surface.rs
-@@ -311,6 +311,13 @@ surface! {
-         fn heap_sampler_capacity;
+@@ -310,6 +310,13 @@ surface! {
+     "pipeline" => metal2vulkan::pipeline {
          fn heap_unused_while_pending;
          const SECOND_PLANE_SET;
 +        const OCCUPANCY_BINDING;
@@ -4125,28 +4188,8 @@ index 2dc2c5cf081b0ae87d670fc9856d764a3e429ecb..4cc012a27ebc9e73d9191567c0854d63
          const INPUT_ATTACHMENT_SET;
          const IN_PLACE_COLORS;
          const IN_PLACE;
-diff --git a/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv b/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
-index a64084a4b99d911ad4ab5c8edbc1945511f6504a..a1befd91280cb2688c05848cee07a54aa1cd8ecc 100644
---- a/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
-+++ b/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
-@@ -3464,13 +3464,13 @@ engine/unbound_handles.air.ll	uh_query	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
- engine/unbound_handles.air.ll	uh_null	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
- engine/unbound_handles.air.ll	uh_null_merge	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
- engine/unbound_handles.air.ll	uh_fence	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
--engine/unbound_handles.air.ll	uh_lod	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
-+engine/unbound_handles.air.ll	uh_lod	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{SubgroupOperations; AnyOf[[Property(SubgroupStage(Fragment))]]}
- engine/unbound_handles.ll	uh_sampler	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}	Unsupported{ArgumentBufferTextures; NotImplemented}
- engine/unbound_handles.ll	uh_query	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
- engine/unbound_handles.ll	uh_null	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
- engine/unbound_handles.ll	uh_null_merge	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
- engine/unbound_handles.ll	uh_fence	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
--engine/unbound_handles.ll	uh_lod	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
-+engine/unbound_handles.ll	uh_lod	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{SubgroupOperations; AnyOf[[Property(SubgroupStage(Fragment))]]}
- engine/uni_argument_tables.air.ll	argument_table_dispatch	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}
- engine/uni_argument_tables.air.ll	argument_table_array_dispatch	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}
- engine/uni_argument_tables.air.ll	argument_table_select	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}	Unsupported{IdentityDomains; NotImplemented}
 diff --git a/scripts/regen-device-profiles/regen_device_profiles.py b/scripts/regen-device-profiles/regen_device_profiles.py
-index 72e3563fb0dd654bfac206bb88737ab40a2c3a3b..dc64a053a3fa2d0dc73e63f2c1f2354097c1a912 100755
+index cd48fe740ce6d5f7a46551633cbf5d34d5bff95a..9c9b5e019c7e9bd3272681cb9147855f134462ca 100755
 --- a/scripts/regen-device-profiles/regen_device_profiles.py
 +++ b/scripts/regen-device-profiles/regen_device_profiles.py
 @@ -103,7 +103,6 @@ REQUIRED_FEATURES_BLOCK = "m2v_required_features"

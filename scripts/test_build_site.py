@@ -76,6 +76,29 @@ class Output(unittest.TestCase):
         with self.assertRaises(SystemExit):
             site.output(str(site.SRC / "devices"))
 
+    def test_refuses_releases_inside_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "site"
+            site.clear(out)
+            cache = out / "releases.json"
+            cache.write_text("[]")
+            link = Path(d) / "cache.json"
+            link.symlink_to(cache)
+            with patch.object(sys, "argv", ["build-site.py", "--out", str(out), "--releases", str(link)]):
+                with self.assertRaisesRegex(SystemExit, "--releases .*outside --out"):
+                    site.main()
+            self.assertTrue(cache.exists())
+
+    def test_refuses_save_releases_inside_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d) / "releases.json"
+            with patch.object(site, "fetch_releases", return_value=[]), patch.object(
+                sys, "argv", ["build-site.py", "--out", d, "--save-releases", str(cache)]
+            ):
+                with self.assertRaisesRegex(SystemExit, "--save-releases .*outside --out"):
+                    site.main()
+            self.assertFalse(cache.exists())
+
 
 class Notes(unittest.TestCase):
     def test_halves_at_the_rule_before_the_chinese(self):

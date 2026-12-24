@@ -22,6 +22,21 @@ public final class MouseStateTest implements MouseState.Output {
         if (!condition) throw new AssertionError(message);
     }
 
+    static MouseState.Device pen(int id) {
+        return MouseState.Device.pen(id, 1, 2, "pen descriptor", "S Pen");
+    }
+
+    /** An iPhone's pen joins as a mouse of its own: iOS draws a pointer only for a connected one. */
+    void penSlot() {
+        check(devices[0] != null && devices[0].id == 10, "the mouse keeps the first slot");
+        check(devices[1] != null && devices[1].id == 50, "the pen takes a slot of its own");
+        check(mouse.shouldCapture(), "the mouse still captures beside the pen");
+        mouse.devicesChanged(Arrays.asList(device(10), pen(50)));
+        expect();
+        mouse.devicesChanged(Collections.singletonList(device(10)));
+        expect("1 detach");
+    }
+
     static MouseState.Device device(int id) {
         // Two composite receivers can have identical names, VID/PID and even descriptors.
         return new MouseState.Device(id, 123, 456, "shared descriptor", "Wireless Keyboard",
@@ -68,6 +83,25 @@ public final class MouseStateTest implements MouseState.Output {
         int pen = InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_STYLUS;
         check(!MouseState.mouseSource(pen), "a pen tablet's mouse collection must not capture the stylus");
         check(MouseState.mouseSource(InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_MOUSE), "the same device without the stylus is a mouse");
+        int kbdMouse = InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_MOUSE;
+        check(MouseState.isMouseDevice(false, true, true, InputDevice.SOURCE_MOUSE),
+                "external mouse is admitted");
+        check(MouseState.isMouseDevice(false, true, true, InputDevice.SOURCE_MOUSE_RELATIVE),
+                "external captured mouse is admitted");
+        check(MouseState.isMouseDevice(false, true, true, kbdMouse),
+                "external composite keyboard+mouse is admitted");
+        check(!MouseState.isMouseDevice(false, true, false, kbdMouse),
+                "built-in device advertising KEYBOARD|MOUSE must not claim pointer capture");
+        check(!MouseState.isMouseDevice(false, true, false, InputDevice.SOURCE_MOUSE),
+                "built-in device advertising SOURCE_MOUSE is excluded");
+        check(!MouseState.isMouseDevice(false, true, false, InputDevice.SOURCE_MOUSE_RELATIVE),
+                "built-in device advertising SOURCE_MOUSE_RELATIVE is excluded");
+        check(!MouseState.isMouseDevice(false, true, true, pen),
+                "external pen tablet is excluded from mouse inventory");
+        check(!MouseState.isMouseDevice(true, true, true, InputDevice.SOURCE_MOUSE),
+                "virtual mouse is excluded");
+        check(!MouseState.isMouseDevice(false, false, true, InputDevice.SOURCE_MOUSE),
+                "disabled external mouse is excluded");
         check(MouseState.mouseTool(MotionEvent.TOOL_TYPE_MOUSE), "a mouse tool stays on the mouse path");
         check(!MouseState.mouseTool(MotionEvent.TOOL_TYPE_STYLUS), "a stylus tool never rides the mouse path");
         check(!MouseState.mouseTool(MotionEvent.TOOL_TYPE_ERASER), "an eraser tool never rides the mouse path");
@@ -101,14 +135,14 @@ public final class MouseStateTest implements MouseState.Output {
         hover(0, 30, 40);
         hover(0, 30, 40);
         mouse.key(1, 0, 1, false);
-        mouse.sample(2, 0, MotionEvent.ACTION_MOVE, 0, 0, 1, true, 0, 0, 0, 0, 0, 0);
+        mouse.sample(2, 0, MotionEvent.ACTION_MOVE, 0, 0, true, 0, 0, 0, 0, 0, 0);
         expect();
         mouse.devicesChanged(Arrays.asList(keyboard(12), device(13)));
         expect("0 attach 13");
         mouse.devicesChanged(Collections.singletonList(keyboard(12)));
         expect("0 detach");
         check(!mouse.shouldCapture(), "keyboard kept capture after mouse removal");
-        mouse.sample(3, 0, MotionEvent.ACTION_MOVE, 0, 0, 1, true, 2, -3, 0, 0, 0, 0);
+        mouse.sample(3, 0, MotionEvent.ACTION_MOVE, 0, 0, true, 2, -3, 0, 0, 0, 0);
         expect("0 attach 12", "0 buttons 0 at 3 move 2.0,-3.0");
         mouse.devicesChanged(Collections.singletonList(keyboard(12)));
         mouse.key(4, 0, 1, true);
@@ -119,7 +153,7 @@ public final class MouseStateTest implements MouseState.Output {
         mouse.key(5, 0, 2, true);
         expect("0 attach 14", "0 buttons 2 at 5");
         mouse.devicesChanged(Collections.singletonList(keyboard(15)));
-        mouse.sample(6, 0, MotionEvent.ACTION_SCROLL, 0, 0, 1, false, 0, 0, 0, 0, 0, -1);
+        mouse.sample(6, 0, MotionEvent.ACTION_SCROLL, 0, 0, false, 0, 0, 0, 0, 0, -1);
         expect("0 buttons 0 at 0", "0 detach", "0 attach 15", "0 buttons 0 at 6 scroll 0.0,-1.0");
         List<MouseState.Device> full = new ArrayList<>();
         full.add(keyboard(16));
@@ -160,21 +194,21 @@ public final class MouseStateTest implements MouseState.Output {
     private void relative() {
         // One physical sample can arrive as DOWN, BUTTON_PRESS and SCROLL. Movement,
         // button edge and fractional wheel must each be delivered once, not re-summed.
-        mouse.sample(1000001, 0, MotionEvent.ACTION_DOWN, 0, 63, 3, true, 60, 90, 0.5f, -2, 1, 1);
-        mouse.sample(1000001, 0, MotionEvent.ACTION_BUTTON_PRESS, 1, 31, 3, true, 60, 90, 0.5f, -2, 1, 1);
-        mouse.sample(1000001, 0, MotionEvent.ACTION_SCROLL, 0, 31, 1, true, 60, 90, 0.5f, -2, -0.125f, 0.25f);
-        mouse.sample(1000002, 0, MotionEvent.ACTION_MOVE, 0, 31, 4, true, 4, -6, 0, 0, 0, 0);
-        mouse.sample(1000003, 0, MotionEvent.ACTION_BUTTON_RELEASE, 4, 31, 4, true, 4, -6, 0, 0, 0, 0);
-        expect("0 buttons 31 at 1000001 move 2.0,0.5", "0 buttons 31 at 1000001 scroll -0.125,0.25",
-                "0 buttons 31 at 1000002 move -6.0,-4.0", "0 buttons 27 at 1000003");
-        mouse.sample(1000004, 0, MotionEvent.ACTION_CANCEL, 0, 31, 1, true, 5, 4, 0, 0, 0, 0);
+        mouse.sample(1000001, 0, MotionEvent.ACTION_DOWN, 0, 63, true, 60, 90, 0.5f, -2, 1, 1);
+        mouse.sample(1000001, 0, MotionEvent.ACTION_BUTTON_PRESS, 1, 31, true, 60, 90, 0.5f, -2, 1, 1);
+        mouse.sample(1000001, 0, MotionEvent.ACTION_SCROLL, 0, 31, true, 60, 90, 0.5f, -2, -0.125f, 0.25f);
+        mouse.sample(1000002, 0, MotionEvent.ACTION_MOVE, 0, 31, true, 4, -6, 0, 0, 0, 0);
+        mouse.sample(1000003, 0, MotionEvent.ACTION_BUTTON_RELEASE, 4, 31, true, 4, -6, 0, 0, 0, 0);
+        expect("0 buttons 31 at 1000001 move 0.5,-2.0", "0 buttons 31 at 1000001 scroll -0.125,0.25",
+                "0 buttons 31 at 1000002 move 4.0,-6.0", "0 buttons 27 at 1000003");
+        mouse.sample(1000004, 0, MotionEvent.ACTION_CANCEL, 0, 31, true, 5, 4, 0, 0, 0, 0);
         // Back and Forward may be delivered both as keys and in buttonState.
         mouse.key(5, 0, 8, true);
-        mouse.sample(6, 0, MotionEvent.ACTION_BUTTON_PRESS, 8, 8, 1, true, 0, 0, 0, 0, 0, 0);
-        mouse.sample(7, 0, MotionEvent.ACTION_MOVE, 0, 0, 2, true, 3, 4, 0, 0, 0, 0);
-        mouse.sample(8, 0, MotionEvent.ACTION_BUTTON_RELEASE, 8, 0, 1, true, 0, 0, 0, 0, 0, 0);
+        mouse.sample(6, 0, MotionEvent.ACTION_BUTTON_PRESS, 8, 8, true, 0, 0, 0, 0, 0, 0);
+        mouse.sample(7, 0, MotionEvent.ACTION_MOVE, 0, 0, true, 3, 4, 0, 0, 0, 0);
+        mouse.sample(8, 0, MotionEvent.ACTION_BUTTON_RELEASE, 8, 0, true, 0, 0, 0, 0, 0, 0);
         mouse.key(9, 0, 8, false);
-        expect("0 buttons 0 at 0", "0 buttons 8 at 5", "0 buttons 8 at 7 move -3.0,-4.0", "0 buttons 0 at 9");
+        expect("0 buttons 0 at 0", "0 buttons 8 at 5", "0 buttons 8 at 7 move 3.0,4.0", "0 buttons 0 at 9");
     }
 
     private void extraButtons() {
@@ -184,9 +218,9 @@ public final class MouseStateTest implements MouseState.Output {
         mouse.key(1, 0, six, true);
         mouse.key(2, 0, seven, true);
         mouse.key(3, 0, eight, true);
-        mouse.sample(4, 0, MotionEvent.ACTION_MOVE, 0, 31, 1, true, 1, 0, 0, 0, 0, 0);
+        mouse.sample(4, 0, MotionEvent.ACTION_MOVE, 0, 31, true, 1, 0, 0, 0, 0, 0);
         mouse.key(5, 0, seven, false);
-        mouse.sample(6, 0, MotionEvent.ACTION_MOVE, 0, MotionEvent.BUTTON_STYLUS_SECONDARY, 1, true, 0, 0, 0, 0, 0, 0);
+        mouse.sample(6, 0, MotionEvent.ACTION_MOVE, 0, MotionEvent.BUTTON_STYLUS_SECONDARY, true, 0, 0, 0, 0, 0, 0);
         mouse.focus(false);
         check(devices[0].flags() == (8 << 8 | 0x61), "extra buttons must survive key-up");
         expect("0 attach 10", "0 buttons 32 at 1", "0 attach 10", "0 buttons 96 at 2", "0 attach 10",
@@ -195,7 +229,18 @@ public final class MouseStateTest implements MouseState.Output {
     }
 
     private void hover(int slot, float x, float y) {
-        mouse.sample(10, slot, MotionEvent.ACTION_HOVER_MOVE, 0, 0, 1, false, x, y, 0, 0, 0, 0);
+        mouse.sample(10, slot, MotionEvent.ACTION_HOVER_MOVE, 0, 0, false, x, y, 0, 0, 0, 0);
+    }
+
+    private void desktopDirections() {
+        // DeX (#4076): up, right, down, left in window coordinates.
+        hover(0, 100, 100);
+        hover(0, 100, 90);
+        hover(0, 110, 90);
+        hover(0, 110, 100);
+        hover(0, 100, 100);
+        expect("0 buttons 0 at 10 move 0.0,-10.0", "0 buttons 0 at 10 move 10.0,0.0",
+                "0 buttons 0 at 10 move 0.0,10.0", "0 buttons 0 at 10 move -10.0,0.0");
     }
 
     private void lifecycle() {
@@ -235,7 +280,7 @@ public final class MouseStateTest implements MouseState.Output {
     }
 
     private void captureLoss() {
-        mouse.sample(2, 0, MotionEvent.ACTION_SCROLL, 0, 0, 1, false, 12, 13, 0, 0, -0.5f, 0.125f);
+        mouse.sample(2, 0, MotionEvent.ACTION_SCROLL, 0, 0, false, 12, 13, 0, 0, -0.5f, 0.125f);
         expect("0 buttons 0 at 2 scroll -0.5,0.125");
         hover(0, 100, 200);
         hover(0, 101, 199);
@@ -259,8 +304,13 @@ public final class MouseStateTest implements MouseState.Output {
         check(boot.shouldCapture() && !boot.active(), "capture before panel handshake, without input");
         boot.devicesChanged(Collections.emptyList());
         check(!boot.shouldCapture(), "last device removed");
+        boot.devicesChanged(Collections.singletonList(pen(50)));
+        check(!boot.shouldCapture(), "a pen as a mouse takes no capture: its events are the view's");
+        boot.devicesChanged(Collections.emptyList());
+        new MouseStateTest(device(10), pen(50)).penSlot();
         new MouseStateTest(keyboard(12)).composite();
         new MouseStateTest(device(10), device(11)).hotplug();
+        new MouseStateTest(device(10)).desktopDirections();
         new MouseStateTest(device(10)).relative();
         new MouseStateTest(device(10)).extraButtons();
         new MouseStateTest(device(10), device(11)).lifecycle();

@@ -13,6 +13,7 @@ into the target at the store, as turned surfaces are drawn.
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: gru <109289031+sillygru@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/src/RgfxRotatedSurface.mm | 147 ++++++++++++++++++++++---
  1 file changed, 132 insertions(+), 15 deletions(-)

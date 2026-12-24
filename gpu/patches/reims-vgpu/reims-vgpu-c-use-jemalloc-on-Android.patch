@@ -18,6 +18,7 @@ if compiler discovery or shim creation fails.
 
 Upstream-Status: Pending
 Signed-off-by: eepytofu <100450669+eepytofu@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/Cargo.toml |   8 ++-
  crates/reims-vgpu-c/build.rs   | 113 ++++++++++++++++++++++++++++++++-
@@ -25,10 +26,10 @@ Signed-off-by: eepytofu <100450669+eepytofu@users.noreply.github.com>
  3 files changed, 130 insertions(+), 11 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/Cargo.toml b/crates/reims-vgpu-c/Cargo.toml
-index b94c68514c312b9aea7fe0e39a52a6e668e8954f..0cbafb1e5ef771e4db529b9ad40bb6b805220df8 100644
+index bfafc1d6ede776e839ff2a1a66b484842102c5e1..3609082e5155b7f08ed4c1f8c7debeb13e8b3e12 100644
 --- a/crates/reims-vgpu-c/Cargo.toml
 +++ b/crates/reims-vgpu-c/Cargo.toml
-@@ -39,10 +39,14 @@ reims-vgpu-wireless.workspace = true
+@@ -36,10 +36,14 @@ reims-vgpu-wireless.workspace = true
  [target.'cfg(unix)'.dependencies]
  libc.workspace = true
  

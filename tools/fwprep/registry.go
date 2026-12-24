@@ -134,8 +134,8 @@ func parseDT(b []byte) (*dtNode, error) {
 func im4pPayload(b []byte) ([]byte, error) {
 	// SEQUENCE { IA5String "IM4P", IA5String type, IA5String description, OCTET STRING
 	// payload, [SEQUENCE { INTEGER algorithm, INTEGER size }] }
-	header := func(p int) (tag byte, start, end int, err error) {
-		if p+2 > len(b) {
+	header := func(p, limit int) (tag byte, start, end int, err error) {
+		if p < 0 || p > limit || limit-p < 2 {
 			return 0, 0, 0, fmt.Errorf("short IM4P")
 		}
 		tag = b[p]
@@ -143,7 +143,7 @@ func im4pPayload(b []byte) ([]byte, error) {
 		start = p + 2
 		if l&0x80 != 0 {
 			n := l & 0x7F
-			if n > 4 || start+n > len(b) {
+			if n == 0 || n > 4 || n > limit-start {
 				return 0, 0, 0, fmt.Errorf("bad IM4P length")
 			}
 			l = 0
@@ -152,19 +152,19 @@ func im4pPayload(b []byte) ([]byte, error) {
 			}
 			start += n
 		}
-		if start+l > len(b) {
+		if l < 0 || l > limit-start {
 			return 0, 0, 0, fmt.Errorf("short IM4P")
 		}
 		return tag, start, start + l, nil
 	}
-	tag, p, end, err := header(0)
+	tag, p, end, err := header(0, len(b))
 	if err != nil || tag != 0x30 {
 		return nil, fmt.Errorf("not an IM4P")
 	}
 	var fields [][]byte
 	var tags []byte
 	for p < end {
-		t, s, e, err := header(p)
+		t, s, e, err := header(p, end)
 		if err != nil {
 			return nil, err
 		}
@@ -1061,7 +1061,7 @@ const registryVersion = "21\n"
 const watchRegistryVersion = "3.7\n"
 
 // The same for macOS roots.
-const macRegistryVersion = "mac-12\n"
+const macRegistryVersion = "mac-13\n"
 
 // And of an iPad's tree.
 const padRegistryVersion = "pad-12\n"

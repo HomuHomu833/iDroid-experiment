@@ -18,13 +18,13 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 23 insertions(+), 6 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxPipelineReflection.h b/guest/bundle/src/RgfxPipelineReflection.h
-index 49e9ed3f0224856ad1c0f3fdce6ee687521b3521..7895193224a2b74dbcb3bec48ca358ed6d48b7dd 100644
+index 9ae16e659fcc8b461e76572ec5ae0a7952d1ceb9..a41d9176191baf8f746a09ad0d023466f03d476e 100644
 --- a/guest/bundle/src/RgfxPipelineReflection.h
 +++ b/guest/bundle/src/RgfxPipelineReflection.h
-@@ -82,6 +82,11 @@
- //   - a binding, member, built-in or type of a kind no x86 Mac's answer was measured for, a
- //     kernel's imageblock among them on an x86 Mac's device (neither x86 Mac makes a pipeline of
- //     one), and on an Apple GPU's one of an implicit layout (the M3 Max makes no pipeline of it).
+@@ -86,6 +86,11 @@
+ // kind: MTLComputePipelineReflection and MTLRenderPipelineReflection list bindings only, so every
+ // documented answer is whole without it (`air.thread_execution_width`, the kind Metal's compiler
+ // gives [[thread_execution_width]] up to language 2.4, is one).
 +// A render pipeline reflects each stage on its own: a stage left out by the above is omitted from
 +// the reflection (its bindings, built-ins and return data are not set) and the other's stay, so an
 +// app that reads the bindings of the stage it binds (a fragment's `fragmentBindings`) still finds
@@ -33,7 +33,7 @@ index 49e9ed3f0224856ad1c0f3fdce6ee687521b3521..7895193224a2b74dbcb3bec48ca358ed
  // Where the module's code is not one the reader follows, an argument the AIR marks used whose only
  // reads are in code the function's constants remove is answered used, where Metal answers it
  // unused (it reflects the specialised code).
-@@ -225,8 +230,10 @@ NSArray *_Nullable RgfxStageAttributesMake(const std::vector<RgfxStageAttributeD
+@@ -230,8 +235,10 @@ NSArray *_Nullable RgfxStageAttributesMake(const std::vector<RgfxStageAttributeD
                                             NSString *__strong _Nullable *_Nonnull why);
  
  // Metal's render pipeline reflection of its stages' answers, null for a stage the pipeline does not
@@ -47,10 +47,10 @@ index 49e9ed3f0224856ad1c0f3fdce6ee687521b3521..7895193224a2b74dbcb3bec48ca358ed
                                                const RgfxStageReflection *_Nullable fragment,
                                                const RgfxStageReflection *_Nullable object,
 diff --git a/guest/bundle/src/RgfxPipelineReflectionOf.mm b/guest/bundle/src/RgfxPipelineReflectionOf.mm
-index 2cf349f430aa715a6e3f82278a360e65029fe507..ca097473c554cecac25bf5f46a8f664e6892d21c 100644
+index a0baff2d3cf4004e94c1042da999a9eb692999af..aa9e1dcd6dd2e561a061e5504993f134ae649e4b 100644
 --- a/guest/bundle/src/RgfxPipelineReflectionOf.mm
 +++ b/guest/bundle/src/RgfxPipelineReflectionOf.mm
-@@ -245,11 +245,21 @@ id RgfxRenderPipelineReflectionOf(id<MTLFunction> vertex, MTLVertexDescriptor *v
+@@ -253,11 +253,21 @@ id RgfxRenderPipelineReflectionOf(id<MTLFunction> vertex, MTLVertexDescriptor *v
  {
  	if (!RgfxPipelineOptionsReflect(options) || vertex == nil)
  		return nil;

@@ -199,22 +199,22 @@ index 0000000000000000000000000000000000000000..b4bc2144eb40a27212f4a63cbc3cf9ef
 +    Ok(call())
 +}
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index abdfc0328a497492755c914cc0cf9a03490d6df5..8944934dd746b79d7c8d153fdcb5ddf6c2957f1a 100644
+index 5de6148894b33cc2bd3e9a61915ef274f9412bdf..5b19a47c43bb1c8db4188eebbb0617ce14714659 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -28,6 +28,7 @@ mod depth_stencil;
+@@ -31,6 +31,7 @@ mod depth_stencil;
  mod device;
  mod dgc;
  mod driver_bugs;
 +mod driver_guard;
- mod encoder;
- mod error;
- mod event;
+ mod dynamic;
+ mod either;
+ mod encoded;
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 708daf2d327736f2298b0e4a637154c814fc631f..e05fa0e1b3f173d45b36ed7a7a7417272b03e709 100644
+index 8cf79b78e85085080ff7021996f606d2e77b8fd6..1ad8493becdc0f1c24ef1d37b395b21ba271eb21 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -1881,7 +1881,13 @@ pub(crate) fn created_through_cache(
+@@ -2019,7 +2019,13 @@ pub(crate) fn created_through_cache(
  ) -> Result<vk::Pipeline, Error> {
      let creation = cache::creation(core);
      let cache = creation.handle();

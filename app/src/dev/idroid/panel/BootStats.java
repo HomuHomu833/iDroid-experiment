@@ -169,6 +169,12 @@ final class BootStats {
         return spec[0] + "x" + spec[1] + "@" + spec[2];
     }
 
+    /** Portrait state of the effective panel, or null until its geometry is known. */
+    static Boolean macPanelPortrait(String panelSpec) {
+        int[] dimensions = parsePanelSpec(panelSpec);
+        return dimensions == null ? null : dimensions[1] > dimensions[0];
+    }
+
     /** Whether macOS is running with a known panel spec different from the next boot's. */
     static boolean macDesktopRestartNeeded(String runningSpec, String effectiveSpec) {
         return runningSpec != null && !runningSpec.equals(effectiveSpec);

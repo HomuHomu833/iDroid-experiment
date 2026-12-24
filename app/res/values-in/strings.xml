@@ -183,6 +183,8 @@
     <string name="ipa_no_space">Penyimpanan tidak cukup: diperlukan %1$s, tersedia %2$s.</string>
     <string name="ipa_phone_only">Aplikasi hanya dapat diinstal di iPhone atau iPad: beralih dulu ke salah satunya di Pengaturan.</string>
     <string name="ipa_read_failed">Tidak dapat membaca %1$s.</string>
+    <string name="homeview_zoom_guest">Teruskan gestur dua jari ke HomeView</string>
+    <string name="homeview_zoom_panel">Gunakan dua jari untuk memperbesar layar HomeView</string>
 
     <string name="pad_zoom_guest">Gunakan dua jari di iPadOS</string>
     <string name="pad_zoom_panel">Gunakan dua jari untuk memperbesar layar iPad</string>
@@ -217,6 +219,8 @@
     <string name="theme_system">Ikuti sistem</string>
     <string name="theme_light">Terang</string>
     <string name="theme_dark">Gelap</string>
+    <string name="settings_color_style">Warna dinamis</string>
+    <string name="settings_color_style_detail">Gunakan warna wallpaper (Monet), bukan hijau bawaan</string>
     <string name="settings_device">Perangkat</string>
     <string name="settings_cat_display">Tampilan dan grafis</string>
     <string name="settings_cat_controls">Navigasi dan input</string>
@@ -253,6 +257,12 @@
     <string name="settings_audio_effects">Efek audio sistem</string>
     <string name="settings_audio_effects_on">Arahkan audio sistem tamu lewat mixer normal agar perangkat dapat menerapkan efek sistem (misalnya Dolby Atmos / audio spasial, jika didukung perangkat dan headphone Anda), yang dapat meningkatkan kualitas suara. Nonaktifkan jika sinkronisasi haptik terasa tidak pas.</string>
     <string name="settings_audio_effects_off">Jalur latensi rendah (bawaan), menjaga nada dering dan getaran tetap sinkron</string>
+    <string name="settings_background_audio">Putar di latar belakang</string>
+    <string name="settings_background_audio_detail">iOS tetap memutar audio setelah Anda keluar dari iDroid atau mengunci layar, dengan kontrol di notifikasi dan di headset Anda.</string>
+    <string name="media_play">Putar</string>
+    <string name="media_pause">Jeda</string>
+    <string name="media_next">Berikutnya</string>
+    <string name="media_previous">Sebelumnya</string>
     <string name="settings_camera">Kamera iPhone</string>
     <string name="settings_camera_detail">Nonaktifkan untuk mengurangi penggunaan memori dan GPU saat kamera tidak diperlukan. Berlaku saat iOS dimulai lagi.</string>
     <string name="bluetooth_permission_off">Untuk menemukan perangkat Bluetooth di iOS, izinkan akses Perangkat di sekitar di izin aplikasi iDroid pada Android, lalu aktifkan kembali Bluetooth di iOS.</string>

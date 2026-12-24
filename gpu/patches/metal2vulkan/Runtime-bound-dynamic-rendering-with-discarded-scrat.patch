@@ -10,16 +10,18 @@ Check the selected rectangle and fallback for colour clears and stores in the me
 
 Upstream-Status: Pending
 Signed-off-by: Everett <everettjf@live.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/pass.rs       | 43 ++++++++++++++++---
- .../src/tests/memoryless.rs                   | 28 ++++++++++++
- 2 files changed, 66 insertions(+), 5 deletions(-)
+ crates/metal2vulkan-runtime/src/pass.rs       | 45 +++++++++++++++++--
+ .../metal2vulkan-runtime/src/render_pass.rs   |  2 +-
+ .../src/tests/memoryless.rs                   | 30 +++++++++++++
+ 3 files changed, 72 insertions(+), 5 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 07534388de5fb0e6b2a544bc0c99b858262f2244..00bb1029ea6510069e0e26604de0ef587205c0bb 100644
+index 9fed44c661c63bbe7e42c52f8e157492e488df80..a3e8b484ac5cd78f0586238fc34995f079c992f7 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -487,7 +487,8 @@ pub struct RenderPassDescriptor {
+@@ -478,7 +478,8 @@ pub struct RenderPassDescriptor {
      pub sample_positions: Vec<crate::SamplePosition>,
      /// No Metal counterpart: optional Vulkan `renderArea` hint (`[x, y, width, height]`) when the
      /// caller knows every draw in the pass is clipped within this rectangle. Applied only when
@@ -29,8 +31,25 @@ index 07534388de5fb0e6b2a544bc0c99b858262f2244..00bb1029ea6510069e0e26604de0ef58
      /// any depth/stencil attachment loads or has `StoreAction::DontCare`, no resolves, no YCbCr or
      /// stand-in copies). `None` renders the full pass reach.
      pub render_area_hint: Option<[u32; 4]>,
-@@ -1376,6 +1377,23 @@ impl Pass {
-         mask
+@@ -1232,6 +1233,8 @@ pub(crate) struct Pass {
+     /// (aligned up to the driver's granularity, clamped to `reach`). Full `(0, 0, reach)` unless
+     /// narrowed by [`RenderPassDescriptor::render_area_hint`].
+     pub(crate) render_area: vk::Rect2D,
++    /// Attachments whose stores the final rendering may omit.
++    pub(crate) discard: DiscardMask,
+     /// Every attachment's samples, one bit: the pass refuses attachments of two counts.
+     pub(crate) samples: vk::SampleCountFlags,
+     /// The layers every attachment and resolve renders from its own slice:
+@@ -1279,6 +1282,7 @@ impl Default for Pass {
+             area: [0; 2],
+             reach: [0; 2],
+             render_area: vk::Rect2D::default(),
++            discard: DiscardMask::EMPTY,
+             samples: vk::SampleCountFlags::empty(),
+             layers: 1,
+             resolving: false,
+@@ -1559,6 +1563,23 @@ impl Pass {
+             .rasterization_samples(self.samples)
      }
  
 +    // A scratch clear may be clipped only if it will actually be discarded.
@@ -50,40 +69,40 @@ index 07534388de5fb0e6b2a544bc0c99b858262f2244..00bb1029ea6510069e0e26604de0ef58
 +        }
 +    }
 +
-     unsafe fn begin_dynamic(
-         &self,
-         device: &ash::Device,
-@@ -1429,7 +1447,7 @@ impl Pass {
-             }
-         });
+     /// Begin dynamic rendering. Only the final store of an uninterrupted pass
+     /// recorded in a secondary can omit memoryless stores.
+     ///
+@@ -1613,7 +1634,7 @@ impl Pass {
+         let depth = self.depth.as_ref().map(|t| info(t, discard.depth));
+         let stencil = self.stencil.as_ref().map(|t| info(t, discard.stencil));
          let area = align_render_area(
 -            self.render_area,
 +            self.dynamic_area(discard),
              vk::Extent2D {
                  width: REACH,
                  height: REACH,
-@@ -1993,15 +2011,31 @@ impl Pass {
-                 height: pass.reach[1],
+@@ -2192,15 +2213,31 @@ impl Pass {
+                 height: self.reach[1],
              },
          };
-+        pass.discard = discardable(&pass, d);
++        self.discard = discardable(self, d);
          if let Some([hx, hy, hw, hh]) = d.render_area_hint {
              let mut has_target = false;
-             let mut safe = !pass.resolving;
+             let mut safe = !self.resolving;
              if safe {
--                for t in pass.colors.iter().flatten().chain(pass.planes.iter()) {
+-                for t in self.colors.iter().flatten().chain(self.planes.iter()) {
 +                // Only dynamic rendering can recheck the selected store ops
 +                // below. A nonempty discard mask already excludes extra planes,
 +                // layered targets, copies and visibility queries.
 +                let scratch = core.feedback_loop
-+                    && pass.samples == vk::SampleCountFlags::TYPE_1
-+                    && pass.depth.is_none()
-+                    && pass.stencil.is_none();
-+                for (i, t) in pass
++                    && self.samples == vk::SampleCountFlags::TYPE_1
++                    && self.depth.is_none()
++                    && self.stencil.is_none();
++                for (i, t) in self
 +                    .colors
 +                    .iter()
 +                    .map(Option::as_ref)
-+                    .chain(pass.planes.iter().map(Some))
++                    .chain(self.planes.iter().map(Some))
 +                    .enumerate()
 +                {
 +                    let Some(t) = t else { continue };
@@ -92,23 +111,28 @@ index 07534388de5fb0e6b2a544bc0c99b858262f2244..00bb1029ea6510069e0e26604de0ef58
                          || t.stand_in.is_some()
 -                        || t.load != vk::AttachmentLoadOp::LOAD
 +                        || (t.load != vk::AttachmentLoadOp::LOAD
-+                            && !(scratch && pass.discard.color(i)))
++                            && !(scratch && self.discard.color(i)))
                      {
                          safe = false;
                          break;
-@@ -2058,7 +2092,6 @@ impl Pass {
-             pass.depth.is_some(),
-         )?;
-         pass.input_layouts(core.feedback_loop);
--        pass.discard = discardable(&pass, d);
-         Ok(pass)
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index ea0d148e06634483e439785f988d20191fcd00bd..5e90beb8f1a1db4bba9d1593d90b47dcb5f22f1e 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -898,7 +898,7 @@ pub(crate) fn discarded(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask
+             stencil: pass.stencil.is_some(),
+         };
      }
- 
+-    let mask = crate::pass::discardable(pass, desc);
++    let mask = pass.discard;
+     // Keep an ordinary colour pass that can upgrade to inputs inline when
+     // the only stores at stake belong to depth and stencil.
+     if mask.colors == 0 && pass.objects.as_ref().is_some_and(|o| o.deferred_inputs) {
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 3f43439a59ff289408f10c540e0e75e3ee36811a..ec2271091ad4fcbca27d691d8106e8af31e1b0da 100644
+index 0aacfbf553ce895c48566a26e2a079f3e74afc9b..8d50d75bd30bd1c273f928a19162ec187db54980 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -138,6 +138,34 @@ mod on_device {
+@@ -138,6 +138,36 @@ mod on_device {
              pass.color_attachments[0].texture = Some(output.clone());
              pass.color_attachments[1].texture = Some(scratch);
              pass.color_attachments[1].store_action = StoreAction::DontCare;
@@ -117,7 +141,9 @@ index 3f43439a59ff289408f10c540e0e75e3ee36811a..ec2271091ad4fcbca27d691d8106e8af
 +                clipped.render_area_hint = Some([1, 2, 3, 4]);
 +                clipped.color_attachments[0].load_action = LoadAction::Load;
 +                let check = |desc: &RenderPassDescriptor| {
-+                    crate::pass::Pass::check(device.core(), desc).unwrap()
++                    let mut p = crate::pass::Pass::default();
++                    p.check(device.core(), desc).unwrap();
++                    p
 +                };
 +                let p = check(&clipped);
 +                let area = p.dynamic_area(p.discard);

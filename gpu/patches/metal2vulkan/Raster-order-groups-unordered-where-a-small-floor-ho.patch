@@ -39,10 +39,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  20 files changed, 168 insertions(+), 27 deletions(-)
 
 diff --git a/crates/metal2vulkan-conformance/src/degradation.rs b/crates/metal2vulkan-conformance/src/degradation.rs
-index 5130d5a286532f64d8fa6e377c0841442f061444..08dac3b87aba19684f3e72a4b731b70f0c1b4326 100644
+index 8fe335c5a6cac32db2072fb273c1b1837149e406..2f44ba44f1692385c9259f741bd48d388df48e27 100644
 --- a/crates/metal2vulkan-conformance/src/degradation.rs
 +++ b/crates/metal2vulkan-conformance/src/degradation.rs
-@@ -150,6 +150,8 @@ pub enum Degradation {
+@@ -148,6 +148,8 @@ pub enum Degradation {
      DeviceAlphaCoverage,
      /// [`PrecisionNote::UnorderedFetchWithinDraw`].
      UnorderedFetchWithinDraw,
@@ -51,7 +51,7 @@ index 5130d5a286532f64d8fa6e377c0841442f061444..08dac3b87aba19684f3e72a4b731b70f
      /// [`PrecisionNote::NativeLogicOperation`].
      NativeLogicOperation,
      /// [`PrecisionNote::DeviceDepthBias`].
-@@ -260,6 +262,7 @@ impl Degradation {
+@@ -257,6 +259,7 @@ impl Degradation {
          Degradation::CoverageReadsRoundedAlpha,
          Degradation::DeviceAlphaCoverage,
          Degradation::UnorderedFetchWithinDraw,
@@ -59,7 +59,7 @@ index 5130d5a286532f64d8fa6e377c0841442f061444..08dac3b87aba19684f3e72a4b731b70f
          Degradation::NativeLogicOperation,
          Degradation::DeviceDepthBias,
          Degradation::SwizzledOpaqueBlackBorder,
-@@ -360,6 +363,7 @@ impl Degradation {
+@@ -356,6 +359,7 @@ impl Degradation {
              Degradation::CoverageReadsRoundedAlpha => PrecisionNote::CoverageReadsRoundedAlpha,
              Degradation::DeviceAlphaCoverage => PrecisionNote::DeviceAlphaCoverage,
              Degradation::UnorderedFetchWithinDraw => PrecisionNote::UnorderedFetchWithinDraw,
@@ -67,7 +67,7 @@ index 5130d5a286532f64d8fa6e377c0841442f061444..08dac3b87aba19684f3e72a4b731b70f
              Degradation::NativeLogicOperation => PrecisionNote::NativeLogicOperation,
              Degradation::DeviceDepthBias => PrecisionNote::DeviceDepthBias,
              Degradation::SwizzledOpaqueBlackBorder => PrecisionNote::SwizzledOpaqueBlackBorder,
-@@ -448,6 +452,7 @@ impl Degradation {
+@@ -444,6 +448,7 @@ impl Degradation {
              PrecisionNote::CoverageReadsRoundedAlpha => Degradation::CoverageReadsRoundedAlpha,
              PrecisionNote::DeviceAlphaCoverage => Degradation::DeviceAlphaCoverage,
              PrecisionNote::UnorderedFetchWithinDraw => Degradation::UnorderedFetchWithinDraw,
@@ -76,10 +76,10 @@ index 5130d5a286532f64d8fa6e377c0841442f061444..08dac3b87aba19684f3e72a4b731b70f
              PrecisionNote::DeviceDepthBias => Degradation::DeviceDepthBias,
              PrecisionNote::SwizzledOpaqueBlackBorder => Degradation::SwizzledOpaqueBlackBorder,
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 330f4855068dabcf6628e0772d8545fb8ce46bfb..c23f0c5e98533b35a2a9b3319bfd361f7f938b81 100644
+index a21a03ceadbb45ec5d78ae8495353b4baddf1726..5a011d37877f0d692511b5c5ec6d756f8f19e043 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -6857,8 +6857,9 @@ cache is answered compile-required on both.
+@@ -7891,8 +7891,9 @@ cache is answered compile-required on both.
    replay stream has one: the states-only plays of the 36 streams on lavapipe refuse none of their
    render states.
  - On a device without `fragmentShaderPixelInterlock` (Pixel interlock, under Floor), a fragment
@@ -91,7 +91,7 @@ index 330f4855068dabcf6628e0772d8545fb8ce46bfb..c23f0c5e98533b35a2a9b3319bfd361f
    run, KosmicKrisp on the M3 Max and RADV on the RX 550 list neither the extension nor the feature
    (vulkaninfo).
  - A fragment function that reads `[[sample_mask, post_depth_coverage]]`, the coverage after the
-@@ -8991,15 +8992,16 @@ both, and the translator builds the function; elsewhere it refuses the function
+@@ -10387,15 +10388,16 @@ both, and the translator builds the function; elsewhere it refuses the function
  ### Pixel interlock
  
  A fragment function's raster order group on memory the function reads and writes (a buffer, a
@@ -118,10 +118,10 @@ index 330f4855068dabcf6628e0772d8545fb8ce46bfb..c23f0c5e98533b35a2a9b3319bfd361f
  | Pixel-interlock feature | Structure | Used for |
  |---|---|---|
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index c25ea54b428061f3488c40f0e38a36dc24e61556..7c2837b57d4e06337da0bffe9533b6e6e6baab0a 100644
+index fd12a08f6ab7a888b611b47fa7f77376b5053237..aa642fcbd8d5333c3d19d84837fd103d06fb96f9 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -2188,6 +2188,12 @@ unsafe fn description(
+@@ -2465,6 +2465,12 @@ unsafe fn description(
          unsafe { DeviceDescription::query(instance, raw, ApiVersion::from_packed(floor::VERSION)) };
      described
          .and_then(|description| description.with_enabled(&floor::shader_enables(capabilities)))
@@ -135,10 +135,10 @@ index c25ea54b428061f3488c40f0e38a36dc24e61556..7c2837b57d4e06337da0bffe9533b6e6
  }
  
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 67717b5b79a234de632a026dce39316d8d974df5..4b3cecd5f42b7660575fdf196eec2d0dc0934b25 100644
+index 53d3a9798b67b2b81e15f9633c94f0b644a0e304..18cba0ea3fecbab67a7d793a3bc8b01304d010a5 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1005,7 +1005,11 @@ pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => Alph
+@@ -1054,7 +1054,11 @@ pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => Alph
  /// [`SMALL_WORKGROUP`] threads, not Metal's 1024 (the translator caps a kernel's threadgroup by
  /// the device's limit, and a dispatch of more is refused). A phone's system needs more of such
  /// a device than these (it blends into `R32Float`, which the G78 does not), so the floor
@@ -191,7 +191,7 @@ index 9dc2bb6e1e72499e96ba6035ccb46bbd6d5adac3..efa96c1cebdf74d3ee925ee47cdec02f
  fn differences_name_each_member_with_both_values() {
      let expected = read_at(&committed("gate-lavapipe"), AT_1_2);
 diff --git a/crates/metal2vulkan-validation/src/observation_contract/comparison.rs b/crates/metal2vulkan-validation/src/observation_contract/comparison.rs
-index adf3da5d35d9bb4b5e783f12ea09cde0b8638017..96cb46c9303e1ecc2ff1a9de0d21fa924d233169 100644
+index 07d8ecb7ef67ca8faeb41814414d524223be40bb..b3b1e3af54aba2066661be403e3212412e86726a 100644
 --- a/crates/metal2vulkan-validation/src/observation_contract/comparison.rs
 +++ b/crates/metal2vulkan-validation/src/observation_contract/comparison.rs
 @@ -287,8 +287,8 @@ impl UlpTable {
@@ -214,7 +214,7 @@ index adf3da5d35d9bb4b5e783f12ea09cde0b8638017..96cb46c9303e1ecc2ff1a9de0d21fa92
          | N::NativeLogicOperation
          | N::SwizzledOpaqueBlackBorder
 diff --git a/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs b/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs
-index df2e2e0072120844fa6334e6fb322f0157d9b373..1f9411df9918533bb0c145956180111085593fa0 100644
+index db960774292ac0f428fd39b79226789629c1e423..0cd33178080423665ae4d55ee2cdaed167f2c481 100644
 --- a/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs
 +++ b/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs
 @@ -94,6 +94,10 @@ fn every_precision_note_has_its_table_row() {
@@ -228,7 +228,7 @@ index df2e2e0072120844fa6334e6fb322f0157d9b373..1f9411df9918533bb0c1459561801110
          (
              N::UndefinedFetchInHelpers,
              Allowance::Recorded { holds: true },
-@@ -164,6 +168,7 @@ fn every_recorded_note_answers_whether_it_holds_a_word() {
+@@ -163,6 +167,7 @@ fn every_recorded_note_answers_whether_it_holds_a_word() {
          (N::DevicePointSize, true),
          (N::LoopedSampleOutputs, true),
          (N::UnorderedFetchWithinDraw, true),
@@ -237,10 +237,10 @@ index df2e2e0072120844fa6334e6fb322f0157d9b373..1f9411df9918533bb0c1459561801110
          (N::NativeLogicOperation, true),
          (N::SwizzledOpaqueBlackBorder, true),
 diff --git a/crates/metal2vulkan-validation/src/observation_contract/words.rs b/crates/metal2vulkan-validation/src/observation_contract/words.rs
-index 7454d87a835a1de44e29ca50ead15d0825f53f3a..8cc4bd7d961e21d46d6710be4fea7696f4b20d95 100644
+index c32238c0b5b5e0d668624915996dbbe07058f3bb..188f05521d3c8d6609b907b3d55dc8b990170b7a 100644
 --- a/crates/metal2vulkan-validation/src/observation_contract/words.rs
 +++ b/crates/metal2vulkan-validation/src/observation_contract/words.rs
-@@ -326,6 +326,7 @@ pub fn reach(note: PrecisionNote) -> Reach {
+@@ -321,6 +321,7 @@ pub fn reach(note: PrecisionNote) -> Reach {
          | N::CoverageReadsRoundedAlpha
          | N::DeviceAlphaCoverage
          | N::UnorderedFetchWithinDraw
@@ -249,50 +249,50 @@ index 7454d87a835a1de44e29ca50ead15d0825f53f3a..8cc4bd7d961e21d46d6710be4fea7696
          | N::NativeLogicOperation
          | N::SnormMinimumKept
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
-index e245120f29c9374076f3ce1e8fefa7535a9f32b8..f64ba10f2c95e44563b202e7bd879ca4b252ff33 100644
+index 218b9bbe211cb32e78cb3a8c3c9cbe7d20d25262..ba75dded4cf325516b7101b4eaed14e2132cf5cc 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
 +++ b/crates/metal2vulkan/src/cache/codec.rs
-@@ -1431,6 +1431,7 @@ codec_enum! {
+@@ -1403,6 +1403,7 @@ codec_enum! {
          UndefinedFetchInHelpers,
          GpuDefinedTiledLevels,
          ExtendedRangeDocumentedPadding,
 +        UnorderedRasterOrderGroup,
      }
      BindingSource {
-         Buffer(f0), Synthetic { stage, binding }, IdentityArray,
+         Buffer(f0), IdentityArray, AccelerationStructure { slot, level }, InputAttachment(f0),
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index e1845fb471dc4b619d3cc449032f838c072f2e9b..abc8545a675ac730cb21c50320b6da684fb6d533 100644
+index c8deb430408977743bed67a142ad310a9fbb7373..7570bf83a79a6c2cf79e2b7c5df4748795c8e636 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2501;
-+pub const SEMANTICS_VERSION: u32 = 2502;
+-pub const SEMANTICS_VERSION: u32 = 2526;
++pub const SEMANTICS_VERSION: u32 = 2527;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2501;
+@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2526;
  /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
  /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
  /// bumps it says what changed; this comment keeps no history.
--pub const ARTIFACT_FORMAT_VERSION: u32 = 639;
-+pub const ARTIFACT_FORMAT_VERSION: u32 = 640;
+-pub const ARTIFACT_FORMAT_VERSION: u32 = 646;
++pub const ARTIFACT_FORMAT_VERSION: u32 = 647;
  
  /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
  /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 639;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 646;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2648;
-+pub const RUNTIME_VERSION: u32 = 2649;
+-pub const RUNTIME_VERSION: u32 = 2701;
++pub const RUNTIME_VERSION: u32 = 2702;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/src/device/derive.rs b/crates/metal2vulkan/src/device/derive.rs
-index 57322984f63b9ec0bc711ddeab66414de2be7bd7..4f9e5c7633b603c4c27fb9984df26e7e56bb4fa0 100644
+index f6f3eae555819fa7f8ce79d63858635f4218ad1d..c5ae62985c008cf5157391cf278099b646fed7ae 100644
 --- a/crates/metal2vulkan/src/device/derive.rs
 +++ b/crates/metal2vulkan/src/device/derive.rs
 @@ -199,6 +199,8 @@ fn derive_fields(desc: &DeviceDescription) -> ProfileFields {
@@ -346,10 +346,10 @@ index aeca6d852342713c15df0905d03a4746b1bb8351..bccfedac4bd7ea47da1ab306346c19bd
              Feature::RasterOrderGroups,
              vec![vec![feature(VkFeature::FragmentShaderPixelInterlock)]],
 diff --git a/crates/metal2vulkan/src/device/profile.rs b/crates/metal2vulkan/src/device/profile.rs
-index 094f06e7c968d1d57c68d2b9241786756a5116f5..ba677f6e565b73a6e3b82c7f1a8aca6dcf1effd1 100644
+index 830596cfa14b6dbab32cf8432ed1c3069b152d60..e6ba659fb86d43b33b5f6c2da794292e996b5810 100644
 --- a/crates/metal2vulkan/src/device/profile.rs
 +++ b/crates/metal2vulkan/src/device/profile.rs
-@@ -647,6 +647,10 @@ pub struct FragmentCaps {
+@@ -648,6 +648,10 @@ pub struct FragmentCaps {
      pub demote_to_helper: bool,
      pub terminate_invocation: bool,
      pub pixel_interlock: bool,
@@ -361,11 +361,11 @@ index 094f06e7c968d1d57c68d2b9241786756a5116f5..ba677f6e565b73a6e3b82c7f1a8aca6d
      pub stencil_export: bool,
      pub sample_rate_shading: bool,
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
-index 6098f98593ea9d4b7d53e38bc0e741595c80ba41..7542003c99ae1d20cfa3aace84e1f9da4cf5fc31 100644
+index 19fc0093d29e70047e9c4039e7f23bd1a59e6c1b..17a756d81df774ea55a119700cf8dc6ceca289df 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
-@@ -281,7 +281,7 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
-     }
+@@ -319,7 +319,7 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
+     color::note_reads(cx);
      coverage::finish(cx)?;
      let interlock = if rog::declared(cx) {
 -        Some(rog::mode(cx)?)
@@ -426,10 +426,10 @@ index 50f939d66a6e161f7378a6a612b0420dd1ccbf52..b57ccbdd87ea44427171784c473eee26
      Err(Unsupported::needs_any_of(
          Feature::RasterOrderGroups,
 diff --git a/crates/metal2vulkan/src/pipeline/artifact.rs b/crates/metal2vulkan/src/pipeline/artifact.rs
-index a192959d8b6b3c9de1bbf49c4365fafd93b94dd7..99baf0e16408f3389a16db827b51f3fb38e9ba35 100644
+index 8b3513c74c693d1302ee616463d11b4a30d74b45..e8fe33467c0dff5863f764cd89f20fda414cdc26 100644
 --- a/crates/metal2vulkan/src/pipeline/artifact.rs
 +++ b/crates/metal2vulkan/src/pipeline/artifact.rs
-@@ -1755,6 +1755,16 @@ pub enum PrecisionNote {
+@@ -1820,6 +1820,16 @@ pub enum PrecisionNote {
      ///
      /// Validation derives no tolerance from it: a difference stays a mismatch for review.
      UnorderedFetchWithinDraw,
@@ -446,7 +446,7 @@ index a192959d8b6b3c9de1bbf49c4365fafd93b94dd7..99baf0e16408f3389a16db827b51f3fb
      /// A render pipeline draws its private logic operation through Vulkan's `logicOp`
      /// ([`GraphicsState::logic_op`](crate::pipeline::GraphicsState::logic_op)), the device's
      /// native form, into an attachment whose codes Metal's operation takes otherwise: an
-@@ -2351,6 +2361,9 @@ impl PrecisionNote {
+@@ -2424,6 +2434,9 @@ impl PrecisionNote {
              PrecisionNote::UnorderedFetchWithinDraw => {
                  "metal2vulkan-degrade-unordered-fetch-within-draw"
              }
@@ -531,10 +531,10 @@ index 4697d375db1bab3b41938c14c43ae4eb09f6cf00..40a0ba82ca3c56349fee7eb7dd90fbf9
 +    );
 +}
 diff --git a/docs/API.md b/docs/API.md
-index 3da2952a7bca72fcef09cfca8fa69c7bd37c0533..a0369754c3d6e143cbb8fb78ad4513ee976d97bb 100644
+index a1010c3fc6cbd0b3264f9240a25d8be3f3b690d3..93d1fe3a93b62b16634e41698a59e4753a871ac1 100644
 --- a/docs/API.md
 +++ b/docs/API.md
-@@ -1226,8 +1226,9 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
+@@ -1370,8 +1370,9 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
    a padded extended-range attachment's blend, a write of some of the codes one word of an
    extended-range attachment holds, and a blend no Vulkan state gives on an attachment held with
    its channels rotated. A raster order group on a color input, or on a color output of an
@@ -546,8 +546,8 @@ index 3da2952a7bca72fcef09cfca8fa69c7bd37c0533..a0369754c3d6e143cbb8fb78ad4513ee
    `VK_EXT_shader_stencil_export`; on a device without it the function discards a fragment whose
    output lacks the bit its push field names (`PushField::StencilBit`, every fragment kept at 8 or
    more) and states `RuntimeFact::StencilBitDraws`: the runtime draws each draw once and then once
-@@ -2289,6 +2290,13 @@ category, and says what makes an operation carry the note and what may differ. E
-   the ordered reads too. Exact for a draw
+@@ -2407,6 +2408,13 @@ category, and says what makes an operation carry the note and what may differ. E
+   destination always reads in order. Exact for a draw
    whose primitives do not overlap at a pixel. A raster order group on the color input, or on a
    color output of an attachment the function reads, takes the same form.
 +- `metal2vulkan-degrade-unordered-raster-order-group` (precision).
@@ -558,5 +558,5 @@ index 3da2952a7bca72fcef09cfca8fa69c7bd37c0533..a0369754c3d6e143cbb8fb78ad4513ee
 +  Draws stay ordered, and primitives that do not overlap at a pixel give the ordered result.
 +  Validation still reports any mismatch for review.
  - `metal2vulkan-degrade-undefined-fetch-in-helpers` (precision).
-   `PrecisionNote::UndefinedFetchInHelpers`: A fragment function reads a colour attachment in place
-   through its tile image (`VK_EXT_shader_tile_image`, `LoweringInputs::tile_image_attachments`, on
+   `PrecisionNote::UndefinedFetchInHelpers`: A fragment function's color input reads a colour
+   attachment in place through its tile image (`VK_EXT_shader_tile_image`, `LoweringInputs::tile_image_attachments`, on
