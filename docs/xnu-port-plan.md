@@ -912,8 +912,21 @@ lists a group and `sysctl -a` everything. The numbers are XNU's where its header
 rest count up from 100, as `OID_AUTO` does, but not to the same numbers. Numbers past a
 variable's are `EISDIR`. Only the names ikernel has are listed.
 
-Left: `sysctlnametomib` of a name no kernel has answers a number (a later write is kept), where XNU
-says `ENOENT`; `kern.proc`, `net.routetable` and the other groups that take arguments have no name.
+Left: `kern.proc`, `net.routetable` and the other groups that take arguments have no name.
+
+**Done: names no kernel has** (`tests/guest/sysctlsettings.c`): `ENOENT` to read, to write and to look
+up. Until now a value written to one was kept for the process that wrote it, which hid the settings
+ikernel lacked. The ones Apple's programs write and Apple's source has are there now, with who may
+write them: `hw.mempath`, `kern.workload_config`, `kern.preoslog`, `kern.progressoptions`,
+`kern.consoleoptions`, `kern.memorypressure_manual_trigger` (`memory_pressure -S`: the level every
+process is told), `net.necp.drop_dest_level`, `net.inet6.send.cga_parameters`, `ktrace.init_background`
+and a few more; `kern.curproc_arch_affinity`, which `arch` gives up without, is macOS's alone.
+Shortcuts: most are kept and checked, with nothing here to act on them; every process is told of a
+manual pressure level, where XNU can tell one.
+
+Left, `ENOENT` where a release kernel has them: `kperf.*`, `kpc.*` (profiling), `kern.procname`,
+`kern.trial.*`, `kern.hibernatepreview`, `net.inet.tcp.{info,rbbr_*,lqm_*}` and
+`net.stats.{metrics,progress}`.
 
 ## Android compatibility
 

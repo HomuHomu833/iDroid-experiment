@@ -278,6 +278,7 @@ struct Table {
   std::atomic<int64_t> next_start_ns;  // start_slot's, while it is
   std::atomic<bool> jetsam_lenient;    // memorystatus_control's lenient mode for aggressive jetsam
   std::atomic<uint32_t> mem_pressure;  // that level as XNU's pressure level (memorystatus_pressure)
+  std::atomic<bool> manual_pressure;   // mem_pressure is a test's (set_memorystatus_pressure)
   std::atomic<uint32_t> mounts, unmounts;  // file systems that came and went (fs_changed)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
@@ -1967,6 +1968,14 @@ void fs_changes(uint32_t* mounts, uint32_t* unmounts) {
 
 uint32_t memorystatus_pressure() { return g ? g->mem_pressure.load() : 0x1; }
 
+void set_memorystatus_pressure(uint32_t level) {
+  if (!g) return;
+  wake_all_watchers([&] {
+    g->manual_pressure = level != 0x1;
+    g->mem_pressure = level;
+  });
+}
+
 namespace {
 
 // The pressure level for memorystatus level `lvl`, from `was`: warning below 25, critical below
@@ -2425,7 +2434,7 @@ void shed_under_pressure() {
   const uint32_t note_was = g->mem_pressure.load();
   const uint32_t note = pressure_of(g->pressure.load().level, note_was);
   // Every process's watcher delivers the new level to its EVFILT_MEMORYSTATUS notes.
-  if (note != note_was) wake_all_watchers([&] { g->mem_pressure = note; });
+  if (note != note_was && !g->manual_pressure) wake_all_watchers([&] { g->mem_pressure = note; });
   if (!budget) return;
 
   struct Victim {

@@ -272,6 +272,8 @@ inline int32_t memorystatus_level() { return memory_pressure().level; }
 // That level as XNU's pressure level, an EVFILT_MEMORYSTATUS note (sys/event.h):
 // NOTE_MEMORYSTATUS_PRESSURE_NORMAL 0x1, _WARN 0x2, _CRITICAL 0x4.
 uint32_t memorystatus_pressure();
+// kern.memorypressure_manual_trigger: that level from now on, whatever the host's is, until 0x1.
+void set_memorystatus_pressure(uint32_t level);
 // EVFILT_FS (XNU's vfs_event_signal): tells every process that a file system was mounted or
 // unmounted, and how many have been so far.
 void fs_changed(bool mounted);

@@ -67,6 +67,7 @@ bool idroid::identity::ios() { return true; }
 void idroid::logf(const char*, ...) {}
 idroid::proc::MemoryPressure idroid::proc::memory_pressure() { return {}; }
 uint32_t idroid::proc::memorystatus_pressure() { return 0; }
+void idroid::proc::set_memorystatus_pressure(uint32_t) {}
 int idroid::threads::worker_count() { return 0; }
 bool idroid::trap::entitlement(const char*, const char*, char*, size_t) { return false; }
 // The socket lists are bsd_proc.cpp's (tests/guest/pcblist.c checks them).

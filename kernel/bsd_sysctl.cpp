@@ -482,6 +482,17 @@ struct Written {
   std::atomic<bool> set;
 };
 
+// net.necp.drop_dest_level (bsd/net/necp.h struct necp_drop_dest_policy).
+struct NecpDropDest {
+  uint32_t count;
+  struct Entry {
+    uint32_t level, order;
+    uint8_t prefix;
+    uint8_t address[28];  // a sockaddr_in or a sockaddr_in6, not aligned
+  } entries[8];
+};
+static_assert(sizeof(NecpDropDest) == 324);
+
 // What one process writes and another reads, mapped before the first fork.
 struct Shared {
   Written numbers[2048];  // by the index in kEntries
@@ -489,6 +500,12 @@ struct Shared {
   char ios_support[48], treatment[37], experiment[37];
   int64_t reboot_time, roots_installed;
   int32_t reboot_purpose;
+  char mempath[1025];
+  std::atomic<bool> mempath_set, workload_set, preoslog_read;
+  uint8_t progress_options[44];  // osfmk/console/video_console.h struct vc_progress_user_options
+  NecpDropDest necp_drop_dest;
+  uint8_t cga[32 + 2 + 2048];  // struct in6_cga_prepare, then the public key and its length
+  uint32_t cga_len;
 };
 Shared* g_shared = [] {
   void* p = mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -621,6 +638,175 @@ Sys ipcs(const uint64_t* a) { return sysv_ipc::ipcs(kind, a); }
 Sys if_count(const uint64_t* a) {
   constexpr int kOid[] = {4, 18, 0, 1, 1};  // IFMIB_IFCOUNT (bsd/net/if_mib.h)
   return net_mib(kOid, 5, a[2], a[3]);
+}
+
+// A struct read and written whole (XNU sysctl_io_opaque); `ok` may refuse or change the new one.
+template <typename V, typename Ok>
+Sys whole(V& value, const uint64_t* a, Ok ok) {
+  const Sys r = read_value({T::kOpaque, nullptr, 0, &value, sizeof value}, a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  if (a[5] < sizeof value) return Sys::fail(d::EINVAL_);
+  V v;
+  if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
+  if (const int e = ok(v)) return Sys::fail(e);
+  memcpy(&value, &v, sizeof v);
+  return Sys::ok();
+}
+Sys nothing(const uint64_t* a) { return read_value({T::kOpaque}, a[2], a[3]); }
+bool root() { return proc::cred().euid == 0; }
+
+// hw.mempath (bsd/kern/kern_mib.c): launchd's to write, and to read for who is entitled to it.
+Sys mempath(const uint64_t* a) {
+  Shared* const s = shared();
+  if (!a[4]) {
+    if (!entitled("com.apple.private.kernel.mempath-read-only")) return Sys::fail(d::EPERM_);
+    return s->mempath_set ? read_value({T::kStr, s->mempath}, a[2], a[3]) : Sys::fail(d::EIO_);
+  }
+  if (proc::self_pid() != 1) return Sys::fail(d::EPERM_);
+  char v[sizeof s->mempath] = {};
+  if (a[5] >= sizeof v) return Sys::fail(d::EOVERFLOW_);
+  if (a[5] && !copy_in(v, a[4], a[5])) return Sys::fail(d::EFAULT_);
+  memcpy(s->mempath, v, sizeof v);
+  s->mempath_set = true;
+  return Sys::ok();
+}
+
+// kern.workload_config (bsd/kern/kern_sysctl.c): launchd loads the table of workloads, once; a
+// release kernel gives nothing back. shortcut: not looked into, so any is taken; parse it when
+// work intervals are scheduled by it.
+Sys workload_config(const uint64_t* a) {
+  if (!a[4]) return nothing(a);
+  if (!root()) return Sys::fail(d::EPERM_);
+  if (a[5] >= 128 << 20 || proc::self_pid() != 1 || shared()->workload_set.exchange(true)) return Sys::fail(d::EINVAL_);
+  return Sys::ok();
+}
+
+// kern.preoslog (bsd/kern/sys_generic.c): what the boot loader logged, nothing here. A new value
+// that is not 0 asks to be the only reader.
+Sys preoslog(const uint64_t* a) {
+  if (a[4]) {
+    uint8_t once;
+    if (!root()) return Sys::fail(d::EPERM_);
+    if (a[5] < sizeof once) return Sys::fail(d::EINVAL_);
+    if (!copy_in(&once, a[4], sizeof once)) return Sys::fail(d::EFAULT_);
+    if (once && shared()->preoslog_read.exchange(true)) return Sys::fail(d::EPERM_);
+  }
+  return nothing(a);
+}
+
+// kern.memorypressure_manual_trigger (bsd/kern/kern_memorystatus_notify.c), of memory_pressure(1):
+// whom to tell in the upper half, the level in the lower; normal gives the level back to the
+// host's. shortcut: everybody is told, where XNU's first kind tells one process.
+Sys pressure_trigger(const uint64_t* a) {
+  if (a[4] && !root()) return Sys::fail(d::EPERM_);
+  const Sys r = out_int(0, a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  uint32_t v;
+  if (a[5] < sizeof v) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
+  const uint32_t whom = v >> 16, level = v & 0xffff;
+  if (whom < 1 || whom > 6 || (level != 1 && level != 2 && level != 4)) return Sys::fail(d::EINVAL_);
+  proc::set_memorystatus_pressure(level);
+  return Sys::ok();
+}
+
+// This process's own. shortcut: kept and answered, and nothing here acts on them.
+int32_t g_no_address_reuse, g_arch_affinity;
+Sys toggle_address_reuse(const uint64_t* a) {
+  int32_t v = g_no_address_reuse;
+  const Sys r = rw_int(v, a, [](int32_t) { return true; }, true);
+  if (r.err || !a[4]) return r;
+  if (v != 0 && v != 1) return Sys::fail(4);  // KERN_INVALID_ARGUMENT, which XNU returns as the errno
+  g_no_address_reuse = v;
+  return r;
+}
+
+// net.link.generic.system.port_used.wake_pkt_event_* (bsd/net/if_ports_used.c): which kinds of
+// interface tell of a wake later, and that it may be told now; no packet wakes this kernel.
+constexpr char kWakePacketWriter[] = "com.apple.private.network.wake_pkt.control";
+Sys wake_event_notify(const uint64_t* a) {
+  int64_t v = 0;
+  const Sys r = read_value(i64(0), a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  if (a[5] != 4 && a[5] != 8) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, a[4], a[5])) return Sys::fail(d::EFAULT_);
+  if (a[5] == 4) v = static_cast<int32_t>(v);
+  if (!v) return r;
+  if (v < 0 || v > UINT32_MAX) return Sys::fail(d::EINVAL_);
+  return entitled(kWakePacketWriter) ? r : Sys::fail(d::EPERM_);
+}
+
+// net.link.generic.system.enable_netagent (bsd/net/dlil_sysctl.c): this kernel's interfaces have
+// no flowswitch, so its agent cannot be turned on.
+Sys enable_netagent(const uint64_t* a) {
+  if (a[4] && !root()) return Sys::fail(d::EPERM_);
+  int32_t v = 0;
+  const Sys r = rw_int(v, a, [](int32_t n) { return n == 0 || n == 1; });
+  return r.err || !v ? r : Sys::fail(d::ENOTSUP_);
+}
+
+// net.necp.drop_dest_level (bsd/net/necp.c sysctl_handle_necp_drop_dest_level): addresses to drop
+// at a level. shortcut: checked and kept; as with NECP's other policies, nothing is dropped.
+Sys necp_drop_dest(const uint64_t* a) {
+  if (a[4] && !root() && !entitled("com.apple.private.necp.policies")) return Sys::fail(d::EPERM_);
+  if (a[4] && a[5] != sizeof(NecpDropDest)) return Sys::fail(d::EINVAL_);
+  return whole(shared()->necp_drop_dest, a, [](NecpDropDest& v) -> int {
+    if (v.count >= 8) return d::EINVAL_;
+    for (uint32_t i = 0; i < 8; ++i) {
+      NecpDropDest::Entry& e = v.entries[i];
+      if (i >= v.count) {
+        e = {};
+        continue;
+      }
+      // NECP_SESSION_PRIORITY_CONTROL to _LOW; a sockaddr with no port, flow or scope.
+      const bool v4 = e.address[1] == 2, v6 = e.address[1] == 30;
+      if (!e.level || e.level > 11 || (!v4 && !v6) || e.prefix > (v4 ? 32 : 128) || e.address[0] != (v4 ? 16 : 28))
+        return d::EINVAL_;
+      for (int at : {2, 3, 4, 5, 6, 7, 24, 25, 26, 27})
+        if ((at < 4 || v6) && e.address[at]) return d::EINVAL_;
+      e.order = (e.level - 1) * 1000 + 1;
+    }
+    return 0;
+  });
+}
+
+// net.inet6.send.cga_parameters (bsd/netinet6/nd6_send.c): the keys of IPv6's cryptographic
+// addresses, which IPConfiguration sets: a modifier and a level (32 bytes), then the private and
+// the public key, each after its length. The public one is given back; no value forgets them.
+// shortcut: no such address is made, and the level's hash is not checked.
+Sys cga_parameters(const uint64_t* a) {
+  constexpr size_t kPrepare = 32, kKey = 2048, kMax = kPrepare + 2 * (2 + kKey);
+  if (a[4] && a[5] > kMax) return Sys::fail(d::EINVAL_);
+  Shared* const s = shared();
+  if (a[2]) {
+    const Sys r = read_value({T::kOpaque, nullptr, 0, s->cga, s->cga_len}, a[2], a[3]);
+    if (r.err) return r;
+  } else if (a[3]) {
+    const Sys r = nothing(a);
+    if (r.err) return r;
+  }
+  if (!a[4]) return Sys::ok();
+  if (!root()) return Sys::fail(d::EPERM_);
+  if (!a[5]) {
+    s->cga_len = 0;
+    return Sys::ok();
+  }
+  std::vector<uint8_t> v(a[5]);
+  if (!copy_in(v.data(), a[4], v.size())) return Sys::fail(d::EFAULT_);
+  size_t at = kPrepare, public_at = 0, public_len = 0;
+  for (int key = 0; key < 2; ++key) {
+    uint16_t len = 0;
+    if (at + 2 > v.size()) return Sys::fail(d::ENOMEM_);
+    memcpy(&len, &v[at], 2);
+    if (!len || len >= kKey) return Sys::fail(d::EINVAL_);
+    if (at + 2 + len > v.size()) return Sys::fail(d::ENOMEM_);
+    public_at = at, public_len = 2 + len, at += public_len;
+  }
+  if (v[16] > 7) return Sys::fail(d::EINVAL_);  // cga_security_level
+  memcpy(s->cga, v.data(), kPrepare);
+  memcpy(s->cga + kPrepare, &v[public_at], public_len);
+  s->cga_len = static_cast<uint32_t>(kPrepare + public_len);
+  return Sys::ok();
 }
 
 // Of vfs.generic (trap.h).
@@ -1402,6 +1588,48 @@ const Entry kEntries[] = {
     num("kern.hv_support", 0, kRead, T::kI32, On::kMac),  // no Hypervisor.framework here
     num("net.necp.pass_loopback", 1, kRoot),
     num("vm.shared_region_trace_level", 1, kRoot),
+    // What Apple's programs write. Tunables first.
+    num("net.inet.tcp.link_heuristics_flags", 0x3f, kRoot),
+    num("net.link.generic.system.companion_sndbuf_limit", 0, kRoot).limit(0, INT32_MAX),
+    num("net.link.generic.system.port_used.wake_pkt_event_delay_if_families", 0, kAnybody, T::kI64)
+        .limit(0, UINT32_MAX).writer(kWakePacketWriter),
+    num("kern.ipc.throttle_best_effort", 0, kRoot),
+    num("kern.skywalk.ring_stat_enable", 0, kRoot),
+    num("kern.suspend_cluster_powerdown", 0, kRoot).limit(0, 1, 0),
+    num("kern.consoleoptions", 0, kRoot),
+    num("kern.monotonic.supported", 0),  // no cycle and instruction counters
+    {"kern.progressoptions", {0}, [] { return Value{T::kOpaque}; }, [](const uint64_t* a) {
+       return whole(shared()->progress_options, a, [](auto&) { return 0; });
+     }},
+    {"hw.mempath", {0}, [] { return str(""); }, mempath},
+    {"kern.workload_config", {0}, [] { return str(""); }, workload_config},
+    {"kern.preoslog", {0}, [] { return Value{T::kOpaque}; }, preoslog},
+    // The key a kernel's core dump is encrypted with: there is none to write here.
+    {"kern.coredump_encryption_key", {0}, [] { return Value{T::kOpaque}; }, [](const uint64_t* a) {
+       if (!root() && (a[4] || !entitled("com.apple.private.coredump-encryption-key"))) return Sys::fail(d::EPERM_);
+       return a[4] && a[5] > UINT16_MAX ? Sys::fail(d::EINVAL_) : Sys::ok();
+     }},
+    {"kern.memorypressure_manual_trigger", {0}, [] { return i32(0); }, pressure_trigger},
+    {"debug.toggle_address_reuse", {0}, [] { return i32(0); }, toggle_address_reuse},
+    // Which slice this process's next exec prefers: arch(1) sets it and gives up if it cannot. Not
+    // in Apple's published source; posix_spawn's own preference is what picks the slice.
+    {"kern.curproc_arch_affinity", {0}, [] { return i32(0); }, [](const uint64_t* a) {
+       return rw_int(g_arch_affinity, a, [](int32_t) { return true; }, true);
+     }, On::kMac},
+    {"net.link.generic.system.port_used.wake_pkt_event_notify", {0}, [] { return i64(0); }, wake_event_notify},
+    {"net.link.generic.system.enable_netagent", {0}, [] { return i32(0); }, enable_netagent},
+    {"net.necp.drop_dest_level", {0}, [] { return Value{T::kOpaque}; }, necp_drop_dest},
+    {"net.inet6.send.cga_parameters", {0}, [] { return Value{T::kOpaque}; }, cga_parameters},
+    // The answer of the process that fetches a file's data to a request; none is ever made here.
+    {"vfs.nspace.complete", {0}, [] { return Value{T::kOpaque}; }, [](const uint64_t* a) {
+       if (!g_resolver) return Sys::fail(d::EPERM_);
+       uint8_t status[8] = {};
+       return whole(status, a, [](auto&) { return 0; });
+     }},
+    // Profiling is not there; ktrace's background tool (tailspind) may check in all the same.
+    {"ktrace.init_background", {0}, [] { return i32(0); }, [](const uint64_t* a) {
+       return !root() ? Sys::fail(d::EPERM_) : a[4] ? Sys::ok() : Sys::fail(d::EINVAL_);
+     }},
     {"net.link.generic.system.ifcount", {0}, [] { return i32(0); }, if_count},
     num("net.filter_state", kRead, [] { return str(""); }),  // no packet filter
 };
@@ -1521,14 +1749,12 @@ const Entry* in_group(const int* oid, unsigned n) {
   return p && p->n > n && std::equal(oid, oid + n, p->oid) ? p->entry : nullptr;
 }
 
-// The place of the entry or the first entry of the group called `name`. Null: this system has none,
-// and *known says whether the other platform or another CPU does.
-const Place* place_of(std::string_view name, bool* known) {
-  *known = false;
+// The place of the entry or the first entry of the group called `name`, if this system has one.
+const Place* place_of(std::string_view name) {
   for (const Place& p : places()) {
-    if (strncmp(p.entry->name, name.data(), name.size()) || !strchr(".", p.entry->name[name.size()])) continue;
-    *known = true;
-    if (entry_visible(*p.entry)) return &p;
+    if (!strncmp(p.entry->name, name.data(), name.size()) && strchr(".", p.entry->name[name.size()]) &&
+        entry_visible(*p.entry))
+      return &p;
   }
   return nullptr;
 }
@@ -1570,13 +1796,9 @@ Sys read_value(const Value& v, uint64_t oldp, uint64_t oldlenp) {
   return Sys::ok();
 }
 
-// Values the guest sets for names this table does not know (hw.mempath, ...): kept so
-// that a later read returns them.
-struct Dyn { char name[96]; uint8_t val[256]; uint32_t len; bool set; };
-constexpr int kDynBase = 0x2000;  // OIDs {kDynBase + index} for these
-constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
-constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dyn)
-constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
+constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait)
+constexpr int kLocationOid = 0x1ffd;      // net.idroid.location
+constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4
 constexpr int kProcCpuType = 0x1ffe;  // sysctl.proc_cputype, optionally followed by a guest PID
 constexpr char kProcCpuTypeName[] = "sysctl.proc_cputype";
 constexpr int kProcNative = 0x1ff7;  // sysctl.proc_native: the same, and 1 when it is this CPU's
@@ -1591,7 +1813,7 @@ Sys read_proc_cputype(int32_t target, uint64_t oldp, uint64_t oldlenp, uint64_t 
   return read_value(i32(native ? 1 : 0x0100000c), oldp, oldlenp);
 }
 
-constexpr int kDns4Oid = 0x1ffa;  // net.idroid.dns4 (bypassing g_dyn)
+constexpr int kDns4Oid = 0x1ffa;  // net.idroid.dns4
 constexpr char kDns4Name[] = "net.idroid.dns4";
 constexpr char kMotionName[] = "net.idroid.motion";
 constexpr int kMotionOid = 0x1ffb;
@@ -1731,27 +1953,6 @@ Sys location_value(const uint64_t* a, bool blocking_wait, ThreadHost* th) {
   if (!copy_out(a[2], &v, sizeof v)) return Sys::fail(d::EFAULT_);
   uint64_t sz = sizeof v;
   return copy_out(a[3], &sz, sizeof sz) ? Sys::ok() : Sys::fail(d::EFAULT_);
-}
-Dyn g_dyn[64];
-int g_ndyn;
-
-Dyn* dyn_find(const char* n, size_t len) {
-  for (int i = 0; i < g_ndyn; ++i)
-    if (strlen(g_dyn[i].name) == len && memcmp(g_dyn[i].name, n, len) == 0) return &g_dyn[i];
-  return nullptr;
-}
-
-Sys dyn_read(const Dyn& dv, uint64_t oldp, uint64_t oldlenp) {
-  if (!oldlenp) return Sys::ok();
-  uint64_t cap;
-  if (!copy_in(&cap, oldlenp, 8)) return Sys::fail(d::EFAULT_);
-  if (oldp) {
-    if (cap < dv.len) return Sys::fail(d::ENOMEM_);
-    if (dv.len && !copy_out(oldp, dv.val, dv.len)) return Sys::fail(d::EFAULT_);
-  }
-  uint64_t l = dv.len;
-  if (!copy_out(oldlenp, &l, 8)) return Sys::fail(d::EFAULT_);
-  return Sys::ok();
 }
 
 }  // namespace
@@ -2030,25 +2231,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       return reply_oid(&oid, sizeof oid);
     }
     if (nl && nm[nl - 1] == '.') --nl;
-    bool known = true;
     const std::string_view wanted(nm, nl);
-    const Place* place = nl ? place_of(wanted, &known) : nullptr;
+    const Place* place = nl ? place_of(wanted) : nullptr;
     ILOG(kTrap, "  name2oid %.*s", static_cast<int>(nl), nm);
     if (place) return reply_oid(place->oid, parts_of(wanted) * sizeof(int));
-    if (!known && nl < sizeof g_dyn[0].name) {
-      // Unknown: an OID that reads ENOENT until the guest writes a value.
-      Dyn* dv = dyn_find(nm, nl);
-      if (!dv && g_ndyn < 64) {
-        dv = &g_dyn[g_ndyn++];
-        memcpy(dv->name, nm, nl);
-        dv->name[nl] = 0;
-      }
-      if (dv) {
-        int oid = kDynBase + static_cast<int>(dv - g_dyn);
-        ILOG(kMissing, "sysctl name2oid %.*s (unknown: settable)", static_cast<int>(nl), nm);
-        return reply_oid(&oid, sizeof oid);
-      }
-    }
     ILOG(kMissing, "sysctl name2oid %.*s", static_cast<int>(nl), nm);
     return Sys::fail(d::ENOENT_);
   }
@@ -2072,20 +2258,6 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
   if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
   if (n == 1 && name[0] == kLocationOid) return location_value(a, false, c.th);
   if (n == 1 && name[0] == kLocationWaitOid) return location_value(a, true, c.th);
-  if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
-    Dyn& dv = g_dyn[name[0] - kDynBase];
-    if (a[4]) {
-      uint32_t dlen = static_cast<uint32_t>(a[5] < sizeof dv.val ? a[5] : sizeof dv.val);
-      uint8_t tmp[sizeof dv.val];
-      if (dlen && !copy_in(tmp, a[4], dlen)) return Sys::fail(d::EFAULT_);
-      memcpy(dv.val, tmp, dlen);
-      dv.len = dlen;
-      dv.set = true;
-      return Sys::ok();
-    }
-    if (!dv.set) return Sys::fail(d::ENOENT_);
-    return dyn_read(dv, a[2], a[3]);
-  }
   const Entry* e = by_oid(name, n);
   if (!e) {
     if (n == 3 && name[0] == 1 && name[1] == 49)  // KERN_PROCARGS2
@@ -2135,27 +2307,6 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return location_value(a, true, c.th);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
-    bool known = false;
-    if (place_of({nm, static_cast<size_t>(a[1])}, &known) || known) return Sys::fail(d::ENOENT_);  // (a group too)
-    Dyn* dv = dyn_find(nm, a[1]);
-    if (a[4] && a[1] < sizeof g_dyn[0].name) {  // a write: remember it
-      uint32_t dlen = static_cast<uint32_t>(a[5] < sizeof dv->val ? a[5] : sizeof dv->val);
-      uint8_t tmp[sizeof dv->val];
-      if (dlen && !copy_in(tmp, a[4], dlen)) return Sys::fail(d::EFAULT_);
-      if (!dv && g_ndyn < 64) {
-        dv = &g_dyn[g_ndyn++];
-        memcpy(dv->name, nm, a[1]);
-        dv->name[a[1]] = 0;
-      }
-      if (dv) {
-        memcpy(dv->val, tmp, dlen);
-        dv->len = dlen;
-        dv->set = true;
-      }
-      ILOG(kMissing, "sysctlbyname %.*s set (kept)", static_cast<int>(a[1]), nm);
-      return Sys::ok();
-    }
-    if (dv && dv->set) return dyn_read(*dv, a[2], a[3]);
     ILOG(kMissing, "sysctlbyname %.*s", static_cast<int>(a[1]), nm);
     return Sys::fail(d::ENOENT_);
   }
