@@ -532,9 +532,9 @@ Sys connection_info(int fd, uint64_t arg) {
   req.error = 0;
   req.aux_type = req.aux_len = 0;
   auto address = [](sockaddr_storage& sa, socklen_t size, uint64_t ptr, uint32_t& len) {
+    netif::to_guest(sa);
     auto* bytes = reinterpret_cast<uint8_t*>(&sa);
     uint8_t family = sa.ss_family == AF_INET ? 2 : 30;
-    if (family == 2) netif::to_guest(bytes + 4);
     bytes[0] = static_cast<uint8_t>(size);
     bytes[1] = family;
     if (ptr && len && !copy_out(ptr, bytes, std::min(size, len))) return false;

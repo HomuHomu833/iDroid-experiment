@@ -93,46 +93,76 @@ static int bound(struct in4 at) {
   return error;
 }
 
-// A stream and a datagram to a server at `at`, from another process
-static int reached(struct in4 at) {
-  struct in4 self = at, peer;
-  socklen_t len = sizeof self;
+// A server at `at`, or at every address, and a client of another process that chooses none: each
+// sees the other at `at`, over a stream and over datagrams, whose answer arrives too.
+static int reached(const void* at, int everywhere) {
+  const int six = ((const struct in4*)at)->family == 30, family = six ? 30 : 2;
+  const socklen_t size = six ? 28 : 16;
+  const int ip = six ? 8 : 4, ip_size = six ? 16 : 4;
+  uint8_t self[28], seen[28];
+  socklen_t len = size;
   char got = 0;
-  const int stream = socket(AF_INET, SOCK_STREAM, 0), dgram = socket(AF_INET, SOCK_DGRAM, 0);
-  if (bind(stream, (struct sockaddr*)&self, len) || listen(stream, 1) ||
-      getsockname(stream, (struct sockaddr*)&self, &len) || memcmp(self.ip, at.ip, 4) || !self.port ||
-      bind(dgram, (struct sockaddr*)&self, len)) {
+  const int stream = socket(family, SOCK_STREAM, 0), dgram = socket(family, SOCK_DGRAM, 0);
+  memcpy(self, at, size);
+  if (everywhere) memset(self + ip, 0, (size_t)(size - ip));
+  if (bind(stream, (struct sockaddr*)self, size) || listen(stream, 1) || getsockname(stream, (struct sockaddr*)self, &len) ||
+      len != size || (!everywhere && memcmp(self + ip, (const uint8_t*)at + ip, (size_t)(size - ip))) ||
+      bind(dgram, (struct sockaddr*)self, size)) {
     printf("server: %d\n", errno);
     return 0;
   }
+  memcpy(self + ip, (const uint8_t*)at + ip, (size_t)(size - ip));
   const pid_t child = fork();
   if (!child) {
-    const int c = socket(AF_INET, SOCK_STREAM, 0), d = socket(AF_INET, SOCK_DGRAM, 0);
-    struct in4 mine = at;
-    len = sizeof peer;
-    if (connect(c, (struct sockaddr*)&self, sizeof self) || getpeername(c, (struct sockaddr*)&peer, &len) ||
-        memcmp(peer.ip, at.ip, 4) || peer.port != self.port || write(c, "s", 1) != 1) _exit(1);
-    if (bind(d, (struct sockaddr*)&mine, sizeof mine) || sendto(d, "d", 1, 0, (struct sockaddr*)&self, sizeof self) != 1) _exit(2);
+    for (int type = SOCK_STREAM; type <= SOCK_DGRAM; ++type) {
+      const int c = socket(family, type, 0);
+      len = size;
+      if (connect(c, (struct sockaddr*)self, size)) _exit(10 * type + 1);
+      if (getpeername(c, (struct sockaddr*)seen, &len) || memcmp(seen, self, size)) _exit(10 * type + 2);
+      len = size;
+      if (getsockname(c, (struct sockaddr*)seen, &len) || memcmp(seen + ip, self + ip, (size_t)(size - ip))) _exit(10 * type + 3);
+      struct pollfd p = {c, POLLIN, 0};
+      if (write(c, "q", 1) != 1 || poll(&p, 1, 5000) != 1 || read(c, &got, 1) != 1 || got != 'a') _exit(10 * type + 4);
+    }
+    const int c = socket(family, SOCK_DGRAM, 0);  // and one that does not connect
+    struct pollfd p = {c, POLLIN, 0};
+    len = size;
+    if (sendto(c, "q", 1, 0, (struct sockaddr*)self, size) != 1) _exit(31);
+    if (poll(&p, 1, 5000) != 1 || recvfrom(c, &got, 1, 0, (struct sockaddr*)seen, &len) != 1 || memcmp(seen, self, size)) _exit(32);
     _exit(0);
+  }
+  int bad_peers = 0;
+  struct pollfd p = {stream, POLLIN, 0};
+  if (poll(&p, 1, 5000) == 1) {
+    len = size;
+    const int c = accept(stream, (struct sockaddr*)seen, &len);
+    bad_peers += len != size || memcmp(seen + ip, self + ip, (size_t)ip_size);
+    if (read(c, &got, 1) != 1 || write(c, "a", 1) != 1) ++bad_peers;
+    close(c);
+  }
+  for (int i = 0; i < 2; ++i) {
+    p.fd = dgram;
+    if (poll(&p, 1, 5000) != 1) break;
+    len = size;
+    if (recvfrom(dgram, &got, 1, 0, (struct sockaddr*)seen, &len) != 1 || memcmp(seen + ip, self + ip, (size_t)ip_size)) ++bad_peers;
+    sendto(dgram, "a", 1, 0, (struct sockaddr*)seen, len);
   }
   int status = -1;
   waitpid(child, &status, 0);
-  struct pollfd p[] = {{stream, POLLIN, 0}, {dgram, POLLIN, 0}};
-  int ok = !status && poll(p, 1, 5000) == 1 && poll(p + 1, 1, 5000) == 1;
-  if (ok) {
-    len = sizeof peer;
-    const int c = accept(stream, NULL, NULL);
-    ok = c >= 0 && read(c, &got, 1) == 1 && got == 's' && !getsockname(c, (struct sockaddr*)&peer, &len) &&
-         !memcmp(peer.ip, at.ip, 4);
-    len = sizeof peer;
-    ok = ok && recvfrom(dgram, &got, 1, 0, (struct sockaddr*)&peer, &len) == 1 && got == 'd' && !memcmp(peer.ip, at.ip, 4);
-    close(c);
-  } else {
-    printf("client: %#x\n", status);
-  }
   close(stream);
   close(dgram);
-  return ok;
+  if (status || bad_peers) printf("client %d, %d wrong peers\n", status >> 8, bad_peers);
+  return !status && !bad_peers;
+}
+
+// IPV6_V6ONLY changes nothing of it, and reads back as it was set
+static void only_six(struct in6 at) {
+  const int s = socket(AF_INET6, SOCK_STREAM, 0);
+  int on = 1, got = 0;
+  socklen_t len = sizeof got;
+  check("  with IPV6_V6ONLY", !setsockopt(s, 41, 27, &on, sizeof on) && !bind(s, (struct sockaddr*)&at, sizeof at) &&
+                                  !getsockopt(s, 41, 27, &got, &len) && got == 1 && len == sizeof got);
+  close(s);
 }
 
 static uint32_t event[64];
@@ -164,11 +194,13 @@ int main(void) {
   check("the first is still 127.0.0.1", !ask4("lo0", (unsigned)kAddr, none) && a4.addr.ip[3] == 1);
   check("added again: only changed", !add4("lo0", second, v4(255, 255, 255, 0)) && next_event(listener, 76, 1, 2) &&
                                          listed(2, 1, second.ip) == 1);
-  check("reached at 127.0.0.2", reached(second));
+  check("reached at 127.0.0.2", reached(&second, 0));
+  check("  by a server on every address", reached(&second, 1));
 
   check("10.99.88.77 has its class's mask", !add4("lo0", own, none) && next_event(listener, 76, 1, 1) &&
                                                 !ask4("lo0", (unsigned)kMask, own) && !memcmp(a4.addr.ip, wide.ip, 4));
-  check("reached at 10.99.88.77", reached(own));
+  check("reached at 10.99.88.77", reached(&own, 0));
+  check("  by a server on every address", reached(&own, 1));
   const pid_t child = fork();
   if (!child) _exit(ask4("lo0", (unsigned)kRemove, own));
   int status = -1;
@@ -178,7 +210,7 @@ int main(void) {
   check("127.0.0.2 removed", !ask4("lo0", (unsigned)kRemove, second) && bound(second) == EADDRNOTAVAIL);
   check("on en0, with a broadcast address", !add4("en0", own, v4(255, 255, 255, 0)) && listed(2, 4, own.ip) == 1 &&
                                                 !ask4("en0", (unsigned)kBroadcast, own) && a4.addr.ip[3] == 255);
-  check("  reached there", reached(own));
+  check("  reached there", reached(&own, 0));
   check("  removed", !ask4("en0", (unsigned)kRemove, own) && listed(2, 4, own.ip) == 0);
 
   struct in4 other = second;
@@ -206,9 +238,16 @@ int main(void) {
   check("fd99::7 on en0", !add6("en0", unique, 64, 1000) && listed(30, 4, unique.ip) == 1);
   check("  its event", next_event(listener, 192, 6, 1) && !strcmp((char*)&event[8], "en") && !memcmp(&event[14], unique.ip, 16) &&
                            event[40] == 64);
+  check("  reached there", reached(&unique, 0));
+  check("  by a server on every address", reached(&unique, 1));
+  only_six(unique);
+  local.scope = 1;
+  check("  and at fe80::1%lo0", reached(&local, 0));
   check("  its flags", !ask6("en0", (unsigned)kFlags6, unique) && *(int32_t*)&a6.add.addr == 0);
   check("  its end", !ask6("en0", (unsigned)kLife6, unique) && a6.life.valid == 1000 && a6.life.expire > 1700000000);
   check("  removed", !ask6("en0", (unsigned)kRemove6, unique) && listed(30, 4, unique.ip) == 0 && next_event(listener, 192, 6, 3));
+  const int late = socket(AF_INET6, SOCK_DGRAM, 0);
+  check("  not to be bound", bind(late, (struct sockaddr*)&unique, sizeof unique) && errno == EADDRNOTAVAIL);
   check("  once", ask6("en0", (unsigned)kRemove6, unique) == EADDRNOTAVAIL);
   check("one of no time is gone at once", !add6("lo0", unique, 128, 0) && listed(30, 1, unique.ip) == 0);
   check("no group, no ::, no empty prefix", add6("lo0", v6(0xff, 2, 1), 64, 1) == EINVAL && add6("lo0", v6(0, 0, 0), 64, 1) == EINVAL &&

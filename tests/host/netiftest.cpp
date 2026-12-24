@@ -35,7 +35,7 @@ std::vector<In4> ipv4(bool lo) {
 std::vector<In6> ipv6(bool) { return {}; }
 trap::Sys ipv4_request(uint32_t, uint64_t, bool, const std::vector<In4>&) { return trap::Sys::ok(); }
 trap::Sys ipv6_request(uint32_t, uint64_t, bool, const std::vector<In6>&) { return trap::Sys::ok(); }
-void to_guest(void*) {}
+bool to_guest(sockaddr_storage&) { return false; }
 }
 namespace idroid::path { const char* root() { return "/"; } size_t root_len() { return 1; } }
 namespace idroid::trap {

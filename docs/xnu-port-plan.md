@@ -465,12 +465,14 @@ by request.
 
 Addresses are added to lo0 and en0 and removed again (`kernel/if_address.cpp`,
 `tests/guest/ifaddress.c`), IPv4's and IPv6's, with XNU's checks, their events and the interface
-lists; lo0 has `::1` and `fe80::1` too. The guest's programs reach each other at an added IPv4
-address: one of 127/8 is the host's already (and cannot be bound before it is added, as on XNU), any
-other stands for a 127.254.1.n that sockets never show. Shortcuts: an address Android gave en0 can
-be neither changed nor removed (EOPNOTSUPP); nothing outside the guest reaches an added one; an
-unbound client's peer sees 127.0.0.1; an added IPv6 address, and lo0's `fe80::1`, is listed but
-cannot be bound; routing sockets hear no `RTM_NEWADDR`; 64 addresses of each family an interface.
+lists; lo0 has `::1` and `fe80::1` too. The guest's programs reach each other at an added address:
+one of 127/8 is the host's already (and cannot be bound before it is added, as on XNU), for any
+other a 127.254.1.n stands, or for an IPv6 one `::ffff:127.254.2.n`, which sockets never show. A
+client that chose no address comes from the one it reaches, as on XNU. Shortcuts: an address Android
+gave en0 can be neither changed nor removed (EOPNOTSUPP); nothing outside the guest reaches an added
+one; at an IPv6 one a client finds a server on 0.0.0.0 too, but none on `::` with `IPV6_V6ONLY`; a
+socket with a port and no address connects from 127.0.0.1; routing sockets hear no `RTM_NEWADDR`; 64
+addresses of each family an interface. Not there: `ICMP6_FILTER`, which `ping6` sets first.
 
 `netstat -s`, `-m`, `-i` and `-a` of both systems run to their end (`tests/guest/netstats.c`): the
 statistics of each protocol have XNU's sizes, names and numbers, and are 0, as Android shows an app

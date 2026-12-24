@@ -4,14 +4,16 @@
 // in6_control). Layouts are of bsd/netinet/in_var.h, bsd/netinet6/in6_var.h; the requests'
 // numbers of bsd/sys/sockio.h.
 //
-// An app can give Android's interfaces no address. One of 127/8 is the host's already; any other
-// IPv4 one stands for a 127.254.1.n, so the guest's own programs reach each other at it.
-// shortcut: nothing outside the guest reaches an added address, an unbound client's peer sees
-// 127.0.0.1, an IPv6 one is only listed, and routing sockets hear nothing of it (event sockets
-// do); a userspace network stack would lift these.
+// An app can give Android's interfaces no address. One of 127/8 is the host's already; for any
+// other a 127.254.1.n stands, or for an IPv6 one ::ffff:127.254.2.n, so the guest's own programs
+// reach each other at it.
+// shortcut: nothing outside the guest reaches an added address, routing sockets hear nothing of it
+// (event sockets do), and at an IPv6 one a client finds a server on 0.0.0.0 but none on :: with
+// IPV6_V6ONLY; a userspace network stack would lift these.
 #include "if_address.h"
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
 
 #include <algorithm>
 #include <atomic>
@@ -29,7 +31,7 @@ namespace d = idroid::darwin;
 using trap::Sys;
 
 constexpr uint32_t kRoom = 64;  // shortcut: addresses an interface can have; XNU has no limit
-constexpr uint32_t kHostRange = 0x7ffe0100;  // 127.254.1.0/24
+constexpr uint32_t kHostRange = 0x7ffe0100, kHostRange6 = 0x7ffe0200;  // 127.254.1.0/24, 127.254.2.0/24
 constexpr uint32_t kForever = UINT32_MAX;    // ND6_INFINITE_LIFETIME
 
 struct Table {
@@ -39,7 +41,7 @@ struct Table {
 };
 struct Shared {
   shm::Lock lock;
-  std::atomic<uint32_t> mapped{0};  // addresses that stand for another
+  std::atomic<uint32_t> added4{0}, added6{0};  // addresses besides 127.0.0.1, and ::1 and fe80::1
   Table of[2];
 };
 Shared* g_shared;
@@ -53,11 +55,38 @@ int64_t seconds(clockid_t clock) {
   return now.tv_sec;
 }
 
+bool link_local(const uint8_t* ip) { return ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80; }
+
+// After a change: lets the sockets of a guest that added nothing go without the lock.
+void recount() {
+  uint32_t n4 = 0, n6 = 0;
+  for (const Table& t : g_shared->of) {
+    for (uint32_t i = 0; i < t.n4; ++i) n4 += t.v4[i].addr != htonl(0x7f000001);
+    for (uint32_t i = 0; i < t.n6; ++i) n6 += t.v6[i].host && !(&t == &table(true) && link_local(t.v6[i].addr));
+  }
+  g_shared->added4 = n4;
+  g_shared->added6 = n6;
+}
+
 template <class T>
 void remove(T* list, uint32_t& n, T* gone) {
   std::copy(gone + 1, list + n, gone);
   --n;
+  recount();
 }
+
+// A host address of the range that stands for none yet. There are more than the tables have room for.
+uint32_t stand_in(uint32_t range) {
+  for (uint32_t n = 1;; ++n) {
+    const uint32_t want = htonl(range + n);
+    const bool taken = std::any_of(g_shared->of, g_shared->of + 2, [&](const Table& t) {
+      return std::any_of(t.v4, t.v4 + t.n4, [&](const In4& a) { return a.host == want; }) ||
+             std::any_of(t.v6, t.v6 + t.n6, [&](const In6& a) { return a.host == want; });
+    });
+    if (!taken) return want;
+  }
+}
+static_assert(2 * kRoom < 255);
 
 void post(bool lo, uint32_t code, const In6& a);
 enum { kNew = 1, kChanged = 2, kDeleted = 3, kBroadcastSet = 5, kMaskSet = 6 };  // KEV_INET_*
@@ -125,7 +154,6 @@ Lifetime lifetime(const In6& a) {
           a.valid, a.preferred};
 }
 
-bool link_local(const uint8_t* ip) { return ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80; }
 Sin6 sin6(const uint8_t* ip, bool lo) {
   Sin6 s = sin6(ip);
   s.scope = link_local(ip) ? index_of(lo) : 0;
@@ -155,18 +183,9 @@ void post(bool lo, uint32_t code, const In6& a) {  // KEV_INET6_NEW_USER_ADDR 1,
 
 // Gives `a` its address, and the host one that stands for it.
 void assign(In4& a, uint32_t ip) {
-  if (a.host != a.addr) --g_shared->mapped;
-  a.addr = a.host = ip;
-  if (ntohl(ip) >> 24 == 127) return;
-  a.host = 0;
-  for (uint32_t n = 1; n < 255 && !a.host; ++n) {
-    const uint32_t want = htonl(kHostRange + n);
-    const bool taken = std::any_of(g_shared->of, g_shared->of + 2, [&](const Table& t) {
-      return std::any_of(t.v4, t.v4 + t.n4, [&](const In4& other) { return other.host == want; });
-    });
-    if (!taken) a.host = want;
-  }
-  ++g_shared->mapped;
+  a.addr = ip;
+  a.host = ntohl(ip) >> 24 == 127 ? ip : stand_in(kHostRange);
+  recount();
 }
 
 Sys fail(int error) { return Sys::fail(error); }
@@ -188,6 +207,7 @@ void init_addresses() {
   local.addr[0] = 0xfe;
   local.addr[1] = 0x80;
   t.v6[t.n6++] = self;
+  local.host = stand_in(kHostRange6);
   t.v6[t.n6++] = local;
 }
 
@@ -202,29 +222,84 @@ std::vector<In6> ipv6(bool lo) {
   return {t.v6, t.v6 + t.n6};
 }
 
-bool to_host(void* ip, bool binding) {
+static bool to_host4(void* ip, bool binding, bool* own) {
   uint32_t want;
   memcpy(&want, ip, 4);
-  const bool lo = ntohl(want) >> 24 == 127;
-  if (lo ? !binding : !g_shared->mapped.load(std::memory_order_relaxed)) return true;
+  const bool lo = ntohl(want) >> 24 == 127, first = want == htonl(0x7f000001);
+  if (!(lo && binding) && (first || !g_shared->added4.load(std::memory_order_relaxed))) return true;
   shm::Hold hold(g_shared->lock);
   for (const Table& t : g_shared->of)
     for (uint32_t i = 0; i < t.n4; ++i)
       if (t.v4[i].addr == want) {
         memcpy(ip, &t.v4[i].host, 4);
+        *own = !first;
         return true;
       }
-  return !lo;
+  return !(lo && binding);
 }
 
-void to_guest(void* ip) {
+bool to_host6(void* ip, uint32_t scope) {
+  if (scope != index_of(true) && !g_shared->added6.load(std::memory_order_relaxed)) return false;
+  auto* bytes = static_cast<uint8_t*>(ip);
+  shm::Hold hold(g_shared->lock);
+  for (const bool lo : {true, false}) {
+    if (link_local(bytes) && scope != index_of(lo)) continue;
+    const Table& t = current(lo);
+    for (uint32_t i = 0; i < t.n6; ++i)
+      if (t.v6[i].host && !memcmp(t.v6[i].addr, ip, 16)) {
+        memset(bytes, 0, 10);
+        bytes[10] = bytes[11] = 0xff;
+        memcpy(bytes + 12, &t.v6[i].host, 4);
+        return true;
+      }
+  }
+  return false;
+}
+
+bool to_host(sockaddr_storage& sa, bool binding, bool* own) {
+  if (sa.ss_family == AF_INET) return to_host4(&reinterpret_cast<sockaddr_in&>(sa).sin_addr, binding, own);
+  auto& six = reinterpret_cast<sockaddr_in6&>(sa);
+  if (IN6_IS_ADDR_V4MAPPED(&six.sin6_addr)) return to_host4(&six.sin6_addr.s6_addr[12], binding, own);
+  if ((*own = to_host6(&six.sin6_addr, six.sin6_scope_id))) six.sin6_scope_id = 0;
+  return true;
+}
+
+bool to_guest(void* ip) {
   uint32_t have;
   memcpy(&have, ip, 4);
-  if ((ntohl(have) & 0xffffff00) != kHostRange || !g_shared->mapped.load(std::memory_order_relaxed)) return;
+  if ((ntohl(have) & 0xffffff00) != kHostRange) return false;
   shm::Hold hold(g_shared->lock);
   for (const Table& t : g_shared->of)
     for (uint32_t i = 0; i < t.n4; ++i)
-      if (t.v4[i].host == have) return void(memcpy(ip, &t.v4[i].addr, 4));
+      if (t.v4[i].host == have) {
+        memcpy(ip, &t.v4[i].addr, 4);
+        return true;
+      }
+  return false;
+}
+
+bool to_guest6(void* ip, uint32_t* scope) {
+  auto* bytes = static_cast<uint8_t*>(ip);
+  if (!IN6_IS_ADDR_V4MAPPED(static_cast<in6_addr*>(ip))) return false;
+  if (to_guest(bytes + 12)) return true;
+  uint32_t have;
+  memcpy(&have, bytes + 12, 4);
+  if ((ntohl(have) & 0xffffff00) != kHostRange6) return false;
+  shm::Hold hold(g_shared->lock);
+  for (const bool lo : {true, false})
+    for (uint32_t i = 0; i < table(lo).n6; ++i)
+      if (const In6& a = table(lo).v6[i]; a.host == have) {
+        memcpy(ip, a.addr, 16);
+        *scope = link_local(a.addr) ? index_of(lo) : 0;
+        return true;
+      }
+  return false;
+}
+
+bool to_guest(sockaddr_storage& sa) {
+  if (sa.ss_family == AF_INET) return to_guest(&reinterpret_cast<sockaddr_in&>(sa).sin_addr);
+  auto& six = reinterpret_cast<sockaddr_in6&>(sa);
+  return sa.ss_family == AF_INET6 && to_guest6(&six.sin6_addr, &six.sin6_scope_id);
 }
 
 // shortcut: an address Android gave en0 cannot be changed or removed (EOPNOTSUPP): iOS would lose
@@ -305,7 +380,6 @@ Sys ipv4_request(uint32_t cmd, uint64_t arg, bool lo, const std::vector<In4>& ho
       return Sys::ok();
     case 0x80206919u:
       post(lo, kDeleted, *own);
-      if (own->host != own->addr) --g_shared->mapped;
       remove(t.v4, t.n4, own);
       return Sys::ok();
     default:
@@ -390,6 +464,9 @@ Sys ipv6_request(uint32_t cmd, uint64_t arg, bool lo, const std::vector<In6>& ho
     own = &(t.v6[t.n6++] = {});
     memcpy(own->addr, want.ip, 16);
     for (int i = 0; i < length; ++i) own->mask[i / 8] |= static_cast<uint8_t>(0x80 >> i % 8);
+    const In6& now = *own;
+    if (!IN6_IS_ADDR_LOOPBACK(reinterpret_cast<const in6_addr*>(now.addr))) own->host = stand_in(kHostRange6);
+    recount();
   }
   // Nothing here looks for a duplicate: no address is tentative, optimistic or a duplicate.
   own->flags = static_cast<uint32_t>(add.flags) & ~0x21eu;

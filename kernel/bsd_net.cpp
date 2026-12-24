@@ -264,6 +264,7 @@ struct SocketMeta {
   std::atomic<bool> hdrincl{false};
   // A Darwin AF_MULTIPATH socket, carried by a dual-stack TCP socket (open_socket).
   std::atomic<bool> multipath{false};
+  std::atomic<bool> v6only{false};  // IPV6_V6ONLY to the guest, not to the host (dual_stack)
   // A PF_SYSTEM control socket the guest opened as SOCK_STREAM (its host end is a datagram pair).
   std::atomic<bool> ctl_stream{false};
   // A PF_SYSTEM event socket (SYSPROTO_EVENT), which XNU's event protocol never binds or connects.
@@ -1837,6 +1838,7 @@ bool is_ipv6_link_scoped(const uint8_t a6[16]) {
 struct Address {
   sockaddr_storage storage{};
   socklen_t len = sizeof storage;
+  bool own = false;  // one the guest gave an interface (if_address.h)
   int dir = -1;  // a local address's directory, where its host path is too long (read_local)
 
   LoDir lo_dir;
@@ -1848,13 +1850,6 @@ struct Address {
   }
 
   sockaddr* ptr() { return reinterpret_cast<sockaddr*>(&storage); }
-
-  // The IPv4 address in an internet one, an IPv6 socket's mapped one too
-  static void* ipv4_part(void* sa) {
-    if (static_cast<sockaddr*>(sa)->sa_family == AF_INET) return &static_cast<sockaddr_in*>(sa)->sin_addr;
-    auto& ip = static_cast<sockaddr_in6*>(sa)->sin6_addr;
-    return IN6_IS_ADDR_V4MAPPED(&ip) ? &ip.s6_addr[12] : nullptr;
-  }
 
   // for_bind: the address a socket is bound to (a last symbolic link is not followed).
   int read(uint64_t addr, uint32_t size, bool for_bind = false) {
@@ -1875,7 +1870,6 @@ struct Address {
     if (size < len) return d::EINVAL_;
     if (!copy_in(&storage, addr, len)) return d::EFAULT_;
     storage.ss_family = family;
-    if (void* ip = ipv4_part(&storage); ip && !netif::to_host(ip, for_bind)) return d::EADDRNOTAVAIL_;
     if (family == AF_INET6) {
       auto* sin6 = reinterpret_cast<sockaddr_in6*>(&storage);
       if (is_ipv6_link_scoped(sin6->sin6_addr.s6_addr)) {
@@ -1886,8 +1880,13 @@ struct Address {
           sin6->sin6_addr.s6_addr[2] = 0;
           sin6->sin6_addr.s6_addr[3] = 0;
         }
-        sin6->sin6_scope_id = guest_ifindex_to_host(sin6->sin6_scope_id);
       }
+    }
+    if (!netif::to_host(storage, for_bind, &own)) return d::EADDRNOTAVAIL_;
+    if (family == AF_INET6 && !own) {
+      auto* sin6 = reinterpret_cast<sockaddr_in6*>(&storage);
+      if (is_ipv6_link_scoped(sin6->sin6_addr.s6_addr))
+        sin6->sin6_scope_id = guest_ifindex_to_host(sin6->sin6_scope_id);
     }
     return 0;
   }
@@ -1947,13 +1946,13 @@ struct Address {
       return true;
     }
     uint8_t family = storage.ss_family == AF_INET ? 2 : 30;
-    uint8_t tmp[sizeof(sockaddr_storage)] = {};
+    alignas(sockaddr_storage) uint8_t tmp[sizeof(sockaddr_storage)] = {};
     socklen_t copy_len = std::min<socklen_t>(len, sizeof tmp);
     memcpy(tmp, &storage, copy_len);
-    if (void* ip = ipv4_part(tmp)) netif::to_guest(ip);
+    const bool ours = netif::to_guest(reinterpret_cast<sockaddr_storage&>(tmp));
     tmp[0] = static_cast<uint8_t>(copy_len);
     tmp[1] = family;
-    if (storage.ss_family == AF_INET6 && copy_len >= sizeof(sockaddr_in6)) {
+    if (storage.ss_family == AF_INET6 && copy_len >= sizeof(sockaddr_in6) && !ours) {
       auto* sin6 = reinterpret_cast<sockaddr_in6*>(tmp);
       if (is_ipv6_link_scoped(sin6->sin6_addr.s6_addr) && sin6->sin6_scope_id != 0) {
         sin6->sin6_scope_id = host_ifindex_to_guest(sin6->sin6_scope_id);
@@ -2029,11 +2028,21 @@ void unmap_ipv4(Address& a) {
   a.len = sizeof in;
 }
 
+// An IPv6 address the guest added is an IPv4-mapped one here, which IPV6_V6ONLY rules out. The
+// guest still reads the option as it set it. (A socket bound already keeps it.)
+void dual_stack(int fd) {
+  int only = 0, off = 0;
+  socklen_t size = sizeof only;
+  if (getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, &size) || !only) return;
+  if (!setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off)) socket_meta(fd, true)->v6only = true;
+}
+
 // A datagram socket's bind, connect or send to `dst` on a private loopback port (lo_convert):
 // makes the socket one where needed and dst its local name (an AF_UNIX address, lo_routed).
 // *done: the bind is made. Returns 0 or a Darwin errno.
 int lo_route(int fd, Address& dst, bool binding, bool* done) {
   *done = false;
+  if (dst.own && dst.storage.ss_family == AF_INET6) dual_stack(fd);
   if (dst.storage.ss_family != AF_INET) return 0;
   const auto& in = reinterpret_cast<const sockaddr_in&>(dst.storage);
   uint32_t port = ntohs(in.sin_port), ip = ntohl(in.sin_addr.s_addr);
@@ -2205,6 +2214,13 @@ int control_to_host(int sock, uint64_t addr, uint32_t len, std::vector<uint8_t>&
       memcpy(&ifidx, hc.payload, 4);
       ifidx = guest_ifindex_to_host(ifidx);
       memcpy(hc.payload, &ifidx, 4);
+      sockaddr_storage from{};  // ipi_spec_dst, where it is the guest's own; no link of the host's has it
+      from.ss_family = AF_INET;
+      memcpy(&reinterpret_cast<sockaddr_in&>(from).sin_addr, hc.payload + 4, 4);
+      if (bool own = false; netif::to_host(from, false, &own) && own) {
+        memset(hc.payload, 0, 4);
+        memcpy(hc.payload + 4, &reinterpret_cast<sockaddr_in&>(from).sin_addr, 4);
+      }
       items.push_back(hc);
     } else if (level == IPPROTO_IP && type == kDarwinIpTos) {
       // XNU's ip_tos_from_control uses the first integer's low byte. A
@@ -2238,7 +2254,7 @@ int control_to_host(int sock, uint64_t addr, uint32_t len, std::vector<uint8_t>&
       }
       uint32_t ifidx = 0;
       memcpy(&ifidx, hc.payload + 16, 4);
-      ifidx = guest_ifindex_to_host(ifidx);
+      ifidx = netif::to_host6(hc.payload, ifidx) ? 0 : guest_ifindex_to_host(ifidx);
       memcpy(hc.payload + 16, &ifidx, 4);
       items.push_back(hc);
     } else if (level == IPPROTO_IPV6 &&
@@ -2345,6 +2361,8 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
       memcpy(&ifidx, pkt, 4);
       uint32_t gif = ifidx != 0 ? host_ifindex_to_guest(ifidx) : kInterfaceIndex;
       if (ifidx != 0) memcpy(pkt, &gif, 4);
+      netif::to_guest(pkt + 4);
+      netif::to_guest(pkt + 8);
       v4m = rmask & (kRecvIpPktInfo | kRecvIpDstAddr | kRecvIpIf);
       if (!v4m) v4m = kRecvIpPktInfo;
       if (v4m & kRecvIpIf) {
@@ -2372,6 +2390,8 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
         uint32_t gif = host_ifindex_to_guest(ifidx);
         memcpy(pkt6 + 16, &gif, 4);
       }
+      uint32_t scope;
+      netif::to_guest6(pkt6, &scope);
       uint8_t v6p = rmask & (kRecvIpv6PktInfo | kRecvIpv62292Pkt);
       if (!v6p) v6p = kRecvIpv6PktInfo;
       if (v6p & kRecvIpv6PktInfo) emit_cmsg(IPPROTO_IPV6, kDarwinIpv6PktInfo, pkt6, 20);
@@ -2521,6 +2541,43 @@ int route_carplay(int fd, const Address& dst, std::vector<uint8_t>* control = nu
   auto meta = socket_meta(fd, false);
   if (ip != link.peer) return meta && meta->carplay.load() ? d::err(ENETUNREACH) : 0;
   return meta && scope_carplay(fd, *meta, link) ? 0 : d::err(ENETUNREACH);
+}
+
+// XNU reaches an address of its own from that same address, Linux one of 127/8 from 127.0.0.1.
+bool from_any(int fd) {
+  sockaddr_storage at{};
+  socklen_t size = sizeof at;
+  if (getsockname(fd, reinterpret_cast<sockaddr*>(&at), &size)) return false;
+  return at.ss_family == AF_INET ? !reinterpret_cast<sockaddr_in&>(at).sin_addr.s_addr
+                                 : at.ss_family == AF_INET6 && IN6_IS_ADDR_UNSPECIFIED(&reinterpret_cast<sockaddr_in6&>(at).sin6_addr);
+}
+// shortcut: a socket with a port but no address yet is still seen as 127.0.0.1's once it connects.
+void connect_from(int fd, const Address& dst) {
+  if (!dst.own || !from_any(fd)) return;
+  sockaddr_storage at = dst.storage;
+  (at.ss_family == AF_INET ? reinterpret_cast<sockaddr_in&>(at).sin_port : reinterpret_cast<sockaddr_in6&>(at).sin6_port) = 0;
+  const int late = 1;  // the port is chosen with the peer known
+  setsockopt(fd, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, &late, sizeof late);
+  bind(fd, reinterpret_cast<const sockaddr*>(&at), dst.len);
+}
+void send_from(int fd, const Address& dst, std::vector<uint8_t>& control) {
+  if (!dst.own || !from_any(fd)) return;
+  msghdr msg{};
+  msg.msg_control = control.data();
+  msg.msg_controllen = control.size();
+  for (auto* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c))
+    if ((c->cmsg_level == IPPROTO_IP && c->cmsg_type == kLinuxIpPktInfo) ||
+        (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == kLinuxIpv6PktInfo)) return;
+  in_pktinfo info{};
+  if (dst.storage.ss_family == AF_INET) info.ipi_spec_dst = reinterpret_cast<const sockaddr_in&>(dst.storage).sin_addr;
+  else memcpy(&info.ipi_spec_dst, &reinterpret_cast<const sockaddr_in6&>(dst.storage).sin6_addr.s6_addr[12], 4);
+  const size_t end = control.size();
+  control.resize(end + CMSG_SPACE(sizeof info), 0);
+  auto* c = reinterpret_cast<cmsghdr*>(control.data() + end);
+  c->cmsg_level = IPPROTO_IP;
+  c->cmsg_type = kLinuxIpPktInfo;
+  c->cmsg_len = CMSG_LEN(sizeof info);
+  memcpy(CMSG_DATA(c), &info, sizeof info);
 }
 
 // Keep the negotiated receiver as the only possible source, even before a
@@ -2692,6 +2749,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     }
     if (h.name && !lo_udp) {
       if (int e = route_carplay(fd, peer, &control)) return Sys::fail(e);
+      send_from(fd, peer, control);
     }
     msg.msg_control = control.empty() ? nullptr : control.data();
     msg.msg_controllen = control.size();
@@ -3186,6 +3244,7 @@ Sys connect_socket(int fd, Address& dst) {
     kevent::socket_ready(fd);
     return Sys::fail(d::err(ENETUNREACH));
   }
+  connect_from(fd, dst);
   Sys result;
   {
     threads::BlockingGuard bg(threads::fd_may_block(fd));
@@ -3920,7 +3979,17 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         return recv_cmsg_option(fd, a, get, IPPROTO_IPV6, kLinuxIpv6RecvHopLimit,
                                 opt == kDarwinIpv62292HopLimit ? kRecvIpv62292Hop : kRecvIpv6HopLimit,
                                 kRecvIpv6HopLimit | kRecvIpv62292Hop);
-      case 27: opt = IPV6_V6ONLY; break;
+      case 27: {
+        opt = IPV6_V6ONLY;
+        auto meta = socket_meta(fd, false);
+        if (!meta || !meta->v6only) break;
+        if (!get) { meta->v6only = false; break; }
+        const int32_t on = 1;
+        uint32_t len;
+        if (!copy_in(&len, a[4], sizeof len)) return Sys::fail(d::EFAULT_);
+        len = std::min<uint32_t>(len, sizeof on);
+        return copy_out(a[3], &on, len) && copy_out(a[4], &len, sizeof len) ? Sys::ok() : Sys::fail(d::EFAULT_);
+      }
       case 35: opt = kLinuxIpv6RecvTclass; break;  // Darwin IPV6_RECVTCLASS (35, XNU bsd/netinet6/in6.h)
       case kDarwinIpv6Tclass: opt = IPV6_TCLASS; break;
       case kDarwinIpv6HopLimit: opt = kLinuxIpv6HopLimit; break;
@@ -6063,6 +6132,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       bool dgram = !e && local_dgram(fd);
       std::vector<uint8_t> control;
       if (!e && a[4] && !dgram) e = route_carplay(fd, addr, &control);
+      if (!e && a[4] && !dgram) send_from(fd, addr, control);
       int sflags = MSG_NOSIGNAL | message_flags(a[3]) | (is_inert_ctl(fd) || dgram ? MSG_DONTWAIT : 0);
       auto send = [&] {
         if (!control.empty()) {

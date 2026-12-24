@@ -397,6 +397,8 @@ bool pcb_records(int fd, int proto, uint64_t handle, uint64_t gen, int32_t pid, 
   socklen_t ll = sizeof local, rl = sizeof remote;
   getsockname(fd, reinterpret_cast<sockaddr*>(&local), &ll);
   const bool connected = getpeername(fd, reinterpret_cast<sockaddr*>(&remote), &rl) == 0;
+  netif::to_guest(local);
+  netif::to_guest(remote);
 
   XInpcbN inp{};
   inp.len = sizeof inp;
@@ -409,7 +411,6 @@ bool pcb_records(int fd, int proto, uint64_t handle, uint64_t gen, int32_t pid, 
       auto& in = reinterpret_cast<const sockaddr_in&>(a);
       port = in.sin_port;
       memcpy(&addr[3], &in.sin_addr, 4);
-      netif::to_guest(&addr[3]);
     } else if (a.ss_family == AF_INET6) {
       auto& in6 = reinterpret_cast<const sockaddr_in6&>(a);
       port = in6.sin6_port;
