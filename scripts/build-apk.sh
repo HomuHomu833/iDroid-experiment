@@ -242,6 +242,17 @@ if [ -f build/guest-cellular/idroid-cellular ]; then
 else
   echo "build-apk.sh: no build/guest-cellular/idroid-cellular"
 fi
+clock=build/guest-stopwatch
+if [ -s "$clock/native-clock-phone/idroid-stopwatch.dylib" ] &&
+   [ -s "$clock/native-clock-watch/idroid-stopwatch.dylib" ]; then
+  for side in phone watch; do
+    mkdir -p "$O/assets/native-clock-$side"
+    cp "$clock/native-clock-$side/idroid-stopwatch.dylib" "$O/assets/native-clock-$side/"
+  done
+  (cd "$O" && zip -q base.apk assets/native-clock-phone/idroid-stopwatch.dylib assets/native-clock-watch/idroid-stopwatch.dylib)
+else
+  echo "build-apk.sh: no complete stopwatch pair; run scripts/build-installer.sh for companion sync"
+fi
 mkdir -p "$O/assets/daemons-mac"
 if [ -f build/guest-dns/idroid-dns-mac ]; then
   cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"

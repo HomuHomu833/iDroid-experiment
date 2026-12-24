@@ -48,7 +48,7 @@ final class DisplayLink {
         // Parent the GPU layer to the target view alongside the canvas, not inside that crop.
         SurfaceControl parent = surface != null && target != null && Build.VERSION.SDK_INT >= 34
                 ? target.getSurfaceControl() : null;
-        setSurface(surface, parent != null && parent.isValid() ? parent : null);
+        setSurface(surface, parent != null && parent.isValid() ? parent : null, WatchActivity.companion);
     }
 
     /** The panel's rectangle on that surface, its quarter-turn rotation from portrait, and whether it is on. */
@@ -152,7 +152,7 @@ final class DisplayLink {
 
     private static native void setPacing(long periodNanos, long durationNanos, boolean drag);
 
-    private static native void setSurface(Surface surface, SurfaceControl parent);
+    private static native void setSurface(Surface surface, SurfaceControl parent, boolean companion);
 
     private static native void setFrameRate(float hz);
 

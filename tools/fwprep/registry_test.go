@@ -430,8 +430,7 @@ func TestFuseStateIsThePhonesAlone(t *testing.T) {
 	}
 }
 
-// The motion sensors' services are the phone's: nothing feeds a watch's.
-func TestMotionServicesAreThePhonesAlone(t *testing.T) {
+func TestMotionServicesByDevice(t *testing.T) {
 	tree := func(model string) *dtNode {
 		return &dtNode{props: []dtProp{{name: "model", value: []byte(model + "\x00")}}}
 	}
@@ -452,8 +451,22 @@ func TestMotionServicesAreThePhonesAlone(t *testing.T) {
 	if n := count(buildRegistry(tree("iPhone14,7"), false)); n != want {
 		t.Errorf("phone: %d motion services, want %d", n, want)
 	}
-	if n := count(buildRegistry(tree("Watch7,1"), false)); n != 0 {
-		t.Errorf("watch: %d motion services, want none", n)
+	watch := buildRegistry(tree("Watch7,1"), false)
+	if n := count(watch); n != 1 {
+		t.Errorf("watch: %d motion services, want only the accelerometer", n)
+	}
+	if !slices.ContainsFunc(watch.children[0].children, func(n *regNode) bool {
+		page, _ := n.props.get("PrimaryUsagePage")
+		usage, _ := n.props.get("PrimaryUsage")
+		return n.name == "accel" && slices.Contains(n.chain, "IOHIDEventService") &&
+			page == vNum(0xFF00) && usage == vNum(3)
+	}) {
+		t.Error("watch: missing accelerometer HID usage")
+	}
+	for _, model := range []string{"AppleTV14,1", "HomeAccessory17,1"} {
+		if n := count(buildRegistry(tree(model), false)); n != 0 {
+			t.Errorf("%s: %d motion services, want none", model, n)
+		}
 	}
 	if n := count(buildRegistry(tree("iPad14,1"), false)); n != want {
 		t.Errorf("iPad: %d motion services, want %d", n, want)

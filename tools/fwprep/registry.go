@@ -555,8 +555,10 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 		services = append(services, hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}))
 	}
 	services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
-	// The motion sensors: the phone's (a watch's are not fed by anything yet).
-	if !watch && !tv && !homeView {
+	// The watch panel feeds the raw accelerometer without locationd.
+	if watch {
+		services = append(services, accelerometerService(id))
+	} else if !tv && !homeView {
 		services = append(services, stylusService(id))
 		services = append(services, motionServices(id)...)
 		services = append(services, ringerService(id), keyboardService(id), gamepadService(id), mouseService(id), lightService(id))
@@ -859,10 +861,14 @@ func stylusService(id *ids) *regNode {
 	})
 }
 
+func accelerometerService(id *ids) *regNode {
+	return hidService(id, "accel", "Accelerometer", 0xFF00, 0x03, nil)
+}
+
 func motionServices(id *ids) []*regNode {
 	fastPath := vDict{
 		{"IOCFPlugInTypes", vDict{{"0B842ADD-C395-4352-95F6-6585EB515623", vStr("IOHIDFamily.kext/PlugIns/IOHIDLib.plugin")}}}}
-	return []*regNode{hidService(id, "accel", "Accelerometer", 0xFF00, 0x03, nil),
+	return []*regNode{accelerometerService(id),
 		hidService(id, "gyro", "Gyro", 0xFF00, 0x09, nil),
 		hidService(id, "compass", "Compass", 0xFF00, 0x0A, nil),
 		hidService(id, "compassmotion", "Compass Device Motion", 0xFF0C, 0x04, fastPath),
@@ -1058,7 +1064,7 @@ const registryVersion = "21\n"
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
 // where an older fwprep installed them).
-const watchRegistryVersion = "3.7\n"
+const watchRegistryVersion = "3.9\n"
 
 // The same for macOS roots.
 const macRegistryVersion = "mac-13\n"

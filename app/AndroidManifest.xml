@@ -70,6 +70,21 @@
             <!-- A long press on the app's icon: the settings. -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- Keep the watch's process-local kernel, display and link state separate from iOS. -->
+        <activity
+            android:name=".WatchActivity"
+            android:supportsPictureInPicture="true"
+            android:process=":watch"
+            android:exported="false"
+            android:taskAffinity="dev.idroid.panel.watch"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|keyboard|navigation" />
+        <receiver
+            android:name=".WatchActivity$Crown"
+            android:process=":watch"
+            android:exported="false" />
         <!-- The settings, in a task of their own: opening them from the launcher's shortcut
              (which clears the task it starts in) leaves iOS's task as it is. -->
         <activity
@@ -84,6 +99,10 @@
             android:exported="false"
             android:theme="@style/Theme.Idroid"
             android:screenOrientation="portrait" />
+        <provider
+            android:name=".WatchSettings"
+            android:authorities="dev.idroid.panel.watchsettings"
+            android:exported="false" />
         <!-- The logs' archives, to the app they are shared with (LogShare). -->
         <provider
             android:name=".LogProvider"
@@ -115,6 +134,14 @@
             android:foregroundServiceType="specialUse|mediaPlayback">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keep the user-started guest OS running while its display is in the background, until shutdown." />
+        </service>
+        <service
+            android:name=".WatchActivity$KeepAlive"
+            android:process=":watch"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the companion watch running while the user returns to iPhone." />
         </service>
         <service
             android:name=".DownloadService"

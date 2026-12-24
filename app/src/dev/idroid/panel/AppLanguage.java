@@ -29,7 +29,7 @@ final class AppLanguage {
     private AppLanguage() { }
 
     static String saved(Context c) {
-        String tag = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "");
+        String tag = WatchSettings.string(c, KEY, "");
         return indexOf(tag) >= 0 ? tag : "";
     }
 

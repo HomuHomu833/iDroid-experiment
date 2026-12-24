@@ -3404,31 +3404,37 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_utimes: case B_futimes: {
       struct timeval tv[2], *tp = nullptr;
-      if (a[1]) {
+      auto read_times = [&] {
+        if (!a[1]) return true;
         // Darwin struct timeval has 64-bit tv_sec and 32-bit tv_usec followed by 4 bytes of padding.
         struct { int64_t sec; int32_t usec; int32_t pad; } dtv[2];
-        if (!copy_in(dtv, a[1], sizeof dtv)) { *out = Sys::fail(d::EFAULT_); return true; }
+        if (!copy_in(dtv, a[1], sizeof dtv)) { *out = Sys::fail(d::EFAULT_); return false; }
         tv[0] = {dtv[0].sec, dtv[0].usec};
         tv[1] = {dtv[1].sec, dtv[1].usec};
         tp = tv;
-      }
+        return true;
+      };
       // A modification time before the creation time takes the creation time back with it
       // (darwin.h lower_guest_crtime). The file is held from the first look to the last
       // change, as setattrlist holds it, opened with O_PATH (hold_file) and changed through
       // its /proc/self/fd/N name.
       int held;
       if (n == B_futimes) {
+        if (!read_times()) return true;
         int fd = static_cast<int>(a[0]);
         if (sandbox::fd_denied(fd, true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(fd)) { *out = Sys::fail(d::EROFS_); return true; }
         held = hold_file(fd);
         if (held < 0) { *out = Sys::fail(d::EBADF_); return true; }
       } else {
+        // XNU utimes() runs namei(path) before getutimes(times): a path that does not exist
+        // fails with ENOENT without ever reading the user times pointer.
         if ((e = at(d::AT_FDCWD_, a[0], true, hp))) { *out = Sys::fail(e); return true; }
         if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
         held = open(hp, O_PATH | O_CLOEXEC);
         if (held < 0) { *out = Sys::fail(d::err(errno)); return true; }
+        if (!read_times()) { close(held); return true; }
       }
       char name[32];
       path::format_proc_self_fd(name, sizeof name, held);

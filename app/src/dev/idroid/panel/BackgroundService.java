@@ -31,7 +31,7 @@ import android.util.Log;
  * screen, so that iOS is still heard, and once something plays there the notification has the
  * media controls. Without it, MainActivity ends the link as it leaves.
  */
-public final class BackgroundService extends Service {
+public class BackgroundService extends Service {
     static final String STOP_ON_REMOVE = "stopPhoneOnTaskRemoval";
     private static final String CHANNEL = "running";
     private static final int NOTIFICATION = 2;
@@ -47,6 +47,12 @@ public final class BackgroundService extends Service {
     private static final int ASKED_MS = 6000;
 
     private static volatile BackgroundService running;
+    /**
+     * Whether the system it keeps is still wanted. A start the system has not delivered yet
+     * when stop() runs finds this false and ends at once instead of holding the process
+     * with a notification for a guest that is gone.
+     */
+    private static volatile boolean wanted;
 
     // The held link and its controls, on the main thread.
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -56,8 +62,9 @@ public final class BackgroundService extends Service {
     private boolean playing;  // what the controls show
 
     static void start(Context c) {
+        wanted = true;
         try {
-            c.startForegroundService(new Intent(c, BackgroundService.class));
+            c.startForegroundService(new Intent(c, WatchActivity.companion ? WatchActivity.KeepAlive.class : BackgroundService.class));
         } catch (RuntimeException e) {  // ForegroundServiceStartNotAllowedException, and the like
             Log.w("iDroid", "cannot keep iOS running in the background", e);
         }
@@ -65,6 +72,7 @@ public final class BackgroundService extends Service {
 
     /** The system has ended: the notification goes, and the process is no longer held. */
     static void stop() {
+        wanted = false;
         BackgroundService s = running;
         if (s != null) s.stopSelf();
     }
@@ -199,15 +207,16 @@ public final class BackgroundService extends Service {
             return START_NOT_STICKY;
         }
         running = this;
-        show();
+        show();  // a foreground start must reach startForeground, even one that ends at once
+        if (!wanted) stopSelf();
         // Not restarted by the system: a new process has no system running until a boot.
         return START_NOT_STICKY;
     }
 
     private void show() {
         // Before Android 14 a service has the types the manifest gives it.
-        if (Build.VERSION.SDK_INT < 34) startForeground(NOTIFICATION, notification());
-        else startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        if (Build.VERSION.SDK_INT < 34) startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification());
+        else startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 | (audioWanted(this) ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0));
     }
 
@@ -217,7 +226,7 @@ public final class BackgroundService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.running_channel),
                 NotificationManager.IMPORTANCE_LOW));  // (MIN makes the system add a louder notice)
         PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                new Intent(this, WatchActivity.companion ? WatchActivity.class : MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)

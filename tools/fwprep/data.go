@@ -90,6 +90,9 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 			"ForceNoBuddy": true, "SetupDone": true}); err != nil {
 			return err
 		}
+		if err := seedWatchRestore(root); err != nil {
+			return err
+		}
 	}
 	if isTV(root) {
 		if _, err := os.Stat(filepath.Join(root, "System/Library/CoreServices/BreadBoard.app")); os.IsNotExist(err) {
@@ -599,6 +602,11 @@ func disableDaemonsBut(dir string, watch bool, restored map[string]bool) error {
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)
 	}
+	if watch {
+		// Older watch roots disabled healthlited because it requires a
+		// 125/3 Mach timebase. ikernel now scales host ticks to 24 MHz.
+		delete(disabled, "com.apple.healthlited")
+	}
 	for _, label := range disabledLabels(watch) {
 		if restored[label] {
 			delete(disabled, label)
@@ -924,4 +932,34 @@ func seedRecordingCodec(root string) error {
 		return err
 	}
 	return guest.Rename(tmp, replayKitFlags)
+}
+
+// seedWatchRestore finishes local setup on an unpaired watch. On Watch7,1
+// (24S118), MTSystemStateListener reads the pairedsync progress even after
+// Carousel has finished startup. With no restore from a paired phone it stays
+// unready and MTTimerServer times out. Never replace an existing sync domain.
+func seedWatchRestore(root string) error {
+	if !isWatch(root) {
+		return nil
+	}
+	dir := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	path := filepath.Join(dir, "com.apple.pairedsync.plist")
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return err
+	}
+	var setup struct{ ForceNoBuddy, SetupDone bool }
+	b, err := os.ReadFile(filepath.Join(dir, "com.apple.nanobuddy.plist"))
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	if _, err := plist.Unmarshal(b, &setup); err != nil || !setup.ForceNoBuddy || !setup.SetupDone {
+		return nil
+	}
+	b, err = plist.Marshal(map[string]any{
+		"PSYWatchSyncState": map[string]any{"version": 1, "syncProgressState": 3, "globalProgress": 1.0},
+	}, plist.BinaryFormat)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, b)
 }

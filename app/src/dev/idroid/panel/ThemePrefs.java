@@ -24,7 +24,7 @@ final class ThemePrefs {
     }
 
     static int mode(Context context) {
-        return prefs(context).getInt(KEY, SYSTEM);
+        return WatchSettings.mode(context, KEY, SYSTEM);
     }
 
     static void setMode(Context context, int mode) {
@@ -34,7 +34,7 @@ final class ThemePrefs {
     /** Optional Android 12+ Monet wallpaper palette; defaults to the original green theme. */
     static boolean monet(Context context) {
         return android.os.Build.VERSION.SDK_INT >= 31
-                && prefs(context).getBoolean(KEY_MONET, false);
+                && WatchSettings.flag(context, KEY_MONET, false);
     }
 
     static void setMonet(Context context, boolean enabled) {

@@ -103,6 +103,7 @@ static void check_utimes_and_locks(void* bad, void* ro) {
   assert(bsd(BSD_utimes, (long)path, (long)tv, 0, 0, 0, 0) == 0);
   errno = 0;
   assert(bsd(BSD_utimes, (long)path, (long)bad, 0, 0, 0, 0) == -1 && errno == EFAULT);
+  assert(bsd(BSD_utimes, (long)"/nowhere/at/all", (long)bad, 0, 0, 0, 0) == -1 && errno == ENOENT);  // namei is first
 
   assert(bsd(BSD_futimes, fd, (long)tv, 0, 0, 0, 0) == 0);
   errno = 0;

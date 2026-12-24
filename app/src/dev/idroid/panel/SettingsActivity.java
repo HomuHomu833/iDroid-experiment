@@ -1170,7 +1170,15 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.nav_button,
                         "quick button floating ball 快捷按钮 悬浮球", Page.CONTROLS,
                         R.drawable.ic_ui_home_controls, purple);
+                if (Device.WATCH.installed(this))
+                    indexSetting(R.string.companion_alarms,
+                            "watchOS Apple Watch alarms 手表 闹钟", Page.CONTROLS,
+                            R.drawable.ic_ui_home_controls, purple);
                 if (MainActivity.hasPip(this)) {
+                    if (Device.WATCH.installed(this))
+                        indexSetting(R.string.companion_auto_float,
+                                "watchOS automatic floating Apple Watch 自动 手表 浮窗", Page.CONTROLS,
+                                R.drawable.ic_ui_home_controls, purple);
                     indexSetting(R.string.settings_pip,
                             "picture in picture floating window 画中画 小窗 悬浮窗", Page.CONTROLS,
                             R.drawable.ic_ui_home_controls, purple);
@@ -1737,8 +1745,21 @@ public final class SettingsActivity extends Activity {
                     prefs.getBoolean(QuickButton.ENABLED, false),
                     (button, checked) -> prefs.edit().putBoolean(QuickButton.ENABLED, checked).apply());
         }
+        if (current == Device.PHONE && Device.WATCH.installed(this)) {
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            ui.switchRow(g, getString(R.string.companion_alarms),
+                    getString(R.string.companion_alarms_detail),
+                    prefs.getBoolean(NativeAlarms.ENABLED, false),
+                    (button, checked) -> prefs.edit().putBoolean(NativeAlarms.ENABLED, checked).apply());
+        }
         if (current == Device.PHONE && MainActivity.hasPip(this)) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            if (Device.WATCH.installed(this)) {
+                ui.switchRow(g, getString(R.string.companion_auto_float),
+                        getString(R.string.companion_auto_float_detail),
+                        prefs.getBoolean(WatchActivity.AUTO_FLOAT, false),
+                        (button, checked) -> prefs.edit().putBoolean(WatchActivity.AUTO_FLOAT, checked).apply());
+            }
             boolean on = prefs.getBoolean(MainActivity.PIP, false);
             ui.switchRow(g, getString(R.string.settings_pip),
                     getString(on ? R.string.settings_pip_on : R.string.settings_pip_off, current.words(current.kind)), on,
@@ -2377,7 +2398,7 @@ public final class SettingsActivity extends Activity {
         shuttingDown = true;
         LocationLink.stop(this);
         new Thread(() -> {
-            Kernel.shutdownAll();
+            Kernel.shutdownAll(this);
             runOnUiThread(() -> {
                 MainActivity.closeTask();
                 if (!isFinishing() && !isDestroyed()) finishAndRemoveTask();
@@ -2401,7 +2422,8 @@ public final class SettingsActivity extends Activity {
         }
         Dialogs.builder(this)
                 .setTitle(getString(R.string.settings_device_switch, d.name))
-                .setMessage(getString(R.string.settings_device_switch_detail, Device.current(this).name))
+                .setMessage(Kernel.companionRunning(this) ? getString(R.string.companion_switch)
+                        : getString(R.string.settings_device_switch_detail, Device.current(this).name))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     final android.content.Context app = getApplicationContext();

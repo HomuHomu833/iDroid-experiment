@@ -1300,7 +1300,7 @@ static void pin_to_perf_cores(void) {
 }
 
 static void* listen_main(void* arg) {
-  (void)arg;
+  const char* name = arg;
   setpriority(PRIO_PROCESS, 0, -8);
   pin_to_perf_cores();
   pthread_mutex_lock(&g_lock);
@@ -1308,8 +1308,8 @@ static void* listen_main(void* arg) {
   pthread_mutex_unlock(&g_lock);
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
-  const size_t n = strlen(IDROID_DISPLAY_LINK_NAME);
-  memcpy(sa.sun_path + 1, IDROID_DISPLAY_LINK_NAME, n);
+  const size_t n = strlen(name);
+  memcpy(sa.sun_path + 1, name, n);
   int ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
   if (ls < 0 || bind(ls, (struct sockaddr*)&sa, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n)) != 0 ||
       listen(ls, 1) != 0) {
@@ -1323,6 +1323,15 @@ static void* listen_main(void* arg) {
       if (errno == EINTR) continue;
       break;
     }
+    // The companion channel only carries frames from this application's GPU host.
+    if (strcmp(name, IDROID_COMPANION_DISPLAY_NAME) == 0) {
+      struct ucred peer;
+      socklen_t len = sizeof peer;
+      if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || len != sizeof peer || peer.uid != getuid()) {
+        close(fd);
+        continue;
+      }
+    }
     serve(fd);
   }
   close(ls);
@@ -1331,7 +1340,7 @@ static void* listen_main(void* arg) {
 
 // The surface the layer lies on (null: none), from the panel's view.
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env, jclass cls, jobject surface,
-                                                                   jobject parent) {
+                                                                   jobject parent, jboolean companion) {
   if (g_vm == NULL) (*env)->GetJavaVM(env, &g_vm);
   if (g_display_link == NULL) g_display_link = (jclass)(*env)->NewGlobalRef(env, cls);
   if (g_on_frame_size == NULL) {
@@ -1462,7 +1471,8 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_create(&t, &attr, listen_main, NULL);
+    pthread_create(&t, &attr, listen_main,
+                   companion ? IDROID_COMPANION_DISPLAY_NAME : IDROID_DISPLAY_LINK_NAME);
     pthread_attr_destroy(&attr);
   }
   pthread_mutex_unlock(&g_lock);

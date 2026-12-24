@@ -11,6 +11,7 @@ import (
 )
 
 func TestCarPlayJobs(t *testing.T) {
+	const wc = "com.apple.wcd"
 	const kit = "com.apple.carkitd"
 	const accessory = "com.apple.caraccessoryd"
 	const other = "com.apple.dockaccessoryd" // only the package requests this one
@@ -48,8 +49,8 @@ func TestCarPlayJobs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if carPlayPhone(root) != tc.phone {
-				t.Fatal("wrong CarPlay device policy")
+			if phoneRoot(root) != tc.phone {
+				t.Fatal("wrong phone service policy")
 			}
 			if isMac(root) {
 				return // jobCmd takes the Mac-only branch before iOS job processing.
@@ -57,7 +58,7 @@ func TestCarPlayJobs(t *testing.T) {
 
 			native := map[string]any{"Label": "com.apple.lsd"}
 			jobs := map[string]any{prefix + "com.apple.lsd.plist": native}
-			for _, label := range []string{kit, accessory, other} {
+			for _, label := range []string{kit, accessory, other, wc} {
 				jobs[prefix+label+".plist"] = map[string]any{
 					"Label": label, "MachServices": map[string]any{label + ".service": true},
 					"RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{"example": true},
@@ -74,11 +75,14 @@ func TestCarPlayJobs(t *testing.T) {
 				"IOClass": "org_example_driver", "Socket": "/var/jb/tmp/example.sock", "LaunchDaemons": []any{other},
 			})
 
-			boot := func(carPlay, packages bool) {
+			bootWith := func(carPlay, packages, companion bool) {
 				t.Helper()
 				args := []string{"-root", root}
 				if carPlay {
 					args = append(args, "-carplay")
+				}
+				if companion {
+					args = append(args, "-watch-companion")
 				}
 				if packages {
 					args = append(args, "-packages")
@@ -95,6 +99,7 @@ func TestCarPlayJobs(t *testing.T) {
 					t.Fatal("unrelated override or job changed")
 				}
 				for label, enabled := range map[string]bool{
+					wc:  isWatch(root) || companion && tc.phone,
 					kit: carPlay && tc.phone, accessory: carPlay && tc.phone, other: packages && !isWatch(root),
 				} {
 					job, present := live[prefix+label+".plist"]
@@ -108,6 +113,7 @@ func TestCarPlayJobs(t *testing.T) {
 					}
 				}
 			}
+			boot := func(carPlay, packages bool) { bootWith(carPlay, packages, false) }
 			if tc.name == "explicit phone" {
 				boot(true, false) // a fresh root with CarPlay from the first boot
 			}
@@ -125,6 +131,9 @@ func TestCarPlayJobs(t *testing.T) {
 				}
 			}
 			bootTwice(false)
+			bootWith(false, false, true)
+			bootWith(true, true, true)
+			boot(true, false)
 			if tc.phone {
 				// A prior snapshot kept the labels but also left eager startup keys.
 				doc := readDict(t, cache)

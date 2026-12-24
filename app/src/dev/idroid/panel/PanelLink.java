@@ -19,18 +19,18 @@ import java.nio.ByteOrder;
  * samples (MotionSensors) go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
-    private static final int FRAME = 0x42464449;  // 'IDFB'
+    static final int FRAME = 0x42464449;  // 'IDFB'
     static final int POWER = 0x57504449;  // 'IDPW': also the first thing a server sends
     private static final int TOUCH = 0x43544449;  // 'IDTC'
     private static final int TRACKPAD = 0x50544449;  // 'IDTP'
     private static final int POINTER = 0x54504449;  // 'IDPT'
-    private static final int KEY = 0x594B4449;    // 'IDKY'
+    static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int KEYBOARD = 0x424B4449; // 'IDKB'
     private static final int KEYBOARD_KEY = 0x4b4b4449; // 'IDKK'
     private static final int KEYBOARD_LEDS = 0x4C4B4449; // 'IDKL'
     private static final int WHEEL = 0x52434449;  // 'IDCR'
-    private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
-    private static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
+    static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
+    static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
     private static final int DEVICE_MOTION = 0x4D444449;   // 'IDDM'
     private static final int COMPASS_MOTION = 0x4D434449;  // 'IDCM'
     private static final int CURSOR_OPT_IN = 0x55434449;  // 'IDCU'

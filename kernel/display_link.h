@@ -64,6 +64,10 @@
 #include <stdint.h>
 
 #define IDROID_DISPLAY_LINK_NAME "idroid-display"
+// Only the concurrent companion uses a second endpoint. Standalone watchOS,
+// the shell and other guests continue to use the original display link.
+#define IDROID_COMPANION_DISPLAY_NAME "idroid-display-watch"
+#define IDROID_COMPANION_DISPLAY_ENV "IDROID_COMPANION_DISPLAY"
 
 enum {
   kDisplayBuffer = 0x46424449,    // 'IDBF'

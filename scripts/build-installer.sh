@@ -75,3 +75,6 @@ xcrun -sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 -Os -Wall \
   -framework Carbon -framework CoreFoundation -framework ApplicationServices -framework CoreGraphics \
   guest/panel/mac-input.c -o "$O/idroid-mac-input"
 codesign -f -s - "$O/idroid-mac-input"
+
+# Stage both stopwatch libraries with the other app adapters for the APK job.
+scripts/build-stopwatch.sh

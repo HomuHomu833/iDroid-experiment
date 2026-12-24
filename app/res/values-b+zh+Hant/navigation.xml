@@ -22,4 +22,26 @@
     <string name="nav_back">返回</string>
     <string name="nav_switcher">多工</string>
     <string name="nav_output">Android 媒體輸出</string>
+    <string name="companion_auto_float">隨 iPhone 開啟 Apple Watch</string>
+    <string name="companion_auto_float_detail">iPhone 啟動後自動顯示手錶浮動視窗。同時執行兩個系統會增加記憶體用量和耗電量。</string>
+    <string name="companion_open">打開 Apple Watch</string>
+    <string name="companion_remote">遙控</string>
+    <string name="companion_return">返回 iPhone</string>
+    <string name="companion_failed">無法啟動伴隨手錶。請確認 iPhone 正在執行且已設定好 watchOS。</string>
+    <string name="companion_crown">按下數位錶冠</string>
+    <string name="companion_home">前往主畫面</string>
+    <string name="companion_refresh">重新整理</string>
+    <string name="companion_sending">正在等待另一部裝置回應…</string>
+    <string name="companion_received">對端面板已收到按鍵。%1$s。</string>
+    <string name="companion_unconfirmed">未確認按鍵是否送達，請先檢查另一部裝置再重試。</string>
+    <string name="companion_connecting">正在查詢螢幕狀態…</string>
+    <string name="companion_on">螢幕已亮起</string>
+    <string name="companion_off">螢幕已關閉</string>
+    <string name="companion_unavailable">尚未連線。請先打開兩個系統。</string>
+    <string name="companion_switch">切換系統將關閉 iPhone 和 Apple Watch。請先儲存兩部裝置上的工作。尚未安裝的系統將先下載韌體。</string>
+    <string name="companion_restart">重新啟動 iPhone 並關閉 Apple Watch？請先儲存兩部裝置上的工作。</string>
+    <string name="companion_pip">小窗</string>
+    <string name="companion_pip_failed">無法使用子母畫面，請檢查 Android 的 iDroid 子母畫面權限。</string>
+    <string name="companion_alarms">同步 Apple Watch 新鬧鐘</string>
+    <string name="companion_alarms_detail">重新啟動兩個系統後，開啟兩邊的鬧鐘列表。連線期間同步新增單次鬧鐘的時間、開關和刪除操作。響鈴後一分鐘內停止一邊可同時停止兩邊。稍後提醒僅在本機生效，中斷連線後兩邊仍可能響鈴。</string>
 </resources>

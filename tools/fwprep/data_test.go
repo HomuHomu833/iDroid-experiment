@@ -1301,3 +1301,58 @@ func TestRecordingCodecKeepsGuestMetadata(t *testing.T) {
 		t.Errorf("host mode changed: %v, %v", st, err)
 	}
 }
+
+func TestWatchRestore(t *testing.T) {
+	root := t.TempDir()
+	prefs := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	info := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+	dst := filepath.Join(prefs, "com.apple.pairedsync.plist")
+	for _, dir := range []string{prefs, filepath.Dir(info)} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		product                string
+		standalone, done, want bool
+	}{
+		{"iPhone OS", true, true, false}, {"Watch OS", false, true, false}, {"Watch OS", true, false, false}, {"Watch OS", true, true, true},
+	} {
+		if err := writePlist(info, map[string]any{"ProductName": tc.product}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(filepath.Join(prefs, "com.apple.nanobuddy.plist"), map[string]any{"ForceNoBuddy": tc.standalone, "SetupDone": tc.done}); err != nil {
+			t.Fatal(err)
+		}
+		if err := seedWatchRestore(root); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(dst)
+		if !tc.want {
+			if !os.IsNotExist(err) {
+				t.Fatalf("%+v created sync state", tc)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var domain map[string]map[string]any
+		if _, err := plist.Unmarshal(raw, &domain); err != nil {
+			t.Fatal(err)
+		}
+		state := domain["PSYWatchSyncState"]
+		if state["syncProgressState"] != uint64(3) || state["globalProgress"] != float64(1) {
+			t.Fatalf("state=%#v", domain)
+		}
+	}
+	if err := os.WriteFile(dst, []byte("existing state"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedWatchRestore(root); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "existing state" {
+		t.Fatal("overwrote sync state")
+	}
+}

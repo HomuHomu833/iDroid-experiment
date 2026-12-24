@@ -47,9 +47,13 @@ on:
     paths-ignore: ['site/**', '**/*.md', '.github/ISSUE_TEMPLATE/**', '.github/prompts/**']
   workflow_dispatch:
 
+# A newer push to a pull request or a ci/** branch ends its older run. A run on main goes to its
+# end: it is the one whose kept guest programs (guest-kept) every pull request reads, and ended
+# early, often still waiting for a Mac, it keeps none, so each pull request would wait for a Mac
+# to build the same ones. Pushes to main while one runs wait, the newest only.
 concurrency:
   group: test-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read

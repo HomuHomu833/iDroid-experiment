@@ -60,9 +60,10 @@ final class GuestFiles {
         if (device.tvos()) {
             // Interrupted boots can otherwise send PreBoard into hardware recovery.
             new File(root, "private/var/mobile/Library/Caches/com.apple.PreBoard/BootCount").delete();
-            timeZone(root, device);
         }
         if (!device.ios()) {  // the daemons and the driver are built for iOS
+            // The watch also starts with a UTC Data volume, even alongside a local-time phone.
+            timeZone(root, device);
             // fwprep's part of an update all the same: its daemon lists and the cache's code
             // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
             daemonJobs(c, root, false, null, null);
@@ -484,6 +485,8 @@ final class GuestFiles {
                     java.util.Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
             if (packages) command.add("-packages");
             if (CarPlay.enabled(c)) command.add("-carplay");
+            if (Device.current(c) == Device.PHONE && Device.WATCH.installed(c))
+                command.add("-watch-companion");
             if (islandFill != null) {
                 command.add("-island-fill");
                 command.add(islandFill);
@@ -550,6 +553,16 @@ final class GuestFiles {
      */
     static int copy(Context c, String prefix, File to) {
         return copy(c, prefix, to, false);
+    }
+
+    static boolean stopwatch(Context c, Device device, File root) {
+        if (device != Device.PHONE && device != Device.WATCH) return false;
+        String prefix = device == Device.PHONE ? "native-clock-phone/" : "native-clock-watch/";
+        try (java.io.InputStream ignored = c.getAssets().open(prefix + "idroid-stopwatch.dylib")) {
+            return copyCached(c, "assets/" + prefix, new File(root, "usr/libexec")) > 0;
+        } catch (IOException missing) {
+            return false;
+        }
     }
 
     /** The daemon that shows the phone's SIM cards in the status bar, while that is turned on (CellularLink). */

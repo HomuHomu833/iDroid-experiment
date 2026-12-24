@@ -4,7 +4,7 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.content.SharedPreferences;
+import android.os.Bundle;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -87,7 +87,6 @@ final class WatchCase extends View {
     private final Path ring = new Path(), crownShape = new Path();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int slop;
-    private final SharedPreferences kept;
     private float dp;
 
     // How the watch is seen: degrees about its upright (positive: its right side nearer) and
@@ -129,7 +128,7 @@ final class WatchCase extends View {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         line.setStyle(Paint.Style.STROKE);
         dp = context.getResources().getDisplayMetrics().density;
-        kept = context.getSharedPreferences("watch-look", Context.MODE_PRIVATE);
+        Bundle kept = WatchSettings.appearance(context, null);
         band = kept.getBoolean("band", true);
         colour = Math.floorMod(kept.getInt("colour", 0), BANDS.length);
         yaw = kept.getFloat("yaw", 0);
@@ -168,6 +167,19 @@ final class WatchCase extends View {
         screenShape.addRoundRect(screen, inner, inner, Path.Direction.CW);
         // In the corner, clear of the band.
         float size = 44 * dp, gap = 12 * dp, left = 20 * dp, bottom = getHeight() - 96 * dp;
+        // A short companion window (especially with stats) can put this row on
+        // the watch. Keep the usual position in a wide left gutter, otherwise
+        // move below the case. Never leave invisible hit targets in tiny windows.
+        if (getContext() instanceof WatchActivity) {
+            if (left + 2 * size + gap > body.left)
+                bottom = Math.max(bottom, body.bottom + 8 * dp + size);
+            if (bottom > getHeight() - 8 * dp || bottom < size || left + 2 * size + gap > getWidth()) {
+                bandButton.setEmpty();
+                colourButton.setEmpty();
+                see();
+                return;
+            }
+        }
         bandButton.set(left, bottom - size, left + size, bottom);
         colourButton.set(left + size + gap, bottom - size, left + 2 * size + gap, bottom);
         see();
@@ -269,7 +281,12 @@ final class WatchCase extends View {
     }
 
     private void keep() {
-        kept.edit().putBoolean("band", band).putInt("colour", colour).putFloat("yaw", yaw).putFloat("pitch", pitch).apply();
+        Bundle changes = new Bundle();
+        changes.putBoolean("band", band);
+        changes.putInt("colour", colour);
+        changes.putFloat("yaw", yaw);
+        changes.putFloat("pitch", pitch);
+        WatchSettings.appearance(getContext(), changes);
     }
 
     /** `rgb` as bright as `by` says (1: as it is), opaque. */
@@ -452,6 +469,8 @@ final class WatchCase extends View {
 
     /** The two buttons under the watch: the band off or on (a small watch, its band drawn or struck out), and its colour. */
     private void buttons(Canvas c) {
+        if (bandButton.isEmpty()) return;
+        if (getContext() instanceof WatchActivity && ((WatchActivity) getContext()).isInPictureInPictureMode()) return;
         float r = bandButton.width() / 2, x = bandButton.centerX(), y = bandButton.centerY();
         fill.setShader(null);
         fill.setColor(0xFF1C1C1E);

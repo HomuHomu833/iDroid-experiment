@@ -134,7 +134,55 @@ mode when left alone) unless Settings says it is on its charger.
 
 In the app, `Device` names the devices; the watch's root, firmware and logs are under
 `files/watch/`, the phone's where they always were, and the settings switch between them
-(one runs at a time). The watch's panel is drawn a whole number of times its
+(a switch stops the running systems). With both installed, the iPhone's guest quick
+actions also open a companion watch. This private Android task runs in the same package's
+`:watch` process, so its kernel handle, panel, audio and foreground service are independent.
+It reads the saved phone selection without changing it. A file lock serializes companion
+startup with device changes, and cleanup of a companion is restricted to native children
+in the watch's working directories. Its display has a separate abstract socket on both
+the direct GPU path and the relay used to reconnect.
+
+The companion can enter Android picture-in-picture. Android handles placement and
+expansion. A private receiver forwards the PiP Crown action only to a visible pinned
+watch. In the expanded view, controls and optional performance stats occupy separate
+rows above the watch.
+
+The remote reads the peer's live display power and sends Home or Digital Crown through
+its private panel link. Each command opens one UID-checked Unix socket. The client
+reads the initial power record, sends key down and up, then requests a clock sample
+(IDTS). The same input loop reads all three requests in order. Only the sample reply
+on that connection confirms panel receipt. Power changes are observed separately,
+including wake after the reply. Receipt cannot establish that a guest app acted on
+the key. If the reply is lost, the remote asks the user to check the other device
+and requires a fresh status check before retrying. Automatically replaying a Crown press could undo it.
+
+The opt-in [native stopwatch experiment](../tests/companion/README.md) loads
+an adapter in MobileTimer and NanoStopwatch. When both native stopwatches
+match, the companion relays model changes between them on UID-checked local
+sockets. Each app draws its own display. No clock controls are added to Android.
+
+Separately, standalone watch setup can leave MobileTimer waiting for a phone
+restore that never starts. On Watch7,1 (24S118) this blocked Timers even after
+Carousel started. For a watch with ForceNoBuddy and SetupDone, fwprep initializes
+local restore progress to complete only when the pairedsync domain is absent.
+This can expose the first-use navigation tutorial and creates no phone pairing.
+While a watch panel is visible, WatchTimerWake observes changes to mobiletimerd's
+preferences. The fwprep watch-timer reader returns the latest trigger time only
+if there is a matching undismissed timer. A new trigger can wake a sleeping
+guest via HID System Wake Up. It does not wake Android or press the Crown.
+The preferences write may lag expiry by several seconds.
+
+When watchOS is installed, GuestFiles passes `-watch-companion` to
+`fwprep job` at iPhone boot. This restores the phone's wcd Mach services
+on demand. The watch already has its own wcd job. Activating a native
+WatchConnectivity session on the phone can succeed with no paired device.
+The clock relay runs independently of these services.
+
+Both guests can also use the host's loopback network, which other
+Android applications share. Apple pairing, WatchConnectivity message
+delivery, account sync and health data transfer remain unsupported.
+
+The watch's panel is drawn a whole number of times its
 own pixels inside a case (`WatchCase`), whose Digital Crown turns under a finger: the panel
 link's `IDCR` message, which ikernel hands on as a scroll event.
 
@@ -324,8 +372,10 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   vector, rotation rate, user acceleration), which `locationd` reads through IOHIDLib's
   FastPath from a latest sample shared between processes, and which way up the phone is
   held (from gravity, sent when it changes), from which `locationd` tells `backboardd` how
-  to turn the screen. `locationd` is enabled again for this (on a phone only: a watch's
-  registry has no motion services).
+  to turn the screen. The watch uses the same panel link for raw accelerometer
+  updates through Core Motion. Its registry omits device motion and orientation
+  services and leaves `locationd` disabled. Samples describe the Android device's
+  movement. They do not provide wrist detection or step counts.
 - **Ambient light (`AmbientLight.java`).** The registry's `als` service (Apple's page 0xFF00,
   usage 4, `ALSSensorType` 9) is a colour light sensor to CoreBrightness. While iOS wants its
   samples, Android's light sensor gives the lux and, where the phone has one Android names

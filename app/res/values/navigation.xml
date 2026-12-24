@@ -25,4 +25,26 @@
     <string name="nav_pin">Pin screen (block Android gestures)</string>
     <string name="nav_unpin">Unpin screen</string>
     <string name="nav_pin_unavailable">Enable App Pinning in Android Security settings first</string>
+    <string name="companion_auto_float">Open Apple Watch with iPhone</string>
+    <string name="companion_auto_float_detail">Float the watch when iPhone starts. Running both systems uses more memory and battery.</string>
+    <string name="companion_open">Open Apple Watch</string>
+    <string name="companion_remote">Remote</string>
+    <string name="companion_return">iPhone</string>
+    <string name="companion_failed">Could not start the companion watch. Check that iPhone is running and watchOS is set up.</string>
+    <string name="companion_crown">Press Digital Crown</string>
+    <string name="companion_home">Go to Home Screen</string>
+    <string name="companion_refresh">Refresh</string>
+    <string name="companion_sending">Waiting for the other device…</string>
+    <string name="companion_received">Remote panel received the button press. %1$s.</string>
+    <string name="companion_unconfirmed">Button press unconfirmed. Check the other device before trying again.</string>
+    <string name="companion_connecting">Checking display…</string>
+    <string name="companion_on">Display is on</string>
+    <string name="companion_off">Display is off</string>
+    <string name="companion_unavailable">Not connected. Open both systems first.</string>
+    <string name="companion_switch">Switching systems will turn off both iPhone and Apple Watch. Save your work on both devices first. A system without firmware will download it.</string>
+    <string name="companion_restart">Restart iPhone and turn off Apple Watch? Save your work on both devices first.</string>
+    <string name="companion_pip">Float</string>
+    <string name="companion_pip_failed">Picture-in-picture is unavailable. Check the Android permission for iDroid.</string>
+    <string name="companion_alarms">Sync new Apple Watch alarms</string>
+    <string name="companion_alarms_detail">Restart both systems and open both alarm lists. While connected, new one-time alarms sync time, switches and deletions. Stopping one during the first minute can stop both. Snooze stays local. Both may still ring after a disconnect.</string>
 </resources>

@@ -273,8 +273,8 @@ func restoredOnDemand(job map[string]any) bool {
 	return len(job) != before
 }
 
-// syncRestoredJobs makes the disabled jobs in launchd's cache the ones CarPlay
-// and packages' services bring back, and no others. pruneLaunchdCache leaves
+// syncRestoredJobs makes the disabled jobs in launchd's cache the ones CarPlay,
+// the watch companion and package services bring back. pruneLaunchdCache leaves
 // these jobs out of the firmware cache. Restore them from launchd.plist.orig
 // on demand, keeping their Mach services. Write only when the cache changes.
 func syncRestoredJobs(root string, restored map[string]bool) error {

@@ -25,4 +25,26 @@
     <string name="nav_pin">固定屏幕（阻止安卓手势）</string>
     <string name="nav_unpin">取消固定屏幕</string>
     <string name="nav_pin_unavailable">请先在安卓的安全设置中开启“固定应用”</string>
+    <string name="companion_auto_float">随 iPhone 打开 Apple Watch</string>
+    <string name="companion_auto_float_detail">iPhone 启动后自动显示手表浮窗。同时运行两个系统会增加内存占用和耗电量。</string>
+    <string name="companion_open">打开 Apple Watch</string>
+    <string name="companion_remote">遥控</string>
+    <string name="companion_return">返回 iPhone</string>
+    <string name="companion_failed">无法启动伴随手表。请确认 iPhone 正在运行并已设置好 watchOS。</string>
+    <string name="companion_crown">按下数码表冠</string>
+    <string name="companion_home">前往主屏幕</string>
+    <string name="companion_refresh">刷新</string>
+    <string name="companion_sending">正在等待另一台设备响应…</string>
+    <string name="companion_received">对端面板已收到按键。%1$s。</string>
+    <string name="companion_unconfirmed">未确认按键是否送达，请先检查另一台设备再重试。</string>
+    <string name="companion_connecting">正在查询屏幕状态…</string>
+    <string name="companion_on">屏幕已亮起</string>
+    <string name="companion_off">屏幕已关闭</string>
+    <string name="companion_unavailable">尚未连接。请先打开两个系统。</string>
+    <string name="companion_switch">切换系统将关闭 iPhone 和 Apple Watch。请先保存两台设备上的工作。未安装的系统将先下载固件。</string>
+    <string name="companion_restart">重新启动 iPhone 并关闭 Apple Watch？请先保存两台设备上的工作。</string>
+    <string name="companion_pip">小窗</string>
+    <string name="companion_pip_failed">无法使用画中画，请检查 Android 的 iDroid 画中画权限。</string>
+    <string name="companion_alarms">同步 Apple Watch 新闹钟</string>
+    <string name="companion_alarms_detail">重启两个系统后，打开两边的闹钟列表。连接期间同步新建单次闹钟的时间、开关和删除操作。响铃后一分钟内停止一边可同时停止两边。稍后提醒仅在本机生效，断开后两边仍可能响铃。</string>
 </resources>

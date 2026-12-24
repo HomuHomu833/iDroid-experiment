@@ -4561,3 +4561,72 @@ func TestMacKeepsSuhelperd(t *testing.T) {
 		t.Fatal("com.apple.suhelperd must not be disabled: softwareupdated downloads through it")
 	}
 }
+
+// A pre-migration watch has both a pruned job cache and a disabled override.
+// Keep the daemon on demand and leave other platforms' overrides alone.
+func TestWatchHealthliteMigration(t *testing.T) {
+	const label = "com.apple.healthlited"
+	root := t.TempDir()
+	write := func(path string, value any) {
+		t.Helper()
+		b, err := plist.Marshal(value, plist.BinaryFormat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) map[string]any {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	write(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"), map[string]any{"ProductName": "Watch OS"})
+	dir := filepath.Join(root, "System/Library/xpc")
+	cache := filepath.Join(dir, "launchd.plist")
+	write(cache+".orig", map[string]any{"LaunchDaemons": map[string]any{
+		label: map[string]any{"Label": label, "RunAtLoad": true, "KeepAlive": true,
+			"LaunchEvents": map[string]any{"event": true}, "MachServices": map[string]any{label: true}},
+	}})
+	write(cache, map[string]any{"LaunchDaemons": map[string]any{"other": map[string]any{"Label": "other"}}})
+	if err := os.WriteFile(filepath.Join(dir, ".launchd.pruned"), []byte(launchdPruneVersion), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneLaunchdCache(root); err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := read(cache)["LaunchDaemons"].(map[string]any)
+	job, _ := jobs[label].(map[string]any)
+	services, _ := job["MachServices"].(map[string]any)
+	if services[label] != true {
+		t.Fatalf("missing service: %v", job)
+	}
+	for _, key := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
+		if _, ok := job[key]; ok {
+			t.Errorf("kept %s", key)
+		}
+	}
+	for _, watch := range []bool{false, true} {
+		db := t.TempDir()
+		path := filepath.Join(db, "disabled.plist")
+		write(path, map[string]any{label: true, "unrelated": true})
+		if err := disableDaemons(db, watch); err != nil {
+			t.Fatal(err)
+		}
+		d := read(path)
+		if _, disabled := d[label]; disabled == watch || d["unrelated"] != true {
+			t.Errorf("watch=%t disabled=%t unrelated=%v", watch, disabled, d["unrelated"])
+		}
+	}
+}
