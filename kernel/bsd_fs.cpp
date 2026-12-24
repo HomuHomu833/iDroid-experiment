@@ -30,6 +30,7 @@
 #include <unordered_set>
 
 #include "cred.h"
+#include "commpage.h"
 #include "darwin.h"
 #include "diskimage.h"
 #include "download.h"
@@ -148,8 +149,26 @@ struct Volume {
   uint64_t image_dev, image_ino;  // the image file it came from
   uint64_t size, free;            // the volume's, as the image has it
 };
+// What fsctl sets of a volume, a fixed one's too.
+struct DiskConditioner {  // disk_conditioner_info (XNU bsd/sys/fsctl.h); revision 1 ends before the depth
+  int32_t enabled;
+  uint64_t access_usec, read_mbps, write_mbps;
+  int32_t is_ssd;
+  uint32_t queue_depth, max_read, max_write, read_segments, write_segments;
+};
+static_assert(sizeof(DiskConditioner) == 56);
+struct VolumeSettings {
+  int32_t fsid;
+  char type_name[16];  // FSIOC_SET_FSTYPENAME_OVERRIDE
+  bool has_limits;
+  uint32_t limits[4];  // free blocks: very low, low, near low, desired
+  DiskConditioner disk;
+  int64_t last_io;  // CLOCK_BOOTTIME, seconds
+};
 struct Volumes {
   shm::Lock lock;
+  VolumeSettings settings[16];
+  std::atomic<uint32_t> named, conditioned;  // volumes with a type_name, with an enabled conditioner
   std::atomic<uint32_t> gen;  // changes with every attach and detach
   std::atomic<int> count;
   // Reservations (pending slots): while there are any, active_mounts settles the stale ones
@@ -216,6 +235,30 @@ const Mount* active_mounts(int* count) {
 }
 
 // vfc_typenum, which is f_type and the second half of the fsid.
+// The settings of a volume; `make` gives it an entry, null when there is no room. Called with
+// g_volumes->lock held.
+VolumeSettings* settings_of(const Mount& m, bool make) {
+  VolumeSettings* room = nullptr;
+  for (auto& s : g_volumes->settings) {
+    if (s.fsid == m.fsid) return &s;
+    if (!s.fsid && !room) room = &s;
+  }
+  if (!make || !room) return nullptr;
+  room->fsid = m.fsid;
+  return room;
+}
+
+// The name of a volume's file system, as statfs and getattrlist tell it.
+struct TypeName { char s[16]; };
+TypeName type_name(const Mount& m) {
+  TypeName t{};
+  strncpy(t.s, m.type, sizeof t.s - 1);
+  if (!g_volumes || !g_volumes->named.load(std::memory_order_relaxed)) return t;
+  shm::Hold hold(g_volumes->lock);
+  if (const VolumeSettings* s = settings_of(m, false); s && s->type_name[0]) memcpy(t.s, s->type_name, sizeof t.s);
+  return t;
+}
+
 int32_t fs_type(const Mount& m) { return strcmp(m.type, "apfs") == 0 ? 26 : 19; }
 
 // The attached volume mounted at m, or null for a fixed mount: from this thread's copy as
@@ -350,7 +393,7 @@ void fill_statfs(const Mount& m, const char* host_path, uint8_t* out) {
   uint32_t type = static_cast<uint32_t>(fsid[1]), flags = m.flags;
   memcpy(out + 60, &type, 4);
   memcpy(out + 64, &flags, 4);
-  strncpy(reinterpret_cast<char*>(out + 72), m.type, 15);
+  strncpy(reinterpret_cast<char*>(out + 72), type_name(m).s, 15);
   strncpy(reinterpret_cast<char*>(out + 88), m.on, 1023);
   strncpy(reinterpret_cast<char*>(out + 1112), m.from, 1023);
 }
@@ -380,7 +423,7 @@ OldStatfs old_statfs(const Mount& m, const uint8_t* data) {
   memcpy(out.fsid, data + 48, sizeof out.fsid);
   out.type = static_cast<int16_t>(out.fsid[1]);
   out.flags = m.flags;
-  snprintf(out.fs, sizeof out.fs, "%s", m.type);
+  snprintf(out.fs, sizeof out.fs, "%s", type_name(m).s);
   snprintf(out.on, sizeof out.on, "%s", m.on);
   snprintf(out.from, sizeof out.from, "%s", m.from);
   return out;
@@ -1092,7 +1135,11 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
         }
         case 0x40000: { uint8_t u[16] = {static_cast<uint8_t>(mnt.fsid)}; o.put(u, 16); break; }
         case 0x80000: o.put32(0); break;                 // MOUNTEXTFLAGS
-        case 0x100000: o.ref("apfs", 5); break;          // FSTYPENAME
+        case 0x100000: {  // FSTYPENAME
+          const TypeName t = type_name(mnt);
+          o.ref(t.s, strlen(t.s) + 1);
+          break;
+        }
         case 0x200000: o.put32(0); break;                // FSSUBTYPE
         case 0x400000: o.put32(0); break;                // OWNER: root
         case 0x800000: {  // SPACEUSED
@@ -1255,6 +1302,85 @@ bool guest_may_write(const struct stat& st, const proc::Cred& cr) {
   if (st.st_uid == cr.euid) return (st.st_mode & 0200) != 0;
   if (proc::in_group(cr, st.st_gid, cr.egid)) return (st.st_mode & 0020) != 0;
   return (st.st_mode & 0002) != 0;
+}
+
+// A volume's limits of free space, in blocks: very low, low, near low and desired. hfs's rules, which
+// Apple publishes (hfs core/hfs_vfsops.c hfs_MountHFSPlusVolume), as apfs's are not.
+struct Space { uint64_t blocks, free; uint32_t limits[4]; };
+Space volume_space(const Mount& m) {
+  char hp[path::kMax];
+  uint8_t data[2168];
+  Space s{};
+  path::resolve(m.on, true, hp);
+  fill_statfs(m, hp, data);
+  memcpy(&s.blocks, data + 8, 8);
+  memcpy(&s.free, data + 24, 8);
+  constexpr uint64_t kMb = (1 << 20) / 4096;  // in blocks
+  static constexpr struct { uint32_t mb, permille; } kOther[4] = {{150, 10}, {500, 20}, {1024, 100}, {1224, 120}},
+                                                     kRoot[4] = {{512, 50}, {1024, 100}, {1124, 105}, {1274, 110}};
+  const auto* rule = m.flags & 0x4000u /*MNT_ROOTFS*/ ? kRoot : kOther;
+  for (int i = 0; i < 4; ++i)
+    s.limits[i] = static_cast<uint32_t>(std::min(rule[i].mb * kMb, s.blocks / 1000 * rule[i].permille));
+  if (g_volumes) {
+    shm::Hold hold(g_volumes->lock);
+    if (const VolumeSettings* set = settings_of(m, false); set && set->has_limits)
+      memcpy(s.limits, set->limits, sizeof s.limits);
+  }
+  return s;
+}
+
+// VQ_NEARLOWDISK 0x2000, VQ_LOWDISK 0x4 and VQ_VERYLOWDISK 0x200 (XNU bsd/sys/mount.h), which a
+// read-only volume never has.
+// shortcut: they end at the limit they began at, not at the desired level (hfs_generate_volume_
+// notifications); keep them in VolumeSettings if a guest is seen going back and forth.
+uint32_t volume_conditions(const Mount& m) {
+  if (m.flags & 1u) return 0;
+  const Space s = volume_space(m);
+  return s.free < s.limits[0] ? 0x2204u : s.free < s.limits[1] ? 0x2004u : s.free < s.limits[2] ? 0x2000u : 0u;
+}
+
+// The volume's own requests that Apple publishes (XNU bsd/sys/fsctl.h, hfs core/hfs_fsctl.h and
+// core/hfs_readwrite.c hfs_vnop_ioctl): 0, an errno, or -1 for another. `value` is what they carry.
+int volume_request(const Mount& m, const char* gpath, uint32_t req, uint32_t* value) {
+  if (strcmp(m.type, "apfs")) return -1;
+  switch (req) {
+    case 0x40046812u:  // SPOTLIGHT_IOC_GET_MOUNT_TIME
+      *value = static_cast<uint32_t>(commpage::boot_us() / 1000000);
+      return 0;
+    case 0x40046813u: {  // SPOTLIGHT_IOC_GET_LAST_MTIME: the volume's last change before it was mounted
+      // shortcut: its root folder's; nothing keeps the time of a volume's last change.
+      struct stat st;
+      char root[path::kMax];
+      path::resolve(m.on, true, root);
+      if (stat(root, &st)) return d::err(errno);
+      *value = static_cast<uint32_t>(std::min<int64_t>(st.st_mtime, commpage::boot_us() / 1000000));
+      return 0;
+    }
+    case 0x40046818u: *value = volume_conditions(m); return 0;    // HFSIOC_VOLUME_STATUS
+    case 0x4004681bu: *value = volume_space(m).limits[0]; return 0;  // HFSIOC_GET_VERY_LOW_DISK
+    case 0x4004681cu: *value = volume_space(m).limits[1]; return 0;  // HFSIOC_GET_LOW_DISK
+    case 0x40044a12u: *value = volume_space(m).limits[2]; return 0;  // APFSIOC_GET_NEAR_LOW_DISK
+    case 0x4004681du: *value = volume_space(m).limits[3]; return 0;  // HFSIOC_GET_DESIRED_DISK
+    case 0x80046814u: case 0x80046815u: case 0x80044a11u: case 0x80046816u: {
+      // HFSIOC_SET_VERY_LOW_DISK, HFSIOC_SET_LOW_DISK, APFSIOC_SET_NEAR_LOW_DISK, HFSIOC_SET_DESIRED_DISK
+      Space s = volume_space(m);
+      const uint32_t v = *value, *l = s.limits;
+      const int which = req == 0x80046814u ? 0 : req == 0x80046815u ? 1 : req == 0x80044a11u ? 2 : 3;
+      if (which == 0 ? v >= l[1] : which == 1 ? v >= l[3] || v <= l[0] : which == 2 ? v >= l[3] || v <= l[1] : v <= l[1])
+        return d::EINVAL_;
+      s.limits[which] = v;
+      if (!g_volumes) return d::ENOMEM_;
+      shm::Hold hold(g_volumes->lock);
+      VolumeSettings* set = settings_of(m, true);
+      if (!set) return d::ENOMEM_;
+      memcpy(set->limits, s.limits, sizeof set->limits);
+      set->has_limits = true;
+      return 0;
+    }
+    case 0x20006832u:  // FSIOC_EVAL_ROOTAUTH: whether the file is of a sealed volume
+      return (m.flags & 0x40000000u /*MNT_SNAPSHOT*/) || d::is_macos_sealed_guest_path(gpath) ? 0 : d::ENOTTY_;
+  }
+  return -1;
 }
 
 // FSIOC_SYNC_VOLUME (XNU bsd/vfs/vfs_syscalls.c handle_sync_volume): writes the volume of a
@@ -1737,6 +1863,7 @@ void init_ino_cache() {
   if (!g_ino_cache) g_ino_cache = shm::make<InoCache>();
   if (!g_attr_stripes) g_attr_stripes = shm::make<AttrStripe>(kAttrStripes + kNameStripes);
   if (!g_volumes) g_volumes = new (shm::alloc(sizeof(Volumes))) Volumes();
+  g_conditioned = &g_volumes->conditioned;
   d::g_read_only_folders = read_only_folders;
   d::g_on_attached_volume = on_attached_volume;
 }
@@ -1912,6 +2039,11 @@ int add_volume(const char* on, const char* from, const char* name, uint32_t flag
       v.flags = flags;
       // An fsid of its own (CarbonCore's FileIDTree aborts on a duplicate), past the fixed ones'.
       v.fsid = 0x1000010 + i;
+      if (VolumeSettings* s = settings_of({"", "", "", 0, v.fsid}, false)) {  // the last volume's of this number
+        g_volumes->named.fetch_sub(s->type_name[0] != 0);
+        g_volumes->conditioned.fetch_sub(s->disk.enabled != 0);
+        *s = {};
+      }
       v.image_dev = image_dev;
       v.image_ino = image_ino;
       v.pending = pending;
@@ -2612,9 +2744,7 @@ constexpr FsType kFsTypes[] = {
   const int command = name[0];
   constexpr int kOldStatfs = 0x10001, kUnmount = 0x10002, kQuery = 0x10003, kStatfs64 = 0x1000b;
   if (command == kQuery && !strcmp(m->type, "apfs")) {
-    // struct vfsquery: nothing is wrong with it. shortcut: apfs's own answer is not published; this is
-    // what hfs says of a volume with room. Say VQ_LOWDISK if the host's low space should be told.
-    const uint32_t query[32] = {};
+    const uint32_t query[32] = {volume_conditions(*m)};  // struct vfsquery: vq_flags and spares
     return reply(query, sizeof query);
   }
   if (command != kOldStatfs && command != kUnmount && command != kStatfs64) return Sys::fail(d::ENOTSUP_);
@@ -3205,6 +3335,129 @@ int mac_execve_label(uint64_t mac_p) {
   return mac_internalize_none(list);
 }
 
+// DISK_CONDITIONER_IOC_SET: the entitlement of dmc (XNU bsd/vfs/vfs_disk_conditioner.c).
+Sys set_conditioner(const Mount& m, DiskConditioner want) {
+  char value[8];
+  if (proc::cred().euid || !entitlement(g_exe_path, "com.apple.private.dmc.set", value, sizeof value))
+    return Sys::fail(d::EPERM_);
+  // No more than the device takes: vfs_subr.c's defaults for one that says nothing of itself.
+  auto limit = [](uint32_t& v, uint32_t most) { if (!v || v > most) v = most; };
+  limit(want.queue_depth, 32);
+  limit(want.max_read, 1 << 20), limit(want.max_write, 1 << 20);
+  limit(want.read_segments, 32), limit(want.write_segments, 32);
+  shm::Hold hold(g_volumes->lock);
+  VolumeSettings* s = settings_of(m, true);
+  if (!s) return Sys::fail(d::ENOMEM_);
+  g_volumes->conditioned.fetch_add(static_cast<uint32_t>(!!want.enabled - !!s->disk.enabled));
+  s->disk = want;
+  struct timespec ts;
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+  s->last_io = ts.tv_sec;
+  return Sys::ok();
+}
+
+// fsctl and ffsctl (XNU bsd/vfs/vfs_syscalls.c fsctl_internal): what XNU answers itself, then the file
+// system's requests, and ENOTTY for one it does not know.
+Sys file_system_request(bool by_fd, const uint64_t* a) {
+  uint32_t req = static_cast<uint32_t>(a[1]);
+  constexpr uint32_t kOnlyOpen = 0xc0044115;  // FSIOC_FD_ONLY_OPEN_ONCE
+  if (!by_fd && req == kOnlyOpen) return Sys::fail(d::EINVAL_);
+  char hp[path::kMax], gpath[path::kMax];
+  struct stat st;
+  const int fd = by_fd ? static_cast<int>(a[0]) : -1;
+  if (by_fd) {
+    if (fstat(fd, &st)) return Sys::fail(d::EBADF_);
+    if (S_ISSOCK(st.st_mode) || fd_guest_path(fd, gpath) || gpath[0] != '/') return Sys::fail(d::EINVAL_);  // no file
+    path::format_proc_self_fd(hp, sizeof hp, fd);
+  } else {
+    char name[kDarwinPathMax];
+    if (int e = copy_in_path(a[0], name)) return Sys::fail(e);
+    const bool follow = !(a[3] & (kFsoptNoFollow | kFsoptNoFollowAny));
+    if (int e = path::resolve(name, follow, hp, gpath, nullptr, (a[3] & kFsoptNoFollowAny) != 0)) return Sys::fail(e);
+    if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
+    if (follow ? stat(hp, &st) : lstat(hp, &st)) return Sys::fail(d::err(errno));
+  }
+  if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) return Sys::fail(d::ENOTTY_);
+  // The names FSCTL_* are the same requests without the size of what they carry.
+  for (uint32_t whole : {0x80044101u, 0x80104102u, 0x8010410au, 0x40384112u, 0x80384113u, 0xc0084110u, 0xc0084111u,
+                         0x40046812u, 0x40046813u})
+    if (req == (whole & ~0x1fff0000u)) req = whole;
+  const size_t size = (req >> 16) & 0x1fff;
+  alignas(8) uint8_t data[0x2000] = {};
+  if ((req & 0x80000000u) && size && !copy_in(data, a[2], size)) return Sys::fail(d::EFAULT_);
+  auto reply = [&] { return copy_out(a[2], data, size) ? Sys::ok() : Sys::fail(d::EFAULT_); };
+  const Mount m = mount_of(gpath);
+  auto has = [](const char* key) {
+    char value[8];
+    return entitlement(g_exe_path, key, value, sizeof value);
+  };
+  switch (req) {
+    case 0x80044101u: return sync_volume(fd, a[0], a[2]);  // FSIOC_SYNC_VOLUME (sync_volume_np, fsync_volume_np)
+    case 0x2000410fu: return Sys::ok();                    // FSIOC_ROUTEFS_SETROUTEID, in a kernel without routefs
+    case 0x8010410au: {                                    // FSIOC_SET_FSTYPENAME_OVERRIDE, "" to end it
+      if (proc::cred().euid) return Sys::fail(d::EPERM_);
+      if (data[0] && !memchr(data, 0, 16)) return Sys::fail(d::EINVAL_);
+      shm::Hold hold(g_volumes->lock);
+      VolumeSettings* s = settings_of(m, true);
+      if (!s) return Sys::fail(d::ENOMEM_);
+      g_volumes->named.fetch_add(static_cast<uint32_t>(!!data[0] - !!s->type_name[0]));
+      memset(s->type_name, 0, sizeof s->type_name);
+      strncpy(s->type_name, reinterpret_cast<const char*>(data), sizeof s->type_name - 1);
+      return Sys::ok();
+    }
+    case 0x40384112u: case 0x40284112u: {  // DISK_CONDITIONER_IOC_GET, and as revision 1 had it
+      shm::Hold hold(g_volumes->lock);
+      if (const VolumeSettings* s = settings_of(m, false)) memcpy(data, &s->disk, size);
+      return reply();
+    }
+    case 0x80384113u: case 0x80284113u: {  // DISK_CONDITIONER_IOC_SET
+      DiskConditioner want{};
+      memcpy(&want, data, size);
+      return set_conditioner(m, want);
+    }
+    case kOnlyOpen: return leases::open_count(st) > 1 ? Sys::fail(d::EBUSY_) : reply();
+    // CONFIG_EXCLAVES, a Mac's: no exclave runs, so no file system of one is ever registered.
+    case 0x80044119u: case 0x8004411au:  // FSIOC_EXCLAVE_FS_REGISTER, FSIOC_EXCLAVE_FS_UNREGISTER
+      if (!loader::is_macos()) break;
+      return Sys::fail(has("com.apple.private.vfs.exclave-fs-register") ? d::ENXIO_ : d::EPERM_);
+    case 0xc010411bu: {  // FSIOC_EXCLAVE_FS_GET_BASE_DIRS: {dirs, count}
+      if (!loader::is_macos()) break;
+      if (!has("com.apple.private.vfs.exclave-fs-register") && !has("com.apple.private.vfs.exclave-fs-list"))
+        return Sys::fail(d::EPERM_);
+      uint64_t dirs;
+      uint32_t count;
+      memcpy(&dirs, data, 8);
+      memcpy(&count, data + 8, 4);
+      if (dirs && (!count || count > 10 * 1024 /*EXCLAVE_FS_GET_BASE_DIRS_MAX_COUNT*/)) return Sys::fail(d::EINVAL_);
+      memset(data + 8, 0, 4);
+      return reply();
+    }
+    // Commands that go by another call.
+    case 41: case 44: case 51: case 53: case 54:           // F_CHKCLEAN, RDADVISE, FULLFSYNC, FREEZE_FS, THAW_FS
+    case 68: case 70: case 71: case 75: case 77: case 79:  // F_SETSTATICCONTENT, SETBACKINGSTORE, GETPATH_MTMINFO,
+                                                           // TRANSCODEKEY, GETPROTECTIONLEVEL, GETDEFAULTPROTLEVEL
+    case 80: case 81: case 82: case 85:                    // F_MAKECOMPRESSED, SET_GREEDY_MODE, SETIOTYPE, BARRIERFSYNC
+    case 99: case 100: case 101: case 108: case 109:       // F_PUNCHHOLE, TRIM_ACTIVE_FILE, SPECULATIVE_READ, *_BG_ACCESS
+    case 110: case 111: case 114:                          // F_TRANSFEREXTENTS, ATTRIBUTION_TAG, DIRLSEEK
+    case 0x10004: case 0x10005: case 0x20006678u:          // HFS_GET_BOOT_INFO, HFS_SET_BOOT_INFO, FIOPINSWAP
+      return Sys::fail(d::EINVAL_);
+  }
+  switch (req & 0xe000ffffu) {  // whatever the size
+    case 0x80004102u: return set_package_exts(req, a[2]);  // FSIOC_SET_PACKAGE_EXTS
+    case 0x80004a01u: case 0x80006833u:                    // APFSIOC_REVERT_TO_SNAPSHOT, FSIOC_KERNEL_ROOTAUTH
+    case 0xc0004110u: case 0xc0004111u:                    // FSIOC_FIOSEEKHOLE, FSIOC_FIOSEEKDATA
+    case 0x80004116u: case 0x80004117u: case 0x80004118u:  // FSIOC_GRAFT_FS, FSIOC_UNGRAFT_FS, FSIOC_AUTH_FS
+    case 0xc000411cu:                                      // FSIOC_DIRLSEEK
+      return Sys::fail(d::EINVAL_);
+    case 0x20006834u:  // FSIOC_TEST_FSE_ACCESS_GRANTED: an event for watchers of a type none here has
+      return a[2] > 3 ? Sys::fail(d::ENOTSUP_) : Sys::ok();
+  }
+  if (Sys out; apfs_fsctl(fd, a[0], req, a[2], a[3], &out)) return out;
+  ILOG(kMissing, "%s request %#x ('%c' %u, %zu bytes) of %s: ENOTTY", by_fd ? "ffsctl" : "fsctl", req,
+       static_cast<char>((req >> 8) & 0xFF), req & 0xFF, size, gpath);
+  return Sys::fail(d::ENOTTY_);
+}
+
 // The calls XNU has break the lease of a file's folder first (vnode_breakdirlease), by the name or the
 // descriptor they take. A name that would end the call is left to it.
 void lease_before(int n, const uint64_t* a) {
@@ -3248,6 +3501,46 @@ void lease_before(int n, const uint64_t* a) {
       leases::break_file(hp, d::O_WRONLY_);
       break;
   }
+}
+
+std::atomic<uint32_t>* g_conditioned;
+
+// A read or write of a volume dmc slows takes as long as that disk would (XNU bsd/vfs/
+// vfs_disk_conditioner.c disk_conditioner_delay).
+// shortcut: every one does, one from the cache as well, and a spinning disk always seeks its whole
+// width: the host tells neither.
+void disk_delay(int n, const uint64_t* a, uint64_t moved) {
+  bool reads = false;
+  switch (n) {
+    case B_read: case B_read_nocancel: case B_pread: case B_pread_nocancel:
+    case B_readv: case B_readv_nocancel: case B_preadv: case B_preadv_nocancel:
+      reads = true;
+      break;
+    case B_write: case B_write_nocancel: case B_pwrite: case B_pwrite_nocancel:
+    case B_writev: case B_writev_nocancel: case B_pwritev: case B_pwritev_nocancel:
+      break;
+    default: return;
+  }
+  char gpath[path::kMax];
+  struct stat st;
+  if (fstat(static_cast<int>(a[0]), &st) || !S_ISREG(st.st_mode) || fd_guest_path(static_cast<int>(a[0]), gpath)) return;
+  const Mount m = mount_of(gpath);
+  struct timespec ts;
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+  uint64_t usec;
+  {
+    shm::Hold hold(g_volumes->lock);
+    VolumeSettings* s = settings_of(m, false);
+    if (!s || !s->disk.enabled) return;
+    usec = s->disk.access_usec;
+    if (const uint64_t mbps = reads ? s->disk.read_mbps : s->disk.write_mbps) usec += moved * 8 / mbps * 1000000 / (1 << 20);
+    if (!s->disk.is_ssd && ts.tv_sec - s->last_io > 600) usec += 8000000;  // it spins up
+    s->last_io = ts.tv_sec;
+  }
+  threads::BlockingGuard blocking(true);
+  usec = std::min<uint64_t>(usec, INT32_MAX);
+  ts = {static_cast<time_t>(usec / 1000000), static_cast<long>(usec % 1000000 * 1000)};
+  nanosleep(&ts, nullptr);
 }
 
 void lease_after(int n, const uint64_t* a) {
@@ -3556,25 +3849,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       const bool ctl = n == B_fsctl || n == B_ffsctl;
       const uint32_t req = static_cast<uint32_t>(a[1]);
       if (ctl && req != kCasBsdFlags) {
-        if (apfs_fsctl(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], req, a[2], a[3], out)) return true;
-        if ((req & 0xe000ffffu) == 0x80004102u) {  // FSIOC_SET_PACKAGE_EXTS, whatever its size
-          *out = set_package_exts(req, a[2]);
-          return true;
-        }
-        if (req == 0x80044101u) {  // FSIOC_SYNC_VOLUME (sync_volume_np, fsync_volume_np)
-          *out = sync_volume(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], a[2]);
-          return true;
-        }
-        // Unhandled file-system private requests: no snapshot, sealed state or device status.
-        uint32_t len = (req >> 16) & 0x1FFF;
-        ILOG(kMissing, "%s request %#x ('%c' %u, %u bytes): zeroes", bsd_name(n), req,
-             static_cast<char>((req >> 8) & 0xFF), req & 0xFF, len);
-        static constexpr uint8_t kZeros[8192]{};
-        if ((req & 0x40000000u) && a[2] && len && !copy_out(a[2], kZeros, len)) {
-          *out = Sys::fail(d::EFAULT_);
-          return true;
-        }
-        *out = Sys::ok();
+        *out = file_system_request(n == B_ffsctl, a);
         return true;
       }
       int held;
@@ -4694,6 +4969,40 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
 bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out) {
   char hp[path::kMax], gpath[path::kMax];
   int e = 0;
+  if (const uint32_t group = req & 0xff00u; group == 0x6800u || req == 0x40044a12u || req == 0x80044a11u ||
+                                            req == 0xc0104a66u) {
+    if (fd < 0) {
+      char name[kDarwinPathMax];
+      if ((e = copy_in_path(path_addr, name)) ||
+          (e = path::resolve(name, !(options & (kFsoptNoFollow | kFsoptNoFollowAny)), hp, gpath, nullptr,
+                             (options & kFsoptNoFollowAny) != 0))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+    } else if ((e = fd_guest_path(fd, gpath))) {
+      *out = Sys::fail(e);
+      return true;
+    }
+    const Mount m = mount_of(gpath);
+    if (req == 0xc0104a66u && !strcmp(m.type, "apfs")) {
+      // FSIOC_GET_GRAFT_INFO, {count, index, is in graft, padding, buffer}: no volume here has a graft,
+      // cryptexes being mounts of their own.
+      uint8_t info[16];
+      if (!copy_in(info, data, sizeof info)) { *out = Sys::fail(d::EFAULT_); return true; }
+      memset(info, 0, 8);
+      *out = copy_out(data, info, sizeof info) ? Sys::ok() : Sys::fail(d::EFAULT_);
+      return true;
+    }
+    uint32_t value = 0;
+    if ((req & 0x80000000u) && ((req >> 16) & 0x1fff) == 4 && !copy_in(&value, data, 4)) {
+      *out = Sys::fail(d::EFAULT_);
+      return true;
+    }
+    if ((e = volume_request(m, gpath, req, &value)) < 0) return false;
+    if (!e && (req & 0x40000000u) && !copy_out(data, &value, 4)) e = d::EFAULT_;
+    *out = e ? Sys::fail(e) : Sys::ok();
+    return true;
+  }
   if (req == 0x40024a6cu /*APFSIOC_GET_VOLUME_ROLE*/) {
     if (fd < 0) {
       char name[kDarwinPathMax];

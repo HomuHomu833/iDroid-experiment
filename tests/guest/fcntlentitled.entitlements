@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- tests/guest/fcntlentitled.c: the entitlements XNU asks of F_DIRLSEEK, F_SETLEASE and FSIOC_SET_PACKAGE_EXTS. -->
+<!-- tests/guest/fcntlentitled.c: the entitlements XNU asks of F_DIRLSEEK, F_SETLEASE and two fsctl requests. -->
 <plist version="1.0">
 <dict>
+  <key>com.apple.private.dmc.set</key><true/>
   <key>com.apple.private.kernel.set-package-extensions</key><true/>
   <key>com.apple.private.vfs.dirlseek</key><true/>
   <key>com.apple.private.vfs.file-leases</key><true/>

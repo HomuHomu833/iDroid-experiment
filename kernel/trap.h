@@ -8,6 +8,7 @@
 //   0               indirect BSD syscall, number in x0, arguments from x1
 //   positive        BSD syscall; on error PSTATE.C is set and x0 = errno
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <ucontext.h>
@@ -71,6 +72,8 @@ bool fd_confine(int fd);
 int process_iopolicy(int type);  // iopolicysys: the process's, 0 if none was set (bsd_misc.cpp)
 void lease_before(int n, const uint64_t* a);  // a call about to change what a lease watches (bsd_fs.cpp)
 void lease_after(int n, const uint64_t* a);   // one that went through
+extern std::atomic<uint32_t>* g_conditioned;  // the volumes slowed by DISK_CONDITIONER_IOC_SET (bsd_fs.cpp)
+void disk_delay(int n, const uint64_t* a, uint64_t moved);
 // Held while a descriptor's flags or its F_SETSIG number are changed and put back (bsd.cpp).
 extern shm::Lock* g_status_lock;
 Sys set_package_exts(uint32_t req, uint64_t arg);  // FSIOC_SET_PACKAGE_EXTS (bsd.cpp)

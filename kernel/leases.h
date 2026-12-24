@@ -21,6 +21,7 @@ inline bool any() { return g_count && g_count->load(std::memory_order_relaxed) !
 // caller's own. 0 or a Darwin errno.
 int set(int fd, const struct stat& st, int type, int expected);
 int get(const struct stat& st);
+int open_count(const struct stat& st);  // the file's opens in every process, and one more if it is mapped
 // The caller opens (Darwin's flags) or changes the file or folder at host_path: returns once no
 // lease stands against it, or EAGAIN at once with O_NONBLOCK.
 int break_file(const char* host_path, uint32_t oflags);

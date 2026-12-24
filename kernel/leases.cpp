@@ -263,6 +263,11 @@ int set(int fd, const struct stat& st, int type, int expected) {
   return 0;
 }
 
+int open_count(const struct stat& st) {
+  shm::Hold flags(*trap::g_status_lock);
+  return opens(st).all;
+}
+
 int get(const struct stat& st) {
   if (!any()) return kUnlock;
   shm::Hold hold(g->lock);

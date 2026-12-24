@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The fcntl commands that only a program with an entitlement may use (fcntlentitled.entitlements):
-// a folder's seek to a name, the extensions of packages, and macOS's file leases. Answers from XNU
-// bsd/kern/kern_descrip.c and bsd/vfs/vfs_subr.c.
+// a folder's seek to a name, the extensions of packages, macOS's file leases, and fsctl's slowed disk.
+// Answers from XNU bsd/kern/kern_descrip.c, bsd/vfs/vfs_subr.c and bsd/vfs/vfs_disk_conditioner.c.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -96,6 +96,25 @@ static int ends_well(pid_t pid) {
 static int runs_on(pid_t pid) {
   usleep(150000);
   return waitpid(pid, NULL, WNOHANG) == 0;
+}
+
+static void slow_disk(int fd) {
+  struct { int on; uint64_t access_usec, read_mbps, write_mbps; int ssd; uint32_t limits[5]; } want = {1, 60000, 0, 0, 1, {0}}, got;
+  const unsigned long get = 0x40384112, set = 0x80384113;  // DISK_CONDITIONER_IOC_GET, _SET
+  if (geteuid()) {
+    check("DISK_CONDITIONER_IOC_SET as a user is EPERM", fails(EPERM, fsctl(".", set, &want, 0)));
+    return;
+  }
+  check("DISK_CONDITIONER_IOC_SET", fsctl(".", set, &want, 0) == 0 && fsctl(".", get, &got, 0) == 0);
+  check("is kept, with the device's limits", got.on == 1 && got.access_usec == 60000 && got.ssd == 1 && got.limits[0] == 32);
+  double from = now();
+  pwrite(fd, "x", 1, 0);
+  check("a write takes as long", now() - from >= 0.06);
+  want.on = 0;
+  int off = fsctl(".", set, &want, 0);
+  from = now();
+  pwrite(fd, "x", 1, 0);
+  check("until it is off", off == 0 && now() - from < 0.05);
 }
 
 static pid_t opener(int flags, int policy) {
@@ -197,6 +216,7 @@ int main(void) {
   if (fd < 0) return 1;
   folder_seek();
   packages(fd);
+  slow_disk(fd);
   errno = 0;
   int none = fcntl(fd, kGetLease) == -1;
   close(fd);

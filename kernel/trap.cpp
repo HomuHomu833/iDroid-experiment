@@ -139,6 +139,8 @@ static void call(ucontext_t* uc) {
   if (__builtin_expect(leases::any(), 0)) lease_before(n, a);
   Sys r = bsd(c, n, a);
   if (__builtin_expect(leases::any(), 0) && !r.err) lease_after(n, a);
+  if (__builtin_expect(g_conditioned && g_conditioned->load(std::memory_order_relaxed), 0) && !r.err)
+    disk_delay(n, a, r.v0);
   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
        (unsigned long long)a[3], r.err ? "errno " : "",

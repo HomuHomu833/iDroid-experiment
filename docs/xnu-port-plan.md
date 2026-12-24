@@ -936,8 +936,18 @@ and a confined file is refused in a message, a file port and with a duplicate (`
 `F_MOVEDATAEXTENTS` is `ENOTSUP` in XNU as well: APFS has no `VNOP_EXCHANGE`.
 APFS is closed source, so the tag's hash and the errors of the tag and the trim are ikernel's own.
 Left: `F_MAKECOMPRESSED` is `ENOTTY`. A compressed file keeps its data in a resource fork, which
-ikernel does not have: forks, generation counts and `com.apple.decmpfs` come first. `fsctl` answers
-requests it does not know with zeroes and success, where XNU's file system says `ENOTTY`.
+ikernel does not have: forks, generation counts and `com.apple.decmpfs` come first.
+
+**Done: `fsctl` and `ffsctl`** (`tests/guest/fsctlrequests.c`). A request ikernel does not know was
+zeroes and success; it is `ENOTTY` now, logged under `--log missing` with its number and file, and a
+missing file, a bad descriptor, a socket and a device have XNU's errors. New: whether a file is open
+only once, a file system type's other name, `dmc`'s slowed disk, the volume's limits of free space and
+its status (which `vfs.generic.ctlbyfsid` tells too), when it was mounted, and grafts (none).
+APFS's private requests (the `J` group) are `ENOTTY` but for the few answered before: Apple publishes
+neither their numbers nor what they answer. The limits, status and times follow Apple's hfs.
+Shortcuts: a slowed disk slows cached reads too; the low-space status has no hysteresis; the time of
+a volume's last change is its root folder's; no `FSE_ACCESS_GRANTED` event is sent.
+Not tried in a booted system: a daemon that took the made-up success for real now sees the error.
 
 **Done: names no kernel has** (`tests/guest/sysctlsettings.c`): `ENOENT` to read, to write and to look
 up. Until now a value written to one was kept for the process that wrote it, which hid the settings
