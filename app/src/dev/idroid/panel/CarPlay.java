@@ -98,13 +98,19 @@ final class CarPlay {
         if (owner == null) return null;
         return new BluetoothHandoff.Target() {
             private boolean used;
+            private volatile Request joined;
 
             @Override public void handoff(String ssid, String passphrase, String host, int port) {
                 if (used || current != owner || port < 1 || port > 65535) return;
                 byte[] peer = CarPlayRoute.ipv4(host);
                 if (peer == null) return;
                 used = true; // a retry after guest power-off requires another selection
-                owner.main.post(() -> owner.join(ssid, passphrase, peer));
+                owner.main.post(() -> joined = owner.join(ssid, passphrase, peer));
+            }
+
+            @Override public boolean joining() {
+                Request req = joined;
+                return req != null && req.active() && req.pending == null;
             }
         };
     }
@@ -172,11 +178,11 @@ final class CarPlay {
         return current == owner && owner.link == route ? route : null;
     }
 
-    private void join(String ssid, String passphrase, byte[] peer) {
+    private Request join(String ssid, String passphrase, byte[] peer) {
         if (current != this || vpnActive() || ssid == null || ssid.isEmpty()
                 || ssid.getBytes(StandardCharsets.UTF_8).length > 32
-                || passphrase == null || passphrase.length() < 8 || passphrase.length() > 63) return;
-        if (request != null && request.ssid.equals(ssid) && Arrays.equals(request.peer, peer)) return;
+                || passphrase == null || passphrase.length() < 8 || passphrase.length() > 63) return null;
+        if (request != null && request.ssid.equals(ssid) && Arrays.equals(request.peer, peer)) return request;
         release(request);
         try {
             WifiNetworkSpecifier spec = new WifiNetworkSpecifier.Builder()
@@ -186,15 +192,17 @@ final class CarPlay {
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .setNetworkSpecifier(spec).build();
-            if (!startServer()) return;
+            if (!startServer()) return null;
             Request next = new Request(ssid, peer, req);
             request = next;
             next.waitForAddress();
             WifiLink.refresh();
+            return next;
         } catch (RuntimeException | IOException failure) {
             // Framework exception messages can contain the network specifier.
             Log.w(TAG, "Unable to request head unit Wi-Fi");
             release(request);
+            return null;
         }
     }
 
@@ -217,7 +225,7 @@ final class CarPlay {
         NetworkCapabilities caps;
         LinkProperties props;
         final int session;
-        NetworkRequest pending;
+        volatile NetworkRequest pending; // written only on the main handler
         private final Runnable expiry = () -> release(this);
         private boolean waiting;
 

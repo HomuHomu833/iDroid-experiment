@@ -126,24 +126,28 @@ public class RequestReplay {
         first.handoff("test", "test-only", "192.0.2.1", 7000); // retransmission after cancellation
         check(CarPlay.requestSession() == 0 && cm.requests == 0);
 
-        int pending = select(CarPlay.handoffTarget());
-        check(pending != cancelled);
+        // The accessory's link may outlast the panel's focus from approval
+        // until its own request ends, never before or after.
+        BluetoothHandoff.Target second = CarPlay.handoffTarget();
+        int pending = select(second);
+        check(pending != cancelled && !first.joining() && !second.joining());
         CarPlay.approve(cancelled);
         CarPlay.leave(cancelled);
         check(cm.requests == 0 && CarPlay.requestSession() == pending);
         CarPlay.approve(pending);
         CarPlay.approve(pending);
-        check(cm.requests == 1 && cm.registered.size() == 1);
+        check(cm.requests == 1 && cm.registered.size() == 1 && second.joining() && !first.joining());
         NetworkCallback old = cm.callback;
         old.onAvailable(wifi);
         old.onCapabilitiesChanged(wifi, new NetworkCapabilities());
         check(CarPlay.route() == null);
         CarPlay.leave(pending); // still waiting for the first IPv4 address
-        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty());
+        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty() && !second.joining());
         ready(old);
         check(CarPlay.route() == null);
 
-        int next = select(CarPlay.handoffTarget());
+        BluetoothHandoff.Target third = CarPlay.handoffTarget();
+        int next = select(third);
         check(next != pending);
         CarPlay.approve(next);
         NetworkCallback current = cm.callback;
@@ -156,12 +160,26 @@ public class RequestReplay {
         old.onLost(wifi);
         old.onUnavailable();
         check(cm.requests == 2 && cm.callback == current && CarPlay.route() != null);
+        check(third.joining() && !second.joining());
         CarPlay.stop();
-        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty());
+        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty() && !third.joining());
         CarPlay.configure(app, true);
         firstBoot.handoff("test", "test-only", "192.0.2.1", 7000);
         ready(current);
         check(CarPlay.requestSession() == 0 && CarPlay.route() == null && cm.requests == 2);
+
+        BluetoothHandoff.Target declined = CarPlay.handoffTarget();
+        CarPlay.approve(select(declined));
+        check(declined.joining());
+        cm.callback.onUnavailable(); // cancelled in Android's prompt, or timed out
+        check(!declined.joining() && CarPlay.requestSession() == 0);
+
+        BluetoothHandoff.Target lost = CarPlay.handoffTarget();
+        CarPlay.approve(select(lost));
+        ready(cm.callback);
+        check(lost.joining());
+        cm.callback.onLost(wifi);
+        check(!lost.joining());
         CarPlay.stop();
     }
 }

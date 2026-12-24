@@ -47,8 +47,11 @@ not verify the video stream. Avoid sharing raw traces or network names.
 
 The guest-initiated channel and display were exercised on a Samsung
 Galaxy S25+ running Android 16 with a Xiaomi TV receiver. The reverse
-RFCOMM role has protocol tests. Factory automotive receivers and
-wireless audio routing have not been verified.
+RFCOMM role was exercised on a Pixel 6 running Android 17 with DiPlay
+0.2.23 as the receiver, including Android's Wi-Fi prompt. The prompt
+can take longer to list the receiver's network than the receiver waits.
+Factory automotive receivers and wireless audio routing have not been
+verified.
 
 ## Build and plug-in loading
 

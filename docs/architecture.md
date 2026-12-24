@@ -634,7 +634,9 @@ The selected connection advertises only the Wireless iAP accessory service over
 SDP. The guest opens RFCOMM channel 1 with credit-based flow control.
 The panel passes the byte stream through unchanged. A bounded socket
 reader hands data and EOF to the sink thread. Closing the channel,
-losing focus or ending the boot retires the stream. `BluetoothSinkTest`
+losing focus or ending the boot retires the stream. While Android asks
+about the accessory's Wi-Fi, a request that the guest approved keeps the
+stream open without the focus until that request ends. `BluetoothSinkTest`
 exercises the protocol and reader with in-memory packets.
 
 #### Wireless CarPlay display

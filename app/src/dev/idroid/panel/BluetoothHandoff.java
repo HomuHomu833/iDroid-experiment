@@ -16,6 +16,9 @@ import java.util.Arrays;
 final class BluetoothHandoff {
     interface Target {
         void handoff(String ssid, String passphrase, String host, int port);
+
+        /** Whether the network this accessory announced was approved and is still wanted. */
+        default boolean joining() { return false; }
     }
 
     private final Target target;

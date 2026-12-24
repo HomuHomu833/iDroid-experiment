@@ -250,6 +250,10 @@ final class BluetoothCarPlay extends BroadcastReceiver {
             return this;
         }
 
+        boolean joining() {
+            return !closed && target != null && target.joining();
+        }
+
         void pump() throws IOException {
             if (reader != null && !closed) reader.pump();
         }

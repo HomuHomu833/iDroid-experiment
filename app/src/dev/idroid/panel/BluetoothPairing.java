@@ -277,8 +277,8 @@ final class BluetoothPairing extends BroadcastReceiver {
             stopCarInquiry();
             audio.input(0);
             handler.removeCallbacks(route);
-            stopOutput();
         }
+        if (output != null && !output.focus(foreground)) stopOutput();
         if (peer == null) return;
         if (!current() || (offered && !foreground)) stop();
         else if (foreground && pending == WAIT_FOCUS) prompt(false);
