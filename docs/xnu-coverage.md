@@ -146,7 +146,7 @@ _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESIZE _DKIOCSETSTATIC
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-433 of 2603 handled, 2170 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+440 of 2603 handled, 2163 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min
@@ -657,31 +657,29 @@ security.mac.posixshm_enforce security.mac.proc_enforce security.mac.socket_enfo
 security.mac.system_enforce security.mac.sysvmsg_enforce security.mac.sysvsem_enforce
 security.mac.sysvshm_enforce security.mac.vm_enforce security.mac.vnode_enforce
 security.mac.vnode_label_count sysctl.name2oid sysctl.next sysctl.oiddescr sysctl.oidfmt txm.metrics
-txm.metrics.acceleration txm.metrics.trustcaches vfs.generic.conf vfs.generic.ctlbyfsid
-vfs.generic.maxtypenum vfs.generic.nfs.server vfs.generic.nfs.server.debug_ctl
-vfs.generic.nfs.server.gss_context_ttl vfs.generic.nfs.server.nfsd_sock_idle_timeout
-vfs.generic.nfs.server.nfsd_tcp_connections vfs.generic.nfs.server.unprocessed_rpc_current
-vfs.generic.nfs.server.unprocessed_rpc_max vfs.generic.nfs.server.upcall_queue_count
-vfs.generic.nfs.server.upcall_queue_limit vfs.generic.nfs.server.upcall_queue_max_seen
-vfs.generic.nfs.server.use_upcall_svc vfs.generic.noremotehang vfs.generic.print_busy_vnodes
-vfs.generic.root_unmounted_cleanly vfs.generic.sync_timeout vfs.generic.trace_paths
-vfs.generic.vfsidlist vfs.io_compression_dump_stats vfs.io_compression_stats_block_size
-vfs.io_compression_stats_enable vfs.lease vfs.lease.break_timeout vfs.lease.entitlement_override
-vfs.ncstats vfs.ncstats.cl_lock_hits vfs.ncstats.cl_smr_fallback vfs.ncstats.cl_smr_hits
+txm.metrics.acceleration txm.metrics.trustcaches vfs.generic.nfs.server
+vfs.generic.nfs.server.debug_ctl vfs.generic.nfs.server.gss_context_ttl
+vfs.generic.nfs.server.nfsd_sock_idle_timeout vfs.generic.nfs.server.nfsd_tcp_connections
+vfs.generic.nfs.server.unprocessed_rpc_current vfs.generic.nfs.server.unprocessed_rpc_max
+vfs.generic.nfs.server.upcall_queue_count vfs.generic.nfs.server.upcall_queue_limit
+vfs.generic.nfs.server.upcall_queue_max_seen vfs.generic.nfs.server.use_upcall_svc
+vfs.generic.print_busy_vnodes vfs.generic.root_unmounted_cleanly vfs.generic.trace_paths
+vfs.io_compression_dump_stats vfs.io_compression_stats_block_size vfs.io_compression_stats_enable
+vfs.lease vfs.lease.break_timeout vfs.lease.entitlement_override vfs.ncstats
+vfs.ncstats.cl_lock_hits vfs.ncstats.cl_smr_fallback vfs.ncstats.cl_smr_hits
 vfs.ncstats.cl_smr_misses vfs.ncstats.cl_smr_negative_hits vfs.ncstats.clp_next
 vfs.ncstats.clp_next_fail vfs.ncstats.clp_smr_next vfs.ncstats.clp_smr_next_fail vfs.ncstats.nc_lock
 vfs.ncstats.nc_lock_shared vfs.ncstats.nc_smr_enabled vfs.nspace vfs.nspace.complete
-vfs.nspace.thread_prevent_materialization vfs.nummntops vfs.purge_vm_pagers vfs.vnstats
-vfs.vnstats.desired_vnodes vfs.vnstats.num_allocedvnodes vfs.vnstats.num_async_work_vnodes
-vfs.vnstats.num_dead_vnodes vfs.vnstats.num_dead_vnodes_to_dealloc
-vfs.vnstats.num_deallocable_busy_vnodes vfs.vnstats.num_deallocable_vnodes
-vfs.vnstats.num_deallocedvnodes vfs.vnstats.num_free_vnodes vfs.vnstats.num_newvnode_calls
-vfs.vnstats.num_newvnode_calls_nodead vfs.vnstats.num_rapid_aging_vnodes
-vfs.vnstats.num_recycledvnodes vfs.vnstats.num_vnodes vfs.vnstats.num_vnodes_max
-vfs.vnstats.num_vnodes_min vfs.vnstats.vn_dealloc_level vm.add_wire_count_over_global_limit
-vm.add_wire_count_over_user_limit vm.all_reusable_calls vm.all_reuse_calls vm.allow_data_exec
-vm.allow_stack_exec vm.analytics_report vm.apple_protect_pager_cache_limit
-vm.apple_protect_pager_count vm.apple_protect_pager_count_mapped
+vfs.nspace.thread_prevent_materialization vfs.nummntops vfs.vnstats vfs.vnstats.desired_vnodes
+vfs.vnstats.num_allocedvnodes vfs.vnstats.num_async_work_vnodes vfs.vnstats.num_dead_vnodes
+vfs.vnstats.num_dead_vnodes_to_dealloc vfs.vnstats.num_deallocable_busy_vnodes
+vfs.vnstats.num_deallocable_vnodes vfs.vnstats.num_deallocedvnodes vfs.vnstats.num_free_vnodes
+vfs.vnstats.num_newvnode_calls vfs.vnstats.num_newvnode_calls_nodead
+vfs.vnstats.num_rapid_aging_vnodes vfs.vnstats.num_recycledvnodes vfs.vnstats.num_vnodes
+vfs.vnstats.num_vnodes_max vfs.vnstats.num_vnodes_min vfs.vnstats.vn_dealloc_level
+vm.add_wire_count_over_global_limit vm.add_wire_count_over_user_limit vm.all_reusable_calls
+vm.all_reuse_calls vm.allow_data_exec vm.allow_stack_exec vm.analytics_report
+vm.apple_protect_pager_cache_limit vm.apple_protect_pager_count vm.apple_protect_pager_count_mapped
 vm.apple_protect_pager_data_request_debug vm.arm_pt_desc_size vm.arm_pt_root_size
 vm.c_late_swapout_count vm.c_seg_allocsize vm.c_seg_filled_contention
 vm.c_seg_filled_contention_sec_max vm.c_seg_filled_no_contention
@@ -943,7 +941,6 @@ net.inet6.ip6.mcast.filters: network_cmds
 net.inet6.mld.ifinfo: network_cmds
 net.inet6.send.cga_parameters: network_cmds
 net.link.generic.system.llreach_info: network_cmds
-vfs.generic.maxtypenum: adv_cmds
 vfs.generic.print_busy_vnodes: DiskArbitration
 vm.footprint_suspend: dyld
 vm.reclaim.enabled: libmalloc
