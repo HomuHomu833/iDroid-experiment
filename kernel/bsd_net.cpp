@@ -3639,7 +3639,7 @@ Sys reuse_socket_option(int fd, const uint64_t* a, bool get, bool is_reuseport) 
   }
   return Sys::ok();
 }
-
+
 // XNU bsd/netinet6/icmp6.c icmp6_ctloutput. The host hands a ping socket echo replies alone, so
 // what is left of ICMP6_FILTER is whether they pass; one that blocks them has the host drop them,
 // for poll and kevent too.
