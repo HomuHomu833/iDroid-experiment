@@ -114,6 +114,7 @@ void kevent_request(bool) {}
 void workloop_request(uint64_t, int32_t) {}
 }  // namespace threads
 
+namespace bpf { int minor_of(int) { return -1; } int readable(int) { return -1; } }  // no capture device
 namespace trap {
 bool necp_has_route_watch() { return false; }
 void necp_route_event() {}

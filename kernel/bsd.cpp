@@ -53,6 +53,8 @@
 #include "commpage.h"
 #include "cpu_topo.h"
 #include "diskimage.h"
+#include "bpf.h"
+#include "capture.h"
 #include "fsevents.h"
 #include "fileport.h"
 #include "gpu.h"
@@ -1015,6 +1017,9 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
     return host(hostlink::audio_open(lflags & O_CLOEXEC));
   }
   if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
+  // shortcut: the nodes are there to open and not to list or stat; make them when a program looks first
+  if (unsigned minor, end = 0; sscanf(host_path, "/dev/bpf%3u%n", &minor, &end) == 1 && !host_path[end])
+    return bpf::open(minor, lflags);
   if (!strcmp(host_path, "/dev/fsevents")) return host(open("/dev/null", O_RDONLY | (lflags & O_CLOEXEC)));
   if (!strcmp(host_path, torch::kDevice))
     return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
@@ -3875,6 +3880,7 @@ static int sendfile_push(SendFile& f, iovec* iov, int count) {
     message.msg_iovlen = static_cast<size_t>(count);
     ssize_t put = unreplaced(f.in, f.out, [&] { return sendmsg(f.out.fd, &message, MSG_NOSIGNAL | MSG_DONTWAIT); });
     if (put >= 0) {
+      capture::data(f.out.fd, true, iov, count, put);
       f.sent += put;
       deadline = 0;
       for (size_t left = put; left;) {
@@ -4337,10 +4343,16 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_read: case B_read_nocancel: {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
       const int fd = static_cast<int>(a[0]);
+      if (const int minor = bpf::minor_of(fd); minor >= 0) {
+        const iovec part{gp<void>(a[1]), a[2]};
+        return bpf::read(fd, minor, &part, 1, c.th);
+      }
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       ssize_t r = read(fd, gp<void>(a[1]), a[2]);
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = read(fd, gp<void>(a[1]), a[2]);
+      const iovec part{gp<void>(a[1]), a[2]};
+      capture::data(fd, false, &part, 1, r);
       return transfer(a[0], false, host(r));
     }
     case B_write: case B_write_nocancel: case B_guarded_write_np: {
@@ -4351,6 +4363,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const uint64_t* args = a + (guarded ? 2 : 1);  // skip guard*
       void* buf = gp<void>(args[0]);
       size_t len = args[1];
+      if (const int minor = bpf::minor_of(fd); minor >= 0) {
+        const iovec part{buf, len};
+        return bpf::write(minor, &part, 1);
+      }
       bool dgram = local_dgram(fd);
       if (dgram && net_ctl_fd(fd)) {
         if (len > 65536) return Sys::fail(d::EINVAL_);
@@ -4372,6 +4388,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const bool quiet = socket_nosigpipe(fd);
       long r = pipe_write(fd, [&] { return quiet ? send(fd, buf, len, MSG_NOSIGNAL) : write(fd, buf, len); },
                           [len](size_t written) { return written < len; });
+      capture::data(fd, true, args[0], r);
       if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
         char text[900];
@@ -4422,6 +4439,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
+      if (const int minor = bpf::minor_of(fd); minor >= 0) return bpf::read(fd, minor, iovs, cnt, c.th);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       ssize_t r = readv(fd, iovs, cnt);
       if (r < 0 && errno == EFAULT) {
@@ -4431,6 +4449,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         errno = EFAULT;
         if (hit) r = readv(fd, iovs, cnt);
       }
+      capture::data(fd, false, iovs, cnt, r);
       return transfer(a[0], false, host(r));
     }
     case B_writev: case B_writev_nocancel: case B_guarded_writev_np: {
@@ -4470,6 +4489,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           logf("  writev fd %d: %s", fd, t);
         }
       }
+      if (const int minor = bpf::minor_of(fd); minor >= 0) return bpf::write(minor, iovs, count);
       if (dgram) return net_dgram_write(fd, iovs, count);
       auto short_write = [&](size_t written) {
         for (int i = 0; i < count; ++i) {
@@ -4483,6 +4503,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       msg.msg_iov = iovs;
       msg.msg_iovlen = static_cast<size_t>(count);
       const long r = pipe_write(fd, [&] { return quiet ? sendmsg(fd, &msg, MSG_NOSIGNAL) : writev(fd, iovs, count); }, short_write);
+      capture::data(fd, true, iovs, count, r);
       return transfer(fd, true, write_result(fd, host(r), true));
     }
     case B_sendfile: {
@@ -4643,6 +4664,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int fd = static_cast<int>(a[0]);
       struct stat st;
       if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+      if (const int minor = S_ISSOCK(st.st_mode) ? bpf::minor_of(fd) : -1; minor >= 0) {
+        st.st_mode = S_IFCHR | 0600;
+        st.st_uid = st.st_gid = 0;
+        d::stat_from_linux(st, &result);
+        result.rdev = 23 << 24 | minor;  // bpf.c CDEV_MAJOR
+        return send_stat(a[1], result, legacy, acl);
+      }
       // Resolve the fd's host path once: reused for disk detection, immutable-system
       // xattr skipping, default_owner, and volume_dev (instead of three readlinks).
       char hp_buf[path::kMax];
@@ -4895,6 +4923,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           (req & 0x80000000u) && size) {
         uint8_t given[0x1fff];
         if (!copy_in(given, a[2], size)) return Sys::fail(d::EFAULT_);
+      }
+      if (const int minor = bpf::minor_of(fd); minor >= 0) {
+        if (Sys res; bpf::ioctl(fd, minor, req, a[2], &res)) return res;
       }
       struct stat fd_stat{};
       const bool is_socket = fstat(fd, &fd_stat) == 0 && S_ISSOCK(fd_stat.st_mode);

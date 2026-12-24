@@ -18,6 +18,7 @@
 #include "aks.h"
 #include "avc.h"
 #include "battery.h"
+#include "bpf.h"
 #include "bluetooth.h"
 #include "bluetooth_audio.h"
 #include "cellular.h"
@@ -377,6 +378,7 @@ int main(int argc, char** argv) {
   netif::init();
   netif::init_addresses();
   route::init();
+  bpf::init();
   torch::init();  // before the first fork: shared torch state and requests
   if (wifi_socket) wifi::enable();
   // Start host link listeners before the rest of kernel setup so Android providers

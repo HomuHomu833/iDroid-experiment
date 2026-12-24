@@ -207,11 +207,18 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
   protocol has neither). Test: `systmlist`, `socktest`. Shortcut: the controls kexts register are
   not known (none of the shared cache's strings names one).
 - **Networking tools, still open:** `*.stats` (netstat -s: counters Linux keeps from apps;
-  made-up zeros would mislead). BPF (`/dev/bpf*`: bootpd,
-  pcapd, mDNSResponderHelper, threadradiod) needs packet sockets, which Android never gives an
-  app. configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,
+  made-up zeros would mislead). configd's `SIOC*` (`SIOCSIFADDR`, `SIOCGIFVLAN`, `SIOCSIFORDER`,
   `SIOCSIFNAT64PREFIX`, `SIOCGCONNINFO`, ...) only after checking what configd does on
   failure: the network setup is iDroid's own.
+- **Done: packet capture** (`/dev/bpf0` and up; `kernel/bpf.cpp`, `kernel/capture.cpp`, test:
+  `tests/guest/bpf.c`): XNU's two buffers, every `BIOC*` request, the filter machine and its
+  checks, the plain, extended and compressed headers, `select` and `kevent`. Android gives an
+  app no packet socket, so the packets are made again from what the guest's own sockets send and
+  receive: TCP with its connection's numbers, UDP and ping, on lo0 and en0. Shortcuts: nothing
+  of other apps or of the link (ARP, DHCP), no bare acknowledgements, no FIN of a socket that is
+  closed without `shutdown`; no frame is sent (`ENETDOWN`); the router's Ethernet address reads
+  as zeros. A deliberate deviation: configd finds no device, since its DHCP client would ask for
+  an address when the guest's is Android's.
 - **The processor set and each processor have one port** (`psettasks` found a second name
   for the same set): asking again gives the port someone holds, as on XNU. `psettasks`,
   `inspectinfo` and `ttyioctl` pass on a phone as an app.
@@ -253,7 +260,7 @@ prepared before this has the zero placeholder until fwprep rebuilds its registry
   - Still open: `SIOCGCONNINFO`'s TCP data (`CIAUX_TCP`) and its answer for a socket not
     connected (`tests/guest/network.c` wants the error); `TIOCSTAT` (control-T's status line),
     `TIOCUCNTL`; `DKIOCGETPROVISIONSTATUS`, `DKIOCGETPHYSICALEXTENT`, `DKIOCGETFIRMWAREPATH`,
-    `DKIOCGETTHROTTLEMASK`; the other `FSIOC_*`. BPF, `DIOC*` (pf) and PPP need what
+    `DKIOCGETTHROTTLEMASK`; the other `FSIOC_*`. `DIOC*` (pf) and PPP need what
     Android gives no app.
 - **Done: terminal ioctls** (`tests/guest/ttyioctl.c`, run on a phone as an app):
   `TIOCDRAIN`, `TIOCFLUSH`, `TIOCSTOP`/`TIOCSTART`, `TIOCOUTQ`, `TIOCSTI`, `TIOCNOTTY`,

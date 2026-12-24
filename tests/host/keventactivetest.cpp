@@ -59,6 +59,7 @@ namespace darwin {
 int err(int e) { return e; }
 }  // namespace darwin
 
+namespace bpf { int minor_of(int) { return -1; } int readable(int) { return -1; } }  // no capture device
 namespace trap {
 bool icmp_poll_err_is_readable(int) { return false; } int socket_event_error(int, bool) { return 0; }
 bool necp_has_route_watch() { return false; }

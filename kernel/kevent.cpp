@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "kevent.h"
+#include "bpf.h"
 
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -1649,6 +1650,12 @@ int apply(int kq, const Kev& c) {
           detach_knote(i);
           return d::EINVAL_;
         }
+        if (const int minor = S_ISSOCK(st.st_mode) ? bpf::minor_of(static_cast<int>(c.ident)) : -1; minor >= 0) {
+          if (c.filter != EVFILT_READ || bpf::readable(minor) < 0) {  // bpfkqfilter
+            detach_knote(i);
+            return c.filter != EVFILT_READ ? d::EINVAL_ : d::ENXIO_;
+          }
+        }
         if (c.filter == EVFILT_VNODE || S_ISREG(st.st_mode)) {
           vnode_watch(i, st);
           if (c.filter != EVFILT_VNODE) vnode_post(i, 0);
@@ -1954,6 +1961,7 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         }
       }
       if (k.kev.filter == EVFILT_WRITE) avail = send_space(fd);
+      else if (const int minor = bpf::minor_of(fd); minor >= 0) avail = bpf::readable(minor);
       // The end of a connection tells its error (so_error).
       if (k.kev.flags & EV_EOF) out->fflags = trap::socket_event_error(fd, pf.revents & POLLERR);
       out->data = avail;

@@ -47,6 +47,7 @@
 #include "../../kernel/network_route.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/route_socket.h"
+#include "../../kernel/capture.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/systm.h"
 #include "../../kernel/threads.h"
@@ -81,6 +82,13 @@ void logf(const char* fmt, ...) {
   va_end(ap);
   abort();
 }
+namespace bpf { bool listening() { return false; } }  // no capture device
+namespace capture::detail {
+void data(int, bool, const iovec*, int, long, const sockaddr*, socklen_t) {}
+void connecting(int, bool, const sockaddr*, socklen_t) {}
+void connected(int) {}
+void shut(int) {}
+}  // namespace capture::detail
 namespace path {
 const char* root() { return test_root.c_str(); }
 const char* shm_dir() { return test_root == "/" ? "/unused" : test_root.c_str(); }

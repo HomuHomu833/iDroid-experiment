@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A routing socket is a datagram socket with a name of its own that any process of the guest can
-// send to, so it hears messages wherever dup, fork and exec take it, and is gone with its last
-// descriptor. The numbers and layouts are of XNU bsd/net/route.h and bsd/net/if.h.
+// A routing socket is a named one (named_socket.h). The numbers and layouts are of XNU
+// bsd/net/route.h and bsd/net/if.h.
 // shortcut: routes are Android's, so a request to change them is acknowledged and changes none, and
 // multicast memberships are not told (RTM_NEWMADDR); both need a routing table of the guest's own.
 #include "route_socket.h"
@@ -14,7 +13,6 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
-#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <map>
@@ -23,6 +21,7 @@
 #include "darwin.h"
 #include "device_id.h"
 #include "if_settings.h"
+#include "named_socket.h"
 #include "proc.h"
 #include "shm.h"
 
@@ -43,23 +42,18 @@ struct Shared {
 Shared* g_shared;
 
 socklen_t name_of(uint32_t id, sockaddr_un& name) {
-  name = {};
-  name.sun_family = AF_UNIX;
-  const int n = snprintf(name.sun_path + 1, sizeof name.sun_path - 1, "%s%x.%x", kPrefix, g_shared->kernel, id);
-  return static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + n);
+  return named_socket::name_of(kPrefix, g_shared->kernel, id, name);
 }
-
-int datagram_socket() { return socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0); }
 
 // Forgets the sockets that are gone.
 void sweep() {
-  const int probe = datagram_socket();
+  const int probe = named_socket::sender();
   if (probe < 0) return;
   for (auto& s : g_shared->of) {
     sockaddr_un name;
     if (!s.id) continue;
     const socklen_t len = name_of(s.id, name);
-    if (connect(probe, reinterpret_cast<sockaddr*>(&name), len) && errno == ECONNREFUSED) {
+    if (named_socket::gone(probe, name, len)) {
       s.id = 0;
       --g_shared->count;
     }
@@ -70,7 +64,7 @@ void sweep() {
 // Sends to every socket but `except`.
 void deliver(int family, const void* message, size_t size, uint32_t except) {
   if (!g_shared || !g_shared->count.load(std::memory_order_relaxed)) return;
-  const int from = datagram_socket();
+  const int from = named_socket::sender();
   if (from < 0) return;
   {
     shm::Hold hold(g_shared->lock);
@@ -79,8 +73,7 @@ void deliver(int family, const void* message, size_t size, uint32_t except) {
       sockaddr_un name;
       const socklen_t len = name_of(s.id, name);
       // One with no room left misses it, as on XNU.
-      if (sendto(from, message, size, MSG_DONTWAIT | MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&name), len) < 0 &&
-          errno == ECONNREFUSED) {
+      if (!named_socket::send(from, name, len, message, size) && errno == ECONNREFUSED) {
         s.id = 0;
         --g_shared->count;
       }
@@ -293,6 +286,15 @@ int answer(std::vector<uint8_t>& m, int& family) {
 }
 }  // namespace
 
+bool to(int family, const uint8_t* dst, bool* lo, uint8_t* source) {
+  const std::vector<Route> routes = all(family);
+  const Route* r = lookup(routes, family == 2 ? 4 : 16, dst, nullptr, 0);
+  if (!r) return false;
+  *lo = r->lo;
+  memcpy(source, r->ifa, sizeof r->ifa);
+  return true;
+}
+
 // sysctl_dumpentry for each route, in the order rn_walktree comes by: by address, then interface it is
 // scoped to, and of one network the longest mask first.
 std::vector<uint8_t> dump(uint8_t family, int op, uint32_t flags) {
@@ -358,17 +360,11 @@ int open(int family) {
   return -ENOBUFS;
 }
 
-static bool own_name(int fd, sockaddr_un& name, socklen_t& len) {
-  len = sizeof name;
-  return !getsockname(fd, reinterpret_cast<sockaddr*>(&name), &len) && name.sun_family == AF_UNIX &&
-         len > offsetof(sockaddr_un, sun_path) + sizeof kPrefix && !name.sun_path[0] &&
-         !memcmp(name.sun_path + 1, kPrefix, sizeof kPrefix - 1);
-}
-
 bool is(int fd) {
   sockaddr_un name;
   socklen_t len;
-  return g_shared && g_shared->count.load(std::memory_order_relaxed) && own_name(fd, name, len);
+  return g_shared && g_shared->count.load(std::memory_order_relaxed) &&
+         named_socket::own_name(fd, kPrefix, name, len);
 }
 
 // Whether that socket hears of a family. One that is not listed, its creator being gone, does.
@@ -392,11 +388,9 @@ Sys write(int fd, const void* message, size_t size) {
   memcpy(packet.data() + 16, &pid, 4);
   sockaddr_un name;
   socklen_t len;
-  if (!own_name(fd, name, len)) return Sys::fail(d::EINVAL_);
+  if (!named_socket::own_name(fd, kPrefix, name, len)) return Sys::fail(d::EINVAL_);
   uint32_t kernel = 0, id = 0;
-  char text[sizeof name.sun_path] = {};
-  memcpy(text, name.sun_path + 1, len - offsetof(sockaddr_un, sun_path) - 1);
-  sscanf(text + sizeof kPrefix - 1, "%x.%x", &kernel, &id);
+  named_socket::parse(kPrefix, name, len, kernel, id);
 
   const bool silent = packet[3] == 0x11, get = silent || packet[3] == 4;  // RTM_GET_SILENT, RTM_GET
   int family = !get && size > 93 ? packet[93] : 0, error = 0;

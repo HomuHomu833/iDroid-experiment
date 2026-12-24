@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "bluetooth_audio.h"
+#include "capture.h"
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
@@ -688,6 +689,7 @@ ssize_t icmp_send_packet(int fd, const uint8_t* buf, size_t len, int flags,
     msg.msg_controllen = cbuf.size();
   }
   ssize_t r = sendmsg(fd, &msg, flags);
+  capture::data(fd, true, &iov, 1, r, dst, dst_len);
   if (r >= 0 && stripped_ip) return static_cast<ssize_t>(len);
   return r;
 }
@@ -971,6 +973,11 @@ ssize_t icmp_recv_packet(int fd, uint8_t* dst_buf, size_t dst_cap, int flags,
     raw[3] = 0;
     uint16_t csum = rfc1071_checksum(raw.data(), cap_icmp_len);
     memcpy(raw.data() + 2, &csum, 2);
+  }
+  if (!peek) {
+    const iovec whole{raw.data(), cap_icmp_len};
+    capture::data(fd, false, &whole, 1, static_cast<long>(cap_icmp_len), reinterpret_cast<sockaddr*>(&src_sa),
+                  msg.msg_namelen);
   }
   uint32_t local_ip = (ntohl(src_ip) >> 24) == 127 ? htonl(0x7f000001u) : net_ipv4_source();
   if (!local_ip) local_ip = htonl(0x7f000001u);
@@ -2010,6 +2017,46 @@ struct Address {
   }
 };
 
+}  // namespace
+
+// The Internet address and port the guest knows a host address by (capture.cpp), in Darwin's family
+bool guest_end(const sockaddr* host, socklen_t len, int* family, uint8_t* ip, uint16_t* port) {
+  Address a;
+  memcpy(&a.storage, host, std::min<size_t>(len, sizeof a.storage));
+  if (host->sa_family == AF_UNIX) {
+    const auto& un = reinterpret_cast<const sockaddr_un&>(a.storage);
+    const int lo = lo_port(un.sun_path, len > offsetof(sockaddr_un, sun_path) ? len - offsetof(sockaddr_un, sun_path) : 0);
+    if (lo < 0) return false;
+    *family = 2;
+    *port = htons(static_cast<uint16_t>(lo));
+    memcpy(ip, "\x7f\0\0\1", 4);
+    return true;
+  }
+  netif::to_guest(a.storage);
+  if (a.storage.ss_family == AF_INET) {
+    const auto& in = reinterpret_cast<const sockaddr_in&>(a.storage);
+    *family = 2;
+    *port = in.sin_port;
+    memcpy(ip, &in.sin_addr, 4);
+    return true;
+  }
+  if (a.storage.ss_family != AF_INET6) return false;
+  const auto& in6 = reinterpret_cast<const sockaddr_in6&>(a.storage);
+  const bool v4 = IN6_IS_ADDR_V4MAPPED(&in6.sin6_addr);
+  *family = v4 ? 2 : 30;
+  *port = in6.sin6_port;
+  memcpy(ip, in6.sin6_addr.s6_addr + (v4 ? 12 : 0), v4 ? 4 : 16);
+  return true;
+}
+
+// The port a private loopback socket is connected to (g_lo_peers), as guest_end's
+bool guest_peer(int fd, uint16_t* port) {
+  const int own = lo_bound_port(fd);
+  *port = own < 0 ? 0 : htons(g_lo_peers[own].load());
+  return *port;
+}
+
+namespace {
 // An IPv4 address as the dual-stack socket of an AF_MULTIPATH one takes it, and back.
 void map_ipv4(Address& a) {
   sockaddr_in in = reinterpret_cast<const sockaddr_in&>(a.storage);
@@ -2779,6 +2826,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
       r = sendmsg(fd, &msg, sflags);
       if (r < 0 && !h.name && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, sflags);
     }
+    capture::data(fd, true, iovs.data(), h.count, r, h.name ? peer.ptr() : nullptr, peer.len);
     return send_result(fd, peer, h.name != 0, dgram, r, size);
   }
   if (is_icmp_v4_fd(fd)) {
@@ -2826,7 +2874,8 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     msg.msg_controllen = control.size();
   }
   const bool icmp6_rx = is_icmp_v6_fd(fd);
-  if (icmp6_rx && !h.name) {
+  if ((icmp6_rx || bpf::listening()) && !h.name) {
+    peer.len = sizeof peer.storage;
     msg.msg_name = peer.ptr();
     msg.msg_namelen = peer.len;
   }
@@ -2866,6 +2915,8 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
       }
     }
   }
+  if (!(flags & MSG_PEEK))
+    capture::data(fd, false, iovs.data(), h.count, r, msg.msg_name ? peer.ptr() : nullptr, msg.msg_namelen);
   auto close_raw_rights = [&] {
     for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
       if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
@@ -3187,6 +3238,7 @@ Sys connect_socket(int fd, Address& dst) {
   if (!result.err || result.err == d::EINPROGRESS_) {
     tcp_endpoints::connected(fd);
     kevent::socket_connecting(fd);
+    capture::connecting(fd, !result.err, dst.ptr(), dst.len);
   } else kevent::socket_ready(fd);
   return result;
 }
@@ -3217,7 +3269,10 @@ Sys socket_error(int fd, const uint64_t* a) {
   socklen_t size = sizeof value;
   if (int held = take_socket_error(fd)) return option_result(a, held, n);
   if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &value, &size)) return Sys::fail(d::err(errno));
-  if (!value) tcp_endpoints::connected(fd);
+  if (!value) {
+    tcp_endpoints::connected(fd);
+    capture::connected(fd);
+  }
   return option_result(a, value ? d::err(value) : 0, n);
 }
 
@@ -5373,6 +5428,7 @@ Sys net_dgram_write(int fd, iovec* iov, int count) {
   constexpr int flags = MSG_DONTWAIT | MSG_NOSIGNAL;
   long r = sendmsg(fd, &msg, flags);
   if (r < 0 && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, flags);
+  capture::data(fd, true, iov, count, r);
   return sent(true, r);
 }
 
@@ -6027,12 +6083,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
             addr.len = icmp_peer_len;
           }
         } else {
-          const bool icmp6_rx = is_icmp_v6_fd(fd);
+          const bool icmp6_rx = is_icmp_v6_fd(fd), named = dst || icmp6_rx || bpf::listening();
           const int rflags = message_flags(a[3]);
           auto receive = [&] {
             return recvfrom(fd, reinterpret_cast<void*>(a[1]), a[2], rflags,
-                            (dst || icmp6_rx) ? addr.ptr() : nullptr,
-                            (dst || icmp6_rx) ? &addr.len : nullptr);
+                            named ? addr.ptr() : nullptr, named ? &addr.len : nullptr);
           };
           {
             threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
@@ -6046,6 +6101,8 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
               (void)copy_out(a[1], hdr8, 8);
             }
           }
+          const iovec part{reinterpret_cast<void*>(a[1]), a[2]};
+          if (!(rflags & MSG_PEEK)) capture::data(fd, false, &part, 1, r, named ? addr.ptr() : nullptr, addr.len);
         }
       } else {
         r = n == B_getpeername ? getpeername(fd, addr.ptr(), &addr.len)
@@ -6128,6 +6185,8 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         r = send();
         if (r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
       }
+      const iovec part{reinterpret_cast<void*>(a[1]), a[2]};
+      capture::data(fd, true, &part, 1, r, a[4] ? addr.ptr() : nullptr, addr.len);
       *out = e ? Sys::fail(e) : send_result(fd, addr, a[4] != 0, dgram, r, a[2]);
       return true;
     }
@@ -6183,7 +6242,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       *out = accept_socket(fd, a[1], a[2]);
       return true;
     }
-    case B_shutdown: *out = host(shutdown(fd, a[1])); return true;
+    case B_shutdown:
+      *out = host(shutdown(fd, a[1]));
+      if (!out->err && a[1] != SHUT_RD) capture::shut(fd);
+      return true;
     case B_getsockopt: case B_setsockopt:
       *out = socket_option(fd, a, n == B_getsockopt);
       return true;

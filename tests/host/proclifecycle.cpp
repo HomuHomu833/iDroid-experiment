@@ -24,6 +24,7 @@ namespace threads {
 void kevent_request(bool) {}
 void workloop_request(uint64_t, int32_t) {}
 }
+namespace bpf { int minor_of(int) { return -1; } int readable(int) { return -1; } }  // no capture device
 namespace trap {
 bool copy_out(uint64_t dst, const void* src, size_t n) {
   if (!dst) return false;

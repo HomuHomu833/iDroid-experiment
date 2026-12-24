@@ -641,6 +641,15 @@ const Entry kEntries[] = {
     {"vm.page_secluded_grab_for_iokit", {0}, [] { return i32(0); }, nullptr, On::kIos},
     {"vm.page_secluded_grab_for_iokit_success", {0}, [] { return i32(0); }, nullptr, On::kIos},
     {"net.inet.apn_fallback.enable", {0}, [] { return i32(1); }, nullptr, On::kIos},
+    // bsd/net/bpf.c. shortcut: read alone, though root sets all but the cap and the device count; keep them
+    // where bpf.cpp opens a device once a program does
+    {"debug.bpf_bufsize", {0}, [] { return i32(4096); }},
+    {"debug.bpf_maxbufsize", {0}, [] { return i32(0x80000); }},
+    {"debug.bpf_bufsize_cap", {0}, [] { return i32(32 << 20); }},
+    {"debug.bpf_maxdevices", {0}, [] { return i32(256); }},
+    {"debug.bpf_wantpktap", {0}, [] { return i32(!loader::is_macos()); }},
+    {"debug.bpf_debug", {0}, [] { return i32(0); }},
+    {"debug.bpf_hdr_comp_enable", {0}, [] { return i32(1); }},
     {"net.inet.apn_fallback.debug", {0}, [] { return i32(0); }, nullptr, On::kIos},
     {"vm.self_region_footprint", {0}, [] { return i32(g_self_region_footprint); }, self_region_footprint},
     {"vm.darkwake_mode", {0}, [] { return i32(g_darkwake_mode); }, darkwake_mode},
