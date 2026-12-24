@@ -76,6 +76,7 @@ int idroid::trap::pcbcount(int) { return 0; }
 int64_t idroid::sysv_ipc::shm_limit(int) { return 0; }
 idroid::trap::Sys idroid::sysv_ipc::shm_limit_rw(int, const uint64_t*) { return {}; }
 idroid::trap::Sys idroid::sysv_ipc::ipcs(Kind, const uint64_t*) { return {}; }
+idroid::trap::Sys idroid::trap::net_mib(const int*, unsigned, uint64_t, uint64_t) { return Sys::ok(); }
 // The mounts are bsd_fs.cpp's (tests/guest/vfsgeneric.c).
 idroid::trap::Sys idroid::trap::vfs_generic(VfsNode, const int*, unsigned, const uint64_t*) { return Sys::ok(); }
 idroid::trap::Sys idroid::trap::kctl_reg_list(const uint64_t*) { return Sys::ok(); }

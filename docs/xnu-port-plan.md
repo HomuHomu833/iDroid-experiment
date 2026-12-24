@@ -905,8 +905,15 @@ XNU's does, and `IPC_STAT` of a semaphore set shows `SEM_ALLOC` in the mode. Sho
 segments and 1024 attachments, whatever `shmmni` and `shmseg` are raised to; 128 semaphore sets of
 64, and `kern.sysv.sem*` cannot be changed; no `ipc-sysv-*` Seatbelt rule is asked.
 
-Left: a sysctl node by its own name (`sysctl vfs.generic`, `sysctl kern.sysv`), which lists what is
-under it.
+**Done: sysctl groups** (`tests/guest/sysctlgroups.c`): every name has a number for each of its
+parts, so a group (`kern.sysv`, `vfs.generic`, `hw`) has one too: `sysctl.name2oid`, `sysctl.name`
+and `sysctl.oidfmt` answer for it, and `sysctl.next` walks what is under it, which is how `sysctl`
+lists a group and `sysctl -a` everything. The numbers are XNU's where its headers give one; the
+rest count up from 100, as `OID_AUTO` does, but not to the same numbers. Numbers past a
+variable's are `EISDIR`. Only the names ikernel has are listed.
+
+Left: `sysctlnametomib` of a name no kernel has answers a number (a later write is kept), where XNU
+says `ENOENT`; `kern.proc`, `net.routetable` and the other groups that take arguments have no name.
 
 ## Android compatibility
 

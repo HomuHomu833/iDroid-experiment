@@ -20,7 +20,10 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
+#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "bluetooth.h"
@@ -83,7 +86,7 @@ enum Who { kAny, kRead, kRoot, kAnybody };
 
 struct Entry {
   const char* name;
-  int oid[4];  // CTL_* numbers for the classic MIBs; {0} -> synthetic OID from the index
+  int oid[4];  // the numbers of its parts, or {0}: those of kNumbers, or any (places())
   Getter get;
   // Names whose handler reads the new value (XNU SYSCTL_PROC): the call's arguments, oldp at a[2].
   Sys (*rw)(const uint64_t* a) = nullptr;
@@ -614,6 +617,11 @@ template <int which>
 Sys shm_limit_rw(const uint64_t* a) { return sysv_ipc::shm_limit_rw(which, a); }
 template <sysv_ipc::Kind kind>
 Sys ipcs(const uint64_t* a) { return sysv_ipc::ipcs(kind, a); }
+
+Sys if_count(const uint64_t* a) {
+  constexpr int kOid[] = {4, 18, 0, 1, 1};  // IFMIB_IFCOUNT (bsd/net/if_mib.h)
+  return net_mib(kOid, 5, a[2], a[3]);
+}
 
 // Of vfs.generic (trap.h).
 template <VfsNode node>
@@ -1394,11 +1402,11 @@ const Entry kEntries[] = {
     num("kern.hv_support", 0, kRead, T::kI32, On::kMac),  // no Hypervisor.framework here
     num("net.necp.pass_loopback", 1, kRoot),
     num("vm.shared_region_trace_level", 1, kRoot),
+    {"net.link.generic.system.ifcount", {0}, [] { return i32(0); }, if_count},
     num("net.filter_state", kRead, [] { return str(""); }),  // no packet filter
 };
 constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
 static_assert(kCount <= sizeof(Shared::numbers) / sizeof(Written));
-constexpr int kSyntheticBase = 0x1000;  // OIDs {kSyntheticBase + index}
 
 bool entry_visible(const Entry& e) {
   if (e.on != On::kBoth && (e.on == On::kMac) != loader::is_macos()) return false;
@@ -1412,47 +1420,116 @@ const Entry* by_name(const char* n, size_t len) {
   return nullptr;
 }
 
-// A name only the other platform's kernel has: ENOENT, for a write too.
-bool other_platform(const char* n, size_t len) {
-  for (const auto& e : kEntries)
-    if (e.on != On::kBoth && strlen(e.name) == len && memcmp(e.name, n, len) == 0) return !entry_visible(e);
-  return false;
+// The numbers XNU gives parts of its names, where kEntries has none: bsd/sys/sysctl.h (CTL_*,
+// KERN_*, KIPC_*, HW_*), the protocol families and protocols of net, bsd/net/{if_mib,if_types,necp}.h,
+// bsd/netinet*/*_var.h and {tcp,udp,icmp6}*.h, bsd/netkey/key_var.h, bsd/netinet6/ipsec.h.
+constexpr struct { const char* name; int number; } kNumbers[] = {
+    {"sysctl", 0}, {"kern", 1}, {"vm", 2}, {"vfs", 3}, {"net", 4}, {"debug", 5}, {"hw", 6}, {"machdep", 7},
+    {"kern.ipc", 32}, {"kern.ipc.maxsockbuf", 1}, {"kern.ipc.mbstat", 8}, {"kern.sysv", 42},
+    {"kern.rage_vnode", 68}, {"kern.check_openevt", 70}, {"hw.activecpu", 25}, {"hw.target", 26},
+    {"hw.product", 27}, {"vfs.generic", 0}, {"net.local", 1}, {"net.local.stream", 1}, {"net.local.dgram", 2},
+    {"net.inet", 2}, {"net.inet.ip", 0}, {"net.inet.ip.portrange", 0}, {"net.inet.ip.forwarding", 1},
+    {"net.inet.icmp", 1}, {"net.inet.igmp", 2}, {"net.inet.tcp", 6}, {"net.inet.tcp.mssdflt", 3},
+    {"net.inet.tcp.keepidle", 6}, {"net.inet.tcp.keepintvl", 7}, {"net.inet.tcp.sendspace", 8},
+    {"net.inet.tcp.recvspace", 9}, {"net.inet.tcp.keepinit", 10}, {"net.inet.tcp.v6mssdflt", 13},
+    {"net.inet.udp", 17}, {"net.inet.udp.maxdgram", 3}, {"net.inet.ipsec", 51}, {"net.inet.ipsec.stats", 1},
+    {"net.inet.raw", 255}, {"net.link", 18}, {"net.link.generic", 0}, {"net.link.generic.system", 1},
+    {"net.link.generic.system.ifcount", 1}, {"net.link.ether", 6}, {"net.link.ether.inet", 2}, {"net.key", 29},
+    {"net.key.blockacq_count", 7}, {"net.key.prefered_oldsa", 12}, {"net.key.natt_keepalive_interval", 13},
+    {"net.key.pfkeystat", 14}, {"net.inet6", 30}, {"net.inet6.ip6", 41}, {"net.inet6.ip6.forwarding", 1},
+    {"net.inet6.ipsec6", 50}, {"net.inet6.ipsec6.stats", 1}, {"net.inet6.icmp6", 58},
+    {"net.inet6.icmp6.nd6_debug", 18}, {"net.systm", 32}, {"net.necp.drop_all_level", 1},
+    {"net.necp.pass_loopback", 3},
+};
+
+// Where an entry is in the tree of names: a number for each part of its own. A group (kern,
+// vfs.generic) is what the entries under it have in common.
+struct Place {
+  int oid[8];
+  unsigned n;
+  const Entry* entry;
+};
+bool before(const Place& p, const int* oid, unsigned n) {
+  return std::lexicographical_compare(p.oid, p.oid + p.n, oid, oid + n);
+}
+unsigned parts_of(std::string_view name) { return static_cast<unsigned>(std::count(name.begin(), name.end(), '.')) + 1; }
+
+// Every entry's place, in the order of the numbers. A part with no number of its own gets one
+// from 100 on (OID_AUTO_START), in the order of kEntries: not XNU's, which no program can know.
+const std::vector<Place>& places() {
+  static const std::vector<Place> all = [] {
+    std::map<std::string_view, int> numbers;           // by the name up to a part
+    std::set<std::pair<std::string_view, int>> taken;  // under a group
+    auto group_of = [](std::string_view name) {
+      const size_t dot = name.rfind('.');
+      return name.substr(0, dot == name.npos ? 0 : dot);
+    };
+    auto give = [&](std::string_view name, int number) {
+      if (numbers.emplace(name, number).second) taken.emplace(group_of(name), number);
+    };
+    auto each_part = [](const Entry& e, auto&& f) {
+      const std::string_view name(e.name);
+      size_t end = 0;
+      for (unsigned i = 0; end != name.npos; ++i) {
+        end = name.find('.', end ? end + 1 : 0);
+        f(i, name.substr(0, end));
+      }
+    };
+    for (const auto& k : kNumbers) give(k.name, k.number);
+    for (const auto& e : kEntries)
+      if (e.oid[0]) each_part(e, [&](unsigned i, std::string_view name) { give(name, e.oid[i]); });
+    std::map<std::string_view, int> last;
+    std::vector<Place> out;
+    for (const auto& e : kEntries) {
+      Place p{{}, 0, &e};
+      each_part(e, [&](unsigned i, std::string_view name) {
+        if (!numbers.count(name)) {
+          int& next = last.emplace(group_of(name), 100).first->second;
+          while (taken.count({group_of(name), next})) ++next;
+          give(name, next);
+        }
+        p.oid[i] = numbers[name];
+        p.n = i + 1;
+      });
+      out.push_back(p);
+    }
+    std::sort(out.begin(), out.end(), [](const Place& a, const Place& b) { return before(a, b.oid, b.n); });
+    return out;
+  }();
+  return all;
+}
+
+// The first visible entry after `oid`, which may be a group's: those under it come after it.
+const Place* place_after(const int* oid, unsigned n) {
+  const auto& all = places();
+  for (auto p = std::lower_bound(all.begin(), all.end(), n, [&](const Place& x, unsigned) { return before(x, oid, n); });
+       p != all.end(); ++p)
+    if (entry_visible(*p->entry) && !(p->n == n && std::equal(oid, oid + n, p->oid))) return &*p;
+  return nullptr;
 }
 
 const Entry* by_oid(const int* oid, unsigned n) {
-  if (n == 1 && oid[0] >= kSyntheticBase && oid[0] < kSyntheticBase + kCount) {
-    const Entry& e = kEntries[oid[0] - kSyntheticBase];
-    return entry_visible(e) ? &e : nullptr;
+  const auto& all = places();
+  auto p = std::lower_bound(all.begin(), all.end(), n, [&](const Place& x, unsigned) { return before(x, oid, n); });
+  const bool found = p != all.end() && p->n == n && std::equal(oid, oid + n, p->oid);
+  return found && entry_visible(*p->entry) ? p->entry : nullptr;
+}
+
+// An entry in the group `oid`, if that is a group this system has.
+const Entry* in_group(const int* oid, unsigned n) {
+  const Place* p = place_after(oid, n);
+  return p && p->n > n && std::equal(oid, oid + n, p->oid) ? p->entry : nullptr;
+}
+
+// The place of the entry or the first entry of the group called `name`. Null: this system has none,
+// and *known says whether the other platform or another CPU does.
+const Place* place_of(std::string_view name, bool* known) {
+  *known = false;
+  for (const Place& p : places()) {
+    if (strncmp(p.entry->name, name.data(), name.size()) || !strchr(".", p.entry->name[name.size()])) continue;
+    *known = true;
+    if (entry_visible(*p.entry)) return &p;
   }
-  if (n == 4) {
-    for (const auto& e : kEntries)
-      if (e.oid[3] && !memcmp(e.oid, oid, sizeof e.oid)) return entry_visible(e) ? &e : nullptr;
-    return nullptr;
-  }
-  if (n == 3) {
-    for (const auto& e : kEntries)
-      if (e.oid[2] && !e.oid[3] && !memcmp(e.oid, oid, 3 * sizeof *oid)) return entry_visible(e) ? &e : nullptr;
-    return nullptr;
-  }
-  if (n != 2) return nullptr;
-  static const struct OidTable {
-    const Entry* tbl[10][128]{};
-    OidTable() {
-      for (const auto& e : kEntries) {
-        if (!e.oid[2] && !e.oid[3] && e.oid[0] > 0 && e.oid[0] < 10 && e.oid[1] >= 0 && e.oid[1] < 128 &&
-            !tbl[e.oid[0]][e.oid[1]]) {
-          tbl[e.oid[0]][e.oid[1]] = &e;
-        }
-      }
-    }
-  } kOidTable;
-  if (oid[0] > 0 && oid[0] < 10 && oid[1] >= 0 && oid[1] < 128) {
-    const Entry* e = kOidTable.tbl[oid[0]][oid[1]];
-    return (e && entry_visible(*e)) ? e : nullptr;
-  }
-  for (const auto& e : kEntries)
-    if (!e.oid[2] && !e.oid[3] && e.oid[0] == oid[0] && e.oid[1] == oid[1])
-      return entry_visible(e) ? &e : nullptr;
   return nullptr;
 }
 
@@ -1497,8 +1574,6 @@ Sys read_value(const Value& v, uint64_t oldp, uint64_t oldlenp) {
 // that a later read returns them.
 struct Dyn { char name[96]; uint8_t val[256]; uint32_t len; bool set; };
 constexpr int kDynBase = 0x2000;  // OIDs {kDynBase + index} for these
-constexpr char kIfCountName[] = "net.link.generic.system.ifcount";
-constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
 constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
 constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dyn)
 constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
@@ -1760,18 +1835,31 @@ Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
   return Sys::ok();
 }
 
-// sysctl.name ({0, 1, oid...}) and sysctl.oidfmt ({0, 4, oid...}) of a variable ikernel
-// has, written in pieces as XNU writes them (sysctl_reply.h write_pieces).
+// sysctl.name ({0, 1, oid...}) and sysctl.oidfmt ({0, 4, oid...}) of a variable or a group
+// ikernel has, written in pieces as XNU writes them (sysctl_reply.h write_pieces).
 Sys oid_meta(int which, const int* oid, unsigned n, uint64_t oldp, uint64_t oldlenp) {
   const Entry* e = by_oid(oid, n);
-  if (!e) return Sys::fail(d::ENOENT_);
   sysctl_detail::Piece pieces[2 * 12 + 1];  // CTL_MAXNAME (12) components, the dots, the NUL
-  size_t count = 0;
+  size_t count = 0, len = 0;
+  char name[256 + 12 * 12];
   uint32_t kind = 0;
   if (which == 1) {
-    // The dotted name, which sysctl(8) prints.
-    count = sysctl_detail::name_pieces(e->name, pieces, sizeof pieces / sizeof *pieces);
-    if (!count) return Sys::fail(d::ENOENT_);
+    // The dotted name, which sysctl(8) prints: as far as there is one, then the numbers left.
+    unsigned known = n;
+    while (known && !(e = by_oid(oid, known)) && !(e = in_group(oid, known))) --known;
+    size_t end = 0;
+    for (unsigned i = 0; i < known; ++i) end += strcspn(e->name + end + (i != 0), ".") + (i != 0);
+    len = snprintf(name, sizeof name, "%.*s", static_cast<int>(end), known ? e->name : "");
+    for (; known < n; ++known) len += snprintf(name + len, sizeof name - len, len ? ".%d" : "%d", oid[known]);
+    count = sysctl_detail::name_pieces(name, pieces, sizeof pieces / sizeof *pieces);
+  } else if (!e) {
+    if (!in_group(oid, n)) {
+      while (n && !by_oid(oid, n)) --n;
+      return Sys::fail(n ? d::EISDIR_ : d::ENOENT_);  // numbers past a variable's
+    }
+    kind = 0xc0000001u;  // CTLFLAG_RW, CTLTYPE_NODE
+    pieces[count++] = {&kind, sizeof kind};
+    pieces[count++] = {"N", 2};
   } else {
     // The kind (CTLFLAG_RD | the CTLTYPE of the value given), then the format and its
     // NUL, which sysctl(8) reads before the value.
@@ -1921,9 +2009,6 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     }
     if (nl == sizeof(kProcNativeName) - 1 && !memcmp(nm, kProcNativeName, nl))
       return reply_oid(&kProcNative, sizeof kProcNative);
-    if (nl == sizeof(kIfCountName) - 1 && !memcmp(nm, kIfCountName, nl)) {
-      return reply_oid(kIfCountOid, sizeof kIfCountOid);
-    }
     if (nl == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, nl)) {
       int oid = kResolve4Oid;
       return reply_oid(&oid, sizeof oid);
@@ -1944,9 +2029,13 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       int oid = kLocationWaitOid;
       return reply_oid(&oid, sizeof oid);
     }
-    const Entry* e = by_name(nm, nl);
+    if (nl && nm[nl - 1] == '.') --nl;
+    bool known = true;
+    const std::string_view wanted(nm, nl);
+    const Place* place = nl ? place_of(wanted, &known) : nullptr;
     ILOG(kTrap, "  name2oid %.*s", static_cast<int>(nl), nm);
-    if (!e && nl < sizeof g_dyn[0].name && !other_platform(nm, nl)) {
+    if (place) return reply_oid(place->oid, parts_of(wanted) * sizeof(int));
+    if (!known && nl < sizeof g_dyn[0].name) {
       // Unknown: an OID that reads ENOENT until the guest writes a value.
       Dyn* dv = dyn_find(nm, nl);
       if (!dv && g_ndyn < 64) {
@@ -1960,13 +2049,16 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
         return reply_oid(&oid, sizeof oid);
       }
     }
-    if (!e) {
-      ILOG(kMissing, "sysctl name2oid %.*s", static_cast<int>(nl), nm);
-      return Sys::fail(d::ENOENT_);
-    }
-    if (e->oid[0]) return reply_oid(e->oid, (e->oid[3] ? 4 : e->oid[2] ? 3 : 2) * sizeof(int));
-    const int oid = kSyntheticBase + static_cast<int>(e - kEntries);
-    return reply_oid(&oid, sizeof oid);
+    ILOG(kMissing, "sysctl name2oid %.*s", static_cast<int>(nl), nm);
+    return Sys::fail(d::ENOENT_);
+  }
+  if (n >= 2 && name[0] == 0 && name[1] == 2) {
+    // sysctl.next: the variable after one, or the first of a group, which sysctl(8) lists them by.
+    const Place* next = place_after(name + 2, n - 2);
+    if (!next) return Sys::fail(d::ENOENT_);
+    const sysctl_detail::Piece oid{next->oid, next->n * sizeof(int)};
+    const int e = sysctl_detail::write_pieces(a[2], a[3], &oid, 1, copy_in, copy_out);
+    return e ? Sys::fail(e) : Sys::ok();
   }
   if (n >= 3 && name[0] == 0 && (name[1] == 1 || name[1] == 4))
     return oid_meta(name[1], name + 2, n - 2, a[2], a[3]);
@@ -2013,7 +2105,8 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       return Sys::ok();
     }
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
-    return Sys::fail(d::ENOENT_);
+    while (n && !by_oid(name, n)) --n;
+    return Sys::fail(n ? d::EISDIR_ : d::ENOENT_);  // numbers past a variable's
   }
   if (e->rw) return e->rw(a);
   if (e->who != kAny) return number(*e, a, shared()->numbers[e - kEntries]);
@@ -2028,8 +2121,6 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
   if (nlen > kMaxName) return Sys::fail(d::ENAMETOOLONG_);
   char nm[kMaxName + 1] = {};
   if (nlen && (!a[0] || !copy_in(nm, a[0], nlen))) return Sys::fail(d::EFAULT_);
-  if (a[1] == sizeof(kIfCountName) - 1 && !memcmp(nm, kIfCountName, a[1]))
-    return net_mib(kIfCountOid, 5, a[2], a[3]);
   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
   if (a[1] == sizeof(kDns4Name) - 1 && !memcmp(nm, kDns4Name, a[1])) return dns4(a);
   if (a[1] == sizeof(kProcCpuTypeName) - 1 && !memcmp(nm, kProcCpuTypeName, a[1]))
@@ -2044,7 +2135,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return location_value(a, true, c.th);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
-    if (other_platform(nm, a[1])) return Sys::fail(d::ENOENT_);
+    bool known = false;
+    if (place_of({nm, static_cast<size_t>(a[1])}, &known) || known) return Sys::fail(d::ENOENT_);  // (a group too)
     Dyn* dv = dyn_find(nm, a[1]);
     if (a[4] && a[1] < sizeof g_dyn[0].name) {  // a write: remember it
       uint32_t dlen = static_cast<uint32_t>(a[5] < sizeof dv->val ? a[5] : sizeof dv->val);
@@ -2074,6 +2166,7 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
 }
 
 void init_boot_session_uuid() {
+  places();  // before the first fork: every process has it
   if (g_boot_session_uuid[0]) return;
   uint8_t b[16]{};
   if (getrandom(b, sizeof b, 0) != static_cast<ssize_t>(sizeof b)) {
