@@ -78,7 +78,7 @@
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
-#include "sysv_sem.h"
+#include "sysv_ipc.h"
 #include "systm.h"
 #include "threads.h"
 #include "ipc.h"
@@ -5372,9 +5372,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(msync(reinterpret_cast<void*>(addr), len, how));
     }
 
-    case B_semget: return sysv_sem::get(a[0], a[1], a[2]);
-    case B_semctl: return sysv_sem::control(a[0], a[1], a[2], a[3]);
-    case B_semop: return sysv_sem::operate(a[0], a[1], a[2]);
+    case B_semget: case B_semctl: case B_semop: case B_semsys:
+    case B_shmget: case B_shmat: case B_shmdt: case B_shmctl: case B_shmsys:
+    case B_msgget: case B_msgctl: case B_msgsys:
+    case B_msgsnd: case B_msgsnd_nocancel: case B_msgrcv: case B_msgrcv_nocancel:
+      return sysv_ipc::call(n, a);
     case B_getpid: return Sys::ok(static_cast<uint64_t>(proc::self_pid()));
     case B_setprivexec: {
       // XNU kern_prot.c: a per-process flag returning its previous value.

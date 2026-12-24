@@ -55,6 +55,7 @@
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
+#include "sysv_ipc.h"
 #include "sysv_sem.h"
 #include "threads.h"
 #include "vm.h"
@@ -423,6 +424,7 @@ void release_slot(Proc& p) {
 // or task slot. A reaper repeats this cleanup if a process died in it.
 void release_process_state(int32_t pid) {
   sysv_sem::release(pid);
+  sysv_ipc::release(pid);
   iokit::release_process(pid);
 }
 
@@ -3454,6 +3456,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (spawn_proc_type) g_proc_type = spawn_proc_type;
   trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
+  sysv_ipc::release(self().pid);
   exec_image_impl(gpath, gpath, argv, envp, setexec);
 }
 
@@ -3520,9 +3523,11 @@ trap::Sys fork() {
     fork_wakes.bump();
   }
   fork_wakes.send();
+  sysv_ipc::fork(self().pid, pid);
   pid_t host = fork_guest();
   if (host < 0) {
     int e = errno;
+    sysv_ipc::release(pid);
     discard_child(pslot, slot, pid);
     return trap::Sys::fail(d::err(e));
   }
@@ -3575,6 +3580,7 @@ static void prepare_exec_replace() {
   trap::reset_sync_after_fork();
   trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
+  sysv_ipc::release(self().pid);
 }
 
 // execve(path, argv, envp)

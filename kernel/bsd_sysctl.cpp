@@ -40,6 +40,7 @@
 #include "sensors.h"
 #include "signals.h"
 #include "sysctl_reply.h"
+#include "sysv_ipc.h"
 #include "threads.h"
 #include "trap.h"
 #include "vm.h"
@@ -606,6 +607,14 @@ Sys self_region_info_flags(const uint64_t* a) {
   return rw_int(g_region_flags, a, [](int32_t v) { return v == 0 || v == 1; }, true);
 }
 
+// kern.sysv's (sysv_ipc.h).
+template <int which>
+Value shm_limit() { return i64(sysv_ipc::shm_limit(which)); }
+template <int which>
+Sys shm_limit_rw(const uint64_t* a) { return sysv_ipc::shm_limit_rw(which, a); }
+template <sysv_ipc::Kind kind>
+Sys ipcs(const uint64_t* a) { return sysv_ipc::ipcs(kind, a); }
+
 // Of vfs.generic (trap.h).
 template <VfsNode node>
 Sys vfs_node(const uint64_t* a) { return vfs_generic(node, nullptr, 0, a); }
@@ -734,17 +743,20 @@ const Entry kEntries[] = {
     {"vm.enforce_shared_cache_dir", {0}, [] { return i32(0); }, nullptr, On::kMac},
     {"vm.shared_region_control", {0}, [] { return i32(0); }, nullptr, On::kMac},
     // System V IPC limits (XNU bsd/sys/sem_internal.h: 1 MiB of 12-byte semaphores;
-    // bsd/kern/sysv_shm.c DEFAULT_SHM*).
+    // the rest: sysv_ipc.cpp).
     {"kern.sysv.semmni", {0}, [] { return i32(87381); }, nullptr, On::kMac},
     {"kern.sysv.semmns", {0}, [] { return i32(87381); }, nullptr, On::kMac},
     {"kern.sysv.semmnu", {0}, [] { return i32(87381); }, nullptr, On::kMac},
     {"kern.sysv.semmsl", {0}, [] { return i32(87381); }, nullptr, On::kMac},
     {"kern.sysv.semume", {0}, [] { return i32(10); }, nullptr, On::kMac},
-    {"kern.sysv.shmmax", {0}, [] { return i64(4 * 1024 * 1024); }, nullptr, On::kMac},
-    {"kern.sysv.shmmin", {0}, [] { return i64(1); }, nullptr, On::kMac},
-    {"kern.sysv.shmmni", {0}, [] { return i64(32); }, nullptr, On::kMac},
-    {"kern.sysv.shmseg", {0}, [] { return i64(8); }, nullptr, On::kMac},
-    {"kern.sysv.shmall", {0}, [] { return i64(1024); }, nullptr, On::kMac},
+    {"kern.sysv.shmmax", {0}, shm_limit<0>, shm_limit_rw<0>, On::kMac, kRoot},
+    {"kern.sysv.shmmin", {0}, shm_limit<1>, shm_limit_rw<1>, On::kMac, kRoot},
+    {"kern.sysv.shmmni", {0}, shm_limit<2>, shm_limit_rw<2>, On::kMac, kRoot},
+    {"kern.sysv.shmseg", {0}, shm_limit<3>, shm_limit_rw<3>, On::kMac, kRoot},
+    {"kern.sysv.shmall", {0}, shm_limit<4>, shm_limit_rw<4>, On::kMac, kRoot},
+    {"kern.sysv.ipcs.shm", {0}, [] { return Value{T::kOpaque}; }, ipcs<sysv_ipc::Kind::kShm>, On::kMac, kAnybody},
+    {"kern.sysv.ipcs.sem", {0}, [] { return Value{T::kOpaque}; }, ipcs<sysv_ipc::Kind::kSem>, On::kMac, kAnybody},
+    {"kern.sysv.ipcs.msg", {0}, [] { return Value{T::kOpaque}; }, ipcs<sysv_ipc::Kind::kMsg>, On::kMac, kAnybody},
     // CONFIG_JETSAM and CONFIG_FREEZE: an iPhone's only (XNU bsd/kern/kern_memorystatus.c and
     // kern_memorystatus_freeze.c). Nothing is frozen here: every count is 0, and the share of
     // frozen processes used again is 100 with none frozen (calculate_thaw_percentage).
@@ -1775,6 +1787,9 @@ Sys oid_meta(int which, const int* oid, unsigned n, uint64_t oldp, uint64_t oldl
         if (!strcmp(e->name, "kern.clockrate")) format = "S,clockinfo";
         if (!strncmp(e->name, "hw.cache", 8)) format = "Q";
         if (!strcmp(e->name, "vfs.generic.vfsidlist")) format = "S,fsid";
+        if (!strcmp(e->name, "kern.sysv.ipcs.shm")) format = "S,IPCS_shm_command";
+        if (!strcmp(e->name, "kern.sysv.ipcs.sem")) format = "S,IPCS_sem_command";
+        if (!strcmp(e->name, "kern.sysv.ipcs.msg")) format = "S,IPCS_msg_command";
         break;
     }
     kind = 0x80000000u | type;  // CTLFLAG_RD

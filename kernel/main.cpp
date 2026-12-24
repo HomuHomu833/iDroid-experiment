@@ -49,6 +49,7 @@
 #include "iokit.h"
 #include "sandbox.h"
 #include "shm.h"
+#include "sysv_ipc.h"
 #include "sysv_sem.h"
 #include "systm.h"
 #include "proc.h"
@@ -394,6 +395,7 @@ int main(int argc, char** argv) {
   ipc::init(first_pid);
   proc::init_first(first_pid);
   sysv_sem::init();
+  if (identity::mac()) sysv_ipc::init();
   proc::load_tweak_daemons();
   fileport::init();
   systm::init();  // before the first fork: shared PF_SYSTEM socket records

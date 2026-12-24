@@ -408,7 +408,7 @@ release iPhone's and a release Mac's kernel do not share come from evaluating th
 and the other answers `ENOENT`, to a write too. Added: macOS's core dump, System V limit and code
 signing names, iOS's freezer, secluded memory and phantom cache ones. This hides
 `vm.malloc_ranges` from macOS mode and `kern.osproductversioncompat` from iOS. Not there yet:
-`kern.procargs`, `kern.sysv.ipcs.*`, `net.*.pcblist64`, `debug.iokit_statistics`,
+`kern.procargs`, `net.*.pcblist64`, `debug.iokit_statistics`,
 `net.link.generic.system.dlil_input_sanity_check` and `kern.coredump_encryption_key` (macOS).
 Every public `fcntl` command has an answer; one XNU does not know is the file system's `ENOTTY`,
 or `EBADF` off a file. File leases are macOS's alone. Shortcuts: `F_LOG2PHYS` has the host's
@@ -572,9 +572,7 @@ so a write that fails while the writer blocks it lands on another thread, where 
 signal the writer alone. The write itself was not found. Tests: `fixedcalls`,
 `spawnpolicy`, `auditsession` (its sessions in macOS mode). Not boot-tested.
 
-Syscalls: in macOS mode
-SysV message queues and shared memory (`msg*`, `shm*`; semaphores are done upstream, #3635;
-on iOS all of SysV IPC, `vfork` and `nfssvc` are `nosys`, done). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
+Syscalls: SysV IPC is done (below). fcntl: `F_LOG2PHYS*`, `F_CHKCLEAN`, `F_GETPROTECTIONLEVEL`,
 `F_GETSIGSINFO` (dyld, check its use), `F_SETLEASE`/`F_GETLEASE`, `F_TRANSFEREXTENTS`.
 AIO completion by kevent: XNU's `aio_*` accept `SIGEV_KEVENT` (4) and post an
 `EVFILT_AIO` event to the given kqueue (`kern_aio.c`); a knote user space registers itself
@@ -781,8 +779,8 @@ The 81 BSD syscalls, grouped, most likely blockers first:
 2. **Old filesystem calls still used by Unix tools:** `getdirentries`, `getdirentriesattr`,
    `exchangedata`, `searchfs`, `copyfile`, `delete`, `undelete`, `revoke`, `chroot`,
    `fhopen`, `getfh`, `fs_snapshot`, `__mac_getfsstat`, `__mac_mount`, `quotactl`, `acct`.
-3. **SysV IPC:** `sem*`, `msg*`, `shm*`, `semsys`, `msgsys`, `shmsys`. Android apps cannot
-   use host SysV IPC (SELinux), so build them on the shared arena.
+3. **SysV IPC:** `sem*`, `msg*`, `shm*`, `semsys`, `msgsys`, `shmsys`. Done, on the shared
+   arena: Android apps cannot use host SysV IPC (SELinux).
 4. **Time:** `adjtime`, `ntp_adjtime`, `ntp_gettime`, `__mach_bridge_remote_time`.
 5. **Memory:** `mlockall`, `munlockall`, `vm_pressure_monitor`, `mremap_encrypted`,
    `map_with_linking_np`, `shared_region_map_and_slide_2_np` (check whether dyld reaches
@@ -885,7 +883,7 @@ answer. 218 names were added, their neighbours among them: the TCP tunables, `ke
 range. Older rows still accept any write and ignore it. Defaults come from the published source;
 about 50 names (`net.inet.tcp.rbbr_*`, `vm.compressor.swapper.wakeups.*`, ...) are only in the shipped
 kernel, so they stay unanswered. Shortcut: a tunable is kept, while Android's kernel does the work
-its own way. Left: `kern.skywalk.*` lists, `net.aop.*`, `kern.sysv.ipcs.*`, `kern.memacct`, live vnode counts, `kern.procname`,
+its own way. Left: `kern.skywalk.*` lists, `net.aop.*`, `kern.memacct`, live vnode counts, `kern.procname`,
 the wake, boot and shutdown reasons, and netstat's `igmp`, `mld` and `mcast` lists.
 
 **Done: `vfs.generic`** (`tests/guest/vfsgeneric.c`; `vfs_generic` in `kernel/bsd_fs.cpp`): the file
@@ -896,6 +894,19 @@ both statfs forms and the unmount, which ejects a disk image's volume as `unmoun
 it is root's alone, and finds no root volume. Shortcuts: `VFS_CTL_QUERY` of an apfs volume, whose
 driver is not published, always finds nothing wrong; hfs, msdos, autofs and smbfs, which a Mac
 loads as drivers, are not listed; `vfs.<file system>` nodes (`vfs_sysctl_node`) are not there.
+
+**Done: macOS's System V IPC** (`tests/guest/sysvipc.c`; `kernel/sysv_ipc.cpp`, with the semaphores
+of `kernel/sysv_sem.cpp`): shared memory and message queues beside the semaphores that were there,
+the calls that take the others by number (`shmsys`, `msgsys`, `semsys`), `kern.sysv.shm*` with
+its writes, and `kern.sysv.ipcs.*`, which `ipcs` reads. An iPhone's kernel has none of it: `SIGSYS`
+and `ENOENT`, as before. A segment is a file of this boot's, shared by who attaches it; a fork is
+attached as its parent is, an exec and an end let go. `semop` now takes at most 5 operations, as
+XNU's does, and `IPC_STAT` of a semaphore set shows `SEM_ALLOC` in the mode. Shortcuts: at most 256
+segments and 1024 attachments, whatever `shmmni` and `shmseg` are raised to; 128 semaphore sets of
+64, and `kern.sysv.sem*` cannot be changed; no `ipc-sysv-*` Seatbelt rule is asked.
+
+Left: a sysctl node by its own name (`sysctl vfs.generic`, `sysctl kern.sysv`), which lists what is
+under it.
 
 ## Android compatibility
 

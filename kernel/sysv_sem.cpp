@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <ctime>
 
 #include "darwin.h"
@@ -16,7 +17,8 @@ namespace idroid::sysv_sem {
 namespace {
 namespace d = darwin;
 using trap::Sys;
-constexpr int kSets = 128, kSems = 64, kOps = 32, kMax = 32767;
+constexpr int kSets = 128, kSems = 64, kOps = 5 /*SEMOPM*/, kMax = 32767;
+constexpr uint16_t kAllocated = 01000;  // SEM_ALLOC, which IPC_STAT shows with the mode
 constexpr int kCreate = 01000, kExclusive = 02000, kNowait = 04000, kUndo = 010000;
 constexpr int kRemoved = 90, kTooBig = 7, kBadIndex = 27;
 enum Command { Remove, Set, Stat, GetNcnt, GetPid, GetVal, GetAll, GetZcnt, SetVal, SetAll };
@@ -37,7 +39,7 @@ struct Info {
   int32_t unused[5];
 };
 #pragma pack(pop)
-static_assert(sizeof(Op) == 6 && sizeof(Info) == 72 && offsetof(Info, operation) == 32);
+static_assert(sizeof(Op) == 6 && sizeof(Info) == kInfoSize && offsetof(Info, operation) == 32);
 
 using Values = std::array<uint16_t, kSems>;
 struct SemSet {
@@ -155,7 +157,7 @@ Sys get(int32_t key, int count, int flags) {
   i.uid = i.creator = cred.euid;
   i.gid = i.group = cred.egid;
   i.key = key;
-  i.mode = flags & 0777;
+  i.mode = (flags & 0777) | kAllocated;
   i.count = count;
   i.change = time(nullptr);
   empty->values.fill(0);
@@ -189,7 +191,7 @@ Sys control(int id, int index, int command, uint64_t arg) {
       if (!trap::copy_in(&next, arg, sizeof next)) return Sys::fail(d::EFAULT_);
       i.uid = next.uid;
       i.gid = next.gid;
-      i.mode = next.mode & 0777;
+      i.mode = (next.mode & 0777) | kAllocated;
       break;
     }
     case Stat: return trap::copy_out(arg, &i, sizeof i) ? Sys::ok() : Sys::fail(d::EFAULT_);
@@ -224,13 +226,45 @@ Sys control(int id, int index, int command, uint64_t arg) {
   return Sys::ok();
 }
 
+void info(int32_t (&out)[10]) {
+  // XNU's table grows with use, by 32 sets, 64 semaphores and 32 undo records at a time
+  // (bsd/sys/sem_internal.h SEMM*_INC).
+  // shortcut: it does not shrink, and this one does; keep the most there were if ipcs -S must agree.
+  int sets = 0, sems = 0, undo = 0;
+  shm::Hold h(table->lock);
+  for (int i = 0; i < kSets; ++i)
+    if (table->sets[i].info.count) sets = i + 1, sems += table->sets[i].info.count;
+  for (const auto& u : table->undo) undo += u.pid != 0;
+  auto grown = [](int n, int by) { return (n + by - 1) / by * by; };
+  // semmap, mni, mns, mnu, msl, opm, ume, usz (sizeof struct sem_undo), vmx, aem
+  const int32_t all[10] = {30, grown(sets, 32), grown(sems, 64), grown(undo, 32), 87381, kOps, 10, 32, kMax, 16384};
+  std::copy(std::begin(all), std::end(all), out);
+}
+
+bool describe(int place, void* out) {
+  shm::Hold h(table->lock);
+  if (place >= kSets || !table->sets[place].info.count) return false;
+  memcpy(out, &table->sets[place].info, sizeof(Info));
+  return true;
+}
+
+bool sleep_on(std::atomic<uint32_t>* changed, uint32_t seq) {
+  ThreadHost* th = current_thread();
+  // Publish the wait word before checking pending signals so a signal in the check-to-sleep gap
+  // changes seq.
+  if (th) __atomic_store_n(&th->location_wait, changed, __ATOMIC_RELEASE);
+  bool interrupted = thread_ending() || (th && guest_signal_has_pending(th));
+  if (!interrupted) shm::wait(changed, seq, -1, &interrupted);
+  if (th) __atomic_store_n(&th->location_wait, nullptr, __ATOMIC_RELEASE);
+  return interrupted || (th && guest_signal_has_pending(th));
+}
+
 Sys operate(int id, uint64_t addr, int count) {
   if (count < 0 || count > kOps) return Sys::fail(kTooBig);
   Op ops[kOps];
   if (count && !trap::copy_in(ops, addr, count * sizeof(Op))) return Sys::fail(d::EFAULT_);
   const auto cred = proc::cred();
   const int32_t pid = proc::self_pid();
-  ThreadHost* th = current_thread();
   Waiter* waiter = nullptr;
   bool interrupted = false;
   for (;;) {
@@ -287,13 +321,7 @@ Sys operate(int id, uint64_t addr, int count) {
       }
       seq = s->changed.load();
     }
-    // The set slots are permanent. Publish the wait word before checking
-    // pending signals so a signal in the check-to-sleep gap changes seq.
-    if (th) __atomic_store_n(&th->location_wait, &s->changed, __ATOMIC_RELEASE);
-    interrupted = thread_ending() || (th && guest_signal_has_pending(th));
-    if (!interrupted) shm::wait(&s->changed, seq, -1, &interrupted);
-    if (th) __atomic_store_n(&th->location_wait, nullptr, __ATOMIC_RELEASE);
-    if (th && guest_signal_has_pending(th)) interrupted = true;
+    interrupted = sleep_on(&s->changed, seq);  // (the set slots are permanent)
   }
 }
 }  // namespace idroid::sysv_sem

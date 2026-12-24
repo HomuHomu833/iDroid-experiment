@@ -166,14 +166,14 @@ void test_control_and_faults() {
 
   Info st{};
   check(!sv::control(id, 0, Stat, reinterpret_cast<uint64_t>(&st)).err, "IPC_STAT succeeds");
-  check(st.count == 4 && st.key == 0x2002 && st.mode == 0600 && st.uid == 1000, "IPC_STAT fields match");
+  check(st.count == 4 && st.key == 0x2002 && st.mode == 01600 && st.uid == 1000, "IPC_STAT fields match");
 
   st.mode = 0666;
   st.gid = 1234;
   check(!sv::control(id, 0, Set, reinterpret_cast<uint64_t>(&st)).err, "IPC_SET succeeds");
   Info st2{};
   check(!sv::control(id, 0, Stat, reinterpret_cast<uint64_t>(&st2)).err &&
-            st2.mode == 0666 && st2.gid == 1234,
+            st2.mode == 01666 && st2.gid == 1234,
         "IPC_SET updates mode and gid");
 
   check(sv::control(id, 0, SetVal, 32768).err == d::ERANGE_, "SETVAL above max returns ERANGE");
@@ -213,7 +213,7 @@ void test_operate_atomicity_and_undo() {
   int id = static_cast<int>(r.v0);
 
   check(sv::operate(id, 0, -1).err == kTooBig, "negative op count returns EFBIG");
-  check(sv::operate(id, 0, 33).err == kTooBig, "op count > 32 returns EFBIG");
+  check(sv::operate(id, 0, 6).err == kTooBig, "op count > 5 returns E2BIG");
   check(sv::operate(id, 0, 1).err == d::EFAULT_, "null ops pointer returns EFAULT");
 
   uint16_t init_vals[2] = {3, 0};

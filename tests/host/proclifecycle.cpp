@@ -137,6 +137,10 @@ extern "C" int __wrap_waitid(idtype_t type, id_t id, siginfo_t* si, int options)
 
 namespace idroid::iosurface { void port_gone(uint32_t) { fatal("unexpected IOSurface"); } }
 namespace idroid::memobj { void port_gone(uint64_t) { fatal("unexpected memory entry"); } }
+namespace idroid::sysv_ipc {  // as without its table: an iPhone's
+void fork(int32_t, int32_t) {}
+void release(int32_t) {}
+}  // namespace idroid::sysv_ipc
 namespace idroid::gpu { void event_port_gone(uint64_t) { fatal("unexpected GPU event"); } }
 
 namespace {

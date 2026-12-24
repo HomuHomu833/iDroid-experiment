@@ -72,6 +72,10 @@ bool idroid::trap::entitlement(const char*, const char*, char*, size_t) { return
 // The socket lists are bsd_proc.cpp's (tests/guest/pcblist.c checks them).
 idroid::trap::Sys idroid::trap::pcblist_n(int, const uint64_t*) { return Sys::ok(); }
 int idroid::trap::pcbcount(int) { return 0; }
+// tests/guest/sysvipc.c
+int64_t idroid::sysv_ipc::shm_limit(int) { return 0; }
+idroid::trap::Sys idroid::sysv_ipc::shm_limit_rw(int, const uint64_t*) { return {}; }
+idroid::trap::Sys idroid::sysv_ipc::ipcs(Kind, const uint64_t*) { return {}; }
 // The mounts are bsd_fs.cpp's (tests/guest/vfsgeneric.c).
 idroid::trap::Sys idroid::trap::vfs_generic(VfsNode, const int*, unsigned, const uint64_t*) { return Sys::ok(); }
 idroid::trap::Sys idroid::trap::kctl_reg_list(const uint64_t*) { return Sys::ok(); }
