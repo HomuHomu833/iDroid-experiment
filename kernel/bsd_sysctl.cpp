@@ -3,6 +3,7 @@
 // sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 27.2.1 (24B156) reports,
 // with host counts for CPUs and memory, and the device and system of the root (identity.h).
 #include <netinet/in.h>
+#include <sys/mman.h>
 #include <sys/sysinfo.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -14,6 +15,7 @@
 #include <pthread.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -74,6 +76,10 @@ using Getter = Value (*)();
 // configurations (XNU config/MASTER.arm64.iPhoneOS and MASTER.arm64.MacOSX).
 enum class On { kBoth, kIos, kMac };
 
+// Who may write (CTLFLAG_WR, CTLFLAG_ANYBODY). kAny: a write is accepted and ignored, as every
+// name was answered before num() came; move a name off it with the errors XNU gives.
+enum Who { kAny, kRead, kRoot, kAnybody };
+
 struct Entry {
   const char* name;
   int oid[4];  // CTL_* numbers for the classic MIBs; {0} -> synthetic OID from the index
@@ -81,7 +87,33 @@ struct Entry {
   // Names whose handler reads the new value (XNU SYSCTL_PROC): the call's arguments, oldp at a[2].
   Sys (*rw)(const uint64_t* a) = nullptr;
   On on = On::kBoth;
+  // A number of num() below: who may write it, its first value (when `get` gives none), what a
+  // new one must be within, and the error when it is not (0: it is moved to the nearest limit).
+  Who who = kAny;
+  T type = T::kI32;
+  int64_t first = 0, low = INT64_MIN, high = INT64_MAX;
+  int error = d::EINVAL_;
+  const char* entitlement = nullptr;  // that a writer must have
+
+  constexpr Entry limit(int64_t lo, int64_t hi, int e = d::EINVAL_) const {
+    Entry r = *this;
+    r.low = lo, r.high = hi, r.error = e;
+    return r;
+  }
+  constexpr Entry writer(const char* key) const {
+    Entry r = *this;
+    r.entitlement = key;
+    return r;
+  }
 };
+
+// A variable XNU declares with SYSCTL_INT and the like: one value for the whole system, which
+// `who` may write. shortcut: a tunable of the network stack or of memory is kept and answered,
+// while Android's kernel does that work its own way.
+constexpr Entry num(const char* name, int64_t first, Who who = kRead, T type = T::kI32, On on = On::kBoth) {
+  return {name, {0}, nullptr, nullptr, on, who, type, first};
+}
+constexpr Entry num(const char* name, Who who, Getter get) { return {name, {0}, get, nullptr, On::kBoth, who}; }
 
 int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
 int64_t memsize() {
@@ -356,10 +388,10 @@ Value mb_stat() {
 // sysctl without CTLFLAG_ANYBODY), and `ok` must accept.
 // shortcut: kept per process, where XNU has one value for the system; move to the shared
 // arena if one process's write must be seen by another.
-Sys rw_int(int32_t& value, const uint64_t* a, bool (*ok)(int32_t)) {
+Sys rw_int(int32_t& value, const uint64_t* a, bool (*ok)(int32_t), bool anybody = false) {
   const Sys r = out_int(value, a[2], a[3]);
   if (r.err || !a[4]) return r;
-  if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+  if (!anybody && proc::cred().euid != 0) return Sys::fail(d::EPERM_);
   int32_t v = 0;
   if (a[5] != sizeof v) return Sys::fail(d::EINVAL_);
   if (!copy_in(&v, a[4], sizeof v)) return Sys::fail(d::EFAULT_);
@@ -438,6 +470,140 @@ Sys owned_vmobjects(const uint64_t* a) {
 int32_t g_darkwake_mode;
 Sys darkwake_mode(const uint64_t* a) {
   return rw_int(g_darkwake_mode, a, [](int32_t v) { return v == 0 || v == 1; });
+}
+
+// A number once written, in memory every process shares.
+struct Written {
+  std::atomic<int64_t> value;
+  std::atomic<bool> set;
+};
+
+// What one process writes and another reads, mapped before the first fork.
+struct Shared {
+  Written numbers[2048];  // by the index in kEntries
+  Written aio[3];
+  char ios_support[48], treatment[37], experiment[37];
+  int64_t reboot_time, roots_installed;
+  int32_t reboot_purpose;
+};
+Shared* g_shared = [] {
+  void* p = mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  return p == MAP_FAILED ? new Shared{} : static_cast<Shared*>(p);
+}();
+Shared* shared() { return g_shared; }
+
+// XNU bsd/kern/kern_newsysctl.c, kern_sysctl.c: who may write the experiment names, and read
+// what a userspace reboot was for.
+constexpr char kExperimentWriter[] = "com.apple.private.write-kr-experiment-factors";
+constexpr char kRebootReader[] = "com.apple.private.kernel.userspacereboot-info-read-only";
+bool entitled(const char* key) {
+  char value[8];
+  return entitlement(g_exe_path, key, value, sizeof value);
+}
+
+Sys read_value(const Value& v, uint64_t oldp, uint64_t oldlenp);
+
+// Reads and writes a num(), in XNU's order (sysctl_root, sysctl_handle_int): who may, the old
+// value, the new one.
+Sys number(const Entry& e, const uint64_t* a, Written& w) {
+  if (a[4]) {
+    if (e.who == kRead || (e.who == kRoot && proc::cred().euid != 0) || (e.entitlement && !entitled(e.entitlement)))
+      return Sys::fail(d::EPERM_);
+  }
+  const Value now = w.set ? Value{e.type, nullptr, w.value} : e.get ? e.get() : Value{e.type, nullptr, e.first};
+  const Sys r = read_value(now, a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  int64_t v = 0;
+  const size_t size = now.type == T::kI64 ? 8 : 4;
+  if (a[5] < size) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, a[4], size)) return Sys::fail(d::EFAULT_);
+  if (size == 4) v = static_cast<int32_t>(v);
+  if (v < e.low || v > e.high) {
+    if (e.error) return Sys::fail(e.error);
+    v = v < e.low ? e.low : e.high;
+  }
+  w.value = v;
+  w.set = true;
+  return Sys::ok();
+}
+
+// A string in shared memory (XNU sysctl_handle_string).
+template <size_t N>
+Sys shared_string(char (&s)[N], const uint64_t* a, bool may_write) {
+  if (a[4] && !may_write) return Sys::fail(d::EPERM_);
+  const Sys r = read_value({T::kStr, s}, a[2], a[3]);
+  if (r.err || !a[4]) return r;
+  char v[N] = {};
+  if (a[5] >= N) return Sys::fail(d::EINVAL_);
+  if (a[5] && !copy_in(v, a[4], a[5])) return Sys::fail(d::EFAULT_);
+  memcpy(s, v, N);
+  return Sys::ok();
+}
+
+// A shared number that some may read and others write.
+template <typename V>
+Sys guarded(V& value, const uint64_t* a, bool may_write, bool may_read) {
+  if (a[4] ? !may_write : !may_read) return Sys::fail(d::EPERM_);
+  if (!a[4]) return read_value({sizeof(V) == 8 ? T::kI64 : T::kI32, nullptr, value}, a[2], a[3]);
+  if (a[5] < sizeof(V)) return Sys::fail(d::EINVAL_);
+  return copy_in(&value, a[4], sizeof(V)) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// kern.rage_vnode (XNU kern_sysctl.c): 1 and 3 set and clear it for the process, 2 and 4 for the
+// thread, which is told of first.
+int32_t g_rage;
+thread_local int32_t t_rage;
+Sys rage_vnode(const uint64_t* a) {
+  int32_t v = t_rage ? 2 : g_rage;
+  const Sys r = rw_int(v, a, [](int32_t) { return true; }, true);
+  if (r.err || !a[4]) return r;
+  if (v == 1 || v == 3) g_rage = v == 1;
+  if (v == 2 || v == 4) t_rage = v == 2;
+  return r;
+}
+
+// kern.check_openevt: 1 sets it, 2 clears it.
+int32_t g_openevt;
+Sys check_openevt(const uint64_t* a) {
+  int32_t v = g_openevt;
+  const Sys r = rw_int(v, a, [](int32_t n) { return n == 1 || n == 2; }, true);
+  if (!r.err && a[4]) g_openevt = v == 1;
+  return r;
+}
+
+// vfs.nspace.* (XNU bsd/vfs/vfs_syscalls.c): whether opening a file whose data is elsewhere
+// fails, not fetched, for this process (it does unless an I/O policy says to fetch it), and whether
+// the process is the one that fetches.
+int32_t g_materialize, g_resolver;
+Sys prevent_materialization(const uint64_t* a) {
+  int32_t v = !g_materialize || g_resolver;
+  const Sys r = rw_int(v, a, [](int32_t) { return true; }, true);
+  if (r.err || !a[4]) return r;
+  if (g_resolver) return v ? r : Sys::fail(d::EBUSY_);
+  g_materialize = !v;
+  return r;
+}
+Sys nspace_resolver(const uint64_t* a) {
+  int32_t v = g_resolver;
+  const Sys r = rw_int(v, a, [](int32_t) { return true; }, true);
+  if (r.err || !a[4]) return r;
+  if (proc::cred().euid != 0 || !entitled("com.apple.private.vfs.dataless-resolver")) return Sys::fail(d::EPERM_);
+  g_resolver = v != 0;
+  return r;
+}
+
+// vm.self_region_* (XNU bsd/vm/vm_unix.c): how this thread and this task are told of memory
+// regions. shortcut: regions are always told in 16 KB pages; act on 4096 when a 4 KB task runs.
+thread_local int32_t t_region_page_size = 16384;
+int32_t g_region_flags;
+Sys self_region_page_size(const uint64_t* a) {
+  int32_t v = t_region_page_size;
+  const Sys r = rw_int(v, a, [](int32_t n) { return n == 0 || n == 4096 || n == 16384; }, true);
+  if (!r.err && a[4]) t_region_page_size = v ? v : 16384;
+  return r;
+}
+Sys self_region_info_flags(const uint64_t* a) {
+  return rw_int(g_region_flags, a, [](int32_t v) { return v == 0 || v == 1; }, true);
 }
 
 const Entry kEntries[] = {
@@ -924,8 +1090,285 @@ const Entry kEntries[] = {
     {"kern.idroid.packages", {0}, [] { return i32(proc::g_sileo_enabled); }},
     {"kern.idroid.bluetooth", {0}, [] { return i32(bluetooth::socket_path != nullptr); }},
     {"security.mac.sandbox.sentinel", {0}, [] { return str(".sb-00000000"); }},
+    // Numbers that Apple's programs ask for, each with the value XNU's source gives it
+    // (bsd/netinet/tcp_*.c, bsd/net, bsd/kern/uipc_*.c, bsd/nfs/nfs_syscalls.c, bsd/vm/vm_unix.c). Memory
+    // is compressed and swapped by Android here, so the compressor's counts stay 0.
+    num("kern.ipc.maxrecvmsgx", 256, kRoot),
+    num("kern.ipc.maxsendmsgx", 256, kRoot),
+    num("kern.ipc.sorestrictrecv", 1, kRoot),
+    num("kern.skywalk.verbose", 0, kRoot, T::kI64),
+    num("net.classq.fq_codel.enable_l4s", 1, kRoot),
+    num("net.classq.fq_codel.enable_pacing", 1, kRoot),
+    num("net.inet.ip.dummynet.red_avg_pkt_size", 512),
+    num("net.inet.ip.dummynet.red_lookup_depth", 256),
+    num("net.inet.ip.forwarding", 0, kRoot),
+    num("net.inet.ipsec.esp_port", 0, kRoot),
+    num("net.inet.log_restricted", 0, kRoot),
+    num("net.inet.mptcp.allow_aggregate", 0, kRoot),
+    num("net.inet.tcp.acc_iaj_react_limit", 200, kRoot),
+    num("net.inet.tcp.accurate_ecn", 0, kRoot),
+    num("net.inet.tcp.ack_compression_rate", 5, kRoot),
+    num("net.inet.tcp.allow_syn_prio", 0, kRoot),
+    num("net.inet.tcp.always_keepalive", 0, kRoot),
+    num("net.inet.tcp.autosndbufinc", 8192, kRoot),
+    num("net.inet.tcp.autotunereorder", 1, kRoot),
+    num("net.inet.tcp.awdl_rtobase", 100, kRoot),
+    num("net.inet.tcp.bg_allowed_increase", 8, kRoot),
+    num("net.inet.tcp.bg_ss_fltsz", 2, kRoot),
+    num("net.inet.tcp.bg_target_qdelay", 40, kRoot),
+    num("net.inet.tcp.bg_tether_shift", 1, kRoot),
+    num("net.inet.tcp.blackhole", 0, kRoot),
+    num("net.inet.tcp.broken_peer_syn_rexmit_thres", 10, kRoot),
+    num("net.inet.tcp.challengeack_limit", 10, kRoot),
+    num("net.inet.tcp.cubic_fast_convergence", 0, kRoot),
+    num("net.inet.tcp.cubic_minor_fixes", 1, kRoot),
+    num("net.inet.tcp.cubic_rfc_compliant", 1, kRoot),
+    num("net.inet.tcp.cubic_tcp_friendliness", 0, kRoot),
+    num("net.inet.tcp.cubic_use_minrtt", 0, kRoot),
+    num("net.inet.tcp.delayed_ack", 3, kRoot),
+    num("net.inet.tcp.disable_access_to_stats", 1, kRoot),
+    num("net.inet.tcp.do_ack_compression", 1, kRoot),
+    num("net.inet.tcp.doautorcvbuf", 1, kRoot),
+    num("net.inet.tcp.drop_synfin", 1, kRoot),
+    num("net.inet.tcp.ecn", 1, kRoot),
+    num("net.inet.tcp.ecn_setup_percentage", 100, kRoot),
+    num("net.inet.tcp.enable_tlp", 1, kRoot),
+    num("net.inet.tcp.fastopen", 3, kRoot),
+    num("net.inet.tcp.fastopen_backlog", 10, kRoot),
+    num("net.inet.tcp.icmp_may_rst", 1, kRoot),
+    num("net.inet.tcp.init_rtt_from_cache", 1),
+    num("net.inet.tcp.keepcnt", 8, kRoot),
+    num("net.inet.tcp.l4s", 0, kRoot),
+    num("net.inet.tcp.l4s_developer", 0, kRoot),
+    num("net.inet.tcp.ledbat_plus_plus", 1, kRoot),
+    num("net.inet.tcp.link_heuristics_rto_min", 3000, kRoot),
+    num("net.inet.tcp.local_slowstart_flightsize", 8, kRoot),
+    num("net.inet.tcp.log_in_vain", 0, kRoot),
+    num("net.inet.tcp.maxseg_unacked", 8, kRoot),
+    num("net.inet.tcp.min_iaj_win", 16, kRoot),
+    num("net.inet.tcp.minmss", 216, kRoot),
+    num("net.inet.tcp.mssdflt", 512, kRoot),
+    num("net.inet.tcp.packetchain", 50, kRoot),
+    num("net.inet.tcp.path_mtu_discovery", 1, kRoot),
+    num("net.inet.tcp.pmtud_blackhole_detection", 1, kRoot),
+    num("net.inet.tcp.pmtud_blackhole_mss", 1200, kRoot),
+    num("net.inet.tcp.rack", 1, kRoot),
+    num("net.inet.tcp.randomize_ports", 0, kRoot),
+    num("net.inet.tcp.randomize_timestamps", 1, kRoot),
+    num("net.inet.tcp.rcvsspktcnt", 512, kRoot),
+    num("net.inet.tcp.recv_allowed_iaj", 5, kRoot),
+    num("net.inet.tcp.recv_throttle_minwin", 16384, kRoot),
+    num("net.inet.tcp.recvbg", 0, kRoot),
+    num("net.inet.tcp.rexmt_slop", 200, kRoot),
+    num("net.inet.tcp.rfc3465", 1, kRoot),
+    num("net.inet.tcp.rfc3465_lim2", 1, kRoot),
+    num("net.inet.tcp.rledbat", 1, kRoot),
+    num("net.inet.tcp.rst_rlc_bucket_ms", 200, kRoot),
+    num("net.inet.tcp.rst_rlc_enable", 1, kRoot),
+    num("net.inet.tcp.rst_rlc_use_ts", 1, kRoot),
+    num("net.inet.tcp.rst_rlc_verbose", 0, kRoot),
+    num("net.inet.tcp.rto_deadline_sojourn_factor", 75, kRoot),
+    num("net.inet.tcp.rtt_min", 100, kRoot),
+    num("net.inet.tcp.rtt_recvbg", 1, kRoot),
+    num("net.inet.tcp.sack", 1, kRoot),
+    num("net.inet.tcp.sack_globalmaxholes", 65536, kRoot),
+    num("net.inet.tcp.sack_maxholes", 128, kRoot),
+    num("net.inet.tcp.slowlink_wsize", 8192, kRoot),
+    num("net.inet.tcp.socket_unlocked_on_output", 1, kRoot),
+    num("net.inet.tcp.timer_fastmode_idlemax", 10, kRoot),
+    num("net.inet.tcp.tso", 1, kRoot),
+    num("net.inet.tcp.use_ledbat", 0),
+    num("net.inet.tcp.use_min_curr_rtt", 1, kRoot),
+    num("net.inet.tcp.use_newreno", 0, kRoot),
+    num("net.inet.tcp.use_rto_deadline", 0, kRoot),
+    num("net.inet.tcp.v6mssdflt", 1024, kRoot),
+    num("net.inet.tcp.win_scale_factor", 3, kRoot),
+    num("net.inet.udp.blackhole", 0, kRoot),
+    num("net.inet.udp.log_in_vain", 0, kRoot),
+    num("net.inet6.ip6.select_srcaddr_debug", 0, kRoot),
+    num("net.inet6.send.opmode", 1, kRoot),
+    num("net.key.blockacq_count", 10, kRoot),
+    num("net.key.natt_keepalive_interval", 20, kRoot),
+    num("net.key.prefered_oldsa", 0, kRoot),
+    num("net.link.fake.nxattach", 0, kRoot),
+    num("net.link.generic.system.ultra_constrained_default_allowed", 0, kRoot),
+    num("net.necp.drop_all_level", 0, kRoot),
+    num("net.soflow.count", 0),
+    num("net.soflow.high_water_mark", 0),
+    num("security.mac.platform_exec_logging", 0, kRoot),
+    num("vfs.generic.nfs.server.async", 0, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.export_hash_size", 64, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.fsevents", 1, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.nfsd_thread_count", 0, kRead, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.nfsd_thread_max", 0, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.reqcache_size", 64, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.request_queue_length", 128, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.require_resv_port", 0, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.user_stats", 1, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.wg_delay", 1000, kRoot, T::kI32, On::kMac),
+    num("vfs.generic.nfs.server.wg_delay_v3", 0, kRoot, T::kI32, On::kMac),
+    num("vm.compressor.compactor.major_compaction_bytes_freed", 0, kRead, T::kI64),
+    num("vm.compressor.compactor.major_compaction_bytes_moved", 0, kRead, T::kI64),
+    num("vm.compressor.compactor.major_compaction_segments_freed", 0, kRead, T::kI64),
+    num("vm.compressor.compactor.major_compaction_slots_moved", 0, kRead, T::kI64),
+    num("vm.compressor.compactor.major_compactions_bailed", 0, kRead, T::kI64),
+    num("vm.compressor.compactor.major_compactions_completed", 0, kRead, T::kI64),
+    num("vm.compressor.compactor.major_compactions_considered", 0, kRead, T::kI64),
+    num("vm.compressor.config.scavenger_swap_enabled", 0),
+    num("vm.compressor.pages_compressed", 0),
+    num("vm.compressor.pages_compressed_incore", 0),
+    num("vm.compressor.pages_swap", 0, kRead, T::kI64),
+    num("vm.compressor.pages_swap_scavenger", 0, kRead, T::kI64),
+    num("vm.compressor.pages_swapped", 0),
+    num("vm.compressor.pages_swapped_scavenger", 0, kRead, T::kI64),
+    num("vm.compressor.swapper.swapins_freezer", 0, kRead, T::kI64),
+    num("vm.compressor.swapper.swapins_scavenger", 0, kRead, T::kI64),
+    num("vm.compressor.swapper.swapouts_darkwake", 0, kRead, T::kI64),
+    num("vm.compressor.swapper.swapouts_donate", 0, kRead, T::kI64),
+    num("vm.compressor.swapper.swapouts_freezer", 0, kRead, T::kI64),
+    num("vm.compressor.swapper.swapouts_pressure", 0, kRead, T::kI64),
+    num("vm.compressor.swapper.swapouts_scavenger", 0, kRead, T::kI64),
+    num("vm.compressor_swapouts_under_300s", 0, kRead, T::kI64),
+    num("vm.compressor_swapouts_under_30s", 0, kRead, T::kI64),
+    num("vm.compressor_swapouts_under_60s", 0, kRead, T::kI64),
+    num("vm.compressor_swapper_defrag_swapins", 0, kRead, T::kI64),
+    num("vm.compressor_swapper_reclaim_swapins", 0, kRead, T::kI64),
+    num("vm.compressor_swapper_swapout_fileq_throttled", 0, kRead, T::kI64),
+    num("vm.compressor_swapper_swapout_fragmentation_detected", 0, kRead, T::kI64),
+    num("vm.compressor_swapper_swapout_free_count_low", 0, kRead, T::kI64),
+    num("vm.compressor_swapper_swapout_thrashing_detected", 0, kRead, T::kI64),
+    num("vm.compressor_swapper_swapout_threshold_exceeded", 0, kRead, T::kI64),
+    num("vm.vm_debug_events", 0, kRoot),
+    // Limits XNU's handlers put on a new value, and what they fail with.
+    num("net.inet.tcp.keepidle", 7200000, kRoot).limit(1, INT32_MAX),  // sysctl_msec_to_ticks
+    num("net.inet.tcp.keepinit", 75000, kRoot).limit(1, INT32_MAX),
+    num("net.inet.tcp.keepintvl", 75000, kRoot).limit(1, INT32_MAX),
+    num("net.inet.tcp.msl", 15000, kRoot).limit(1, INT32_MAX),
+    num("net.inet.tcp.max_persist_timeout", 0, kRoot).limit(1, INT32_MAX),
+    num("net.inet.tcp.fin_timeout", 60000, kRoot).limit(0, INT32_MAX),
+    num("net.inet.tcp.sendspace", 131072, kRoot).limit(1, d::kSbMax, d::ERANGE_),  // sysctl_tcp_sospace
+    num("net.inet.tcp.recvspace", 131072, kRoot).limit(1, d::kSbMax, d::ERANGE_),
+    num("net.inet.udp.maxdgram", 9216, kRoot).limit(1, d::kSbMax, d::ERANGE_),
+    num("net.inet.ip.portrange.hifirst", 49152, kRoot).limit(1024, 65535, 0),  // sysctl_net_ipport_check
+    num("net.inet.ip.portrange.hilast", 65535, kRoot).limit(1024, 65535, 0),
+    num("net.inet6.ip6.forwarding", 0, kRoot).limit(0, INT32_MAX),
+    num("net.inet6.icmp6.nd6_debug", 0, kRoot).limit(0, INT32_MAX),
+    num("net.route.verbose", 0, kRoot).limit(0, INT32_MAX),
+    num("kern.skywalk.netif.default_drop", 0, kRoot).limit(0, 1),
+    num("kern.darkboot", 0, kRoot).limit(0, 1),
+    num("machdep.user_idle_level", 0, kRoot).limit(0, 128, d::ERANGE_),
+    // tcp_init: 4 MB of socket buffer at most with 4 GB of memory, else 2.
+    num("net.inet.tcp.autorcvbufmax", kRoot, [] { return i32(memsize() >= (4LL << 30) ? 4 << 20 : 2 << 20); }),
+    num("net.inet.tcp.autosndbufmax", kRoot, [] { return i32(memsize() >= (4LL << 30) ? 4 << 20 : 2 << 20); }),
+    // CONFIG_AIO_MAX, _PROCESS_MAX and _THREAD_COUNT (config/MASTER): medium on a Mac, xsmall on an
+    // iPhone, and the limits sysctl_aiomax and its neighbours put on a new one.
+    {"kern.aiomax", {1, 46}, [] { return i32(loader::is_macos() ? 90 : 20); }, [](const uint64_t* a) {
+       static const Entry ios = num("", 20, kRoot).limit(8, 20), mac = num("", 90, kRoot).limit(16, 90);
+       return number(loader::is_macos() ? mac : ios, a, shared()->aio[0]);
+     }},
+    {"kern.aioprocmax", {1, 47}, [] { return i32(loader::is_macos() ? 16 : 8); }, [](const uint64_t* a) {
+       static const Entry ios = num("", 8, kRoot).limit(16, 20), mac = num("", 16, kRoot).limit(16, 90);
+       return number(loader::is_macos() ? mac : ios, a, shared()->aio[1]);
+     }},
+    // Only ever raised. shortcut: the number is kept, while the requests' threads are bsd_aio.cpp's own.
+    {"kern.aiothreads", {1, 48}, [] { return i32(loader::is_macos() ? 4 : 2); }, [](const uint64_t* a) {
+       Written& w = shared()->aio[2];
+       const int64_t first = loader::is_macos() ? 4 : 2;
+       return number(num("", first, kRoot).limit((w.set ? w.value.load() : first) + 1, INT32_MAX), a, w);
+     }},
+    num("kern.willuserspacereboot", 0, kRoot),
+    num("kern.proc_rsr_in_progress", 0, kRoot).writer("com.apple.private.cryptexd-rsr-write"),
+    num("kern.trial_deployment_id", -1, kAnybody).writer(kExperimentWriter),
+    {"kern.trial_treatment_id", {0}, [] { return str(shared()->treatment); }, [](const uint64_t* a) {
+       return shared_string(shared()->treatment, a, entitled(kExperimentWriter));
+     }},
+    {"kern.trial_experiment_id", {0}, [] { return str(shared()->experiment); }, [](const uint64_t* a) {
+       return shared_string(shared()->experiment, a, entitled(kExperimentWriter));
+     }},
+    // The iOS version a Mac's apps may ask for: launchd sets it, once.
+    {"kern.iossupportversion", {0}, [] { return str(shared()->ios_support); }, [](const uint64_t* a) {
+       return shared_string(shared()->ios_support, a, proc::self_pid() == 1 && !shared()->ios_support[0]);
+     }},
+    // Two that launchd alone writes, and one that is written once, by who is entitled to it.
+    {"kern.userspacereboottime", {0}, [] { return i64(shared()->reboot_time); }, [](const uint64_t* a) {
+       return guarded(shared()->reboot_time, a, proc::self_pid() == 1, entitled(kRebootReader));
+     }},
+    {"kern.userspacerebootpurpose", {0}, [] { return i32(shared()->reboot_purpose); }, [](const uint64_t* a) {
+       return guarded(shared()->reboot_purpose, a, proc::self_pid() == 1, entitled(kRebootReader));
+     }},
+    {"kern.roots_installed", {0}, [] { return i64(shared()->roots_installed); }, [](const uint64_t* a) {
+       const bool writer = entitled("com.apple.private.roots-installed-read-write");
+       return guarded(shared()->roots_installed, a, writer && !shared()->roots_installed,
+                      writer || entitled("com.apple.private.roots-installed-read-only"));
+     }},
+    // This process's own switches. shortcut: kept and answered, with nothing here to act on them
+    // (no vnode aging, no file left in the cloud); a child starts with its parent's.
+    {"kern.rage_vnode", {0}, [] { return i32(0); }, rage_vnode},
+    {"kern.check_openevt", {0}, [] { return i32(0); }, check_openevt},
+    {"kern.vfsnspace", {0}, [] { return i32(0); }, [](const uint64_t* a) {
+       int32_t ignored = 0;
+       return rw_int(ignored, a, [](int32_t) { return true; }, true);
+     }},
+    {"vfs.nspace.prevent_materialization", {0}, [] { return i32(1); }, prevent_materialization},
+    {"vfs.nspace.resolver", {0}, [] { return i32(0); }, nspace_resolver},
+    {"vm.self_region_page_size", {0}, [] { return i32(16384); }, self_region_page_size},
+    {"vm.self_region_info_flags", {0}, [] { return i32(0); }, self_region_info_flags},
+    // Written by launchd at a userspace reboot, which this kernel has none of.
+    {"vm.shared_region_pivot", {0}, [] { return i32(0); }, [](const uint64_t* a) {
+       if (a[4] && proc::self_pid() != 1) return Sys::fail(d::EPERM_);
+       int32_t ignored = 0;
+       return rw_int(ignored, a, [](int32_t) { return true; });
+     }},
+    // XNU's own zone allocator is not here, so no zone memory waits to be collected.
+    {"kern.zones_collectable_bytes", {0}, [] { return i64(0); }, [](const uint64_t* a) {
+       if (a[4] || proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+       return read_value(i64(0), a[2], a[3]);
+     }},
+    // No disk image the system was started from (kern.imgsrcinfo's first root is missing).
+    {"kern.imgsrcinfo", {0}, [] { return i32(0); }, [](const uint64_t*) { return Sys::fail(d::ENXIO_); }},
+    num("vm.pages", kRead, [] { return i32(memsize() / 16384); }),
+    num("vm.pagesize", 16384),
+    num("vm.page_free_wanted", 0),
+    num("vm.page_reusable_count", 0),
+    num("hw.packages", 1),
+    // 1 CPU for each L1 cache, a cluster's for each L2 (XNU sysctl_mib_init, sysctl_hw_cachesize).
+    num("hw.cacheconfig", kRead, [] {
+      static uint64_t v[10];
+      const auto& t = cpu_topo::info();
+      v[0] = ncpu(), v[1] = 1, v[2] = t.heterogeneous ? t.e_cpus : t.p_cpus;
+      return Value{T::kOpaque, nullptr, 0, v, sizeof v};
+    }),
+    num("hw.cachesize", kRead, [] {
+      static uint64_t v[10];
+      v[0] = memsize(), v[1] = 65536, v[2] = 4194304;
+      return Value{T::kOpaque, nullptr, 0, v, sizeof v};
+    }),
+    num("machdep.cpu.cores_per_package", kRead, [] { return i32(ncpu()); }),
+    num("machdep.cpu.core_count", kRead, [] { return i32(ncpu()); }),
+    num("machdep.cpu.logical_per_package", kRead, [] { return i32(ncpu()); }),
+    num("machdep.cpu.thread_count", kRead, [] { return i32(ncpu()); }),
+    num("kern.exclaves_boot_stage", -1),  // EXCLAVES_BOOT_STAGE_NONE
+    // ml_page_protection_type: SPTM on an A15 iPhone, PPL on an M1 Mac.
+    num("kern.page_protection_type", kRead, [] { return i32(loader::is_macos() ? 1 : 2); }),
+    num("kern.precise_user_kernel_time", 0, kRoot),
+    num("kern.singleuser", 0),
+    num("kern.thread_groups_supported", 1),
+    num("kern.link_time_optimized", 1),
+    num("kern.static_if_abi", 1),
+    num("kern.serverperfmode", 0),
+    num("kern.microstackshot.buffer_size", 16384),
+    num("kern.kdbg.oldest_time", 0, kRead, T::kI64),
+    num("kern.hibernatecount", 0, kRead, T::kI32, On::kMac),
+    num("kern.hibernategraphicsready", 0, kAnybody, T::kI32, On::kMac),
+    num("kern.hibernatelockscreenready", 0, kAnybody, T::kI32, On::kMac),
+    num("kern.hibernatewakenotification", 0, kAnybody, T::kI32, On::kMac),
+    num("kern.hv_support", 0, kRead, T::kI32, On::kMac),  // no Hypervisor.framework here
+    num("net.necp.pass_loopback", 1, kRoot),
+    num("vm.shared_region_trace_level", 1, kRoot),
+    num("net.filter_state", kRead, [] { return str(""); }),  // no packet filter
 };
 constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
+static_assert(kCount <= sizeof(Shared::numbers) / sizeof(Written));
 constexpr int kSyntheticBase = 0x1000;  // OIDs {kSyntheticBase + index}
 
 bool entry_visible(const Entry& e) {
@@ -979,8 +1422,9 @@ const Entry* by_oid(const int* oid, unsigned n) {
   return nullptr;
 }
 
-Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
-  Value v = e.get();
+Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) { return read_value(e.get(), oldp, oldlenp); }
+
+Sys read_value(const Value& v, uint64_t oldp, uint64_t oldlenp) {
   // A string with no value: the name is not there on this system (XNU answers ENOENT).
   if (v.type == T::kStr && !v.s) return Sys::fail(d::ENOENT_);
   int32_t i32v = static_cast<int32_t>(v.i);
@@ -1026,15 +1470,16 @@ constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dy
 constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
 constexpr int kProcCpuType = 0x1ffe;  // sysctl.proc_cputype, optionally followed by a guest PID
 constexpr char kProcCpuTypeName[] = "sysctl.proc_cputype";
+constexpr int kProcNative = 0x1ff7;  // sysctl.proc_native: the same, and 1 when it is this CPU's
+constexpr char kProcNativeName[] = "sysctl.proc_native";
 constexpr char kResolve4Name[] = "net.idroid.resolve4";
 
-Sys read_proc_cputype(int32_t target, uint64_t oldp, uint64_t oldlenp, uint64_t newp) {
+Sys read_proc_cputype(int32_t target, uint64_t oldp, uint64_t oldlenp, uint64_t newp, bool native = false) {
   if (newp) return Sys::fail(d::EPERM_);
   if (target <= 0 || proc::task_of_pid(target) < 0) return Sys::fail(d::ESRCH_);
   if (identity::ios() && proc::cred().euid != 0 && target != proc::self_pid())
     return Sys::fail(d::ESRCH_);
-  static const Entry cpu_type = {"sysctl.proc_cputype", {0}, [] { return i32(0x0100000c); }};
-  return read_value(cpu_type, oldp, oldlenp);
+  return read_value(i32(native ? 1 : 0x0100000c), oldp, oldlenp);
 }
 
 constexpr int kDns4Oid = 0x1ffa;  // net.idroid.dns4 (bypassing g_dyn)
@@ -1296,7 +1741,7 @@ Sys oid_meta(int which, const int* oid, unsigned n, uint64_t oldp, uint64_t oldl
   } else {
     // The kind (CTLFLAG_RD | the CTLTYPE of the value given), then the format and its
     // NUL, which sysctl(8) reads before the value.
-    const Value v = e->get();
+    const Value v = e->get ? e->get() : Value{e->type};
     uint32_t type = 5;  // CTLTYPE_OPAQUE
     const char* format = "";
     switch (v.type) {
@@ -1306,9 +1751,12 @@ Sys oid_meta(int which, const int* oid, unsigned n, uint64_t oldp, uint64_t oldl
       case T::kOpaque:
         if (!strcmp(e->name, "kern.boottime")) format = "S,timeval";
         if (!strcmp(e->name, "kern.clockrate")) format = "S,clockinfo";
+        if (!strncmp(e->name, "hw.cache", 8)) format = "Q";
         break;
     }
     kind = 0x80000000u | type;  // CTLFLAG_RD
+    if (e->who >= kRoot) kind |= 0x40000000;  // CTLFLAG_WR
+    if (e->who == kAnybody) kind |= 0x10000000;  // CTLFLAG_ANYBODY
     pieces[count++] = {&kind, sizeof kind};
     pieces[count++] = {format, strlen(format) + 1};
   }
@@ -1433,6 +1881,8 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     if (nl == sizeof(kProcCpuTypeName) - 1 && !memcmp(nm, kProcCpuTypeName, nl)) {
       return reply_oid(&kProcCpuType, sizeof kProcCpuType);
     }
+    if (nl == sizeof(kProcNativeName) - 1 && !memcmp(nm, kProcNativeName, nl))
+      return reply_oid(&kProcNative, sizeof kProcNative);
     if (nl == sizeof(kIfCountName) - 1 && !memcmp(nm, kIfCountName, nl)) {
       return reply_oid(kIfCountOid, sizeof kIfCountOid);
     }
@@ -1486,6 +1936,8 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
   if (n == 1 && name[0] == kDns4Oid) return dns4(a);
   if ((n == 1 || n == 2) && name[0] == kProcCpuType)
     return read_proc_cputype(n == 2 ? name[1] : proc::self_pid(), a[2], a[3], a[4]);
+  if ((n == 1 || n == 2) && name[0] == kProcNative)
+    return read_proc_cputype(n == 2 ? name[1] : proc::self_pid(), a[2], a[3], a[4], true);
   if (n == 1 && name[0] == kMotionOid) return motion_value(a);
   if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
   if (n == 1 && name[0] == kLocationOid) return location_value(a, false, c.th);
@@ -1523,6 +1975,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     return Sys::fail(d::ENOENT_);
   }
   if (e->rw) return e->rw(a);
+  if (e->who != kAny) return number(*e, a, shared()->numbers[e - kEntries]);
   if (a[4]) return Sys::ok();  // writes are accepted and ignored
   return read_value(*e, a[2], a[3]);
 }
@@ -1540,6 +1993,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
   if (a[1] == sizeof(kDns4Name) - 1 && !memcmp(nm, kDns4Name, a[1])) return dns4(a);
   if (a[1] == sizeof(kProcCpuTypeName) - 1 && !memcmp(nm, kProcCpuTypeName, a[1]))
     return read_proc_cputype(proc::self_pid(), a[2], a[3], a[4]);
+  if (a[1] == sizeof(kProcNativeName) - 1 && !memcmp(nm, kProcNativeName, a[1]))
+    return read_proc_cputype(proc::self_pid(), a[2], a[3], a[4], true);
   if (a[1] == sizeof(kMotionName) - 1 && !memcmp(nm, kMotionName, a[1])) return motion_value(a);
   if (a[1] == sizeof(kCellularName) - 1 && !memcmp(nm, kCellularName, a[1])) return cellular_value(a);
   if (a[1] == sizeof(kLocationName) - 1 && !memcmp(nm, kLocationName, a[1]))
@@ -1572,6 +2027,7 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return Sys::fail(d::ENOENT_);
   }
   if (e->rw) return e->rw(a);
+  if (e->who != kAny) return number(*e, a, shared()->numbers[e - kEntries]);
   if (a[4]) return Sys::ok();
   return read_value(*e, a[2], a[3]);
 }

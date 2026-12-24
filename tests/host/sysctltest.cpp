@@ -28,6 +28,7 @@
 namespace idroid::proc {
 static Cred caller{};
 static Info target{};
+int32_t self_pid() { return 100; }
 static char executable[path::kMax];
 static bool have_path = true;
 Cred& cred() { return caller; }

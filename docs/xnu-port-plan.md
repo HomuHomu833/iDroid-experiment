@@ -874,6 +874,21 @@ group or a broadcast (-1, once a stub) reaches the processes the caller may sign
 (`tests/guest/killperm.c`). A Seatbelt profile's `signal` rule is asked for any process but the
 caller; a rule with a `(target ...)` filter is not understood, so its profile is refused.
 
+**Done: the numbers Apple's programs ask for** (`tests/guest/sysctlnumbers.c`): scanning both
+systems' programs and shared caches for sysctl names found 330 that XNU has and this kernel did not
+answer. 218 names were added, their neighbours among them: the TCP tunables, `kern.aio*`, the compressor's counts, `hw.cachesize`,
+`machdep.cpu.*_count`, `vfs.generic.nfs.server.*` (macOS), a process's own switches
+(`vfs.nspace.prevent_materialization`, which `ls` and `du` set) and what `launchd` leaves for others
+(`kern.iossupportversion`, `kern.userspacereboot*`). They are `num()` rows of
+`kernel/bsd_sysctl.cpp`, kept in memory every process shares, and they refuse a write as XNU does:
+`EPERM` for a read-only name, another user or a missing entitlement, `EINVAL` or `ERANGE` out of
+range. Older rows still accept any write and ignore it. Defaults come from the published source;
+about 50 names (`net.inet.tcp.rbbr_*`, `vm.compressor.swapper.wakeups.*`, ...) are only in the shipped
+kernel, so they stay unanswered. Shortcut: a tunable is kept, while Android's kernel does the work
+its own way. Left: `kern.skywalk.*` lists, `net.aop.*`, `vfs.generic` (`vfsconf`,
+`ctlbyfsid`, `vfsidlist`), `kern.sysv.ipcs.*`, `kern.memacct`, live vnode counts, `kern.procname`,
+the wake, boot and shutdown reasons, and netstat's `igmp`, `mld` and `mcast` lists.
+
 ## Android compatibility
 
 Every host feature must work on Android 8 (API 26, the app's `minSdk`) through current
