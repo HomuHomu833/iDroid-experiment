@@ -24,6 +24,7 @@ How "handled" is decided:
     match can be a different switch's case, so "handled" may be too generous; the
     "no mention" lists are the ones to read first.
 """
+import functools
 import re
 import sys
 from pathlib import Path
@@ -42,12 +43,20 @@ def code(*files):
     return "".join(KERNEL.get(f, "") for f in files) if files else ALL
 
 
+WORDS = set(re.findall(r"\w+", ALL))
+
+
 def mentioned(name):
-    return re.search(rf"\b{re.escape(name)}\b", ALL) is not None
+    return name in WORDS
+
+
+@functools.lru_cache
+def cases(text):
+    return set(re.findall(r"\bcase\s+\(?(-?\w+)\)?\s*:", text))
 
 
 def has_case(value, text):
-    return re.search(rf"\bcase\s+\(?{re.escape(str(value))}\)?\s*:", text) is not None
+    return str(value) in cases(text)
 
 
 MISSING = []  # (section title, display, key, how): key is an identifier, or a string literal

@@ -146,7 +146,7 @@ _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESIZE _DKIOCSETSTATIC
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-466 of 2603 handled, 2137 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+480 of 2603 handled, 2123 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min
@@ -154,7 +154,7 @@ hw.cachelinesize_compat hw.chiprole hw.cpufrequency hw.cpufrequency_compat hw.cp
 hw.cpufrequency_min hw.cputhreadtype hw.engineering_sample hw.epoch hw.fixfrequency
 hw.l1dcachesize_compat hw.l1icachesize_compat hw.l2cachesize_compat hw.l2settings hw.l3cachesize
 hw.l3cachesize_compat hw.l3settings hw.memfrequency hw.memfrequency_max hw.memfrequency_min
-hw.mempath hw.optional hw.optional.adx hw.optional.aes hw.optional.arm hw.optional.arm.flag_name
+hw.optional hw.optional.adx hw.optional.aes hw.optional.arm hw.optional.arm.flag_name
 hw.optional.arm_kernel_protect hw.optional.avx1_0 hw.optional.avx2_0 hw.optional.avx512bw
 hw.optional.avx512cd hw.optional.avx512dq hw.optional.avx512f hw.optional.avx512ifma
 hw.optional.avx512vbmi hw.optional.avx512vl hw.optional.bmi1 hw.optional.bmi2 hw.optional.enfstrg
@@ -168,10 +168,10 @@ kern.affinity_sets_enabled kern.affinity_sets_mapping kern.audit_session_debug
 kern.auxiliaryfilesetuuid kern.backtrace.kernel_tests kern.bootreason kern.bootsignature kern.bridge
 kern.clutch_bucket_group_cpu_stats kern.coalition_gpu_energy_test kern.coalition_notify
 kern.coalition_page_count kern.coalition_pid_list kern.coalition_roles kern.coalitions
-kern.console_mode kern.coredump_encryption_key kern.count_syscalls kern.cpc kern.cpc.log
-kern.cpc.secure kern.cpc.state kern.cpu_checkin_interval kern.crash_behavior_test_mode
-kern.crash_behavior_test_would_panic kern.cseg_unwedge_thread kern.cseg_wedge_setup
-kern.cseg_wedge_thread kern.debug_disable_interrupts_test kern.debug_disable_preemption_test
+kern.console_mode kern.count_syscalls kern.cpc kern.cpc.log kern.cpc.secure kern.cpc.state
+kern.cpu_checkin_interval kern.crash_behavior_test_mode kern.crash_behavior_test_would_panic
+kern.cseg_unwedge_thread kern.cseg_wedge_setup kern.cseg_wedge_thread
+kern.debug_disable_interrupts_test kern.debug_disable_preemption_test
 kern.debug_syscall_rejection_mode kern.delayterm kern.direct_handoff
 kern.driverkit_checkin_timed_out kern.dtrace kern.dtrace.buffer_memory_inuse
 kern.dtrace.buffer_memory_maxsize kern.dtrace.difo_maxsize kern.dtrace.dof_maxsize
@@ -209,8 +209,7 @@ kern.ipc.sockbuf_waste_factor kern.ipc.socket_debug kern.ipc.sodefunct_calls ker
 kern.ipc.somaxconn kern.ipc.soqlencomp kern.ipc.soqlimitcompat kern.ipc.sorecvmincopy
 kern.ipc.soreserveheadroom kern.ipc.sorestrictsend kern.ipc.sosend_assert_panic
 kern.ipc.sosendbigcl_ignore_capab kern.ipc.sosendminchain kern.ipc.sotcdb kern.ipc.sothrottlelog
-kern.ipc.throttle_best_effort kern.ipc_control_port_options kern.ipc_portbt
-kern.ipc_voucher_trace_contents kern.is_mte_enabled
+kern.ipc_control_port_options kern.ipc_portbt kern.ipc_voucher_trace_contents kern.is_mte_enabled
 kern.jetsam_high_relaunch_candidates_threshold_percent kern.jetsam_min_candidates_threshold
 kern.job_control kern.jzs_trigger_band kern.kdbg kern.kdebug
 kern.kern.event.thread_bound_kqwl_support_enabled kern.kern_event kern.kern_feature_overrides
@@ -218,12 +217,12 @@ kern.kernel_slide kern.kernel_text_exec_base kern.kernel_text_exec_base_slide ke
 kern.kevent kern.kevent.bound_id kern.legacy_footprint_bonus_mb
 kern.legacy_footprint_entitlement_mode kern.log_clock_adjustments kern.low_mutex_spin_abs
 kern.macosproductversion kern.macosversion kern.max_task_pmem kern.max_unsafe_fixed_quanta
-kern.max_unsafe_rt_quanta kern.maxnbuf kern.memacct kern.memorypressure_manual_trigger
-kern.memorystatus kern.memorystatus.apps_idle_delay_time_ns
-kern.memorystatus.available_pages_critical kern.memorystatus.available_pages_idle
-kern.memorystatus.available_pages_reaper kern.memorystatus.available_pages_soft
-kern.memorystatus.ballast_offset_pages kern.memorystatus.ctd_offset_pages
-kern.memorystatus.decks_cleared kern.memorystatus.kill_on_sustained_pressure_count
+kern.max_unsafe_rt_quanta kern.maxnbuf kern.memacct kern.memorystatus
+kern.memorystatus.apps_idle_delay_time_ns kern.memorystatus.available_pages_critical
+kern.memorystatus.available_pages_idle kern.memorystatus.available_pages_reaper
+kern.memorystatus.available_pages_soft kern.memorystatus.ballast_offset_pages
+kern.memorystatus.ctd_offset_pages kern.memorystatus.decks_cleared
+kern.memorystatus.kill_on_sustained_pressure_count
 kern.memorystatus.kill_on_sustained_pressure_delay_ms
 kern.memorystatus.kill_on_sustained_pressure_window_s kern.memorystatus.pressure_config
 kern.memorystatus.sustained_pressure_max_pri kern.memorystatus.sysprocs_idle_delay_time_ns
@@ -262,8 +261,8 @@ kern.posix.sem.fallback_miss kern.posix.sem.global_collisions kern.posix.sem.glo
 kern.posix.sem.global_miss kern.posix.sem.hits kern.posix.sem.local_collisions
 kern.posix.sem.local_hits kern.posix.sem.local_miss kern.posix.sem.longnames kern.posix.sem.max
 kern.posix.sem.miss kern.posix.sem.neghits kern.posix1version kern.preheat_max_bytes
-kern.preheat_min_bytes kern.preoslog kern.proc kern.proc.all kern.proc.lcid kern.proc.pgrp
-kern.proc.pid kern.proc.ruid kern.proc.tty kern.proc.uid kern.procargs kern.procargs2 kern.procname
+kern.preheat_min_bytes kern.proc kern.proc.all kern.proc.lcid kern.proc.pgrp kern.proc.pid
+kern.proc.ruid kern.proc.tty kern.proc.uid kern.procargs kern.procargs2 kern.procname
 kern.quantum_us kern.rt_allow_limit_interval_ms kern.rt_allow_limit_percent kern.run_ctrr_test
 kern.run_ptrauth_data_tests kern.run_stack_chk_tests kern.saved_ids kern.sbuf_test
 kern.scalable_counter_atomic_counter_load kern.scalable_counter_atomic_counter_write_benchmark
@@ -317,26 +316,25 @@ kern.skywalk.netif.random_qset kern.skywalk.netif.sk_ll_prefix kern.skywalk.neti
 kern.skywalk.netif.vp_pool_size kern.skywalk.netif.vp_rx_slots kern.skywalk.netif.vp_tx_slots
 kern.skywalk.netif.vp_zerocopy kern.skywalk.netns kern.skywalk.nexus_channel_list
 kern.skywalk.nexus_provider_list kern.skywalk.packet kern.skywalk.packet.trailers
-kern.skywalk.priv_check kern.skywalk.ring_stat_accumulate_interval kern.skywalk.ring_stat_enable
-kern.skywalk.ring_transfer_decay kern.skywalk.sk_cksum_rx kern.skywalk.sk_cksum_tx
-kern.skywalk.sk_copy_thres kern.skywalk.sk_opp_defunct kern.skywalk.stats kern.skywalk.stats.arena
-kern.skywalk.stats.cache kern.skywalk.stats.flow kern.skywalk.stats.flow_adv
-kern.skywalk.stats.flow_owner kern.skywalk.stats.flow_route kern.skywalk.stats.flow_switch
-kern.skywalk.stats.flowidns kern.skywalk.stats.net_if kern.skywalk.stats.netif_queue
-kern.skywalk.stats.netns kern.skywalk.stats.protons kern.skywalk.stats.region
-kern.skywalk.stats.userstack kern.skywalk.upipe kern.skywalk.upipe.nx_mhints kern.slide
-kern.smt_sched_bonus_16ths kern.sop_redzone_alloc_count kern.sop_redzone_free_count
-kern.speculative_prefetch_max kern.speculative_prefetch_max_iosize kern.speculative_reads_disabled
-kern.split_pagein_do_headio kern.split_pagein_io kern.split_pagein_io_all kern.split_pagein_io_equal
-kern.sptm kern.sptm.event.counters.event_counter kern.sptm.event_counters
-kern.sptm_allowed_io_ranges kern.sptm_allowed_io_ranges_count kern.sptm_disarm_protected_io
-kern.sptm_io_ranges kern.sptm_io_ranges_count kern.sptm_pmap_io_ranges
+kern.skywalk.priv_check kern.skywalk.ring_stat_accumulate_interval kern.skywalk.ring_transfer_decay
+kern.skywalk.sk_cksum_rx kern.skywalk.sk_cksum_tx kern.skywalk.sk_copy_thres
+kern.skywalk.sk_opp_defunct kern.skywalk.stats kern.skywalk.stats.arena kern.skywalk.stats.cache
+kern.skywalk.stats.flow kern.skywalk.stats.flow_adv kern.skywalk.stats.flow_owner
+kern.skywalk.stats.flow_route kern.skywalk.stats.flow_switch kern.skywalk.stats.flowidns
+kern.skywalk.stats.net_if kern.skywalk.stats.netif_queue kern.skywalk.stats.netns
+kern.skywalk.stats.protons kern.skywalk.stats.region kern.skywalk.stats.userstack kern.skywalk.upipe
+kern.skywalk.upipe.nx_mhints kern.slide kern.smt_sched_bonus_16ths kern.sop_redzone_alloc_count
+kern.sop_redzone_free_count kern.speculative_prefetch_max kern.speculative_prefetch_max_iosize
+kern.speculative_reads_disabled kern.split_pagein_do_headio kern.split_pagein_io
+kern.split_pagein_io_all kern.split_pagein_io_equal kern.sptm kern.sptm.event.counters.event_counter
+kern.sptm.event_counters kern.sptm_allowed_io_ranges kern.sptm_allowed_io_ranges_count
+kern.sptm_disarm_protected_io kern.sptm_io_ranges kern.sptm_io_ranges_count kern.sptm_pmap_io_ranges
 kern.sptm_pmap_io_ranges_count kern.sptm_sysctl_poke kern.stack_depth_max kern.stack_size
 kern.stackshot_entitlement_status kern.stackshot_single_thread kern.stackshot_stats
 kern.stackshot_test_blocker_tid kern.static_if_modified_keys kern.static_scalable_counter_test_add
-kern.sugid_scripts kern.surt_list_len kern.surt_ready kern.surt_test kern.suspend_cluster_powerdown
-kern.symfile kern.syscall_rejection_masks kern.sysent_const_check kern.systemfilesetuuid
-kern.sysv.ipcs kern.task_conclave kern.task_conclave_untaintable kern.task_exc_guard_default
+kern.sugid_scripts kern.surt_list_len kern.surt_ready kern.surt_test kern.symfile
+kern.syscall_rejection_masks kern.sysent_const_check kern.systemfilesetuuid kern.sysv.ipcs
+kern.task_conclave kern.task_conclave_untaintable kern.task_exc_guard_default
 kern.task_set_filter_msg_flag kern.tcsm_enable kern.test_ca_event kern.test_panic_with_thread
 kern.test_record_system_event kern.tfp kern.thread_block_count_on_reg_waitq
 kern.thread_block_count_on_turnstile kern.thread_block_hint kern.thread_group_count
@@ -362,8 +360,8 @@ kern.unlink_kernelcore kern.unrestrict_coalitions kern.unwedge_thread kern.usrst
 kern.vm_max_batch kern.vm_max_delayed_work_limit kern.vm_page_free_min kern.vm_page_free_reserved
 kern.vm_page_free_target kern.vm_page_max_speculative_age_q kern.vm_page_speculative_percentage
 kern.vm_page_speculative_q_age_ms kern.vm_pressure_level_transition_threshold kern.vnguard
-kern.vnguard.flags kern.wakereason kern.wedge_thread kern.workload_config kern.zleak
-kern.zleak.active kern.zleak.max_zonemap_size kern.zleak.zone_threshold kern.zone_guard_pages
+kern.vnguard.flags kern.wakereason kern.wedge_thread kern.zleak kern.zleak.active
+kern.zleak.max_zonemap_size kern.zleak.zone_threshold kern.zone_guard_pages
 kern.zone_map_jetsam_limit kern.zone_map_size_and_capacity kern.zone_reset_all_peaks
 kern.zone_reset_peak kern.zone_wired_pages kpc.actionid kpc.classes kpc.config kpc.config_count
 kpc.counter_count kpc.counters kpc.counting kpc.pc_capture_supported kpc.period kpc.pmu_version
@@ -377,26 +375,26 @@ kperf.lightweight_pet kperf.limits kperf.limits.max_action_count kperf.limits.ti
 kperf.limits.timer_min_bg_pet_period_ns kperf.limits.timer_min_period_ns
 kperf.limits.timer_min_pet_period_ns kperf.pet_idle_rate kperf.reset kperf.sampling kperf.timer
 kperf.timer.action kperf.timer.count kperf.timer.period kperf.timer.pet_timer ktrace.active_mask
-ktrace.background_pid ktrace.configured_by ktrace.init_background ktrace.owning_pid ktrace.state
-machdep.cpu machdep.cpu.address.bits.physical machdep.cpu.address.bits.virtual
-machdep.cpu.address_bits machdep.cpu.arch.perf.events machdep.cpu.arch.perf.events_number
-machdep.cpu.arch.perf.fixed_number machdep.cpu.arch.perf.fixed_width machdep.cpu.arch.perf.number
-machdep.cpu.arch.perf.width machdep.cpu.arch_perf machdep.cpu.brand machdep.cpu.cache
-machdep.cpu.cache.L2_associativity machdep.cpu.cache.linesize machdep.cpu.extfamily
-machdep.cpu.extfeature_bits machdep.cpu.extfeatures machdep.cpu.extmodel machdep.cpu.family
-machdep.cpu.feature_bits machdep.cpu.features machdep.cpu.flex.ratio.desired
-machdep.cpu.flex.ratio.max machdep.cpu.flex.ratio.min machdep.cpu.flex_ratio
-machdep.cpu.leaf7_feature_bits machdep.cpu.leaf7_feature_bits_edx machdep.cpu.leaf7_features
-machdep.cpu.max_basic machdep.cpu.max_ext machdep.cpu.microcode_version machdep.cpu.mwait
-machdep.cpu.mwait.extensions machdep.cpu.mwait.linesize_max machdep.cpu.mwait.linesize_min
-machdep.cpu.mwait.sub_Cstates machdep.cpu.processor_flag machdep.cpu.stepping machdep.cpu.thermal
-machdep.cpu.thermal.ACNT_MCNT machdep.cpu.thermal.core_power_limits
-machdep.cpu.thermal.dynamic_acceleration machdep.cpu.thermal.energy_policy
-machdep.cpu.thermal.fine_grain_clock_mod machdep.cpu.thermal.hardware_feedback
-machdep.cpu.thermal.invariant_APIC_timer machdep.cpu.thermal.package_thermal_intr
-machdep.cpu.thermal.sensor machdep.cpu.thermal.thresholds machdep.cpu.tlb machdep.cpu.tlb.data.large
-machdep.cpu.tlb.data.large_level1 machdep.cpu.tlb.data.small machdep.cpu.tlb.data.small_level1
-machdep.cpu.tlb.inst machdep.cpu.tlb.inst.large machdep.cpu.tlb.inst.small machdep.cpu.tlb.shared
+ktrace.background_pid ktrace.configured_by ktrace.owning_pid ktrace.state machdep.cpu
+machdep.cpu.address.bits.physical machdep.cpu.address.bits.virtual machdep.cpu.address_bits
+machdep.cpu.arch.perf.events machdep.cpu.arch.perf.events_number machdep.cpu.arch.perf.fixed_number
+machdep.cpu.arch.perf.fixed_width machdep.cpu.arch.perf.number machdep.cpu.arch.perf.width
+machdep.cpu.arch_perf machdep.cpu.brand machdep.cpu.cache machdep.cpu.cache.L2_associativity
+machdep.cpu.cache.linesize machdep.cpu.extfamily machdep.cpu.extfeature_bits machdep.cpu.extfeatures
+machdep.cpu.extmodel machdep.cpu.family machdep.cpu.feature_bits machdep.cpu.features
+machdep.cpu.flex.ratio.desired machdep.cpu.flex.ratio.max machdep.cpu.flex.ratio.min
+machdep.cpu.flex_ratio machdep.cpu.leaf7_feature_bits machdep.cpu.leaf7_feature_bits_edx
+machdep.cpu.leaf7_features machdep.cpu.max_basic machdep.cpu.max_ext machdep.cpu.microcode_version
+machdep.cpu.mwait machdep.cpu.mwait.extensions machdep.cpu.mwait.linesize_max
+machdep.cpu.mwait.linesize_min machdep.cpu.mwait.sub_Cstates machdep.cpu.processor_flag
+machdep.cpu.stepping machdep.cpu.thermal machdep.cpu.thermal.ACNT_MCNT
+machdep.cpu.thermal.core_power_limits machdep.cpu.thermal.dynamic_acceleration
+machdep.cpu.thermal.energy_policy machdep.cpu.thermal.fine_grain_clock_mod
+machdep.cpu.thermal.hardware_feedback machdep.cpu.thermal.invariant_APIC_timer
+machdep.cpu.thermal.package_thermal_intr machdep.cpu.thermal.sensor machdep.cpu.thermal.thresholds
+machdep.cpu.tlb machdep.cpu.tlb.data.large machdep.cpu.tlb.data.large_level1
+machdep.cpu.tlb.data.small machdep.cpu.tlb.data.small_level1 machdep.cpu.tlb.inst
+machdep.cpu.tlb.inst.large machdep.cpu.tlb.inst.small machdep.cpu.tlb.shared
 machdep.cpu.tsc.ccc.denominator machdep.cpu.tsc.ccc.numerator machdep.cpu.tsc_ccc
 machdep.cpu.ucupdate machdep.cpu.vendor machdep.cpu.xsave machdep.cpu.xsave.extended_state
 machdep.cpu.xsave.extended_state1 machdep.ctrr_type machdep.deferred_ipi_timeout
@@ -529,8 +527,8 @@ net.inet6.ip6.v6only net.inet6.ipsec6.ah_net_deflev net.inet6.ipsec6.ah_trans_de
 net.inet6.ipsec6.def_policy net.inet6.ipsec6.ecn net.inet6.ipsec6.esp_net_deflev
 net.inet6.ipsec6.esp_randpad net.inet6.ipsec6.esp_trans_deflev net.inet6.mld net.inet6.mld.gsrdelay
 net.inet6.mld.ifinfo net.inet6.mld.use_allow net.inet6.mld.v1enable net.inet6.mld.v2enable
-net.inet6.send net.inet6.send.cga_parameters net.inet6.send.opstate net.inet6.tcp6 net.inet6.udp6
-net.ipsec net.ipsec.max_pending_input net.ipsec.ring_size net.ipsec.rx_fsw_ring_size
+net.inet6.send net.inet6.send.opstate net.inet6.tcp6 net.inet6.udp6 net.ipsec
+net.ipsec.max_pending_input net.ipsec.ring_size net.ipsec.rx_fsw_ring_size
 net.ipsec.tx_fsw_ring_size net.ipsec.verify_interface_creation net.key.ah_keymin
 net.key.blockacq_lifetime net.key.esp_auth net.key.esp_keymin net.key.int_random
 net.key.larval_lifetime net.key.spi_maxval net.key.spi_minval net.key.spi_trycnt net.link.bond
@@ -558,10 +556,9 @@ net.link.fake.separate_frame_header net.link.fake.trace_tag net.link.fake.traile
 net.link.fake.tso_buf_size net.link.fake.tso_support net.link.fake.tx_completion_mode
 net.link.fake.tx_drops net.link.fake.tx_exp_policy net.link.fake.tx_headroom net.link.fake.txstart
 net.link.fake.user_access net.link.fake.vlan_tagging net.link.fake.wmm_mode
-net.link.generic.ifalldata net.link.generic.ifdata net.link.generic.system.companion_sndbuf_limit
-net.link.generic.system.default_tcp_kao_max net.link.generic.system.delaybased_queue
-net.link.generic.system.dlil_input_sanity_check net.link.generic.system.dlil_input_threads
-net.link.generic.system.dlil_verbose net.link.generic.system.enable_netagent
+net.link.generic.ifalldata net.link.generic.ifdata net.link.generic.system.default_tcp_kao_max
+net.link.generic.system.delaybased_queue net.link.generic.system.dlil_input_sanity_check
+net.link.generic.system.dlil_input_threads net.link.generic.system.dlil_verbose
 net.link.generic.system.flow_advisory net.link.generic.system.get_kao_frames
 net.link.generic.system.get_ports_used net.link.generic.system.hwcksum_dbg
 net.link.generic.system.hwcksum_dbg_adjusted net.link.generic.system.hwcksum_dbg_bad_cksum
@@ -617,9 +614,9 @@ net.necp.client_count net.necp.client_fd_count net.necp.collect_stats_interval_u
 net.necp.data_tracing_ifindex net.necp.data_tracing_level net.necp.data_tracing_match_all
 net.necp.data_tracing_pid net.necp.data_tracing_policy_order net.necp.data_tracing_port
 net.necp.data_tracing_proto net.necp.data_tracing_session_order net.necp.dedup_policies
-net.necp.drop_dest_debug net.necp.drop_dest_level net.necp.drop_loopback_count
-net.necp.drop_management_level net.necp.drop_unentitled_level net.necp.if_flow_count
-net.necp.ip_policy_count net.necp.necp_client_stats_rtt_ceiling net.necp.necp_client_stats_rtt_floor
+net.necp.drop_dest_debug net.necp.drop_loopback_count net.necp.drop_management_level
+net.necp.drop_unentitled_level net.necp.if_flow_count net.necp.ip_policy_count
+net.necp.necp_client_stats_rtt_ceiling net.necp.necp_client_stats_rtt_floor
 net.necp.necp_client_stats_use_route_metrics net.necp.necp_client_tracing_level
 net.necp.necp_client_tracing_pid net.necp.nexus_flow_count net.necp.observer_fd_count
 net.necp.observer_message_limit net.necp.pass_interpose net.necp.pass_keepalives
@@ -666,7 +663,7 @@ vfs.lease vfs.lease.break_timeout vfs.lease.entitlement_override vfs.ncstats
 vfs.ncstats.cl_lock_hits vfs.ncstats.cl_smr_fallback vfs.ncstats.cl_smr_hits
 vfs.ncstats.cl_smr_misses vfs.ncstats.cl_smr_negative_hits vfs.ncstats.clp_next
 vfs.ncstats.clp_next_fail vfs.ncstats.clp_smr_next vfs.ncstats.clp_smr_next_fail vfs.ncstats.nc_lock
-vfs.ncstats.nc_lock_shared vfs.ncstats.nc_smr_enabled vfs.nspace vfs.nspace.complete
+vfs.ncstats.nc_lock_shared vfs.ncstats.nc_smr_enabled vfs.nspace
 vfs.nspace.thread_prevent_materialization vfs.nummntops vfs.vnstats vfs.vnstats.desired_vnodes
 vfs.vnstats.num_allocedvnodes vfs.vnstats.num_async_work_vnodes vfs.vnstats.num_dead_vnodes
 vfs.vnstats.num_dead_vnodes_to_dealloc vfs.vnstats.num_deallocable_busy_vnodes
@@ -925,7 +922,6 @@ hw.optional.ptrauth: objc4
 kern.ipc.mb_tag_stats: network_cmds
 kern.ipc.mleak_table: network_cmds
 kern.ipc.mleak_top_trace: network_cmds
-kern.memorypressure_manual_trigger: system_cmds
 kern.memorystatus_vm_pressure_send: system_cmds
 kern.total_corpses_count: system_cmds
 machdep.memmap.Other: top
@@ -936,7 +932,6 @@ net.inet.ip.mcast.filters: network_cmds
 net.inet.mptcp.pcblist: network_cmds
 net.inet6.ip6.mcast.filters: network_cmds
 net.inet6.mld.ifinfo: network_cmds
-net.inet6.send.cga_parameters: network_cmds
 net.link.generic.system.llreach_info: network_cmds
 vfs.generic.print_busy_vnodes: DiskArbitration
 vm.footprint_suspend: dyld
