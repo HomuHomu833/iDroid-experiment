@@ -2,10 +2,12 @@
 
 // Loopback needs no external network. Pass a port to also fetch a local HTTP test page.
 #include <arpa/inet.h>
+#include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <mach/mach.h>
+#include <Network/Network.h>
 #include <sys/fileport.h>
 #include <net/if.h>
 #include <netinet/tcp.h>
@@ -216,6 +218,27 @@ static int dontfrag(void) {
   return bad;
 }
 
+static int path_dns(void) {
+  dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+  nw_path_monitor_t monitor = nw_path_monitor_create();
+  if (!monitor) return 1;
+  __block int status = -1, has_ipv4 = -1, has_dns = -1;
+  nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(0, 0));
+  nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+    if (status >= 0) return;
+    status = (int)nw_path_get_status(path);
+    has_ipv4 = nw_path_has_ipv4(path) ? 1 : 0;
+    has_dns = nw_path_has_dns(path) ? 1 : 0;
+    dispatch_semaphore_signal(sem);
+  });
+  nw_path_monitor_start(monitor);
+  long timed_out = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+  nw_path_monitor_cancel(monitor);
+  int satisfied = status == nw_path_status_satisfied;
+  int bad = timed_out != 0 || status < 0 || has_ipv4 != satisfied || has_dns != satisfied;
+  printf("nw_path: status=%d has_ipv4=%d has_dns=%d (%s)\n", status, has_ipv4, has_dns, bad ? "failed" : "ok");
+  return bad;
+}
 static int sockopts_and_close_reuse(void);
 static int listener(void);
 static int through_dup(int edge);
@@ -227,7 +250,7 @@ int main(int argc, char** argv) {
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
   int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse() |
             listener() | through_dup(0) | through_dup(1) | evfilt_sock_through_dup() | interfaces() |
-            routing_socket() | refused() | socket_pair_type(SOCK_STREAM) |
+            path_dns() | routing_socket() | refused() | socket_pair_type(SOCK_STREAM) |
             socket_pair_type(SOCK_DGRAM) | dontfrag();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");

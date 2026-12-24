@@ -172,8 +172,9 @@ func TestDNSJob(t *testing.T) {
 // v36 disabled the DeviceConfiguration services. v37 disabled sirittsd (#3461).
 // v38 disabled imagent (#1627).
 // v39 still disabled mediaanalysisd (#3703).
+// v40 kept com.apple.icloud.fmflocatord.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -329,6 +330,9 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	const symptomsDiag = "com.apple.symptomsd-diag"
 	original[jobKey(symptomsDiag)] = map[string]any{
 		"Label": symptomsDiag, "MachServices": map[string]any{"com.apple.aps.diagnosticpipeline.tasking": true}}
+	const fmflocatord = "com.apple.icloud.fmflocatord"
+	original[jobKey(fmflocatord)] = map[string]any{
+		"Label": fmflocatord, "MachServices": map[string]any{"com.apple.icloud.fmflocatord": true}}
 	const poster = "/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex"
 	cache := filepath.Join(xpc, "launchd.plist")
 	firmware := map[string]any{
@@ -430,6 +434,9 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	if jobs[jobKey(symptomsDiag)] != nil {
 		t.Error("symptomsd-diag still holds its Mach services")
 	}
+	if jobs[jobKey(fmflocatord)] != nil {
+		t.Error("fmflocatord still holds its Mach services")
+	}
 	if _, ok := doc["AppExtensions"].(map[string]any)[poster]; !ok {
 		t.Error("poster extension still pruned")
 	}
@@ -463,6 +470,9 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	}
 	if disabled[symptomsDiag] != true {
 		t.Error("symptomsd-diag not in disabled.plist")
+	}
+	if disabled[fmflocatord] != true {
+		t.Error("fmflocatord not in disabled.plist")
 	}
 	if !fresh && disabled["com.example.kept"] != true {
 		t.Error("unrelated disabled override was lost")

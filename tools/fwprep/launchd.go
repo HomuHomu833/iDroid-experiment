@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v40\n"
+const launchdPruneVersion = "p1-2-v41\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -206,6 +206,10 @@ var launchdDisabledLabels = []string{
 	"com.apple.routined",
 	"com.apple.Maps.mapspushd",
 	"com.apple.findmy.findmybeaconingd",
+	// Find My Friends background location reporter: once an Apple Account is signed in,
+	// wakes via APS/IDS and repeatedly requests forced (ShouldForce=YES) account renewals
+	// from accountsd, starving interactive account operations such as Sign Out.
+	"com.apple.icloud.fmflocatord",
 	"com.apple.pipelined",
 
 	// Screen Time / Family Controls / MDM.

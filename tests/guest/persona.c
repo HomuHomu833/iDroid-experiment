@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -110,9 +111,45 @@ int main(int argc, char** argv) {
   // kpersona_info v2 layout as in kernel/bsd_misc.cpp. UserManagement
   // reuses the preallocated mobile persona when looking up UID 501.
   int (*lookup)(uid_t, void*) = dlsym(RTLD_DEFAULT, "kpersona_info");
+  int (*find)(const char*, uid_t, uid_t*, size_t*) = dlsym(RTLD_DEFAULT, "kpersona_find");
+  int (*find_by_type)(int, uid_t*, size_t*) = dlsym(RTLD_DEFAULT, "kpersona_find_by_type");
   uint32_t info[87] = {2};
   bad += !lookup || lookup(1000, info) != 0 || info[86] != 501 ||
          strcmp((const char*)info + 88, "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5") != 0;
+  {
+    uid_t ids[8] = {};
+    size_t n = 8;
+    int r_name = find ? find("FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5", (uid_t)-1, ids, &n) : -1;
+    int ok_name = r_name == 1 && n == 1 && ids[0] == 1000;
+    n = 8;
+    int r_id = find ? find(NULL, 1000, ids, &n) : -1;
+    int ok_id = r_id == 1 && n == 1 && ids[0] == 1000;
+    n = 8;
+    errno = 0;
+    int r_miss = find ? find("00000000-0000-0000-0000-000000000000", (uid_t)-1, ids, &n) : 0;
+    int ok_miss = r_miss == -1 && errno == ESRCH && n == 0;
+    n = 8;
+    errno = 0;
+    int r_none = find ? find(NULL, (uid_t)-1, ids, &n) : 0;
+    int ok_none = r_none == -1 && errno == EINVAL && n == 0;
+    n = 8;
+    int r_def = find_by_type ? find_by_type(5 /*PERSONA_DEFAULT*/, ids, &n) : -1;
+    int ok_def = r_def == 1 && n == 1 && ids[0] == 1000;
+    n = 8;
+    int r_proxy = find_by_type ? find_by_type(6 /*PERSONA_SYSTEM_PROXY*/, ids, &n) : -1;
+    int ok_proxy = r_proxy == 1 && n == 1 && ids[0] == 1001;
+    n = 8;
+    errno = 0;
+    int r_absent = find_by_type ? find_by_type(1 /*PERSONA_GUEST*/, ids, &n) : 0;
+    int ok_absent = r_absent == -1 && errno == ESRCH && n == 0;
+    n = 8;
+    errno = 0;
+    int r_badtype = find_by_type ? find_by_type(99, ids, &n) : 0;
+    int ok_badtype = r_badtype == -1 && errno == EINVAL && n == 0;
+    printf("kpersona_find: name=%d id=%d miss=%d none=%d def=%d proxy=%d absent=%d badtype=%d\n",
+           ok_name, ok_id, ok_miss, ok_none, ok_def, ok_proxy, ok_absent, ok_badtype);
+    bad += !(ok_name && ok_id && ok_miss && ok_none && ok_def && ok_proxy && ok_absent && ok_badtype);
+  }
   uid_t mine = voucher_get_current_persona();
   enum { kOther = 1001 };
   mach_voucher_t kv = persona_voucher(kOther);
@@ -122,6 +159,105 @@ int main(int argc, char** argv) {
                                                     (mach_voucher_attr_content_t)&id, &size) : KERN_FAILURE;
   printf("persona voucher: %s, its persona %u (kr %d)\n", kv ? "made" : "null", id, kr);
   bad += !kv || kr || id != kOther;
+
+  // Vouchers travel across Mach IPC (direct mach_msg and EVFILT_MACHPORT) when MACH_RCV_VOUCHER
+  // is set, and are stripped otherwise; non-voucher ports fail with MACH_SEND_INVALID_VOUCHER.
+  {
+    mach_port_t port = MACH_PORT_NULL;
+    kern_return_t pr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
+    if (!pr) pr = mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND);
+    struct {
+      mach_msg_header_t hdr;
+      mach_msg_max_trailer_t tr;
+    } msg = {};
+    int ipc_ok = pr == KERN_SUCCESS && kv != MACH_VOUCHER_NULL;
+    if (ipc_ok) {
+      msg.hdr.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, MACH_MSG_TYPE_COPY_SEND, 0);
+      msg.hdr.msgh_size = sizeof(mach_msg_header_t);
+      msg.hdr.msgh_remote_port = port;
+      msg.hdr.msgh_voucher_port = kv;
+      msg.hdr.msgh_id = 0x4242;
+      kern_return_t sr = mach_msg(&msg.hdr, MACH_SEND_MSG, sizeof(mach_msg_header_t), 0,
+                                  MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+      memset(&msg, 0, sizeof msg);
+      kern_return_t rr = mach_msg(&msg.hdr, MACH_RCV_MSG | MACH_RCV_VOUCHER, 0, sizeof msg,
+                                  port, 1000, MACH_PORT_NULL);
+      mach_voucher_t got_v = msg.hdr.msgh_voucher_port;
+      uint32_t got_id = 0;
+      mach_voucher_attr_content_size_t got_sz = sizeof got_id;
+      kern_return_t cr = got_v ? mach_voucher_attr_command(got_v, MACH_VOUCHER_ATTR_KEY_BANK, 3, NULL, 0,
+                                                           (mach_voucher_attr_content_t)&got_id, &got_sz)
+                               : KERN_FAILURE;
+      voucher_t rv = got_v ? voucher_copy_with_persona_mach_voucher(got_v) : NULL;
+      voucher_t prev = voucher_adopt(rv);
+      uid_t r_during = voucher_get_current_persona();
+      voucher_adopt(prev);
+      if (got_v) mach_port_deallocate(mach_task_self(), got_v);
+      ipc_ok &= sr == KERN_SUCCESS && rr == KERN_SUCCESS &&
+                MACH_MSGH_BITS_VOUCHER(msg.hdr.msgh_bits) == MACH_MSG_TYPE_PORT_SEND &&
+                got_v != MACH_PORT_NULL && cr == KERN_SUCCESS && got_id == kOther && r_during == kOther;
+
+      // Without MACH_RCV_VOUCHER, msgh_voucher_port is cleared.
+      memset(&msg, 0, sizeof msg);
+      msg.hdr.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, MACH_MSG_TYPE_COPY_SEND, 0);
+      msg.hdr.msgh_size = sizeof(mach_msg_header_t);
+      msg.hdr.msgh_remote_port = port;
+      msg.hdr.msgh_voucher_port = kv;
+      msg.hdr.msgh_id = 0x4243;
+      sr = mach_msg(&msg.hdr, MACH_SEND_MSG, sizeof(mach_msg_header_t), 0,
+                    MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+      memset(&msg, 0, sizeof msg);
+      rr = mach_msg(&msg.hdr, MACH_RCV_MSG, 0, sizeof msg, port, 1000, MACH_PORT_NULL);
+      ipc_ok &= sr == KERN_SUCCESS && rr == KERN_SUCCESS &&
+                MACH_MSGH_BITS_VOUCHER(msg.hdr.msgh_bits) == 0 && msg.hdr.msgh_voucher_port == MACH_PORT_NULL;
+
+      // Non-voucher port rejected with MACH_SEND_INVALID_VOUCHER.
+      memset(&msg, 0, sizeof msg);
+      msg.hdr.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, MACH_MSG_TYPE_COPY_SEND, 0);
+      msg.hdr.msgh_size = sizeof(mach_msg_header_t);
+      msg.hdr.msgh_remote_port = port;
+      msg.hdr.msgh_voucher_port = port;
+      sr = mach_msg(&msg.hdr, MACH_SEND_MSG, sizeof(mach_msg_header_t), 0,
+                    MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+      ipc_ok &= sr == MACH_SEND_INVALID_VOUCHER;
+
+      // EVFILT_MACHPORT with MACH_RCV_MSG | MACH_RCV_VOUCHER (libdispatch / libxpc receive path).
+      int kq = kqueue();
+      mach_voucher_t move_kv = persona_voucher(kOther);
+      memset(&msg, 0, sizeof msg);
+      msg.hdr.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, MACH_MSG_TYPE_MOVE_SEND, 0);
+      msg.hdr.msgh_size = sizeof(mach_msg_header_t);
+      msg.hdr.msgh_remote_port = port;
+      msg.hdr.msgh_voucher_port = move_kv;
+      msg.hdr.msgh_id = 0x4244;
+      sr = move_kv ? mach_msg(&msg.hdr, MACH_SEND_MSG, sizeof(mach_msg_header_t), 0,
+                              MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL)
+                   : KERN_FAILURE;
+      memset(&msg, 0, sizeof msg);
+      struct kevent64_s kev = {
+          .ident = port,
+          .filter = EVFILT_MACHPORT,
+          .flags = EV_ADD | EV_ONESHOT,
+          .fflags = MACH_RCV_MSG | MACH_RCV_VOUCHER,
+          .ext = {(uint64_t)&msg, sizeof msg},
+      };
+      struct timespec ts = {1, 0};
+      int kn = kq >= 0 ? kevent64(kq, &kev, 1, &kev, 1, 0, &ts) : -1;
+      mach_voucher_t kv_kev = msg.hdr.msgh_voucher_port;
+      voucher_t kv_obj = kv_kev ? voucher_copy_with_persona_mach_voucher(kv_kev) : NULL;
+      prev = voucher_adopt(kv_obj);
+      uid_t k_during = voucher_get_current_persona();
+      voucher_adopt(prev);
+      if (kv_kev) mach_port_deallocate(mach_task_self(), kv_kev);
+      if (kq >= 0) close(kq);
+      ipc_ok &= sr == KERN_SUCCESS && kn == 1 && kev.fflags == MACH_MSG_SUCCESS &&
+                MACH_MSGH_BITS_VOUCHER(msg.hdr.msgh_bits) == MACH_MSG_TYPE_PORT_SEND &&
+                kv_kev != MACH_PORT_NULL && k_during == kOther;
+    }
+    if (port) mach_port_destruct(mach_task_self(), port, -1, 0);
+    printf("voucher over IPC (mach_msg + EVFILT_MACHPORT): %s\n", ipc_ok ? "ok" : "FAIL");
+    bad += !ipc_ok;
+  }
 
   // As UserManagement does it: the task's own voucher first (mach_voucher_persona_self),
   // then one for the other persona made from it.

@@ -315,6 +315,73 @@ class HostWrapperTest(unittest.TestCase):
         self.assertIn("FAILED  locktest (host)", res.stdout)
         self.assertNotIn("ok      locktest (host)", res.stdout)
 
+    def test_aiotest_done_cannot_mask_silent_locktest(self):
+        root, log_path = self.make_workspace(done_tests={"aiotest"})
+        res = self.run_guest_wrapper(root)
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("FAILED  locktest (host)", res.stdout)
+        self.assertEqual(log_path.read_text(encoding="utf-8").splitlines(), EXPECTED_HOST_ORDER)
+
+    def test_remote_locktest_requires_own_marker_and_success(self):
+        root, log_path = self.make_workspace(done_tests={"aiotest"})
+        ndk = root / "ndk"
+        tools = ndk / "toolchains/llvm/prebuilt/stub/bin"
+        for compiler in ("clang", "clang++"):
+            write_executable(tools / compiler, "#!/bin/sh\nexit 0\n")
+        write_executable(tools / "adb", '#!/bin/sh\n'
+                         '[ "$1" = push ] && exit 0\n'
+                         '[ "$1" = shell ] || exit 2\n'
+                         'exec "build/host/${2##*/}"\n')
+        env = {**os.environ, "IDROID_TARGET": "shell", "ANDROID_NDK": str(ndk),
+               "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "JOBS": "2"}
+        for output, status, expected in (
+            ("", 0, 1), ("done\n", 0, 0), ("done\r\n", 0, 0), ("done\r\n", 17, 17),
+            ("not done\r\n", 0, 1), ("done \r\n", 0, 1), ("done\r\r\n", 0, 1),
+        ):
+            with self.subTest(output=output, status=status):
+                log_path.write_text("", encoding="utf-8")
+                write_executable(root / "build/host/locktest", "#!/bin/sh\n"
+                                 "echo locktest >> exec.log\n"
+                                 "echo done >&2\n"
+                                 f"printf '%s' {shlex.quote(output)}\nexit {status}\n")
+                res = subprocess.run(["/bin/sh", "scripts/test-host.sh"], cwd=root,
+                                     env=env, capture_output=True)
+                self.assertEqual(res.returncode, expected, res)
+                self.assertEqual(res.stdout, b"done\n" + output.encode())
+                self.assertIn(b"done\n", res.stderr)
+                self.assertEqual(b"test-host.sh: locktest did not print done" in res.stderr,
+                                 expected == 1)
+                self.assertEqual(log_path.read_text(encoding="utf-8").splitlines(),
+                                 EXPECTED_HOST_ORDER[:-2] + ["locktest"])
+
+        # No earlier LF marker may hide a CRLF mismatch in the outer wrapper.
+        write_executable(root / "build/host/aiotest", "#!/bin/sh\nexit 0\n")
+        write_executable(root / "build/host/locktest", "#!/bin/sh\nprintf 'done\\r\\n'\n")
+        res = subprocess.run(["/bin/sh", "scripts/test-guest.sh"], cwd=root,
+                             env={**env, "IDROID_TARGET": "app", "IDROID_PREPARE": "skip"},
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res)
+        self.assertIn("ok      locktest (host)", res.stdout)
+
+    def test_host_cleans_up_temp_files(self):
+        root, _ = self.make_workspace()
+        tmpdir = root / "tmp"
+        tmpdir.mkdir()
+        env = {**os.environ, "IDROID_TARGET": "local", "ANDROID_NDK": str(root / "no-such-ndk"),
+               "TMPDIR": str(tmpdir)}
+        res = subprocess.run(["/bin/sh", "scripts/test-host.sh"], cwd=root,
+                             env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(list(tmpdir.iterdir()), [])
+
+    def test_guest_requires_exact_host_stdout_marker(self):
+        for command in ("echo done >&2", "printf 'not done\\r\\n'", "printf 'done \\r\\n'"):
+            with self.subTest(command=command):
+                root, _ = self.make_workspace(custom_test_host=f"#!/bin/sh\n{command}\n")
+                res = self.run_guest_wrapper(root)
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("FAILED  locktest (host)", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

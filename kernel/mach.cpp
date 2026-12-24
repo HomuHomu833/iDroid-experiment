@@ -158,7 +158,7 @@ int bank_recipe(uint8_t* out, uint32_t* size) {
 // this kernel keeps one, the bank attribute's persona: how a thread acts as another
 // persona (libdispatch asks the adopted voucher for it). A voucher without a bank
 // attribute is the null voucher, which every client takes for "nothing to carry".
-// Vouchers do not travel in messages here (msgh_voucher_port is not carried).
+// A voucher travels in a message (msgh_voucher_port) to a receiver that passes MACH_RCV_VOUCHER.
 // Recipes: {u32 key, command, previous_voucher, content_size; content}.
 int create_voucher(const uint8_t* recipes, uint64_t size, uint32_t* name) {
   constexpr uint32_t kKeyAll = ~0u, kKeyBank = 3, kCopy = 1, kRemove = 2, kSendPreprocess = 5, kRedeem = 10,

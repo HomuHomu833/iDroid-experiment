@@ -5901,10 +5901,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         // process was spawned as an app, otherwise the legacy class (4: qos_class_main() is then
         // QOS_CLASS_DEFAULT, never unspecified).
         const uint64_t main_qos = qos_nice::main_priority(app), hint = 0x16f000000ull;
-        const uint32_t policy = 0x100 | 0;  // ulock-based mutexes, first-fit
+        // mutex_default_policy: what a mutex without a policy of its own gets. 0 is XNU's
+        // default (its sysctl kern.pthread_mutex_default_policy): first-fit, on psynch.
+        const uint32_t policy = 0;
+        // The structure is packed: stack_addr_hint, eight bytes, follows
+        // mach_thread_self_offset at 36, not at the next multiple of eight
+        // (tests/abi/pthread_defaults.c).
         memcpy(data + 16, &main_qos, 8);
-        memcpy(data + 40, &hint, 8);  // stack_addr_hint
-        memcpy(data + 48, &policy, 4);
+        memcpy(data + 36, &hint, 8);  // stack_addr_hint
+        memcpy(data + 44, &policy, 4);
         if (!copy_out(a[3], data, sizeof data)) return Sys::fail(d::EINVAL_);  // as XNU
       }
       threads::g_reg.thread_start = a[0];

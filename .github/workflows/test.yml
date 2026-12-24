@@ -238,6 +238,7 @@ jobs:
             app/src/dev/idroid/panel/CameraSelection.java tests/android/CameraSelectionTest.java \
             app/src/dev/idroid/panel/CameraLensGeometry.java tests/android/CameraLensGeometryTest.java \
             app/src/dev/idroid/panel/CameraYuv.java tests/android/CameraYuvTest.java \
+            app/src/dev/idroid/panel/CameraMetering.java tests/android/CameraMeteringTest.java \
             app/src/dev/idroid/panel/ExitSummary.java tests/android/ExitSummaryTest.java \
             app/src/dev/idroid/panel/HapticDetector.java tests/android/HapticDetectorTest.java \
             app/src/dev/idroid/panel/RichTapWorker.java tests/android/RichTapWorkerTest.java \
@@ -258,7 +259,7 @@ jobs:
                      AppCrashesTest \
                      CameraSelectionTest CameraLensGeometryTest \
                      PenStateTest \
-                     BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
+                     BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
                      UpdateSiteTest UpdateFeedTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest LockScreenTest CellularMappingTest PinTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done

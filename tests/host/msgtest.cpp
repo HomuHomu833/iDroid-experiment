@@ -4438,6 +4438,118 @@ int main(int argc, char** argv) {
   dead_send_once_after_reuse();
   qlimit_and_send_timeout();
   exception_ports_lifecycle();
+  // Voucher transport (msgh_voucher_port / MACH_RCV_VOUCHER).
+  {
+    uint32_t dest = ipc::port_allocate(1);
+    check(dest != 0 && ipc::port_insert_right(dest, dest, 20 /*MAKE_SEND*/) == 0,
+          "voucher: allocate dest port");
+    uint32_t v1 = ipc::kobject_port(mig::Kobj::kVoucher, 1001);
+    uint32_t v2 = ipc::kobject_port(mig::Kobj::kVoucher, 1002);
+    check(v1 != 0 && v2 != 0, "voucher: allocate kVoucher ports");
+
+    auto send_v = [&](uint32_t remote, uint32_t rdisp, uint32_t vdisp, uint32_t vname, uint32_t id = 0x5151) {
+      uint32_t msg[6] = {rdisp | (vdisp << 16), 24, remote, 0, vname, id};
+      trap::Ctx ctx{};
+      ipc::MsgArgs a{};
+      a.options = 1;
+      a.bits = msg[0];
+      a.send_size = 24;
+      a.remote = remote;
+      a.voucher = vname;
+      a.id = id;
+      a.buf = reinterpret_cast<uint64_t>(msg);
+      return ipc::mach_msg(ctx, a);
+    };
+    auto recv_v = [&](uint32_t rport, uint64_t extra_opts, uint32_t hdr[6]) {
+      uint8_t rcv[256] = {};
+      trap::Ctx ctx{};
+      ipc::MsgArgs b{};
+      b.options = 2 | 0x100 | extra_opts;
+      b.buf = reinterpret_cast<uint64_t>(rcv);
+      b.rcv_size = sizeof rcv;
+      b.rcv_name = rport;
+      uint64_t r = ipc::mach_msg(ctx, b);
+      if (r == ipc::MACH_MSG_SUCCESS) memcpy(hdr, rcv, 24);
+      return r;
+    };
+
+    // COPY_SEND + MACH_RCV_VOUCHER delivers the voucher send right (merged onto v1 in same task).
+    uint32_t hdr[6] = {}, refs = 0;
+    uint64_t kdata = 0;
+    check(send_v(dest, 19, 19 /*COPY_SEND*/, v1) == ipc::MACH_MSG_SUCCESS, "voucher: COPY_SEND");
+    check(recv_v(dest, 0x800 /*MACH_RCV_VOUCHER*/, hdr) == ipc::MACH_MSG_SUCCESS &&
+              ((hdr[0] >> 16) & 0x1F) == 17 && hdr[4] == v1 &&
+              ipc::kobject_of(hdr[4], &kdata) == mig::Kobj::kVoucher && kdata == 1001 &&
+              ipc::port_get_refs(ipc::current_task(), v1, 0, &refs) == 0 && refs == 2,
+          "voucher: received with MACH_RCV_VOUCHER merges send right and preserves kobj_data");
+    check(ipc::port_deallocate(v1) == 0 &&
+              ipc::port_get_refs(ipc::current_task(), v1, 0, &refs) == 0 && refs == 1,
+          "voucher: deallocating received copy restores refcount");
+
+    // MOVE_SEND transfers the sole send right without losing the kobject.
+    check(send_v(dest, 19, 17 /*MOVE_SEND*/, v2) == ipc::MACH_MSG_SUCCESS &&
+              ipc::port_get_refs(ipc::current_task(), v2, 0, &refs) != 0,
+          "voucher: MOVE_SEND consumes sender name");
+    check(recv_v(dest, 0x800, hdr) == ipc::MACH_MSG_SUCCESS &&
+              ((hdr[0] >> 16) & 0x1F) == 17 && hdr[4] != 0 &&
+              ipc::kobject_of(hdr[4], &kdata) == mig::Kobj::kVoucher && kdata == 1002 &&
+              ipc::port_get_refs(ipc::current_task(), hdr[4], 0, &refs) == 0 && refs == 1,
+          "voucher: MOVE_SEND arrives intact with refcount 1");
+    check(ipc::port_deallocate(hdr[4]) == 0, "voucher: deallocate moved voucher");
+
+    // Receiving without MACH_RCV_VOUCHER strips the voucher and releases its ref.
+    uint32_t v3 = ipc::kobject_port(mig::Kobj::kVoucher, 1003);
+    check(v3 != 0 && send_v(dest, 19, 17 /*MOVE_SEND*/, v3) == ipc::MACH_MSG_SUCCESS &&
+              recv_v(dest, 0, hdr) == ipc::MACH_MSG_SUCCESS &&
+              ((hdr[0] >> 16) & 0x1F) == 0 && hdr[4] == 0,
+          "voucher: omitted MACH_RCV_VOUCHER strips voucher port and bits");
+
+    // vdisp == 0 ignores msgh_voucher_port; COPY_SEND with null voucher succeeds cleanly.
+    check(send_v(dest, 19, 0, 0xdeadbeefu) == ipc::MACH_MSG_SUCCESS &&
+              recv_v(dest, 0x800, hdr) == ipc::MACH_MSG_SUCCESS &&
+              ((hdr[0] >> 16) & 0x1F) == 0 && hdr[4] == 0,
+          "voucher: vdisp=0 ignores non-zero msgh_voucher_port");
+    check(send_v(dest, 19, 19, 0) == ipc::MACH_MSG_SUCCESS &&
+              recv_v(dest, 0x800, hdr) == ipc::MACH_MSG_SUCCESS &&
+              ((hdr[0] >> 16) & 0x1F) == 0 && hdr[4] == 0,
+          "voucher: null voucher with COPY_SEND succeeds");
+
+    // Invalid vouchers fail with MACH_SEND_INVALID_VOUCHER without consuming dest or queuing.
+    check(send_v(dest, 17 /*MOVE_SEND*/, 19, dest) == ipc::MACH_SEND_INVALID_VOUCHER &&
+              send_v(dest, 17, 19, 0xffffffffu) == ipc::MACH_SEND_INVALID_VOUCHER &&
+              send_v(dest, 17, 16 /*MOVE_RECEIVE*/, v1) == ipc::MACH_SEND_INVALID_VOUCHER &&
+              ipc::port_get_refs(ipc::current_task(), dest, 0, &refs) == 0 && refs == 1 &&
+              recv_v(dest, 0x800, hdr) == ipc::MACH_RCV_TIMED_OUT,
+          "voucher: invalid port, dead name, or disposition returns MACH_SEND_INVALID_VOUCHER cleanly");
+
+    // Kobject send validates voucher and consumes MOVE_SEND voucher right.
+    uint32_t kobj = ipc::kobject_port(mig::Kobj::kIoObject, 77);
+    uint32_t vk = ipc::kobject_port(mig::Kobj::kVoucher, 1004);
+    check(kobj != 0 && vk != 0 &&
+              send_v(kobj, 19, 19, dest) == ipc::MACH_SEND_INVALID_VOUCHER &&
+              send_v(kobj, 19, 17 /*MOVE_SEND*/, vk, mig::kTestRequest) == ipc::MACH_MSG_SUCCESS &&
+              ipc::port_get_refs(ipc::current_task(), vk, 0, &refs) != 0,
+          "voucher: kobject send rejects invalid voucher and consumes MOVE_SEND voucher");
+    ipc::port_deallocate(kobj);
+
+    // Copyout fault rolls back the inserted voucher send right.
+    check(send_v(dest, 19, 19, v1) == ipc::MACH_MSG_SUCCESS, "voucher: queue for copyout fault");
+    uint8_t rbuf[256] = {};
+    uint32_t got = 0;
+    g_guest_write_fail_after = 0;
+    uint64_t fr = ipc::receive_into(dest, 2 | 0x800, reinterpret_cast<uint64_t>(rbuf), sizeof rbuf, &got);
+    g_guest_write_fail_after = -1;
+    check(fr == ipc::MACH_RCV_INVALID_DATA &&
+              ipc::port_get_refs(ipc::current_task(), v1, 0, &refs) == 0 && refs == 1,
+          "voucher: copyout fault rolls back inserted voucher send right");
+
+    // Destroying a port with an unread voucher message drops the queued voucher ref.
+    check(send_v(dest, 19, 19, v1) == ipc::MACH_MSG_SUCCESS &&
+              ipc::port_destruct(dest, -1, 0) == 0 &&
+              ipc::port_get_refs(ipc::current_task(), v1, 0, &refs) == 0 && refs == 1,
+          "voucher: destroying port drops unread message's voucher ref");
+    ipc::port_deallocate(v1);
+  }
   inspection_helpers();
 
   // A full name space or a full port table is an error for the caller, not the end of the process.

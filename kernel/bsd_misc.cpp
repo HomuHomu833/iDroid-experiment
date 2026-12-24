@@ -322,23 +322,47 @@ Sys persona_call(const uint64_t* a) {
       if (a[2] && !copy_out(a[2], snap, sizeof snap)) return Sys::fail(d::EFAULT_);
       return Sys::ok(0);
     }
-    case 7: case 9: {  // FIND (by name/uid in info), FIND_BY_TYPE (info->persona_type)
-      int32_t want_type = -1;
-      if (op == 9 && a[2] && !copy_in(&want_type, a[2] + 8, 4)) return Sys::fail(d::EFAULT_);
+    case 7: case 9: {  // FIND (by name/id/type in info), FIND_BY_TYPE (info->persona_type)
+      // XNU kpersona_find_syscall / persona_find_all: both ops pass kpersona_info v1 (344 bytes)
+      // and filter by every supplied criterion (non-empty name, persona_id != PERSONA_ID_NONE,
+      // persona_type in 1..PERSONA_TYPE_MAX). Always writes *idlen; returns ESRCH when 0 match.
+      if (!a[2] || !a[4]) return Sys::fail(d::EFAULT_);
       uint64_t cap = 0;
-      if (a[4] && !copy_in(&cap, a[4], 8)) return Sys::fail(d::EFAULT_);
-      uint32_t ids[64];
+      if (!copy_in(&cap, a[4], sizeof cap)) return Sys::fail(d::EFAULT_);
+      uint8_t in[344];
+      if (!copy_in(in, a[2], sizeof in)) return Sys::fail(d::EFAULT_);
+      uint32_t ver = 0, want_id = 0xffffffffu;
+      int32_t want_type = 0;
+      char want_name[256] = {};
+      memcpy(&ver, in, 4);
+      memcpy(&want_id, in + 4, 4);
+      memcpy(&want_type, in + 8, 4);
+      memcpy(want_name, in + 88, 255);
+      want_name[255] = '\0';
+      const bool by_name = want_name[0] != '\0';
+      const bool by_id = want_id != 0xffffffffu;
+      const bool by_type = want_type > 0 && want_type <= 8;
+      if ((ver != 1 && ver != 2) || (want_type != 0 && !by_type) || (!by_name && !by_id && !by_type)) {
+        uint64_t zero = 0;
+        (void)copy_out(a[4], &zero, sizeof zero);
+        return Sys::fail(d::EINVAL_);
+      }
+      uint32_t matched[64];
       uint64_t found = 0;
       {
         shm::Hold h(t->lock);
         for (int i = 0; i < t->n; ++i) {
-          if (op == 9 && type_of_buf(t->info[i]) != want_type) continue;
-          ids[found++] = id_of_buf(t->info[i]);
+          if (by_name && strncmp(reinterpret_cast<const char*>(t->info[i] + 88), want_name, 256) != 0)
+            continue;
+          if (by_id && id_of_buf(t->info[i]) != want_id) continue;
+          if (by_type && type_of_buf(t->info[i]) != want_type) continue;
+          matched[found++] = id_of_buf(t->info[i]);
         }
       }
-      uint64_t to_copy = found < cap ? found : cap;
-      if (a[3] && to_copy && !copy_out(a[3], ids, to_copy * 4)) return Sys::fail(d::EFAULT_);
-      if (a[4] && !copy_out(a[4], &found, 8)) return Sys::fail(d::EFAULT_);
+      if (!copy_out(a[4], &found, sizeof found)) return Sys::fail(d::EFAULT_);
+      if (found == 0) return Sys::fail(d::ESRCH_);
+      const uint64_t ncopy = found < cap ? found : cap;
+      if (ncopy && (!a[3] || !copy_out(a[3], matched, ncopy * 4))) return Sys::fail(d::EFAULT_);
       return Sys::ok(0);
     }
     default:

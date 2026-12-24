@@ -593,7 +593,7 @@ static void necp_monitor() {
   auto add = [](int fd) {
     return !call(B_necp_client_action, {uint64_t(fd), 1, G(kAddr), 16, G(kData), 9}).err;
   };
-  auto consume = [](int fd, bool up, uint32_t* generation = nullptr) {
+  auto consume = [](int fd, bool up, uint32_t* generation = nullptr, uint8_t* agent_uuid = nullptr) {
     // COPY_UPDATED_RESULT, wildcard. The first TLV holds the path flags.
     memset(gmem + kPeer, 0, 16);
     auto result = call(B_necp_client_action, {uint64_t(fd), 16, G(kPeer), 16, G(2048), 256});
@@ -603,9 +603,38 @@ static void necp_monitor() {
       if (result.v0 < 13 || gmem[2048 + result.v0 - 13] != 8) return false;
       memcpy(generation, gmem + 2048 + result.v0 - 8, 4);
     }
+    bool saw_agent = false;
+    uint32_t agent_gen = 0;
+    for (size_t at = 0; at + 5 <= result.v0;) {
+      uint32_t len = 0;
+      memcpy(&len, gmem + 2048 + at + 1, 4);
+      if (at + 5 + len > result.v0) return false;
+      if (gmem[2048 + at] == 6 && len == 20) {
+        saw_agent = true;
+        memcpy(&agent_gen, gmem + 2048 + at + 5, 4);
+        if (agent_uuid) memcpy(agent_uuid, gmem + 2048 + at + 9, 16);
+      }
+      at += 5 + len;
+    }
+    if (saw_agent != up) return false;
+    if (generation && saw_agent && agent_gen != *generation) return false;
     // SATISFIED with IS_GLOBAL_INTERNET: a default route, not a local-only path.
     return !result.err && result.v0 >= 9 && gmem[2048] == 7 &&
            !!(flags & 0x20) == up && !!(flags & 0x100000) == up;
+  };
+  auto copy_agent = [](int fd, const uint8_t uuid[16], size_t cap, uint32_t* flags_out,
+                       std::string* plist_out) {
+    memcpy(gmem + kPeer, uuid, 16);
+    memset(gmem + 2048, 0, cap);
+    auto res = call(B_necp_client_action, {uint64_t(fd), 8, G(kPeer), 16, G(2048), cap});
+    if (res.err) return res;
+    if (flags_out) memcpy(flags_out, gmem + 2048 + 208, 4);
+    if (plist_out) {
+      uint32_t dlen = 0;
+      memcpy(&dlen, gmem + 2048 + 212, 4);
+      if (216u + dlen <= cap) plist_out->assign(reinterpret_cast<char*>(gmem + 2048 + 216), dlen);
+    }
+    return res;
   };
   auto details = [](int fd, uint32_t type, uint32_t flags, uint32_t generation = 0) {
     *P<uint32_t>(kPeer) = 4;
@@ -620,10 +649,59 @@ static void necp_monitor() {
   check("NECP initial results drained", consume(first, false) && readable(first) &&
         consume(first, false) && consume(second, false) && !readable(first) && !readable(second));
   check("NECP offline en0 has no routed or DNS flags", details(first, 0, 0));
+  {
+    const uint8_t dns_uuid[16] = {
+        0x69, 0x64, 0x72, 0x6f, 0x69, 0x64, 0x44, 0x4e,
+        0x93, 0x41, 0x67, 0x65, 0x6e, 0x74, 0x00, 0x01,
+    };
+    check("NECP COPY_AGENT returns ENOENT while offline",
+          copy_agent(first, dns_uuid, 2048, nullptr, nullptr).err == darwin::ENOENT_);
+  }
   check("NECP idle monitors wake on reconnect", publish_route(true) && readable(first) && readable(second));
   check("NECP legacy record has a route but no transport", details(first, 0, 0x1400));
-  check("NECP all clients get the new route", consume(first, true) && readable(first) &&
+  uint8_t dns_uuid[16] = {};
+  uint32_t dns_gen = 0;
+  check("NECP all clients get the new route", consume(first, true, &dns_gen, dns_uuid) && readable(first) &&
         consume(first, true) && consume(second, true) && !readable(first) && !readable(second));
+  {
+    uint32_t aflags = 0;
+    std::string plist;
+    auto ok = copy_agent(first, dns_uuid, 2048, &aflags, &plist);
+    const bool hdr_ok = !ok.err && !memcmp(gmem + 2048, dns_uuid, 16) &&
+                        !strcmp(reinterpret_cast<char*>(gmem + 2048 + 16), "SystemConfig") &&
+                        !strcmp(reinterpret_cast<char*>(gmem + 2048 + 48), "DNSAgent") && aflags == 3;
+    const bool body_ok = plist.find("<key>InterfaceName</key><string>en0</string>") != std::string::npos &&
+                         plist.find("<string>127.0.0.1</string>") != std::string::npos;
+    check("NECP COPY_AGENT returns en0 DNSAgent plist with fallback resolver", hdr_ok && body_ok);
+    uint8_t bogus[16] = {1, 2, 3};
+    check("NECP COPY_AGENT rejects unknown UUID with ENOENT",
+          copy_agent(first, bogus, 2048, nullptr, nullptr).err == darwin::ENOENT_);
+    check("NECP COPY_AGENT rejects short buffer with EINVAL",
+          copy_agent(first, dns_uuid, 216, nullptr, nullptr).err == darwin::EINVAL_);
+    memcpy(gmem + kPeer, dns_uuid, 16);
+    check("NECP COPY_AGENT rejects non-16-byte UUID with EINVAL",
+          call(B_necp_client_action, {uint64_t(first), 8, G(kPeer), 8, G(2048), 2048}).err == darwin::EINVAL_);
+  }
+  {
+    // Published host IPv4 DNS servers appear in the DNSAgent plist and advance the generation.
+    std::string dns_file = std::string(dir) + "/network-dns";
+    FILE* df = fopen(dns_file.c_str(), "w");
+    bool wrote = df && fputs("8.8.8.8\n8.8.4.4\n", df) >= 0 && fclose(df) == 0;
+    trap::necp_route_tick();
+    uint32_t next_gen = 0;
+    uint8_t next_uuid[16] = {};
+    std::string plist;
+    auto ok = copy_agent(first, dns_uuid, 2048, nullptr, &plist);
+    check("NECP DNSAgent updates generation and NameServers from network-dns",
+          wrote && readable(first) && consume(first, true, &next_gen, next_uuid) &&
+          consume(first, true) && consume(second, true) && next_gen > dns_gen &&
+          !memcmp(next_uuid, dns_uuid, 16) && !ok.err &&
+          plist.find("<string>8.8.8.8</string><string>8.8.4.4</string>") != std::string::npos);
+    unlink(dns_file.c_str());
+    trap::necp_route_tick();
+    check("NECP clearing network-dns drains update",
+          consume(first, true) && consume(first, true) && consume(second, true));
+  }
   check("NECP same route stays quiet", publish_route(true) && !readable(first) && !readable(second));
   check("NECP a new source on the same route wakes clients",
         publish_route(true, 0x0a000002) && readable(first) && readable(second));

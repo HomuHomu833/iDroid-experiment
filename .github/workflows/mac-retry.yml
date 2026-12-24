@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Runs main's APK and Test again where GitHub gave no Mac: it gives up a job that waited too long
+# for one, and the run fails with it. Pull requests take what main's Macs made (apk.yml, test.yml),
+# so main must not stay without.
+#
+# Only main's newest run: an older one would take the place of a newer that waits. When a run of
+# main fails, and hourly for what that misses.
+name: Mac retry
+
+on:
+  workflow_run:
+    workflows: [APK, Test]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  retry:
+    # A pull request's branch may be called main as well.
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read   # why a job ended is an annotation of its check run
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_ATTEMPTS: 6   # each waits 20 to 50 minutes
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          for workflow in apk.yml test.yml; do
+            newest=$(gh api "$api/actions/workflows/$workflow/runs?branch=main&event=push&per_page=1" \
+              --jq '.workflow_runs[] | "\(.id) \(.run_attempt) \(.conclusion)"')
+            read -r run attempt conclusion <<< "$newest"
+            echo "$workflow: run $run, attempt $attempt: $conclusion"
+            [ "$conclusion" = failure ] && [ "$attempt" -lt "$MAX_ATTEMPTS" ] || continue
+            for job in $(gh api "$api/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "cancelled") | .id'); do
+              why=$(gh api "$api/check-runs/$job/annotations" --jq '.[].message')
+              if [[ "$why" == *"not acquired by Runner"* ]]; then
+                gh api -X POST "$api/actions/runs/$run/rerun-failed-jobs"
+                echo "::notice::$workflow: run $run got no Mac: started again"
+                break
+              fi
+            done
+          done
