@@ -45,6 +45,7 @@
 #include "gen/trap_names.inc"
 #include "identity.h"
 #include "kevent.h"
+#include "leases.h"
 #include "if_address.h"
 #include "if_settings.h"
 #include "log.h"
@@ -2256,6 +2257,7 @@ int control_to_host(int sock, uint64_t addr, uint32_t len, std::vector<uint8_t>&
         int fd;
         memcpy(&fd, cdata + 4 * i, 4);
         if (is_open_receiver(fd)) return d::EBADF_;
+        if (fd_confined(fd)) return d::EINVAL_;  // fg_sendable: nor a kqueue
         if (torch::is_writable_fd(fd)) return d::EPERM_;
         fds.push_back(fd);
       }
@@ -5831,6 +5833,7 @@ void necp_reset(NecpReset how) {
       for (int fd : sessions) close(fd);
     }
   }
+  leases::sync(how == NecpReset::Exec);
   if (!g_has_necp) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);
   if (g_route_source >= 0) close(g_route_source);

@@ -97,7 +97,8 @@ static int ios_stubs(void) {
   assert(audit_session_self() == (mach_port_name_t)-1 && errno == ENOSYS);
   errno = 0;
   assert(audit_session_join(MACH_PORT_NULL) == -1 && errno == ENOSYS);
-  puts("done (iOS: no CONFIG_AUDIT)");
+  puts("iOS: no CONFIG_AUDIT");
+  puts("done");
   return 1;
 }
 

@@ -36,6 +36,9 @@ for src in tests/guest/*.c tests/guest/*.m; do
     -fobjc-arc -framework Foundation -framework IOKit $extra -lsqlite3 "$src" -o "build/guest/$name"
   # csreplace reads its own signature (csops), so it needs one: the iOS link leaves none.
   if [ "$name" = csreplace ]; then codesign -f -s - "build/guest/$name"; fi
+  if [ "$name" = fcntlentitled ]; then
+    codesign -f -s - --entitlements tests/guest/fcntlentitled.entitlements "build/guest/$name"
+  fi
 done
 # location's reader: the same program, entitled to the host's fix (tests/guest/location.c).
 cp build/guest/location build/guest/location-reader

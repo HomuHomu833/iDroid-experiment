@@ -34,6 +34,7 @@
 #include "diskimage.h"
 #include "download.h"
 #include "kevent.h"
+#include "leases.h"
 #include "loader.h"
 #include "log.h"
 #include "memobj.h"
@@ -3204,6 +3205,67 @@ int mac_execve_label(uint64_t mac_p) {
   return mac_internalize_none(list);
 }
 
+// The calls XNU has break the lease of a file's folder first (vnode_breakdirlease), by the name or the
+// descriptor they take. A name that would end the call is left to it.
+void lease_before(int n, const uint64_t* a) {
+  struct Named { int call, dirfd, name; bool follow, makes; };  // dirfd -1: AT_FDCWD
+  static constexpr Named kNamed[] = {
+      {B_mkdir, -1, 0, false, true}, {B_mkdirat, 0, 1, false, true}, {B_mkdir_extended, -1, 0, false, true},
+      {B_mkfifo, -1, 0, false, true}, {B_mkfifo_extended, -1, 0, false, true}, {B_mkfifoat, 0, 1, false, true},
+      {B_mknod, -1, 0, false, true}, {B_mknodat, 0, 1, false, true}, {B_symlink, -1, 1, false, true},
+      {B_symlinkat, 1, 2, false, true}, {B_link, -1, 1, false, true}, {B_linkat, 2, 3, false, true},
+      {B_clonefileat, 2, 3, false, true}, {B_fclonefileat, 1, 2, false, true}, {B_unlink, -1, 0, false, false},
+      {B_unlinkat, 0, 1, false, false}, {B_rmdir, -1, 0, false, false}, {B_rename, -1, 0, false, false},
+      {B_renameat, 0, 1, false, false}, {B_renameatx_np, 0, 1, false, false}, {B_chmod, -1, 0, true, false},
+      {B_chmod_extended, -1, 0, true, false}, {B_fchmodat, 0, 1, true, false}, {B_chown, -1, 0, true, false},
+      {B_lchown, -1, 0, false, false}, {B_fchownat, 0, 1, true, false}, {B_chflags, -1, 0, true, false},
+      {B_utimes, -1, 0, true, false}, {B_setattrlist, -1, 0, true, false}, {B_setattrlistat, 0, 1, true, false},
+      {B_setxattr, -1, 0, true, false}, {B_removexattr, -1, 0, true, false}, {B_truncate, -1, 0, true, false},
+  };
+  char hp[path::kMax];
+  struct stat st;
+  auto parent = [&](int64_t dirfd, uint64_t name, bool follow) {
+    if (at(dirfd, name, follow, hp)) return false;
+    leases::break_parent(hp, d::O_WRONLY_);
+    return true;
+  };
+  for (const Named& c : kNamed) {
+    if (c.call != n) continue;
+    const int64_t dirfd = c.dirfd < 0 ? d::AT_FDCWD_ : static_cast<int64_t>(a[c.dirfd]);
+    if (at(dirfd, a[c.name], c.follow, hp) || (lstat(hp, &st) == 0) == c.makes) return;
+    leases::break_parent(hp, d::O_WRONLY_);
+    if (n == B_truncate) leases::break_file(hp, d::O_WRONLY_);
+    if (n == B_rename) parent(d::AT_FDCWD_, a[1], false);
+    if (n == B_renameat || n == B_renameatx_np) parent(static_cast<int64_t>(a[2]), a[3], false);
+    return;
+  }
+  switch (n) {
+    case B_fchmod: case B_fchmod_extended: case B_fchown: case B_fchflags: case B_futimes:
+    case B_fsetattrlist: case B_fsetxattr: case B_fremovexattr: case B_ftruncate:
+      leases::break_parent_of(static_cast<int>(a[0]), d::O_WRONLY_);
+      if (n != B_ftruncate) break;
+      path::format_proc_self_fd(hp, sizeof hp, static_cast<int>(a[0]));
+      leases::break_file(hp, d::O_WRONLY_);
+      break;
+  }
+}
+
+void lease_after(int n, const uint64_t* a) {
+  switch (n) {
+    case B_write: case B_write_nocancel: case B_pwrite: case B_pwrite_nocancel:
+    case B_writev: case B_writev_nocancel: case B_pwritev: case B_pwritev_nocancel:
+    case B_guarded_write_np: case B_guarded_pwrite_np: case B_guarded_writev_np:
+      leases::break_parent_of(static_cast<int>(a[0]), d::O_WRONLY_);
+      break;
+    case B_close: case B_close_nocancel: case B_guarded_close_np: case B_dup2: case B_dup3:
+      if (leases::mine()) leases::sync();
+      break;
+    case B_recvmsg: case B_recvmsg_nocancel: case B_recvmsg_x: case B_fileport_makefd:
+      leases::sync();
+      break;
+  }
+}
+
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   char hp[path::kMax], hp2[path::kMax], gpath[path::kMax];
   int e;
@@ -3495,6 +3557,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       const uint32_t req = static_cast<uint32_t>(a[1]);
       if (ctl && req != kCasBsdFlags) {
         if (apfs_fsctl(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], req, a[2], a[3], out)) return true;
+        if ((req & 0xe000ffffu) == 0x80004102u) {  // FSIOC_SET_PACKAGE_EXTS, whatever its size
+          *out = set_package_exts(req, a[2]);
+          return true;
+        }
         if (req == 0x80044101u) {  // FSIOC_SYNC_VOLUME (sync_volume_np, fsync_volume_np)
           *out = sync_volume(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], a[2]);
           return true;

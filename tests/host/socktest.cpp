@@ -83,6 +83,8 @@ void logf(const char* fmt, ...) {
   abort();
 }
 namespace bpf { bool listening() { return false; } }  // no capture device
+namespace leases { void sync(bool) {} }  // no lease
+namespace kevent { bool is_kqueue(int) { return false; } }
 namespace capture::detail {
 void data(int, bool, const iovec*, int, long, const sockaddr*, socklen_t) {}
 void connecting(int, bool, const sockaddr*, socklen_t) {}

@@ -176,7 +176,9 @@ int main() {
   std::string leaf = deep + "/payload.bin";
   std::string hlink = deep + "/payload_hardlink.bin";
   check(write_file(leaf, 512 * 1024), "create payload beyond depth 64");
-  check(link(leaf.c_str(), hlink.c_str()) == 0, "create hard link to payload");
+  // SELinux lets neither the shell user nor an app make one on Android.
+  const bool linked = link(leaf.c_str(), hlink.c_str()) == 0;
+  check(linked || errno == EACCES, "create hard link to payload");
 
   struct stat leaf_st{}, app_st{};
   check(stat(leaf.c_str(), &leaf_st) == 0 && stat(app.c_str(), &app_st) == 0, "stat test files");
@@ -191,7 +193,7 @@ int main() {
   check(r.err == 0 && ds.flags == 0x4ull && ds.attrs == 0xbu && ds.key == static_cast<uint64_t>(app_st.st_ino),
         "APFSIOC_DIR_STATS_OP succeeds with consistent SAF mode flags and inode key");
   // Entries: 70 nested dirs + 1 symlink + 2 file links = 73 entries.
-  check(ds.count == static_cast<uint64_t>(kDepth + 3), "dir-stats counts all entries beyond depth 64");
+  check(ds.count == static_cast<uint64_t>(kDepth + 2 + linked), "dir-stats counts all entries beyond depth 64");
   // Hard link is deduplicated and the 2 MiB outside file behind the symlink is not counted.
   check(leaf_alloc > 0 && ds.bytes >= leaf_alloc && ds.bytes < 2 * leaf_alloc,
         "dir-stats includes deep payload, deduplicates hard link, and ignores symlink target");

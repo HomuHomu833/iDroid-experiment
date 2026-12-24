@@ -115,6 +115,7 @@ void workloop_request(uint64_t, int32_t) {}
 }  // namespace threads
 
 namespace bpf { int minor_of(int) { return -1; } int readable(int) { return -1; } }  // no capture device
+namespace leases { uint32_t events(const struct stat&, uint64_t*) { return 0; } }  // no lease
 namespace trap {
 bool necp_has_route_watch() { return false; }
 void necp_route_event() {}

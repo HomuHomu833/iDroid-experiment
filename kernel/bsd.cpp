@@ -84,6 +84,7 @@
 #include "ipc.h"
 #include "isa_compat.h"
 #include "kevent.h"
+#include "leases.h"
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
@@ -113,6 +114,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 Sys csops(Ctx& c, const uint64_t* a, bool with_audit_token);
+shm::Lock* g_status_lock;
 
 namespace {
 
@@ -1052,6 +1054,17 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
 
 Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, int protection = 0) {
   const Sys r = open_file(th, dirfd, p, dflags, mode, protection);
+  if (struct stat st; !r.err && leases::any() && fstat(static_cast<int>(r.v0), &st) == 0) {
+    const int fd = static_cast<int>(r.v0);
+    char self[32];
+    path::format_proc_self_fd(self, sizeof self, fd);
+    if (S_ISREG(st.st_mode) && (dflags & (d::O_CREAT_ | d::O_TRUNC_))) leases::break_parent_of(fd, dflags);
+    if (int err = leases::break_file(self, dflags)) {
+      net_fd_closed(fd);
+      close_guest_slot(fd);
+      return Sys::fail(err);
+    }
+  }
   if (!r.err && (dflags & d::O_CLOFORK_)) fd_clofork(static_cast<int>(r.v0), 2);
   return r;
 }
@@ -1390,8 +1403,7 @@ Sys duplicated(int from, int to, bool clofork = false) {
 }
 
 // All three read-modify-write paths (F_SETFL, F_SETNOSIGPIPE and FIONBIO)
-// share this lock across fork and descriptor passing. Never hold it over a write.
-shm::Lock* g_status_lock;
+// share this lock (g_status_lock) across fork and descriptor passing. Never hold it over a write.
 
 // F_SETNOSIGPIPE belongs to the open file description. A Linux flag no Darwin
 // program can ask for keeps the bit across dup, fork and descriptor passing, and
@@ -1515,6 +1527,25 @@ Sys log2phys(int fd, bool ext, uint64_t arg) {
   return copy_out(arg, &l, sizeof l) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
+// Whether the caller may use fd's file so (vnode_authorize), however the descriptor was opened.
+bool fd_allows(int fd, int mode) {
+  char self[32];
+  snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
+  return access_guest(self, mode, true) == 0;
+}
+
+// F_MOVEDATAEXTENTS ends in VNOP_EXCHANGE, which APFS does not have: ENOTSUP is XNU's answer on such
+// a volume, as it is to exchangedata (bsd_fs.cpp).
+Sys move_data_extents(int fd, int fd2) {
+  struct stat a, b;
+  if (!fd_is_vnode(fd, &a) || !fd_is_vnode(fd2, &b)) return Sys::fail(d::EBADF_);
+  if (a.st_dev == b.st_dev && a.st_ino == b.st_ino) return Sys::fail(d::EINVAL_);
+  if (a.st_dev != b.st_dev) return Sys::fail(d::EXDEV_);
+  if (!fd_allows(fd, W_OK) || !fd_allows(fd2, W_OK)) return Sys::fail(d::EBADF_);
+  if (!S_ISREG(a.st_mode) || !S_ISREG(b.st_mode)) return Sys::fail(d::EINVAL_);
+  return Sys::fail(d::ENOTSUP_);
+}
+
 // F_TRANSFEREXTENTS (XNU bsd/kern/kern_descrip.c): hand the space past one file's end to another.
 Sys transfer_extents(int fd, int fd2) {
   struct stat from, to;
@@ -1524,9 +1555,93 @@ Sys transfer_extents(int fd, int fd2) {
   if (from.st_dev == to.st_dev && from.st_ino == to.st_ino) return Sys::fail(d::EINVAL_);
   if (from.st_dev != to.st_dev) return Sys::fail(d::EXDEV_);
   if (!S_ISREG(from.st_mode) || !S_ISREG(to.st_mode)) return Sys::fail(d::EINVAL_);
-  // shortcut: Linux cannot move extents between files; do it by F_PREALLOCATE of the second and
-  // a punch of the first if a program needs the space moved.
-  return Sys::fail(d::ENOTSUP_);
+  if (!fd_allows(fd, W_OK) || !fd_allows(fd2, W_OK)) return Sys::fail(d::EBADF_);
+  // The space one file has past its end becomes the other's. Linux moves no blocks between files,
+  // so as many are given up here and allocated there.
+  char name[32];
+  path::format_proc_self_fd(name, sizeof name, fd);
+  const int src = open(name, O_WRONLY | O_CLOEXEC);
+  path::format_proc_self_fd(name, sizeof name, fd2);
+  const int dst = open(name, O_WRONLY | O_CLOEXEC);
+  int err = src < 0 || dst < 0 || fstat(src, &from) || fstat(dst, &to) ? d::err(errno) : 0;
+  if (!err) {
+    const int64_t had = from.st_blocks;
+    const struct timespec times[2] = {from.st_atim, from.st_mtim};
+    if (ftruncate(src, from.st_size)) err = d::err(errno);  // lets go of all past the end
+    futimens(src, times);
+    fstat(src, &from);
+    const int64_t give = std::max<int64_t>(had - from.st_blocks, 0) * 512, before = to.st_blocks;
+    // Part of a range may be the second file's already: go on until it has grown by as much.
+    for (int64_t at = to.st_size, left = give; !err && left > 0;) {
+      if (fallocate(dst, FALLOC_FL_KEEP_SIZE, at, left)) {
+        err = d::err(errno);
+        fallocate(src, FALLOC_FL_KEEP_SIZE, from.st_size, give);
+        break;
+      }
+      at += left;
+      fstat(dst, &to);
+      left = give - (to.st_blocks - before) * 512;
+    }
+  }
+  if (src >= 0) close(src);
+  if (dst >= 0) close(dst);
+  return err ? Sys::fail(err) : Sys::ok();
+}
+
+// F_ATTRIBUTION_TAG, fattributiontag_t from Darwin sys/fcntl.h: the name of whom a file is put down
+// to, one a file, given, taken away or asked for. APFS's part is closed source: its hash is only
+// known to be of the name, and which errors it has is not known.
+Sys attribution_tag(int fd, uint64_t arg) {
+  constexpr char kAttr[] = "user.idroid.tag";
+  struct { uint32_t flags; uint64_t hash; char name[255]; } tag;
+  static_assert(sizeof tag == 272);
+  struct stat st;
+  if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+  if (!copy_in(&tag, arg, sizeof tag)) return Sys::fail(d::EFAULT_);
+  const auto failed = [] { return Sys::fail(errno == ENODATA ? d::ENOATTR_ : d::err(errno)); };
+  char self[32];  // by name: the descriptor may be a reader's
+  path::format_proc_self_fd(self, sizeof self, fd);
+  if (tag.flags != 4 && !fd_allows(fd, W_OK)) return Sys::fail(d::EACCES_);
+  switch (tag.flags) {
+    case 1: {  // F_CREATE_TAG
+      const size_t len = strnlen(tag.name, sizeof tag.name);
+      if (!len || len == sizeof tag.name) return Sys::fail(d::EINVAL_);
+      if (setxattr(self, kAttr, tag.name, len, 0)) return failed();
+      break;
+    }
+    case 2:  // F_DELETE_TAG
+      if (removexattr(self, kAttr)) return failed();
+      return Sys::ok();
+    case 4: {  // F_QUERY_TAG
+      memset(tag.name, 0, sizeof tag.name);
+      if (getxattr(self, kAttr, tag.name, sizeof tag.name - 1) < 0) return failed();
+      break;
+    }
+    default: return Sys::fail(d::EINVAL_);
+  }
+  tag.hash = 14695981039346656037u;  // FNV-1a
+  for (const char* p = tag.name; *p; ++p) tag.hash = (tag.hash ^ static_cast<uint8_t>(*p)) * 1099511628211u;
+  return copy_out(arg, &tag, sizeof tag) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// Whether another descriptor of this process is of the same open file as fd (XNU's fileglob, Linux's
+// description). F_SETSIG tells them apart for a moment: SIGIO is what is sent anyway, and a lease's own
+// number (leases.cpp) is put back.
+template <typename F>
+void for_same_open(int fd, F found) {
+  shm::Hold hold(*g_status_lock);
+  const int was = fcntl(fd, F_GETSIG), tag = was == SIGIO ? SIGPWR : SIGIO;
+  if (was < 0 || fcntl(fd, F_SETSIG, tag)) return;
+  if (DIR* dir = opendir("/proc/self/fd")) {
+    while (const dirent* e = readdir(dir)) {
+      const int other = atoi(e->d_name);
+      if (e->d_name[0] != '.' && other != fd && fcntl(other, F_GETSIG) == tag && !fileport::is_internal_fd(other) &&
+          !kevent::is_internal_fd(other))
+        found(other);
+    }
+    closedir(dir);
+  }
+  fcntl(fd, F_SETSIG, was);
 }
 
 // F_SETLEASE and F_GETLEASE (XNU bsd/kern/kern_descrip.c, bsd/vfs/vfs_subr.c vnode_setlease):
@@ -1534,16 +1649,15 @@ Sys transfer_extents(int fd, int fd2) {
 Sys file_lease(int fd, bool set, uint64_t arg) {
   struct stat st;
   if (!fd_is_vnode(fd, &st) || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) return Sys::fail(d::EBADF_);
-  if (!set) return Sys::ok(2);  // F_UNLCK: no lease is ever placed
+  if (!set) return Sys::ok(static_cast<uint32_t>(leases::get(st)));
   const int type = static_cast<int>(arg) & 3;  // F_RDLCK 1, F_UNLCK 2, F_WRLCK 3
   if (S_ISDIR(st.st_mode) && type == 3) return Sys::fail(d::ENOTSUP_);
   if (type == 0) return Sys::fail(d::EINVAL_);
   char value[8];
   if (!entitlement(g_exe_path, "com.apple.private.vfs.file-leases", value, sizeof value))
     return Sys::fail(d::EPERM_);
-  // shortcut: an entitled caller finds the file in conflicting use (EAGAIN) and no lease to give
-  // back (ENOLCK); keep leases, broken by other processes' opens, when a file server needs them.
-  return Sys::fail(type == 2 ? d::ENOLCK_ : d::EAGAIN_);
+  const int err = leases::set(fd, st, type, static_cast<int>(static_cast<uint32_t>(arg) >> 2));
+  return err ? Sys::fail(err) : Sys::ok();
 }
 
 // F_DIRLSEEK (XNU bsd/kern/kern_descrip.c): move a directory's position to a name's entry.
@@ -1558,8 +1672,48 @@ Sys dir_lseek(int fd, uint64_t arg) {
   if (!args.name) return Sys::fail(d::EINVAL_);
   if (int err = copy_in_str(args.name, name, sizeof name)) return Sys::fail(err);
   if (strchr(name, '/')) return Sys::fail(d::EINVAL_);
-  // shortcut: not done for an entitled caller; seek the host directory when one appears.
-  return Sys::fail(d::ENOTSUP_);
+  char self[32];
+  path::format_proc_self_fd(self, sizeof self, fd);
+  const int dir = open(self, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (dir < 0) return Sys::fail(d::err(errno));
+  // An entry is read from where the one before it ends.
+  alignas(dirent64) char block[8192];
+  int64_t at = 0;
+  bool found = false;
+  for (long n; !found && (n = syscall(SYS_getdents64, dir, block, sizeof block)) > 0;)
+    for (long i = 0; i < n;) {
+      const auto* e = reinterpret_cast<const dirent64*>(block + i);
+      if ((found = !strcmp(e->d_name, name))) break;
+      at = e->d_off;
+      i += e->d_reclen;
+    }
+  close(dir);
+  if (!found) return Sys::fail(d::ENOENT_);
+  Hold guard(fd_slot(fd));
+  if (lseek(fd, at, SEEK_SET) < 0) return Sys::fail(d::err(errno));
+  args.offset = at;
+  return copy_out(arg, &args, sizeof args) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// The extensions that make a folder a package (FSIOC_SET_PACKAGE_EXTS), of the whole system.
+struct PackageExts {
+  shm::Lock lock;
+  uint32_t count, width;
+  char names[1024 * 255 + 1];
+};
+PackageExts* g_package_exts;
+
+// XNU vfs_subr.c is_package_name: more than three bytes, no leading dot, and one of the extensions.
+bool is_package(const char* name, size_t len) {
+  const char* dot = static_cast<const char*>(memrchr(name, '.', len));
+  if (len <= 3 || name[0] == '.' || !dot) return false;
+  const size_t ext = static_cast<size_t>(name + len - ++dot);
+  shm::Hold hold(g_package_exts->lock);
+  for (uint32_t i = 0; i < g_package_exts->count; ++i) {
+    const char* e = g_package_exts->names + size_t{i} * g_package_exts->width;
+    if (strlen(e) == ext && !strncasecmp(e, dot, ext)) return true;
+  }
+  return false;
 }
 
 // A descriptor number that a call uses over more than one step (sendfile). A close or dup2
@@ -1592,13 +1746,6 @@ struct WatchedFd : FdWatch {
   WatchedFd(const WatchedFd&) = delete;
   WatchedFd& operator=(const WatchedFd&) = delete;
 };
-
-// What the caller may do with the file behind a descriptor, however it was opened (vnode_authorize).
-bool fd_allows(int fd, int mode) {
-  char self[32];
-  snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
-  return access_guest(self, mode, true) == 0;
-}
 
 constexpr uint32_t kAppendOnly = 0x4 | 0x40000;  // UF_APPEND, SF_APPEND (Darwin sys/stat.h)
 
@@ -1848,8 +1995,12 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
       if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
       if (int err = copy_in_str(arg, name, sizeof name)) return Sys::fail(err);
       if (name[0] != '/') return Sys::fail(d::EINVAL_);
-      // shortcut: none is, as before FSIOC_SET_PACKAGE_EXTS names the extensions; ikernel does
-      // not keep that table. Keep it if a program sets one.
+      uint32_t part = 0;
+      for (const char* p = name; *(p += strspn(p, "/")); ++part) {
+        const size_t len = strcspn(p, "/");
+        if (is_package(p, len)) return Sys::ok(part);
+        p += len;
+      }
       return Sys::ok(static_cast<uint32_t>(-1));
     }
     case 70: {  // F_SETBACKINGSTORE: a sparse image's band. HFS only; the volumes here are APFS.
@@ -1877,22 +2028,19 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
       if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
       if ((fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EPERM_);
       if (!copy_in(&range, arg, sizeof range)) return Sys::fail(d::EFAULT_);
-      // shortcut: APFS's part is closed source; do it when a program is seen to need it.
-      return Sys::fail(d::ENOTSUP_);
+      // APFS's part is closed source: the blocks are given back to the flash, as a hole.
+      if (!S_ISREG(st.st_mode) || range.offset < 0 || range.length < 0 || range.offset > INT64_MAX - range.length ||
+          (range.offset | range.length) % 4096)
+        return Sys::fail(d::EINVAL_);
+      if (!range.length || range.offset >= st.st_size) return Sys::ok();
+      return host(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, range.offset, range.length));
     }
     case 106:  // F_SETLEASE
     case 107:  // F_GETLEASE
       if (!loader::is_macos()) goto unknown;
       return file_lease(fd, cmd == 106, arg);
     case 110: return transfer_extents(fd, static_cast<int>(arg));  // F_TRANSFEREXTENTS
-    case 111: {  // F_ATTRIBUTION_TAG, fattributiontag_t from Darwin sys/fcntl.h
-      struct { uint32_t flags; uint64_t hash; char name[255]; } tag;
-      struct stat st;
-      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
-      if (!copy_in(&tag, arg, sizeof tag)) return Sys::fail(d::EFAULT_);
-      // shortcut: no file has a tag and none takes one; keep them in an xattr if one is needed.
-      return Sys::fail(d::ENOTSUP_);
-    }
+    case 111: return attribution_tag(fd, arg);  // F_ATTRIBUTION_TAG
     case 113: goto unknown;  // F_ADDSIGS_MAIN_BINARY: development kernels only
     case 114: return dir_lseek(fd, arg);  // F_DIRLSEEK
     case 83: {  // F_ADDFILESIGS_FOR_DYLD_SIM: dyld_sim hands over its signature and reads back
@@ -1929,6 +2077,11 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
     case 66: case 94: {          // F_GETLKPID, F_OFD_GETLKPID
       struct stat st;
       if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (leases::any() && cmd != 7 && cmd != 92) {
+        char self[32];
+        path::format_proc_self_fd(self, sizeof self, fd);
+        leases::break_file(self, d::O_WRONLY_);
+      }
       return do_fcntl_lock(fd, cmd, arg);
     }
     case 5:    // F_GETOWN
@@ -2026,8 +2179,11 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
     case 95: {  // F_SETCONFINED: every descriptor of the file is close-on-fork from here on
       if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
       if (!static_cast<int>(arg)) return Sys::fail(d::EPERM_);  // it cannot be taken back
-      // shortcut: a file with a second descriptor (EAGAIN) is confined all the same, and a
-      // confined one can still be sent in a message; refuse both if a program relies on it.
+      if (!fd_confined(fd)) {
+        bool shared = false;
+        for_same_open(fd, [&](int) { shared = true; });
+        if (shared) return Sys::fail(d::EAGAIN_);
+      }
       return fd_confine(fd) ? Sys::ok() : Sys::fail(d::EBADF_);
     }
     case 96:   // F_GETCONFINED
@@ -2066,7 +2222,7 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
       if (proc::cred().euid) return Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::EPERM_);
       if (struct stat st; !fd_is_vnode(fd, &st) || !fd_is_vnode(static_cast<int>(arg), &st))
         return Sys::fail(d::EBADF_);
-      return transfer_extents(fd, static_cast<int>(arg));  // the same checks, and no more to it here
+      return move_data_extents(fd, static_cast<int>(arg));
     case 80: {  // F_MAKECOMPRESSED: a file whose compressed form was written becomes one
       struct stat st;
       if (!fd_is_vnode(fd, &st) || !S_ISREG(st.st_mode) || !fd_allows(fd, W_OK)) return Sys::fail(d::EBADF_);
@@ -3562,6 +3718,8 @@ bool is_anonymous_pipe(int fd) { return anonymous_pipe(fd); }
 void init_status_lock() {
   g_status_lock = new (shm::alloc(sizeof(shm::Lock))) shm::Lock();
   g_vnode_marks = new (shm::alloc(sizeof(VnodeMarks))) VnodeMarks();
+  leases::init();
+  g_package_exts = static_cast<PackageExts*>(shm::alloc(sizeof(PackageExts)));  // zeroes, and untouched until used
   g_open_mode_lock = new (shm::alloc(sizeof(shm::Lock))) shm::Lock();
 }
 
@@ -3627,6 +3785,23 @@ int guest_pipe2(int* fds, int flags) {
   note_exec_pipe(fds[0]);
   note_exec_pipe(fds[1]);
   return 0;
+}
+
+Sys set_package_exts(uint32_t req, uint64_t arg) {
+  char value[8];
+  if (!entitlement(g_exe_path, "com.apple.private.kernel.set-package-extensions", value, sizeof value))
+    return Sys::fail(d::EPERM_);
+  struct { uint64_t strings; uint32_t count, width; } info;
+  if ((req >> 16 & 0x1fff) != sizeof info) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&info, arg, sizeof info)) return Sys::fail(d::EFAULT_);
+  if (!info.count || info.count > 1024 || !info.width || info.width > 255) return Sys::fail(d::EINVAL_);
+  std::vector<char> names(size_t{info.count} * info.width + 1);
+  if (!copy_in(names.data(), info.strings, names.size() - 1)) return Sys::fail(d::EFAULT_);
+  shm::Hold hold(g_package_exts->lock);
+  memcpy(g_package_exts->names, names.data(), names.size());
+  g_package_exts->count = info.count;
+  g_package_exts->width = info.width;
+  return Sys::ok();
 }
 
 void close_exec_pipes() {

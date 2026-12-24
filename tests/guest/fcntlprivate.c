@@ -16,14 +16,18 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 enum { kOpenFrom = 56, kUnlinkFrom = 57, kCheckOpenEvt = 58, kMarkDependency = 60, kGetClass = 63, kSetClass = 64,
        kGetLkPid = 66, kMoveData = 69, kNoSigPipe = 73, kGetNoSigPipe = 74, kDefaultClass = 79, kMakeCompressed = 80,
        kGreedy = 81, kIoType = 82, kRecycle = 84, kOfdGetLkPid = 94, kSetConfined = 95, kGetConfined = 96,
-       kCheckLv = 98, kSpeculative = 101, kFileSuppl = 104, kAssertBg = 108, kReleaseBg = 109 };
+       kCheckLv = 98, kSpeculative = 101, kFileSuppl = 104, kAssertBg = 108, kReleaseBg = 109,
+       kTrim = 100, kTransfer = 110, kTag = 111 };
 extern int proc_pidfdinfo(int pid, int fd, int flavor, void* buffer, int size);
+extern int fileport_makeport(int fd, unsigned* port);
 extern int __fcntl(int fd, int cmd, void* arg);
 #define CLOFORK 0x08000000  // O_CLOFORK
 
@@ -102,6 +106,41 @@ static void vnode_ones(int fd, int dir, const int* pp) {
   check("F_ADDFILESUPPL of no original is EBADF", fails(EBADF, fcntl(fd, kFileSuppl, &suppl)));
 }
 
+static void tags_and_space(int fd) {
+  struct { uint32_t flags; uint64_t hash; char name[255]; } tag = {4}, back = {4};
+  check("F_QUERY_TAG with no tag is ENOATTR", fails(ENOATTR, fcntl(fd, kTag, &tag)));
+  tag.flags = 1;
+  check("F_CREATE_TAG of no name is EINVAL", fails(EINVAL, fcntl(fd, kTag, &tag)));
+  strcpy(tag.name, "someone");
+  check("F_CREATE_TAG", fcntl(fd, kTag, &tag) == 0 && tag.hash);
+  check("F_QUERY_TAG", fcntl(fd, kTag, &back) == 0 && !strcmp(back.name, "someone") && back.hash == tag.hash);
+  check("no xattr shows it", listxattr("file", NULL, 0, 0) == 0);
+  tag.flags = 2;
+  check("F_DELETE_TAG", fcntl(fd, kTag, &tag) == 0 && fails(ENOATTR, fcntl(fd, kTag, &back)));
+
+  int to = open("other", O_CREAT | O_RDWR, 0644);
+  struct { uint32_t flags; int mode; int64_t offset, length, got; } room = {0, 3 /* F_PEOFPOSMODE */, 0, 1 << 20, 0};
+  struct stat from, was, now;
+  fstat(to, &was);
+  check("F_PREALLOCATE", fcntl(fd, F_PREALLOCATE, &room) == 0);
+  check("F_TRANSFEREXTENTS", fcntl(fd, kTransfer, to) == 0 && fstat(to, &now) == 0 && fstat(fd, &from) == 0);
+  check("hands the space over", now.st_blocks - was.st_blocks >= 2048 && from.st_blocks < 2048);
+  check("and leaves the sizes", now.st_size == 0 && from.st_size == 0);
+  close(to);
+  unlink("other");
+  char page[8192], read_[8192];
+  memset(page, 7, sizeof page);
+  pwrite(fd, page, sizeof page, 0);
+  struct { int64_t offset, length; } trim = {4096, 4096};
+  if (geteuid()) {
+    check("F_TRIM_ACTIVE_FILE as a user is EACCES", fails(EACCES, fcntl(fd, kTrim, &trim)));
+  } else {
+    check("F_TRIM_ACTIVE_FILE", fcntl(fd, kTrim, &trim) == 0 && pread(fd, read_, sizeof read_, 0) == 8192 &&
+                                    read_[4095] == 7 && read_[4096] == 0);
+  }
+  ftruncate(fd, 0);
+}
+
 static void ioctls(int fd, const int* pp) {
   check("an ioctl of two kinds is EINVAL", fails(EINVAL, fcntl(fd, (int)0xa0004101, 0)));
   check("FSIOC_FIOSEEKHOLE is not for fcntl", fails(EINVAL, fcntl(fd, (int)0xc0084110, 0)));
@@ -148,12 +187,26 @@ static void clofork(int fd) {
   int copy = dup(f);
   check("a dup is not close-on-fork", fcntl(copy, F_GETFD) == 0 && open_in_child(copy));
   close(copy);
+  copy = dup(f);
+  check("F_SETCONFINED with a duplicate is EAGAIN", fails(EAGAIN, fcntl(f, kSetConfined, 1)));
+  close(copy);
   check("F_SETCONFINED 0 is EPERM", fails(EPERM, fcntl(f, kSetConfined, 0)));
   check("F_SETCONFINED needs close-on-fork", fails(EBADF, fcntl(fd, kSetConfined, 1)) && fcntl(fd, kGetConfined, 0) == 0);
   check("F_SETCONFINED", fcntl(f, kGetConfined, 0) == 0 && fcntl(f, kSetConfined, 1) == 0 && fcntl(f, kGetConfined, 0) == 1);
   copy = dup(f);
   check("a confined file's dup is close-on-fork", fcntl(copy, F_GETFD) == 2 && !open_in_child(copy));
-  close(copy), close(f), close(q);
+  close(copy);
+  int sock[2];
+  unsigned port;
+  struct iovec iov = {"x", 1};
+  struct { struct cmsghdr h; int fd; } right = {{sizeof right, SOL_SOCKET, SCM_RIGHTS}, f};
+  struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = &right, .msg_controllen = sizeof right};
+  check("a confined file is not sent", socketpair(AF_UNIX, SOCK_STREAM, 0, sock) == 0 &&
+                                           fails(EINVAL, (int)sendmsg(sock[0], &msg, 0)) &&
+                                           fails(EINVAL, fileport_makeport(f, &port)));
+  right.fd = fd;
+  check("another is", sendmsg(sock[0], &msg, 0) == 1);
+  close(sock[0]), close(sock[1]), close(f), close(q);
   f = open("file", O_RDWR);
   check("the number is clean when it is used again",
         fcntl(f, F_GETFD) == 0 && fcntl(f, kGetConfined, 0) == 0 && open_in_child(f));
@@ -202,6 +255,7 @@ int main(void) {
   if (fd < 0 || dir < 0 || pipe(pp)) return 1;
   from_folder(dir, fd, pp);
   vnode_ones(fd, dir, pp);
+  tags_and_space(fd);
   ioctls(fd, pp);
   no_sigpipe(fd);
   clofork(fd);

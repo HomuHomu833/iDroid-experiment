@@ -203,11 +203,13 @@ PersonaTable* personas() {
 }
 
 // A descriptor carried by a Mach send right (xpc_fd_create).
+std::atomic<int32_t> g_iopol[3][32]{};  // iopolicysys: by scope and type
+
 Sys fileport_makeport(int fd, uint64_t name_out) {
   if (torch::is_writable_fd(fd)) return Sys::fail(d::EPERM_);
   if (!vm::range_in_guest(name_out, sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
-  // XNU rejects kqueues, including duplicates, before creating a fileport.
-  if (kevent::is_kqueue(fd)) return Sys::fail(d::EINVAL_);
+  // XNU rejects confined files, kqueues among them, before creating a fileport (fg_sendable).
+  if (fd_confined(fd)) return Sys::fail(d::EINVAL_);
   uint64_t key = fileport::keep(fd);
   if (!key) {
     int error = errno;
@@ -374,6 +376,8 @@ Sys persona_call(const uint64_t* a) {
 
 
 }  // namespace
+
+int process_iopolicy(int type) { return g_iopol[0][type].load(std::memory_order_relaxed); }
 
 int32_t audit_auid_of(int32_t asid) {
   auto* t = audit_table();
@@ -930,7 +934,6 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // (cmd, struct _iopol_param_t* {iop_scope, iop_iotype, iop_policy}):
       // IOPOL_CMD_GET 1, IOPOL_CMD_SET 2.
       // Scope: IOPOL_SCOPE_PROCESS 0, IOPOL_SCOPE_THREAD 1, IOPOL_SCOPE_DARWIN_BG 2.
-      static std::atomic<int32_t> g_iopol[3][32]{};
       thread_local int32_t t_iopol[32]{};
       if (!a[1]) { *out = Sys::fail(d::EFAULT_); return true; }
       int32_t p[3];

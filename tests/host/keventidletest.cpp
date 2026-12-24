@@ -100,6 +100,7 @@ void workloop_request(uint64_t id, int32_t) {
 }  // namespace threads
 
 namespace bpf { int minor_of(int) { return -1; } int readable(int) { return -1; } }  // no capture device
+namespace leases { uint32_t events(const struct stat&, uint64_t*) { return 0; } }  // no lease
 namespace trap {
 static std::atomic<bool> g_necp_watch{false};
 static std::atomic<int> g_necp_ticks{0};

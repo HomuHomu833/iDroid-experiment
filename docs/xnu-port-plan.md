@@ -412,10 +412,8 @@ signing names, iOS's freezer, secluded memory and phantom cache ones. This hides
 `net.link.generic.system.dlil_input_sanity_check` and `kern.coredump_encryption_key` (macOS).
 Every public `fcntl` command has an answer; one XNU does not know is the file system's `ENOTTY`,
 or `EBADF` off a file. File leases are macOS's alone. Shortcuts: `F_LOG2PHYS` has the host's
-holes but a made-up device address (SELinux gives an app no `FIEMAP`); `F_TRANSFEREXTENTS`,
-`F_TRIM_ACTIVE_FILE`, `F_ATTRIBUTION_TAG` and an entitled `F_DIRLSEEK` check their arguments and
-are `ENOTSUP`; an entitled `F_SETLEASE` is `EAGAIN`; `F_GETPROTECTIONLEVEL`'s 5 is a guess;
-`F_PATHPKG_CHECK` knows no package extensions.
+holes but a made-up device address (SELinux gives an app no `FIEMAP`); `F_GETPROTECTIONLEVEL`'s 5 is
+a guess.
 
 **Done: the last MIG routines** (`tests/guest/threadmig2.c`), 345 of 345 with an answer.
 `thread_create` makes a suspended thread for `thread_set_state` and `thread_resume` (shortcut:
@@ -925,8 +923,21 @@ process it names. A command XNU hands to the device as an ioctl reaches it.
 name a thread of a shared queue; private waiters wake as they came. The names left were flags of
 other calls (`F_WAIT`, `F_FLOCK`, `F_PROV`, `UL_*_MASK`) and a debug kernel's commands.
 Shortcuts: an unfair lock's late wake from a thread that no longer owns it still wakes a waiter, and
-the order leaves the threads' priorities out; a confined file can still be sent in a message;
-`F_MAKECOMPRESSED` is `ENOTTY`, `F_MOVEDATAEXTENTS` `ENOTSUP`; no fsync flushes the host's disk.
+the order leaves the threads' priorities out; no fsync flushes the host's disk.
+
+**Done: `fcntl` commands that only answered an error** (`tests/guest/fcntlprivate.c`,
+`tests/guest/fcntlentitled.c`, signed with the entitlements XNU asks for). File leases are kept
+(`kernel/leases.cpp`, macOS's alone): a lease belongs to an open file in whatever process, its holder is
+told `NOTE_LEASE_DOWNGRADE` or `NOTE_LEASE_RELEASE`, the opener or changer waits until it is given back,
+its holders have ended, or 60 seconds are over; a folder's is broken by every change XNU names.
+`F_DIRLSEEK` seeks, `F_TRANSFEREXTENTS` moves allocated space, `F_TRIM_ACTIVE_FILE` gives blocks back,
+`F_ATTRIBUTION_TAG` keeps a tag, `F_PATHPKG_CHECK` knows the extensions `FSIOC_SET_PACKAGE_EXTS` sets,
+and a confined file is refused in a message, a file port and with a duplicate (`EAGAIN`).
+`F_MOVEDATAEXTENTS` is `ENOTSUP` in XNU as well: APFS has no `VNOP_EXCHANGE`.
+APFS is closed source, so the tag's hash and the errors of the tag and the trim are ikernel's own.
+Left: `F_MAKECOMPRESSED` is `ENOTTY`. A compressed file keeps its data in a resource fork, which
+ikernel does not have: forks, generation counts and `com.apple.decmpfs` come first. `fsctl` answers
+requests it does not know with zeroes and success, where XNU's file system says `ENOTTY`.
 
 **Done: names no kernel has** (`tests/guest/sysctlsettings.c`): `ENOENT` to read, to write and to look
 up. Until now a value written to one was kept for the process that wrote it, which hid the settings

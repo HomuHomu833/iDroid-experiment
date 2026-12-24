@@ -12,6 +12,7 @@
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
+#include "leases.h"
 #include "log.h"
 #include "signals.h"
 #include "proc.h"
@@ -135,7 +136,9 @@ static void call(ucontext_t* uc) {
     }
     return;
   }
+  if (__builtin_expect(leases::any(), 0)) lease_before(n, a);
   Sys r = bsd(c, n, a);
+  if (__builtin_expect(leases::any(), 0) && !r.err) lease_after(n, a);
   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
        (unsigned long long)a[3], r.err ? "errno " : "",

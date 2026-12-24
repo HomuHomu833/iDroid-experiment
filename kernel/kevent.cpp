@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "kevent.h"
+#include "leases.h"
 #include "bpf.h"
 
 #include <fcntl.h>
@@ -106,7 +107,7 @@ struct Knote {
   uint64_t deadline; // timers (mach absolute)
   uint64_t interval; // timers, in absolute ticks (0: one-shot)
   bool in_epoll;
-  bool vnode;  // a file's: p_status is its inotify watch, p_execs its links, watch_key its size
+  bool vnode;  // a file's: p_status is its inotify watch, p_execs its links, watch_key its size, interval its last lease event
   int edge_fd = -1;
   uint64_t watch_key;  // edge token or Mach port identity, depending on filter
   uint32_t sock_state;  // EVFILT_SOCK: last observed connection and half-close flags
@@ -744,6 +745,8 @@ void vnode_changed(int i, uint32_t mask, bool named) {
   Knote& k = g_knotes[i];
   struct stat st;
   if (fstat(static_cast<int>(k.kev.ident), &st)) return;
+  if (const uint32_t hint = leases::events(st, &k.interval)) vnode_post(i, hint);
+  if (!(mask &= ~static_cast<uint32_t>(IN_CLOSE))) return;
   const uint32_t links = static_cast<uint32_t>(st.st_nlink), had = k.p_execs;
   const uint64_t size = static_cast<uint64_t>(st.st_size), was = k.watch_key;
   k.p_execs = links;
@@ -806,10 +809,13 @@ void vnode_watch(int i, const struct stat& st) {
   k.vnode = true;
   k.p_execs = static_cast<uint32_t>(st.st_nlink);
   k.watch_key = static_cast<uint64_t>(st.st_size);
+  leases::events(st, &k.interval);
   g_vnode_notes.fetch_add(1, std::memory_order_relaxed);
   char name[32];
   snprintf(name, sizeof name, "/proc/self/fd/%d", fd);
-  const int wd = inotify_add_watch(g_vnode_fd, name, IN_ATTRIB | IN_MOVE_SELF |
+  // A lease's end is told with a close (leases.cpp). Added to the mask of the file's other notes.
+  const uint32_t lease = k.kev.filter == EVFILT_VNODE && (k.kev.fflags & (leases::kDowngrade | leases::kRelease));
+  const int wd = inotify_add_watch(g_vnode_fd, name, IN_MASK_ADD | (lease ? IN_CLOSE : 0) | IN_ATTRIB | IN_MOVE_SELF |
                                    (S_ISDIR(st.st_mode) ? IN_CREATE | IN_DELETE | IN_MOVE : IN_MODIFY));
   if (wd < 0) ILOG(kMissing, "kevent: no watch of file %d: errno %d", fd, errno);
   else k.p_status = wd;

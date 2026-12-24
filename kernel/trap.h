@@ -14,6 +14,7 @@
 
 namespace idroid {
 struct ThreadHost;
+namespace shm { class Lock; }
 }
 
 namespace idroid::trap {
@@ -67,9 +68,13 @@ void necp_duplicated(int from, int to, bool clofork = false, bool fileport = fal
 // one (F_SETCONFINED) keeps it; fd_confine answers false for one that is not close-on-fork.
 int fd_clofork(int fd, int flags = -1);
 bool fd_confine(int fd);
+int process_iopolicy(int type);  // iopolicysys: the process's, 0 if none was set (bsd_misc.cpp)
+void lease_before(int n, const uint64_t* a);  // a call about to change what a lease watches (bsd_fs.cpp)
+void lease_after(int n, const uint64_t* a);   // one that went through
+// Held while a descriptor's flags or its F_SETSIG number are changed and put back (bsd.cpp).
+extern shm::Lock* g_status_lock;
+Sys set_package_exts(uint32_t req, uint64_t arg);  // FSIOC_SET_PACKAGE_EXTS (bsd.cpp)
 bool fd_confined(int fd);
-// The file system's own ioctls (bsd_fs.cpp): false for one it does not know.
-bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out);
 void net_fd_closed(int fd);
 bool net_is_internal_fd(int fd);
 // net.inet.{tcp,udp,raw}.pcblist_n (a sysctl's arguments) and .pcbcount, by IPPROTO_TCP,
