@@ -239,6 +239,7 @@ struct Proc {
   uint64_t coalition_id[2];       // resource (0) and jetsam (1) coalition ids (inherited)
   uint64_t start_abstime;         // mach_absolute_time when this process started
   int32_t task_role;              // task_role_t, TASK_UNSPECIFIED (0) until set
+  bool no_remote_hang;            // P_NOREMOTEHANG
   DirtyState dirty;               // whether it is at work, as it says itself (jetsam spares it)
   TaskSuppressionPolicy task_suppression;  // TASK_SUPPRESSION_POLICY (macOS)
   uint64_t tcp_rx_bytes, tcp_tx_bytes, tcp_rx_packets, tcp_tx_packets;
@@ -4912,6 +4913,17 @@ trap::Sys set_darwin_role(int32_t pid, int32_t darwin_role) {
   if (!may_access_role(*p)) return trap::Sys::fail(d::EPERM_);
   p->task_role = kRoleOfDarwinRole[darwin_role];
   return trap::Sys::ok();
+}
+
+int no_remote_hang(int32_t pid, int set, int32_t* on) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p || p->exited) return d::ESRCH_;
+  *on = p->no_remote_hang;
+  if (set < 0) return 0;
+  if (p != &self() && self().cred.euid != 0) return d::EPERM_;
+  p->no_remote_hang = set != 0;
+  return 0;
 }
 
 trap::Sys get_darwin_role(int32_t pid) {

@@ -42,6 +42,7 @@
 #include "trap.h"
 #include "proc.h"
 #include "sem.h"
+#include "sysctl_reply.h"
 #include "shm.h"
 #include "signals.h"
 #include "threads.h"
@@ -213,6 +214,9 @@ const Mount* active_mounts(int* count) {
   return t_mounts;
 }
 
+// vfc_typenum, which is f_type and the second half of the fsid.
+int32_t fs_type(const Mount& m) { return strcmp(m.type, "apfs") == 0 ? 26 : 19; }
+
 // The attached volume mounted at m, or null for a fixed mount: from this thread's copy as
 // active_mounts last took it (when m was looked up), not taken again in the middle of a call.
 const VolumeCopy* attached_volume(const Mount& m) {
@@ -340,7 +344,7 @@ void fill_statfs(const Mount& m, const char* host_path, uint8_t* out) {
   memcpy(out + 24, &bavail, 8);
   memcpy(out + 32, &files, 8);
   memcpy(out + 40, &ffree, 8);
-  int32_t fsid[2] = {m.fsid, strcmp(m.type, "apfs") == 0 ? 0x1a : 0x13};
+  int32_t fsid[2] = {m.fsid, fs_type(m)};
   memcpy(out + 48, fsid, 8);
   uint32_t type = static_cast<uint32_t>(fsid[1]), flags = m.flags;
   memcpy(out + 60, &type, 4);
@@ -365,10 +369,7 @@ struct OldStatfs {
 };
 static_assert(sizeof(OldStatfs) == 336);
 
-bool send_statfs(const Mount& m, const char* hp, uint64_t address, bool legacy, bool list) {
-  uint8_t data[2168];
-  fill_statfs(m, hp, data);
-  if (!legacy) return copy_out(address, data, sizeof data);
+OldStatfs old_statfs(const Mount& m, const uint8_t* data) {
   OldStatfs out{};
   uint32_t sizes[2];
   memcpy(sizes, data, sizeof sizes);
@@ -381,6 +382,14 @@ bool send_statfs(const Mount& m, const char* hp, uint64_t address, bool legacy, 
   snprintf(out.fs, sizeof out.fs, "%s", m.type);
   snprintf(out.on, sizeof out.on, "%s", m.on);
   snprintf(out.from, sizeof out.from, "%s", m.from);
+  return out;
+}
+
+bool send_statfs(const Mount& m, const char* hp, uint64_t address, bool legacy, bool list) {
+  uint8_t data[2168];
+  fill_statfs(m, hp, data);
+  if (!legacy) return copy_out(address, data, sizeof data);
+  const OldStatfs out = old_statfs(m, data);
   return copy_out(address, &out, list ? sizeof out : sizeof out - 1 - sizeof out.tail);
 }
 
@@ -2502,6 +2511,118 @@ const char* mount_point(int32_t fsid) {
   for (int i = 0; i < n_mounts; ++i)
     if (ms[i].fsid == fsid) return ms[i].on;
   return nullptr;
+}
+
+// The file systems of a kernel, with the numbers and flags XNU gives them (bsd/vfs/vfs_conf.c, by
+// config/MASTER.arm64 and MASTER.arm64.MacOSX; apfs as vfs_fsadd numbers it, which is f_type).
+// shortcut: apfs is the one a driver adds here. The others a Mac loads (hfs, msdos, autofs, smbfs)
+// have no driver, and a disk image's volume is typed apfs (kernel/diskimage.h).
+struct FsType {
+  char name[15];
+  int number;
+  uint32_t flags;
+  int on;  // 0 both, 1 iOS, 2 macOS
+};
+constexpr FsType kFsTypes[] = {
+    {"devfs", 19, 0x4000000 /*MULTILABEL*/, 0},
+    {"routefs", 21, 0x1000 /*LOCAL*/, 1},
+    {"nullfs", 22, 0x100000 | 0x1 /*DONTBROWSE, RDONLY*/, 2},
+    {"bindfs", 23, 0x100000 | 0x1, 1},
+    {"apfs", 26, 0x1000, 0},
+};
+
+// vfs.generic.* (XNU bsd/vfs/vfs_subr.c), with sysctl's arguments in a. `name` is what follows the
+// number of a node: conf's file system number, ctlbyfsid's command.
+[[gnu::noinline]] Sys vfs_generic(VfsNode node, const int* name, unsigned n, const uint64_t* a) {
+  const uint64_t oldp = a[2], oldlenp = a[3], newp = a[4], newlen = a[5];
+  auto reply = [&](const void* p, size_t size) {
+    const sysctl_detail::Piece piece{p, size};
+    int e = sysctl_detail::write_pieces(oldp, oldlenp, &piece, 1, copy_in, copy_out);
+    return e ? Sys::fail(e) : Sys::ok();
+  };
+  int n_mounts = 0;
+  switch (node) {
+    case VfsNode::kConf: {  // sysctl_vfs_generic_conf
+      if (newp) return Sys::fail(d::EPERM_);
+      if (n != 1) return Sys::fail(n ? d::ENOTDIR_ : d::EISDIR_);
+      for (const FsType& t : kFsTypes) {
+        if (t.number != name[0] || (t.on && (t.on == 2) != loader::is_macos())) continue;
+        struct {  // struct vfsconf (bsd/sys/mount.h)
+          uint32_t reserved1;
+          char name[15];
+          int32_t number, mounted;
+          uint32_t flags, reserved2, reserved3;
+        } conf{};
+        static_assert(sizeof conf == 40);
+        memcpy(conf.name, t.name, sizeof conf.name);
+        conf.number = t.number;
+        conf.flags = t.flags;
+        const Mount* ms = active_mounts(&n_mounts);
+        for (int i = 0; i < n_mounts; ++i) conf.mounted += !strcmp(ms[i].type, t.name);
+        return reply(&conf, sizeof conf);
+      }
+      return Sys::fail(d::ENOTSUP_);
+    }
+    case VfsNode::kIdList: {  // sysctl_vfs_vfslist
+      if (newp) return Sys::fail(d::EPERM_);
+      const Mount* ms = active_mounts(&n_mounts);
+      int32_t ids[kMaxMounts][2];
+      for (int i = 0; i < n_mounts; ++i) ids[i][0] = ms[i].fsid, ids[i][1] = fs_type(ms[i]);
+      return reply(ids, static_cast<size_t>(n_mounts) * sizeof ids[0]);
+    }
+    case VfsNode::kNoRemoteHang: {  // sysctl_vfs_noremotehang: of pid, or off for -pid
+      int32_t pid, on = 0;
+      if (!newp || newlen < sizeof pid) return Sys::fail(d::EINVAL_);
+      if (!copy_in(&pid, newp, sizeof pid)) return Sys::fail(d::EFAULT_);
+      const int32_t who = pid < 0 ? static_cast<int32_t>(-static_cast<uint32_t>(pid)) : pid;
+      if (int e = proc::no_remote_hang(who, oldp ? -1 : pid > 0, &on)) return Sys::fail(e);
+      return oldp ? reply(&on, sizeof on) : Sys::ok();
+    }
+    case VfsNode::kCtlByFsid: break;
+  }
+  // sysctl_vfs_ctlbyfsid. The node is writable, by root alone.
+  if (!newp) return Sys::fail(d::EINVAL_);
+  if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+  struct {  // struct vfsidctl
+    int32_t version, fsid[2];
+    uint64_t ptr, len;
+    uint32_t spare[12];
+  } ctl;
+  static_assert(sizeof ctl == 80);
+  if (newlen < sizeof ctl) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&ctl, newp, sizeof ctl)) return Sys::fail(d::EFAULT_);
+  if (ctl.version != 1 || n < 1) return Sys::fail(d::EINVAL_);
+  const Mount* ms = active_mounts(&n_mounts);
+  const Mount* m = std::find_if(ms, ms + n_mounts, [&](const Mount& x) {
+    return x.fsid == ctl.fsid[0] && fs_type(x) == ctl.fsid[1];
+  });
+  // The root volume covers no directory, and XNU asks for that one: ENOENT too.
+  if (m == ms + n_mounts || !strcmp(m->on, "/")) return Sys::fail(d::ENOENT_);
+  char hp[path::kMax];
+  path::resolve(m->on, true, hp);
+  if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
+  const int command = name[0];
+  constexpr int kOldStatfs = 0x10001, kUnmount = 0x10002, kQuery = 0x10003, kStatfs64 = 0x1000b;
+  if (command == kQuery && !strcmp(m->type, "apfs")) {
+    // struct vfsquery: nothing is wrong with it. shortcut: apfs's own answer is not published; this is
+    // what hfs says of a volume with room. Say VQ_LOWDISK if the host's low space should be told.
+    const uint32_t query[32] = {};
+    return reply(query, sizeof query);
+  }
+  if (command != kOldStatfs && command != kUnmount && command != kStatfs64) return Sys::fail(d::ENOTSUP_);
+  int32_t flags = 0;
+  if (ctl.ptr && ctl.len < sizeof flags) return Sys::fail(d::EINVAL_);
+  if (ctl.ptr && !copy_in(&flags, ctl.ptr, sizeof flags)) return Sys::fail(d::EFAULT_);
+  if (command == kUnmount) {
+    Sys out = Sys::ok();  // as unmount(2) of a volume that is always there
+    if (!unmount_attached(m->on, static_cast<uint32_t>(flags), &out)) ILOG(kMissing, "unmount %s: pretended", m->on);
+    return out;
+  }
+  uint8_t data[2168];
+  fill_statfs(*m, hp, data);
+  if (command == kStatfs64) return reply(data, sizeof data);
+  const OldStatfs old = old_statfs(*m, data);
+  return reply(&old, sizeof old);
 }
 
 const char* firmlink_mount(const char* guest) {

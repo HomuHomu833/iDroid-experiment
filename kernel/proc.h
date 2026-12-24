@@ -606,6 +606,9 @@ int procs_matching(int type, uint32_t arg, Info* out, int cap);
 // A process's task role, set by RunningBoard (PRIO_DARWIN_ROLE) and read by task_policy_get.
 trap::Sys set_darwin_role(int32_t pid, int32_t darwin_role);
 trap::Sys get_darwin_role(int32_t pid);
+// P_NOREMOTEHANG (vfs.generic.noremotehang): read into *on, or, with `set` 0 or 1, written, which
+// for another process takes root. 0 or the errno.
+int no_remote_hang(int32_t pid, int set, int32_t* on);
 bool task_role_of_pid(int32_t pid, int32_t* role);
 bool set_task_role_of_pid(int32_t pid, int32_t role);
 struct TaskSuppressionPolicy {

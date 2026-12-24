@@ -70,6 +70,10 @@ bool net_is_internal_fd(int fd);
 // IPPROTO_UDP or IPPROTO_RAW (bsd_proc.cpp).
 Sys pcblist_n(int proto, const uint64_t* a);
 int pcbcount(int proto);
+// vfs.generic's names that need the mount table (bsd_fs.cpp), with a sysctl's arguments: `name`,
+// of `n` numbers, is what follows a node's own. The value is the last number of its oid.
+enum class VfsNode : int { kConf = 2, kIdList = 0x100, kCtlByFsid, kNoRemoteHang };
+Sys vfs_generic(VfsNode node, const int* name, unsigned n, const uint64_t* a);
 // net.systm.kctl.{reg_list,pcblist,stats,pcbcount} and net.systm.kevt.{pcblist,stats,pcbcount}
 // (bsd_proc.cpp); `control` picks kctl over kevt.
 Sys kctl_reg_list(const uint64_t* a);

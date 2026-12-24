@@ -885,9 +885,17 @@ answer. 218 names were added, their neighbours among them: the TCP tunables, `ke
 range. Older rows still accept any write and ignore it. Defaults come from the published source;
 about 50 names (`net.inet.tcp.rbbr_*`, `vm.compressor.swapper.wakeups.*`, ...) are only in the shipped
 kernel, so they stay unanswered. Shortcut: a tunable is kept, while Android's kernel does the work
-its own way. Left: `kern.skywalk.*` lists, `net.aop.*`, `vfs.generic` (`vfsconf`,
-`ctlbyfsid`, `vfsidlist`), `kern.sysv.ipcs.*`, `kern.memacct`, live vnode counts, `kern.procname`,
+its own way. Left: `kern.skywalk.*` lists, `net.aop.*`, `kern.sysv.ipcs.*`, `kern.memacct`, live vnode counts, `kern.procname`,
 the wake, boot and shutdown reasons, and netstat's `igmp`, `mld` and `mcast` lists.
+
+**Done: `vfs.generic`** (`tests/guest/vfsgeneric.c`; `vfs_generic` in `kernel/bsd_fs.cpp`): the file
+systems a kernel has, by number (`maxtypenum`, `conf`: `lsvfs`, `df -T`, `getvfsbyname`), and the
+mounted ones by fsid (`vfsidlist`, `ctlbyfsid`: `umount`, `KernelEventAgent`), with `noremotehang`.
+An iPhone's are devfs, routefs, bindfs and apfs, a Mac's devfs, nullfs and apfs. `ctlbyfsid` does
+both statfs forms and the unmount, which ejects a disk image's volume as `unmount(2)` does; like XNU
+it is root's alone, and finds no root volume. Shortcuts: `VFS_CTL_QUERY` of an apfs volume, whose
+driver is not published, always finds nothing wrong; hfs, msdos, autofs and smbfs, which a Mac
+loads as drivers, are not listed; `vfs.<file system>` nodes (`vfs_sysctl_node`) are not there.
 
 ## Android compatibility
 

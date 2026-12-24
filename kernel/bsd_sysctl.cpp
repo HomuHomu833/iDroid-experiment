@@ -606,6 +606,11 @@ Sys self_region_info_flags(const uint64_t* a) {
   return rw_int(g_region_flags, a, [](int32_t v) { return v == 0 || v == 1; }, true);
 }
 
+// Of vfs.generic (trap.h).
+template <VfsNode node>
+Sys vfs_node(const uint64_t* a) { return vfs_generic(node, nullptr, 0, a); }
+constexpr int vfs_number(VfsNode node) { return static_cast<int>(node); }
+
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
@@ -1313,6 +1318,18 @@ const Entry kEntries[] = {
     {"vfs.nspace.resolver", {0}, [] { return i32(0); }, nspace_resolver},
     {"vm.self_region_page_size", {0}, [] { return i32(16384); }, self_region_page_size},
     {"vm.self_region_info_flags", {0}, [] { return i32(0); }, self_region_info_flags},
+    // vfs.generic (bsd/vfs/vfs_subr.c). lsvfs, df -t and getvfsbyname ask conf for each number below
+    // maxtypenum; umount and KernelEventAgent go by the fsid.
+    {"vfs.generic.maxtypenum", {3, 0, 1}, [] { return i32(27); }, nullptr, On::kBoth, kRead},
+    {"vfs.generic.conf", {3, 0, vfs_number(VfsNode::kConf)}, [] { return Value{T::kOpaque}; }, vfs_node<VfsNode::kConf>},
+    {"vfs.generic.vfsidlist", {3, 0, vfs_number(VfsNode::kIdList)}, [] { return Value{T::kOpaque}; },
+     vfs_node<VfsNode::kIdList>},
+    {"vfs.generic.ctlbyfsid", {3, 0, vfs_number(VfsNode::kCtlByFsid)}, [] { return Value{T::kOpaque}; },
+     vfs_node<VfsNode::kCtlByFsid>, On::kBoth, kRoot},
+    {"vfs.generic.noremotehang", {3, 0, vfs_number(VfsNode::kNoRemoteHang)}, [] { return i32(0); },
+     vfs_node<VfsNode::kNoRemoteHang>, On::kBoth, kAnybody},
+    num("vfs.generic.sync_timeout", 5, kRoot),
+    num("vfs.purge_vm_pagers", 1, kRoot),
     // Written by launchd at a userspace reboot, which this kernel has none of.
     {"vm.shared_region_pivot", {0}, [] { return i32(0); }, [](const uint64_t* a) {
        if (a[4] && proc::self_pid() != 1) return Sys::fail(d::EPERM_);
@@ -1400,12 +1417,17 @@ const Entry* by_oid(const int* oid, unsigned n) {
       if (e.oid[3] && !memcmp(e.oid, oid, sizeof e.oid)) return entry_visible(e) ? &e : nullptr;
     return nullptr;
   }
+  if (n == 3) {
+    for (const auto& e : kEntries)
+      if (e.oid[2] && !e.oid[3] && !memcmp(e.oid, oid, 3 * sizeof *oid)) return entry_visible(e) ? &e : nullptr;
+    return nullptr;
+  }
   if (n != 2) return nullptr;
   static const struct OidTable {
     const Entry* tbl[10][128]{};
     OidTable() {
       for (const auto& e : kEntries) {
-        if (!e.oid[3] && e.oid[0] > 0 && e.oid[0] < 10 && e.oid[1] >= 0 && e.oid[1] < 128 &&
+        if (!e.oid[2] && !e.oid[3] && e.oid[0] > 0 && e.oid[0] < 10 && e.oid[1] >= 0 && e.oid[1] < 128 &&
             !tbl[e.oid[0]][e.oid[1]]) {
           tbl[e.oid[0]][e.oid[1]] = &e;
         }
@@ -1417,7 +1439,7 @@ const Entry* by_oid(const int* oid, unsigned n) {
     return (e && entry_visible(*e)) ? e : nullptr;
   }
   for (const auto& e : kEntries)
-    if (!e.oid[3] && e.oid[0] == oid[0] && e.oid[1] == oid[1])
+    if (!e.oid[2] && !e.oid[3] && e.oid[0] == oid[0] && e.oid[1] == oid[1])
       return entry_visible(e) ? &e : nullptr;
   return nullptr;
 }
@@ -1752,6 +1774,7 @@ Sys oid_meta(int which, const int* oid, unsigned n, uint64_t oldp, uint64_t oldl
         if (!strcmp(e->name, "kern.boottime")) format = "S,timeval";
         if (!strcmp(e->name, "kern.clockrate")) format = "S,clockinfo";
         if (!strncmp(e->name, "hw.cache", 8)) format = "Q";
+        if (!strcmp(e->name, "vfs.generic.vfsidlist")) format = "S,fsid";
         break;
     }
     kind = 0x80000000u | type;  // CTLFLAG_RD
@@ -1926,7 +1949,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       ILOG(kMissing, "sysctl name2oid %.*s", static_cast<int>(nl), nm);
       return Sys::fail(d::ENOENT_);
     }
-    if (e->oid[0]) return reply_oid(e->oid, (e->oid[3] ? 4 : 2) * sizeof(int));
+    if (e->oid[0]) return reply_oid(e->oid, (e->oid[3] ? 4 : e->oid[2] ? 3 : 2) * sizeof(int));
     const int oid = kSyntheticBase + static_cast<int>(e - kEntries);
     return reply_oid(&oid, sizeof oid);
   }
@@ -1962,6 +1985,9 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       return kern_procargs2(name[2], a[2], a[3], a[4]);
     if (n >= 2 && name[0] == 4 && (name[1] == 17 || name[1] == 18))
       return net_mib(name, n, a[2], a[3]);
+    if (n > 3 && name[0] == 3 && name[1] == 0)  // CTL_VFS, VFS_GENERIC
+      for (VfsNode node : {VfsNode::kConf, VfsNode::kCtlByFsid})
+        if (name[2] == vfs_number(node)) return vfs_generic(node, name + 3, n - 3, a);
     if (n == 4 && name[0] == 1 && name[1] == 14 && name[2] == 1)  // KERN_PROC, KERN_PROC_PID
       return kern_proc_pid(name[3], a[2], a[3]);
     if (n >= 3 && name[0] == 1 && name[1] == 14)  // KERN_PROC: the list of a selection
