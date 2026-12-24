@@ -860,7 +860,7 @@ int locked_open(ThreadHost* th, const char* name, int flags, mode_t mode, int op
   return fd;
 }
 
-Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
+Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, int protection) {
   char gpth[kDarwinPathMax];
   if (int e = copy_in_str(p, gpth, sizeof gpth)) return Sys::fail(e);
   char host_path[path::kMax];
@@ -1042,11 +1042,18 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
   }
   if (fd >= 0 && narrow && creating) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
+  if (fd >= 0 && creating && protection > 0) d::set_protection_class(nullptr, fd, protection);
   // A new pair: its number may be one a closed pair had, whose grant is not this one's.
   if (unsigned ptn = 0; fd >= 0 && !strcmp(host_path, "/dev/ptmx") && ioctl(fd, 0x80045430u, &ptn) == 0)
     proc::forget_pty_owner(ptn);
   ILOG(kPath, "open %s -> %d", host_path, fd);
   return host(fd);
+}
+
+Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, int protection = 0) {
+  const Sys r = open_file(th, dirfd, p, dflags, mode, protection);
+  if (!r.err && (dflags & d::O_CLOFORK_)) fd_clofork(static_cast<int>(r.v0), 2);
+  return r;
 }
 
 // Checks access against the guest's virtualized owner and mode (set_guest_mode widens host
@@ -1386,9 +1393,9 @@ Sys duplicated(int from, int to, bool clofork = false) {
 // share this lock across fork and descriptor passing. Never hold it over a write.
 shm::Lock* g_status_lock;
 
-// F_SETNOSIGPIPE belongs to the open file description. On anonymous pipes there
-// is no file access time to maintain, so a Linux flag hidden from Darwin keeps
-// the bit across dup, fork and descriptor passing, and drops it on last close.
+// F_SETNOSIGPIPE belongs to the open file description. A Linux flag no Darwin
+// program can ask for keeps the bit across dup, fork and descriptor passing, and
+// drops it on last close (a file's access time stands still meanwhile).
 bool anonymous_pipe(int fd) {
   struct statfs fs;
   return fstatfs(fd, &fs) == 0 && fs.f_type == PIPEFS_MAGIC;
@@ -1422,7 +1429,7 @@ template <typename Write, typename ShortWrite>
 ssize_t pipe_write(int fd, Write op, ShortWrite short_write) {
   int flags = fcntl(fd, F_GETFL);
   const bool may_block = flags >= 0 && !(flags & O_NONBLOCK);
-  if (flags < 0 || !(flags & O_NOATIME) || !anonymous_pipe(fd)) {
+  if (flags < 0 || !(flags & O_NOATIME)) {
     threads::BlockingGuard bg(may_block);
     return op();
   }
@@ -1586,7 +1593,38 @@ struct WatchedFd : FdWatch {
   WatchedFd& operator=(const WatchedFd&) = delete;
 };
 
-Sys do_fcntl(const uint64_t* a) {
+// What the caller may do with the file behind a descriptor, however it was opened (vnode_authorize).
+bool fd_allows(int fd, int mode) {
+  char self[32];
+  snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
+  return access_guest(self, mode, true) == 0;
+}
+
+constexpr uint32_t kAppendOnly = 0x4 | 0x40000;  // UF_APPEND, SF_APPEND (Darwin sys/stat.h)
+
+// Flags XNU keeps in a vnode (VNOCACHE_DATA, VOPENEVT): of a file, for every process.
+// shortcut: of the last 128 files marked, and until the system ends; XNU's go with the vnode.
+enum : uint32_t { kNoCache = 1, kOpenEvt = 2 };
+struct VnodeMarks {
+  shm::Lock lock;
+  struct { uint64_t dev, ino; uint32_t marks; } files[128];
+  uint32_t next;
+};
+VnodeMarks* g_vnode_marks;
+
+bool mark_vnode(const struct stat& st, uint32_t mark, bool on) {
+  shm::Hold hold(g_vnode_marks->lock);
+  for (auto& f : g_vnode_marks->files) {
+    if (!f.marks || f.dev != st.st_dev || f.ino != st.st_ino) continue;
+    const bool was = f.marks & mark;
+    f.marks = on ? f.marks | mark : f.marks & ~mark;
+    return was;
+  }
+  if (on) g_vnode_marks->files[g_vnode_marks->next++ % 128] = {st.st_dev, st.st_ino, mark};
+  return false;
+}
+
+Sys do_fcntl(Ctx& c, const uint64_t* a) {
   int fd = static_cast<int>(a[0]);
   int cmd = static_cast<int>(a[1]);
   uint64_t arg = a[2];
@@ -1602,9 +1640,11 @@ Sys do_fcntl(const uint64_t* a) {
         set_socket_nosigpipe(fd, static_cast<int>(arg) != 0);
         return Sys::ok();
       }
-      if (!anonymous_pipe(fd)) return Sys::fail(d::EINVAL_);
       if (cmd == 74) return Sys::ok((flags & O_NOATIME) != 0);
-      return host(fcntl(fd, F_SETFL, arg ? flags | O_NOATIME : flags & ~O_NOATIME));
+      // shortcut: a file the host lets nobody but its owner mark (EPERM) reads back 0. Only a
+      // device or the read-only system is one, and neither raises SIGPIPE.
+      fcntl(fd, F_SETFL, static_cast<int>(arg) ? flags | O_NOATIME : flags & ~O_NOATIME);
+      return Sys::ok();
     }
     case 0: return duplicated(fd, fcntl(fd, F_DUPFD, static_cast<int>(arg)));
     case 67: {
@@ -1618,11 +1658,11 @@ Sys do_fcntl(const uint64_t* a) {
     }
     case 1: {
       int flags = fcntl(fd, F_GETFD);
-      return flags < 0 ? host(flags) : Sys::ok(flags | necp_clofork(fd));
+      return flags < 0 ? host(flags) : Sys::ok(flags | fd_clofork(fd));
     }
     case 2: {
       int r = set_fd_flags(fd, static_cast<int>(arg));
-      if (!r) necp_clofork(fd, static_cast<int>(arg & 2));
+      if (!r) fd_clofork(fd, static_cast<int>(arg & 2));
       return host(r);
     }
     case 3: {
@@ -1634,6 +1674,10 @@ Sys do_fcntl(const uint64_t* a) {
       int cur = fcntl(fd, F_GETFL);
       if (cur < 0) return host(cur);
       int next = d::open_flags_to_linux(static_cast<int>(arg)) & (O_NONBLOCK | O_APPEND);
+      // UF_APPEND, SF_APPEND (vnode_isappendonly): such a file keeps its O_APPEND.
+      if ((cur & O_APPEND) && !(next & O_APPEND) && (cur & O_ACCMODE) != O_RDONLY &&
+          (d::get_guest_flags(nullptr, fd) & kAppendOnly))
+        return Sys::fail(d::EPERM_);
       // A kqueue's eventfd is drained under the kevent lock. Keep the host
       // descriptor nonblocking even when a guest clears its status flags.
       if ((cur & O_NONBLOCK) && !(next & O_NONBLOCK) && kevent::is_kqueue(fd)) next |= O_NONBLOCK;
@@ -1702,8 +1746,10 @@ Sys do_fcntl(const uint64_t* a) {
     case 48:   // F_NOCACHE
     case 44:   // F_RDADVISE
     case 45:   // F_RDAHEAD
-    case 51:   // F_FULLFSYNC
+    case 51:   // F_FULLFSYNC (as fsync: bsd_fs.cpp says why neither flushes the host's disk)
     case 85:   // F_BARRIERFSYNC
+    case 53:   // F_FREEZE_FS: writes to the file system wait until F_THAW_FS (a live fsck
+    case 54:   // reads the disk meanwhile). Nothing writes to a disk's image, so nothing waits.
     case 101: { // F_SPECULATIVE_READ
       // Hints about a file's own reading and writing: accepted and not acted on, but of a
       // file only. XNU answers EBADF for a descriptor that is not open and for one that is
@@ -1711,13 +1757,29 @@ Sys do_fcntl(const uint64_t* a) {
       struct stat st;
       if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
       if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(fd))) return Sys::fail(d::EBADF_);
-      // The two that name a range to read ahead are EINVAL of a directory, which has none.
-      if ((cmd == 44 || cmd == 101) && S_ISDIR(st.st_mode)) return Sys::fail(d::EINVAL_);
+      // struct radvisory (offset, an int count) and fspecread_t (flags, reserved, offset, length).
+      if (cmd == 44 || cmd == 101) {
+        int64_t range[3];
+        if (!copy_in(range, arg, cmd == 44 ? 16 : 24)) return Sys::fail(d::EFAULT_);
+        const int64_t at = cmd == 44 ? range[0] : range[1];
+        int64_t len = cmd == 44 ? static_cast<int32_t>(range[1]) : range[2], end;
+        if (at < 0 || len < 0) return Sys::fail(d::EINVAL_);
+        constexpr int64_t kGuestPage = 16384;
+        const int64_t before = at & (kGuestPage - 1);
+        if (cmd == 101 && (__builtin_add_overflow(len, before, &len) || __builtin_add_overflow(at - before, len, &end)))
+          return Sys::fail(d::EOVERFLOW_);
+        if (S_ISDIR(st.st_mode)) return Sys::fail(d::EINVAL_);  // which has no such range
+      }
       return Sys::ok();
     }
+    case 82:   // F_SETIOTYPE: the kind of its writes, of which there is one (F_IOTYPE_ISOCHRONOUS)
+      if (static_cast<uint32_t>(arg) != 1) return Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::EINVAL_);
+      [[fallthrough]];
+    case 81:   // F_SET_GREEDY_MODE: its writes go to the fast part of the storage
     case 68: { // F_SETSTATICCONTENT: advisory storage hint used by CoreMedia's FigFile cache
       struct stat st;
       if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+      if (fd_is_vnode(fd, &st) && !fd_allows(fd, W_OK)) return Sys::fail(d::EBADF_);
       if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) || fd_is_disk(fd, &st))
         return Sys::fail(d::ENODEV_);
       if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) ||
@@ -1730,13 +1792,17 @@ Sys do_fcntl(const uint64_t* a) {
     case 97:   // F_ADDFILESIGS_RETURN (dyld: code signature registered; nothing to check)
     case 98:   // F_CHECK_LV
     case 103:  // F_ADDFILESIGS_INFO: F_ADDFILESIGS_RETURN, and the CDHash and its type
-    case 104:  // F_ADDFILESUPPL
-      if (cmd == 97) {
-        // fsignatures_t.fs_file_start <- end of the signed range: say the whole file
-        struct stat st;
-        if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
-        if (!copy_out(arg, &st.st_size, 8)) return Sys::fail(d::EFAULT_);
-      }
+    case 104: {  // F_ADDFILESUPPL
+      // fsignatures_t begins file_start, blob_start, blob_size; fsupplement_t is those and the
+      // original file's descriptor; fchecklv_t is a file_start, and a message's size and buffer.
+      struct { int64_t file_start; uint64_t blob_start, blob_size; int32_t orig_fd; } given;
+      struct stat st;
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (!copy_in(&given, arg, cmd == 104 ? 32 : 24)) return Sys::fail(d::EFAULT_);
+      if (struct stat orig; cmd == 104 && !fd_is_vnode(given.orig_fd, &orig)) return Sys::fail(d::EBADF_);
+      if (cmd != 98 && given.blob_size > 40u << 20) return Sys::fail(d::E2BIG_);  // CS_MAX_BLOB_SIZE
+      // F_ADDFILESIGS_RETURN's file_start <- end of the signed range: say the whole file
+      if (cmd == 97 && !copy_out(arg, &st.st_size, 8)) return Sys::fail(d::EFAULT_);
       if (cmd == 103) {
         struct FSignatures {  // user_fsignatures_t from Darwin sys/fcntl.h
           int64_t file_start;
@@ -1745,10 +1811,9 @@ Sys do_fcntl(const uint64_t* a) {
           int32_t hash_type;
         } fs;
         static_assert(sizeof(FSignatures) == 56);
-        struct stat st;
         char guest[path::kMax];
         bool platform;
-        if (!fd_is_vnode(fd, &st) || !fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
+        if (!fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
         if (!copy_in(&fs, arg, offsetof(FSignatures, cdhash))) return Sys::fail(d::EFAULT_);
         // shortcut: the file's own signature, whatever slice or blob the caller names.
         if (!file_signature(guest, fs.cdhash, &platform)) return Sys::fail(d::EINVAL_);
@@ -1759,6 +1824,7 @@ Sys do_fcntl(const uint64_t* a) {
           return Sys::fail(d::EFAULT_);
       }
       return Sys::ok();
+    }
     case 105: {  // F_GETSIGSINFO, fgetsigsinfo_t from Darwin sys/fcntl.h
       struct SigsInfo { int64_t file_start; int32_t request, platform; } info;
       struct stat st;
@@ -1859,10 +1925,12 @@ Sys do_fcntl(const uint64_t* a) {
     }
     case 7: case 8: case 9:      // F_GETLK, F_SETLK, F_SETLKW
     case 10: case 93:            // F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT
-    case 90: case 91: case 92:    // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
+    case 90: case 91: case 92:   // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
+    case 66: case 94: {          // F_GETLKPID, F_OFD_GETLKPID
+      struct stat st;
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
       return do_fcntl_lock(fd, cmd, arg);
-    case 66:   // F_GETLKPID: F_GETLK of the lock that would block l_pid, which XNU also
-      return do_fcntl_lock(fd, 7, arg);  // asks of the file's lock list: answered as F_GETLK
+    }
     case 5:    // F_GETOWN
     case 6: {  // F_SETOWN
       // XNU keeps a socket's owner as given and a pipe's as given (read back negated). Any
@@ -1907,6 +1975,7 @@ Sys do_fcntl(const uint64_t* a) {
     case 42:   // F_PREALLOCATE
     case 43:   // F_SETSIZE
     case 55:   // F_GLOBAL_NOCACHE
+    case 58:   // F_CHECK_OPENEVT: its opens are O_EVTONLY ones (nothing to do: no unmount waits here)
     case 62:   // F_NODIRECT
     case 76:   // F_SINGLE_WRITER
     case 112:  // F_NOCACHE_EXT
@@ -1918,14 +1987,16 @@ Sys do_fcntl(const uint64_t* a) {
       if (cmd == 112 && !S_ISREG(st.st_mode)) return Sys::fail(d::EBADF_);
       if (cmd == 40) return host(fdatasync(fd));
       // Caching hints: accepted, not acted on (the host page cache decides).
-      // shortcut: F_GLOBAL_NOCACHE's earlier setting is not kept, so it reads back as 0.
-      if (cmd == 55 || cmd == 62 || cmd == 76 || cmd == 112) return Sys::ok(0);
+      if (cmd == 62 || cmd == 76 || cmd == 112) return Sys::ok(0);
+      // The file's own, whoever opened it, and answered with what it was.
+      if (cmd == 55 || cmd == 58) return Sys::ok(mark_vnode(st, cmd == 55 ? kNoCache : kOpenEvt, arg != 0));
       const int fl = fcntl(fd, F_GETFL);
       if (fl < 0) return host(fl);
       if ((fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
       if (cmd == 43) {
         int64_t size;
         if (!copy_in(&size, arg, sizeof size)) return Sys::fail(d::EFAULT_);
+        if (d::get_guest_flags(nullptr, fd) & kAppendOnly) return Sys::fail(d::EPERM_);
         // Growing a file without zero filling is root's only (the host zero fills anyway).
         if (proc::cred().euid) return Sys::fail(d::EACCES_);
         return host(ftruncate(fd, size));
@@ -1952,23 +2023,103 @@ Sys do_fcntl(const uint64_t* a) {
       if (!copy_out(arg, &fs, sizeof fs) && !err) err = d::EFAULT_;
       return err ? Sys::fail(err) : Sys::ok();
     }
-    case 95:   // F_SETCONFINED: the fd stays in this process (no effect here)
-      return Sys::ok();
+    case 95: {  // F_SETCONFINED: every descriptor of the file is close-on-fork from here on
+      if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
+      if (!static_cast<int>(arg)) return Sys::fail(d::EPERM_);  // it cannot be taken back
+      // shortcut: a file with a second descriptor (EAGAIN) is confined all the same, and a
+      // confined one can still be sent in a message; refuse both if a program relies on it.
+      return fd_confine(fd) ? Sys::ok() : Sys::fail(d::EBADF_);
+    }
     case 96:   // F_GETCONFINED
-      return Sys::ok(0);
+      return fcntl(fd, F_GETFD) < 0 ? Sys::fail(d::EBADF_) : Sys::ok(fd_confined(fd));
     case 63:   // F_GETPROTECTIONCLASS
-      return Sys::ok(4);  // NSFileProtectionNone... class D
     case 64:   // F_SETPROTECTIONCLASS
+    case 79: { // F_GETDEFAULTPROTLEVEL: what a new file gets
+      struct stat st;
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (cmd == 79) return Sys::ok(d::kProtectionClassD);
+      if (cmd == 63) return Sys::ok(d::protection_class(nullptr, fd));
+      if (!fd_allows(fd, W_OK)) return Sys::fail(d::EBADF_);
+      // PROTECTION_CLASS_A 1 to _CX 7 (sys/content_protection.h); 0 and -1 take the default.
+      const int cls = static_cast<int>(arg);
+      if (cls < -1 || cls > 7) return Sys::fail(d::EINVAL_);
+      d::set_protection_class(nullptr, fd, cls > 0 ? cls : d::kProtectionClassD);
       return Sys::ok();
-    case 53:   // F_FREEZE_FS: writes to the file system wait until F_THAW_FS (a live fsck
-    case 54:   // reads the disk meanwhile). Nothing writes to a disk's image, so nothing waits.
-      return Sys::ok();
+    }
+    case 56:    // F_OPENFROM, struct fopenfrom: openat, asked of the folder's descriptor
+    case 57: {  // F_UNLINKFROM: unlinkat, the same
+      // shortcut: an entitled caller (accountsd) looks up with its own credentials too, not with
+      // those the folder was opened with.
+      struct stat st;
+      const int fl = fcntl(fd, F_GETFL);
+      if (fl < 0 || (fl & O_ACCMODE) == O_WRONLY || !fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (!S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTDIR_);
+      uint64_t call[8] = {static_cast<uint64_t>(int64_t{fd}), arg};
+      if (cmd == 57) return bsd(c, B_unlinkat, call);
+      struct { uint32_t flags; uint16_t mode; uint64_t name; } from;
+      static_assert(sizeof from == 16);
+      if (!copy_in(&from, arg, sizeof from)) return Sys::fail(d::EFAULT_);
+      call[1] = from.name, call[2] = from.flags, call[3] = from.mode & 0777;
+      return bsd(c, B_openat_nocancel, call);
+    }
+    case 69:   // F_MOVEDATAEXTENTS: two files trade their contents, for a defragmenter
+      if (proc::cred().euid) return Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::EPERM_);
+      if (struct stat st; !fd_is_vnode(fd, &st) || !fd_is_vnode(static_cast<int>(arg), &st))
+        return Sys::fail(d::EBADF_);
+      return transfer_extents(fd, static_cast<int>(arg));  // the same checks, and no more to it here
+    case 80: {  // F_MAKECOMPRESSED: a file whose compressed form was written becomes one
+      struct stat st;
+      if (!fd_is_vnode(fd, &st) || !S_ISREG(st.st_mode) || !fd_allows(fd, W_OK)) return Sys::fail(d::EBADF_);
+      return Sys::fail(d::ENOTTY_);  // HFS's; no file here has a compressed form
+    }
+    case 84:    // F_RECYCLE: for a dataless manipulator (com.apple.private.vfs.dataless-manipulation)
+      return Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::EPERM_);
+    case 108:   // F_ASSERT_BG_ACCESS, fassertbgaccess_t: the file stays readable while locked
+    case 109: { // F_RELEASE_BG_ACCESS
+      struct stat st;
+      uint64_t given[2];
+      if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
+      if (!platform_binary_of(proc::self_pid())) return Sys::fail(d::EPERM_);
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (!S_ISREG(st.st_mode)) return Sys::fail(d::EINVAL_);
+      if (!fd_allows(fd, R_OK)) return Sys::fail(d::EBADF_);
+      if (cmd == 108 && !copy_in(given, arg, sizeof given)) return Sys::fail(d::EFAULT_);
+      return Sys::ok();  // no file here is locked away
+    }
+    // Not commands, though named as one is: F_WAIT 0x10, F_FLOCK 0x20 and F_PROV 0x80 say to a
+    // file system how a lock is asked for (VNOP_ADVLOCK's flags).
     default:
     unknown: {
-      // XNU passes a command it does not know to the file system as an ioctl (ENOTTY).
+      // XNU passes a command it does not know to the file system as an ioctl (ENOTTY), and a
+      // device's own ioctls work this way too.
       struct stat st;
-      ILOG(kMissing, "fcntl cmd %d", cmd);
-      return Sys::fail(fd_is_vnode(fd, &st) ? d::ENOTTY_ : d::EBADF_);
+      const uint32_t req = static_cast<uint32_t>(cmd);
+      if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
+      if ((req & 0x20000000u) && (req & 0xC0000000u)) return Sys::fail(d::EINVAL_);  // IOC_VOID, IOC_INOUT
+      switch (req & 0xE000FFFFu) {  // whatever the size of what they carry
+        case 0x80004a01u:                    // APFSIOC_REVERT_TO_SNAPSHOT
+        case 0x20004a85u:                    // APFSIOC_IS_GRAFT_SUPPORTED
+        case 0xc0004110u: case 0xc0004111u:  // FSIOC_FIOSEEKHOLE, FSIOC_FIOSEEKDATA
+        case 0xc0004114u:                    // FSIOC_CAS_BSDFLAGS
+        case 0x80004116u: case 0x80004117u:  // FSIOC_GRAFT_FS, FSIOC_UNGRAFT_FS
+        case 0x80004118u: case 0xc000411cu:  // FSIOC_AUTH_FS, FSIOC_DIRLSEEK
+        case 0x80006833u:                    // FSIOC_KERNEL_ROOTAUTH
+        case 0x20006678u:                    // FIOPINSWAP
+        case 0x20007451u: case 0x20007450u:  // TIOCREVOKE, TIOCREVOKECLEAR
+          return Sys::fail(d::EINVAL_);
+      }
+      // F_MARKDEPENDENCY, and HFS_GET_BOOT_INFO and HFS_SET_BOOT_INFO (FCNTL_FS_SPECIFIC_BASE + 4, 5)
+      if (cmd == 60 || cmd == 0x10004 || cmd == 0x10005) return Sys::fail(d::EINVAL_);
+      if (!fd_is_vnode(fd, &st)) return Sys::fail(d::EBADF_);
+      if (req & 0xE0000000u) {
+        if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) {
+          const uint64_t call[8] = {a[0], req, arg};
+          return bsd(c, B_ioctl, call);
+        }
+        if (Sys r; apfs_fsctl(fd, 0, req, arg, 0, &r)) return r;
+      }
+      ILOG(kMissing, "fcntl cmd %#x", req);
+      return Sys::fail(d::ENOTTY_);
     }
   }
 }
@@ -3220,10 +3371,12 @@ Sys psynch_rw_unlock(const uint64_t* a) {
 // record and sleeps on its own word, so a wake reaches exactly the threads XNU's would:
 // one, all, or a named thread. The record is made and the value compared under the
 // table's lock, as XNU compares under the queue's lock, so no wake is lost. The shared
-// opcodes have waiters in other processes and sleep on the address itself instead.
+// opcodes have waiters in other processes and sleep on the address itself instead; their
+// records are for what only this process's threads can be asked (ULF_WAKE_THREAD, the opcode).
 struct UlockWaiter {
   uint64_t addr;
   uint64_t thread_key;        // the waiting thread's port, for ULF_WAKE_THREAD
+  uint64_t turn;              // which came first
   uint8_t opcode;             // 0: free slot
   std::atomic<uint32_t> woken;
 };
@@ -3408,6 +3561,7 @@ bool is_anonymous_pipe(int fd) { return anonymous_pipe(fd); }
 
 void init_status_lock() {
   g_status_lock = new (shm::alloc(sizeof(shm::Lock))) shm::Lock();
+  g_vnode_marks = new (shm::alloc(sizeof(VnodeMarks))) VnodeMarks();
   g_open_mode_lock = new (shm::alloc(sizeof(shm::Lock))) shm::Lock();
 }
 
@@ -3528,9 +3682,53 @@ constexpr uint32_t kUlfWaitMask = kUlfNoErrno | kUlfDeadline | kUlfWaitWorkqData
                                   kUlfWaitCancelPoint | kUlfWaitAdaptiveSpin;
 constexpr uint32_t kUlfWakeMask = kUlfNoErrno | kUlfWakeAll | kUlfWakeThread | kUlfWakeAllowNonOwner;
 // UL_UNFAIR_LOCK64_SHARED (4) is not one of the opcodes either call takes.
-// UL_DEBUG_SIMULATE_COPYIN_FAULT 253 and UL_DEBUG_HASH_DUMP_{ALL,PID} 254 and 255 are a development
-// kernel's; in a release one they are no operation, like any other number.
+// UL_DEBUG_SIMULATE_COPYIN_FAULT 253 and UL_DEBUG_HASH_DUMP_ALL and UL_DEBUG_HASH_DUMP_PID, 254 and
+// 255, are a development kernel's; in a release one they are no operation, like any other number.
+// (UL_OPCODE_MASK and UL_FLAGS_MASK only part the two: the low 8 bits and the rest.)
 bool ulock_valid(uint32_t type) { return type == 1 || type == 2 || type == 3 || type == 5 || type == 6; }
+
+// How many threads of any process sleep on a shared address: moving them all to the queue they
+// are in leaves them there in their order and says how many it moved.
+uint64_t shared_waiters(uint64_t addr) {
+  const long n = syscall(SYS_futex, addr, FUTEX_REQUEUE, 0, 0x7fffffffL, addr, 0);
+  return n > 0 ? static_cast<uint64_t>(n) : 0;
+}
+
+// A record for the calling thread, null when the table is full. The caller holds its lock.
+UlockWaiter* ulock_record(ThreadHost* th, uint64_t addr, uint32_t type) {
+  static uint64_t turns;
+  int slot = 0;
+  while (slot < g_ulock_hi && g_ulock_waiters[slot].opcode) ++slot;
+  if (slot == kUlockSlots) return nullptr;
+  g_ulock_hi = std::max(g_ulock_hi, slot + 1);
+  UlockWaiter* me = &g_ulock_waiters[slot];
+  me->addr = addr;
+  me->thread_key = th ? th->thread_port_key : 0;
+  me->turn = ++turns;
+  me->opcode = static_cast<uint8_t>(type);
+  me->woken.store(0, std::memory_order_relaxed);
+  return me;
+}
+
+void ulock_forget(UlockWaiter* me) {
+  me->opcode = 0;
+  while (g_ulock_hi > 0 && !g_ulock_waiters[g_ulock_hi - 1].opcode) --g_ulock_hi;
+}
+
+// This process's waiters for an address, by the queue they are in: XNU keys a shared wait by its
+// memory object and a private one by its address. False when one is there for another opcode (EDOM).
+bool ulock_queue(uint64_t addr, uint32_t type, int* count) {
+  *count = 0;
+  for (int i = 0; i < g_ulock_hi; ++i) {
+    const UlockWaiter& w = g_ulock_waiters[i];
+    if (!w.opcode || w.addr != addr || ulock_shared(w.opcode) != ulock_shared(type)) continue;
+    if (w.opcode != type) return false;
+    ++*count;
+  }
+  return true;
+}
+// A shared waiter sleeps with one bit of 32, its record's, so that a wake can name it.
+uint32_t ulock_bit(const UlockWaiter* w) { return w ? 1u << ((w - g_ulock_waiters) % 32) : ~0u; }
 
 Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout) {
   const uint32_t type = op & 0xFF, flags = op & ~0xFFu;
@@ -3562,17 +3760,45 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
   if (ulock_shared(type)) {
     // uaddr_findobj: an address outside every mapping is EINVAL, not EFAULT.
     if (!vm::range_in_guest(addr, size)) return ulock_result(op, d::EINVAL_);
-    uint64_t cur = 0;
-    if (!copy_in(&cur, addr, size)) return ulock_result(op, d::EFAULT_);
-    if (cur != value) return ulock_result(op, 0);
+    UlockWaiter* me;
+    {
+      Hold h(g_ulock_waiters_lock);
+      int others;
+      if (!ulock_queue(addr, type, &others)) return ulock_result(op, d::EDOM_);
+      uint64_t cur = 0;
+      if (!copy_in(&cur, addr, size)) return ulock_result(op, d::EFAULT_);
+      if (cur != value) return ulock_result(op, 0, shared_waiters(addr));
+      me = ulock_record(th, addr, type);  // none free: it sleeps all the same, only not by name
+    }
+    if (tp) {  // FUTEX_WAIT_BITSET takes a time, not an interval
+      timespec now;
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      ts.tv_sec += now.tv_sec;
+      ts.tv_nsec += now.tv_nsec;
+      if (ts.tv_nsec >= 1000000000) ts.tv_nsec -= 1000000000, ++ts.tv_sec;
+      if (ts.tv_sec < 0) tp = nullptr;  // past the clock's end
+    }
     long r;
     {
       threads::BlockingGuard bg;
-      r = syscall(SYS_futex, addr, FUTEX_WAIT, static_cast<uint32_t>(value), tp, 0, 0);
+      // shortcut: the host compares the low half of a 64-bit value; a change of the high half
+      // alone between the compare above and here is missed. Use futex2's 64-bit wait when it has one.
+      r = syscall(SYS_futex, addr, FUTEX_WAIT_BITSET, static_cast<uint32_t>(value), tp, 0, ulock_bit(me));
     }
-    // shortcut: waiters in other processes are not counted, so this reports none left where
-    // XNU reports how many remain. Count them in the shared arena if a caller needs it.
-    return finish(r, 0);
+    const int saved = errno;
+    if (me) {
+      Hold h(g_ulock_waiters_lock);
+      ulock_forget(me);
+    }
+    const uint64_t left = shared_waiters(addr);
+    errno = saved;
+    return finish(r, left);
+  }
+  // sys_ulock_wait2 spins before it takes the queue, and says 0 when the lock has moved on by then.
+  if (type == 2 && (flags & kUlfWaitAdaptiveSpin)) {
+    uint32_t cur;
+    if (!copy_in(&cur, addr, sizeof cur)) return ulock_result(op, d::EFAULT_);
+    if (cur != value) return ulock_result(op, 0);
   }
 
   // UL_UNFAIR_LOCK: the value names the owner's thread port (ulock_owner_value_to_port_name).
@@ -3587,30 +3813,17 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
   UlockWaiter* me = nullptr;
   {
     Hold h(g_ulock_waiters_lock);
-    int others = 0, slot = -1;
-    for (int i = 0; i < g_ulock_hi; ++i) {
-      UlockWaiter& w = g_ulock_waiters[i];
-      if (!w.opcode) {
-        if (slot < 0) slot = i;
-      } else if (w.addr == addr) {
-        if (w.opcode != type) return ulock_result(op, d::EDOM_);  // the queue's opcode differs
-        ++others;
-      }
-    }
+    int others;
+    if (!ulock_queue(addr, type, &others)) return ulock_result(op, d::EDOM_);
     uint64_t cur = 0;
     if (!copy_in(&cur, addr, size)) return ulock_result(op, d::EFAULT_);
     if (cur != value) return ulock_result(op, 0, others);
     if (owner_dead) return ulock_result(op, d::EOWNERDEAD_);
-    if (slot < 0 && g_ulock_hi < kUlockSlots) slot = g_ulock_hi++;
-    if (slot < 0) {
+    me = ulock_record(th, addr, type);
+    if (!me) {
       ILOG(kMissing, "ulock: more than %d waiting threads", kUlockSlots);
       return ulock_result(op, d::ENOMEM_);  // XNU's answer when it cannot make a queue
     }
-    me = &g_ulock_waiters[slot];
-    me->addr = addr;
-    me->thread_key = th ? th->thread_port_key : 0;
-    me->opcode = static_cast<uint8_t>(type);
-    me->woken.store(0, std::memory_order_relaxed);
   }
   long r;
   {
@@ -3618,15 +3831,13 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
     r = syscall(SYS_futex, &me->woken, FUTEX_WAIT_PRIVATE, 0, tp, 0, 0);
   }
   const int saved = errno;
-  uint64_t left = 0;
+  int left;
   {
     Hold h(g_ulock_waiters_lock);
     // A wake that raced the timeout or the signal still counts: XNU's thread was awakened.
     if (r < 0 && me->woken.load(std::memory_order_relaxed)) r = 0;
-    me->opcode = 0;
-    for (int i = 0; i < g_ulock_hi; ++i)
-      left += g_ulock_waiters[i].opcode && g_ulock_waiters[i].addr == addr;
-    while (g_ulock_hi > 0 && !g_ulock_waiters[g_ulock_hi - 1].opcode) --g_ulock_hi;
+    ulock_forget(me);
+    ulock_queue(addr, type, &left);
   }
   errno = saved;
   return finish(r, left);
@@ -3648,36 +3859,45 @@ Sys do_ulock_wake(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t wake_valu
 
   if (ulock_shared(type)) {
     if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EINVAL_);
-    // shortcut: a named thread in a shared wait cannot be singled out on the address, so
-    // every waiter wakes; callers recheck their value, as after any ulock wake.
-    const int n = all || target ? 0x7fffffff : 1;
-    long r = syscall(SYS_futex, addr, FUTEX_WAKE, n, 0, 0, 0);
+    if (addr & 3) return ulock_result(op, d::ENOENT_);  // nothing can wait there
+    Hold h(g_ulock_waiters_lock);
+    int own;
+    if (!ulock_queue(addr, type, &own)) return ulock_result(op, d::EDOM_);
+    const UlockWaiter* named = nullptr;
+    for (int i = 0; target && i < g_ulock_hi && !named; ++i) {
+      const UlockWaiter& w = g_ulock_waiters[i];
+      if (w.opcode == type && w.addr == addr && w.thread_key == target) named = &w;
+    }
+    if (target && !named) return ulock_result(op, own || shared_waiters(addr) ? d::EALREADY_ : d::ENOENT_);
+    // shortcut: 32 bits name a waiter, so with more of them another may wake with it; callers
+    // recheck their value, as after any ulock wake.
+    long r = syscall(SYS_futex, addr, FUTEX_WAKE_BITSET, all || target ? 0x7fffffff : 1, 0, 0, ulock_bit(named));
     if (r < 0) return ulock_result(op, d::err(errno));
-    return ulock_result(op, r ? 0 : d::ENOENT_);
+    return ulock_result(op, r ? 0 : target ? d::EALREADY_ : own ? 0 : d::ENOENT_);
   }
 
   Hold h(g_ulock_waiters_lock);
-  bool any = false, found = false;
-  for (int i = 0; i < g_ulock_hi; ++i) {
-    UlockWaiter& w = g_ulock_waiters[i];
-    if (!w.opcode || w.addr != addr) continue;
-    if (w.opcode != type) return ulock_result(op, d::EDOM_);
-    any = true;
-  }
-  if (!any) return ulock_result(op, d::ENOENT_);  // no queue for the address
+  int waiting;
+  if (!ulock_queue(addr, type, &waiting)) return ulock_result(op, d::EDOM_);
+  if (!waiting) return ulock_result(op, d::ENOENT_);  // no queue for the address
   // shortcut: XNU tracks the unfair lock's owner and ignores a late wake from another
   // thread without ULF_WAKE_ALLOW_NON_OWNER; here every wake goes through, which at most
   // wakes a waiter that finds the lock still held and waits again.
-  for (int i = 0; i < g_ulock_hi; ++i) {
-    UlockWaiter& w = g_ulock_waiters[i];
-    if (!w.opcode || w.addr != addr || w.woken.load(std::memory_order_relaxed)) continue;
-    if (target && w.thread_key != target) continue;
+  // The one that came first wakes. shortcut: XNU's queue goes by the threads' priorities before that.
+  auto wake = [](UlockWaiter& w) {
     w.woken.store(1, std::memory_order_relaxed);
     syscall(SYS_futex, &w.woken, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0);
-    found = true;
-    if (!all) break;
+  };
+  UlockWaiter* first = nullptr;
+  for (int i = 0; i < g_ulock_hi; ++i) {
+    UlockWaiter& w = g_ulock_waiters[i];
+    if (w.opcode != type || w.addr != addr || w.woken.load(std::memory_order_relaxed)) continue;
+    if (target && w.thread_key != target) continue;
+    if (all) wake(w);
+    else if (!first || w.turn < first->turn) first = &w;
   }
-  if (target && !found) return ulock_result(op, d::EALREADY_);  // KERN_NOT_WAITING
+  if (first) wake(*first);
+  else if (target) return ulock_result(op, d::EALREADY_);  // KERN_NOT_WAITING
   return ulock_result(op, 0);
 }
 
@@ -4599,25 +4819,34 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (a[5] && !vm::range_in_guest(a[5], sizeof(int))) return Sys::fail(d::EFAULT_);
       int old_flags = fcntl(fd, F_GETFD);
       if (old_flags < 0) return Sys::fail(d::err(errno));
+      old_flags |= fd_clofork(fd);
       int new_flags = old_flags;
       if (a[3] && (a[4] & 2 /*GUARD_DUP*/)) {
-        new_flags = FD_CLOEXEC;
+        new_flags = FD_CLOEXEC | (a[4] & 1 /*GUARD_CLOSE*/ ? 2 /*FD_CLOFORK*/ : old_flags & 2);
       } else if (!a[3]) {
         int in_flags = 0;
         if (a[5] && !copy_in(&in_flags, a[5], sizeof in_flags)) return Sys::fail(d::EFAULT_);
-        new_flags = in_flags & FD_CLOEXEC;
+        new_flags = in_flags & (FD_CLOEXEC | 2);
       }
       if (a[5] && !copy_out(a[5], &old_flags, sizeof old_flags)) return Sys::fail(d::EFAULT_);
       if (new_flags != old_flags && set_fd_flags(fd, new_flags) < 0) return Sys::fail(d::err(errno));
+      fd_clofork(fd, new_flags & 2);
       return Sys::ok();
     }
-    case B_guarded_open_np: return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[4]));
-    case B_guarded_open_dprotected_np: return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[6]));
+    // XNU adds O_CLOFORK to a guarded open's flags.
+    case B_guarded_open_np:
+      return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[3]) | d::O_CLOFORK_, static_cast<int>(a[4]));
+    case B_guarded_open_dprotected_np:
+      return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[3]) | d::O_CLOFORK_, static_cast<int>(a[6]),
+                     static_cast<int>(a[4]));
     case B_open: case B_open_nocancel: return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[2]));
-    // (path, flags, class, dpflags, mode) / (fd, path, flags, class, dpflags, mode): data
-    // protection classes do not exist here; the file is opened as usual.
-    case B_open_dprotected_np: return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]));
-    case B_openat_dprotected_np: return do_open(c.th, static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[5]));
+    // (path, flags, class, dpflags, mode) / (fd, path, flags, class, dpflags, mode): a new file
+    // is recorded with its data protection class, and encrypted no differently.
+    case B_open_dprotected_np:
+      return do_open(c.th, d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]), static_cast<int>(a[2]));
+    case B_openat_dprotected_np:
+      return do_open(c.th, static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[5]),
+                     static_cast<int>(a[3]));
     // open_extended(path, flags, uid, gid, mode, xsecurity): the owner a new file is to get
     // and an ACL it is to carry. Ownership here is the guest's own record, kept beside the file
     // (an extended attribute, darwin::set_owner), and a new file takes its creator's
@@ -4912,7 +5141,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!copy_out(a[3], &base, 8)) return Sys::fail(d::EFAULT_);
       return Sys::ok(plain.size());
     }
-    case B_fcntl: case B_fcntl_nocancel: return do_fcntl(a);
+    case B_fcntl: case B_fcntl_nocancel: return do_fcntl(c, a);
     case B_ioctl: {
       // isatty(): TIOCGETA. Answer "not a tty" except for real terminals.
       const uint32_t req = static_cast<uint32_t>(a[1]);
@@ -5012,7 +5241,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (net_ioctl(fd, req, a[2], &net_res)) return net_res;
       auto owner_fcntl = [&](int cmd, int owner) {  // F_GETOWN 5, F_SETOWN 6
         const uint64_t args[] = {a[0], static_cast<uint64_t>(cmd), static_cast<uint32_t>(owner)};
-        return do_fcntl(args);
+        return do_fcntl(c, args);
       };
       switch (req) {
         case 0x800c6502u: {  // SIOCSKEVFILT: the kernel event socket's filter

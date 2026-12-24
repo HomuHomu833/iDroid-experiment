@@ -759,8 +759,7 @@ Found while building the report, worth doing early:
   tool had missed it. Device test: `tests/guest/threadsig.c`.
 - **fcntl (done):** `F_GETOWN`/`F_SETOWN`, `F_PREALLOCATE`, `F_SETSIZE`, `F_FLUSH_DATA`,
   `F_GETLKPID`, `F_NOCACHE_EXT`, `F_NODIRECT`, `F_SINGLE_WRITER`, `F_GLOBAL_NOCACHE`.
-  Device test: `tests/guest/fcntlcmds.c`. Still open: `F_SETLEASE`/`F_GETLEASE`,
-  `F_TRANSFEREXTENTS`, `F_ATTRIBUTION_TAG`, `F_DIRLSEEK`, `F_LOG2PHYS*`.
+  Device test: `tests/guest/fcntlcmds.c`. The rest and the private commands are done below.
 - **MIG:** `host_kernel_version`, `mach_zone_info` and the `mach_memory_info` family (used
   by `zprint`, `vmmap` and `footprint`), `processor_info`, `clock_get_attributes`,
   `thread_abort`, `thread_get_special_port_from_user`, `mach_port_names` and
@@ -913,6 +912,21 @@ rest count up from 100, as `OID_AUTO` does, but not to the same numbers. Numbers
 variable's are `EISDIR`. Only the names ikernel has are listed.
 
 Left: `kern.proc`, `net.routetable` and the other groups that take arguments have no name.
+
+**Done: the private `fcntl` commands and the rest of `ulock`** (`tests/guest/fcntlprivate.c`,
+`tests/guest/ulock.c`). The coverage tool read only the public `fcntl.h`; `fcntl_private.h` has 17
+more, and 13 of them had no answer. `F_OPENFROM` and `F_UNLINKFROM` work.
+`O_CLOFORK`, `FD_CLOFORK` and `F_SETCONFINED` are kept for every descriptor (`fd_clofork` in
+`kernel/bsd_net.cpp`), guarded opens have them as in XNU, and a forked or spawned child is without
+such a descriptor. A file's protection class is kept (`user.idroid.protect`) and read back by
+`fcntl` and `getattrlist`; nothing is encrypted by it. `F_GETLKPID` looks for the lock of the
+process it names. A command XNU hands to the device as an ioctl reaches it.
+`ulock`: a shared wait answers how many still wait, counted by the host's own futex queue; a wake can
+name a thread of a shared queue; private waiters wake as they came. The names left were flags of
+other calls (`F_WAIT`, `F_FLOCK`, `F_PROV`, `UL_*_MASK`) and a debug kernel's commands.
+Shortcuts: an unfair lock's late wake from a thread that no longer owns it still wakes a waiter, and
+the order leaves the threads' priorities out; a confined file can still be sent in a message;
+`F_MAKECOMPRESSED` is `ENOTTY`, `F_MOVEDATAEXTENTS` `ENOTSUP`; no fsync flushes the host's disk.
 
 **Done: names no kernel has** (`tests/guest/sysctlsettings.c`): `ENOENT` to read, to write and to look
 up. Until now a value written to one was kept for the process that wrote it, which hid the settings

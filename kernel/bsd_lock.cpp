@@ -7,7 +7,9 @@
 #include "bsd_lock.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
@@ -27,9 +29,10 @@ Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
   struct flock64 lf {};
   // An unknown type must never become an unlock. XNU also accepts
   // F_UNLCK in a query, where only a conflicting writer is reported.
+  const bool query = cmd == 7 || cmd == 66 || cmd == 92 || cmd == 94;
   switch (df.type) {
     case 1: lf.l_type = F_RDLCK; break;
-    case 2: lf.l_type = (cmd == 7 || cmd == 92) ? F_RDLCK : F_UNLCK; break;
+    case 2: lf.l_type = query ? F_RDLCK : F_UNLCK; break;
     case 3: lf.l_type = F_WRLCK; break;
     default:
       if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::err(errno));
@@ -39,7 +42,7 @@ Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
   lf.l_start = df.start;
   lf.l_len = df.len;
   lf.l_pid = 0;
-  int lcmd = cmd == 7 ? F_GETLK64 : cmd == 8 ? F_SETLK64 : cmd == 9 ? F_SETLKW64
+  int lcmd = cmd == 7 || cmd == 66 ? F_GETLK64 : cmd == 8 ? F_SETLK64 : cmd == 9 ? F_SETLKW64
            : cmd == 90 ? F_OFD_SETLK : cmd == 91 ? F_OFD_SETLKW : F_OFD_GETLK;
   if (cmd == 10 || cmd == 93) {
     // struct flocktimeout: the flock, then a timespec. Linux has no timed lock wait:
@@ -74,14 +77,48 @@ Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
     threads::BlockingGuard bg(lcmd == F_SETLKW64 || lcmd == F_OFD_SETLKW);
     if (fcntl(fd, lcmd, &lf) != 0) return Sys::fail(d::err(errno));
   }
-  if (cmd == 7 || cmd == 92) {
-    df.type = lf.l_type == F_RDLCK ? 1 : lf.l_type == F_WRLCK ? 3 : 2;
-    df.whence = lf.l_whence;
-    df.start = lf.l_start;
-    df.len = lf.l_len;
+  if (query) {
     // XNU reports the owner process's pid, and -1 for a lock it cannot name one for
     // (an OFD or flock lock). The host's pid is not the guest's.
-    df.pid = lf.l_pid > 0 ? proc::guest_pid_of(lf.l_pid) : lf.l_pid;
+    auto owner = [&] { return lf.l_pid > 0 ? proc::guest_pid_of(lf.l_pid) : -1; };
+    // F_GETLKPID and F_OFD_GETLKPID: only a lock of process l_pid (-1: of any), so past another's
+    // the search goes on to either side of it.
+    // shortcut: a second process's read lock under the very same bytes is not seen. Read
+    // /proc/locks if a program needs that one.
+    const bool by_pid = (cmd == 66 || cmd == 94) && df.pid != -1;
+    if (by_pid && lf.l_type != F_UNLCK && owner() != df.pid) {
+      const int type = df.type == 3 ? F_WRLCK : F_RDLCK;
+      auto last = [&] { return lf.l_len ? lf.l_start + lf.l_len - 1 : INT64_MAX; };
+      int64_t from = df.start, to = 0;
+      struct stat st;
+      if (df.whence == SEEK_CUR) from += lseek(fd, 0, SEEK_CUR);
+      if (df.whence == SEEK_END && fstat(fd, &st) == 0) from += st.st_size;
+      to = df.len > 0 ? from + df.len - 1 : df.len ? from - 1 : INT64_MAX;
+      if (df.len < 0) from += df.len;
+      bool failed = false;
+      auto find = [&](auto& self, int64_t a, int64_t b) -> bool {
+        lf = {};
+        lf.l_type = static_cast<short>(type);
+        lf.l_whence = SEEK_SET;
+        lf.l_start = a;
+        lf.l_len = b == INT64_MAX ? 0 : b - a + 1;
+        if (fcntl(fd, lcmd, &lf) != 0) failed = true;
+        if (failed || lf.l_type == F_UNLCK) return false;
+        if (owner() == df.pid) return true;
+        const int64_t first = lf.l_start, end = last();
+        return (first > a && self(self, a, first - 1)) || (end < b && self(self, end + 1, b));
+      };
+      if (!find(find, from, to)) {
+        if (failed) return Sys::fail(d::err(errno));
+        lf.l_type = F_UNLCK;
+      }
+    }
+    if (lf.l_type == F_UNLCK) {  // the question comes back, its start counted from the file's
+      df.type = 2;
+      if (df.whence == SEEK_CUR) df.start += lseek(fd, 0, SEEK_CUR);
+    } else {
+      df = {lf.l_start, lf.l_len, owner(), static_cast<int16_t>(lf.l_type == F_RDLCK ? 1 : 3), SEEK_SET};
+    }
     if (!copy_out(arg, &df, sizeof df)) return Sys::fail(d::EFAULT_);
   }
   return Sys::ok();

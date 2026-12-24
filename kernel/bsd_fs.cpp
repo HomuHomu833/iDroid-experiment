@@ -643,7 +643,8 @@ int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth
     auto& value = scratch.value;
     ssize_t n = llistxattr(src, names, sizeof names);
     for (ssize_t i = 0; i < n; i += static_cast<ssize_t>(strlen(names + i)) + 1) {
-      if (strncmp(names + i, "user.", 5) != 0 || strncmp(names + i, "user.idroid.", 12) == 0) continue;
+      if (strncmp(names + i, "user.", 5) != 0 ||
+          (strncmp(names + i, "user.idroid.", 12) == 0 && strcmp(names + i, d::kProtectAttr) != 0)) continue;
       ssize_t v = lgetxattr(src, names + i, value, sizeof value);
       if (v >= 0) lsetxattr(dst, names + i, value, static_cast<size_t>(v), 0);
     }
@@ -1021,11 +1022,13 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
       case 0x8000000: o.ref(guest_path, static_cast<uint32_t>(strlen(guest_path) + 1)); break;
       case 0x10000000: ts(st.st_ctim); break;
       case 0x20000000: break;  // placed first, above
-      // DATA_PROTECT_FLAGS: class D (no protection), what F_GETPROTECTIONCLASS answers.
+      // DATA_PROTECT_FLAGS: what F_GETPROTECTIONCLASS answers, class D (no protection) by default.
       // Nothing here is encrypted per class; a file whose class reads as unset (0) fails
       // the checks of those that keep their files readable while locked (PosterBoard
       // takes its data store as broken and shows no wallpaper).
-      case 0x40000000: o.put32(4); break;
+      case 0x40000000:
+        o.put32(static_cast<uint32_t>(S_ISLNK(st.st_mode) ? d::kProtectionClassD : d::protection_class(host_path, -1)));
+        break;
     }
   }
   if (rv) {
@@ -1453,8 +1456,8 @@ namespace {
 // refuses such a descriptor directly it does through its name.)
 //
 // Kept: the owner, the group, the mode, the flags, the access, modification and creation
-// time (the last in an xattr, darwin.h set_guest_crtime). The other attributes that can be
-// set (change and backup time, Finder info, an ACL, the protection class, ...) have no place
+// time and the protection class (the last two in xattrs, darwin.h). The other attributes that
+// can be set (change and backup time, Finder info, an ACL, ...) have no place
 // on the host: they are validated, unpacked and dropped, which is what XNU's vnode_setattr
 // does on a file system that has none.
 Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64_t options) {
@@ -1484,7 +1487,7 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   struct timespec ts[2] = {{0, UTIME_OMIT}, {0, UTIME_OMIT}};  // access, modification
   struct timespec crtime{};
   bool has_crtime = false;
-  uint32_t new_uid = 0, new_gid = 0, new_mode = 0, new_flags = 0, dropped = 0;
+  uint32_t new_uid = 0, new_gid = 0, new_mode = 0, new_flags = 0, new_class = 0, dropped = 0;
   for (int b = 0; b < 31; ++b) {
     if (!(common & (1u << b))) continue;
     uint32_t sz = (cmn_size(b) + 3) & ~3u;
@@ -1524,6 +1527,7 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
       case 0x10000: memcpy(&new_gid, p, 4); has_gid = owner_given = true; break;    // ATTR_CMN_GRPID
       case 0x20000: memcpy(&new_mode, p, 4); has_mode = mode_given = true; break;  // ATTR_CMN_ACCESSMASK
       case 0x40000: memcpy(&new_flags, p, 4); has_flags = true; break;  // ATTR_CMN_FLAGS
+      case 0x40000000: memcpy(&new_class, p, 4); break;  // ATTR_CMN_DATA_PROTECT_FLAGS
       case 0x400000: {  // ATTR_CMN_EXTENDED_SECURITY
         // A reference to a kauth_filesec (darwin.h, filesec_size): the reference's length is
         // that of the whole, a length up to the count is refused (tests/abi/setattrlist.c).
@@ -1567,6 +1571,8 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   // libsystem marks with FSOPT_UTIMES_NULL), and only on a file they may write.
   if (has_times && !owner && (!(options & kFsoptUtimesNull) || !guest_may_write(st, cr)))
     return Sys::fail(d::EACCES_);
+  if (new_class > 7) return Sys::fail(d::EINVAL_);
+  if (new_class && !owner && !guest_may_write(st, cr)) return Sys::fail(d::EACCES_);
   new_mode &= 07777u;
   if (has_mode && new_mode == (st.st_mode & 07777u)) has_mode = false;
   if (has_mode && !owner) return Sys::fail(d::EACCES_);  // not EPERM: tests/abi/setattrlist.c
@@ -1600,9 +1606,10 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   // changes one of those flags. The host knows nothing of them: they are checked here.
   constexpr uint32_t kNoChange = 0x2u | 0x4u | 0x20000u | 0x40000u;
   if ((old_flags & kNoChange) && !(has_flags && ((new_flags ^ old_flags) & kNoChange)) &&
-      (has_times || has_mode || has_uid || has_gid || has_flags))
+      (has_times || has_mode || has_uid || has_gid || has_flags || new_class))
     return Sys::fail(d::EPERM_);
 
+  if (new_class && !is_link) d::set_protection_class(host_path, fd, static_cast<int>(new_class));
   if ((has_uid || has_gid) && !is_link) {
     if (int e = d::set_owner(host_path, fd, has_uid ? new_uid : st.st_uid, has_gid ? new_gid : st.st_gid, follow))
       return Sys::fail(e);
@@ -3821,6 +3828,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
                    ((flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0);
       int fds[2];
       if (guest_pipe2(fds, lflags) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      if (flags & d::O_CLOFORK_) fd_clofork(fds[0], 2), fd_clofork(fds[1], 2);
       *out = Sys::ok(static_cast<uint64_t>(fds[0]), static_cast<uint64_t>(fds[1]));
       return true;
     }

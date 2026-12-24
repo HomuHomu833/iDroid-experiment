@@ -334,6 +334,19 @@ static const char* crtime_policy_path(const char* host_path, int fd, char* buf, 
   return buf;
 }
 
+int protection_class(const char* host_path, int fd) {
+  uint8_t cls;
+  const ssize_t n = fd >= 0 ? fgetxattr(fd, kProtectAttr, &cls, 1) : getxattr(host_path, kProtectAttr, &cls, 1);
+  return n == 1 ? cls : kProtectionClassD;
+}
+
+void set_protection_class(const char* host_path, int fd, int cls) {
+  const uint8_t v = static_cast<uint8_t>(cls);
+  if (cls == protection_class(host_path, fd)) return;
+  if (fd >= 0) fsetxattr(fd, kProtectAttr, &v, 1, 0);
+  else setxattr(host_path, kProtectAttr, &v, 1, 0);
+}
+
 int set_guest_crtime(const char* host_path, int fd, int64_t sec, int64_t nsec, bool follow) {
   if (host_path ? is_macos_sealed_host_path(host_path) : is_macos_sealed_fd(fd)) return EROFS_;
   // Not written where get_guest_crtime never looks (iOS's immutable trees).

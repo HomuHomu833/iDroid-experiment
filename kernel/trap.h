@@ -63,7 +63,13 @@ void necp_route_event();
 bool necp_has_route_watch();
 void necp_route_tick();
 void necp_duplicated(int from, int to, bool clofork = false, bool fileport = false);
-int necp_clofork(int fd, int flags = -1);
+// A descriptor's FD_CLOFORK (2 or 0), set first to `flags` & 2 when that is given. A confined
+// one (F_SETCONFINED) keeps it; fd_confine answers false for one that is not close-on-fork.
+int fd_clofork(int fd, int flags = -1);
+bool fd_confine(int fd);
+bool fd_confined(int fd);
+// The file system's own ioctls (bsd_fs.cpp): false for one it does not know.
+bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out);
 void net_fd_closed(int fd);
 bool net_is_internal_fd(int fd);
 // net.inet.{tcp,udp,raw}.pcblist_n (a sysctl's arguments) and .pcbcount, by IPPROTO_TCP,

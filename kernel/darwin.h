@@ -160,6 +160,12 @@ int stage_guest_flags(const char* proc, uint32_t flags, uint32_t id, uint32_t ne
 int read_guest_flags(const char* host_path, int fd, bool follow, uint32_t* flags,
                      uint32_t* document, bool finish = false, bool* readable = nullptr);
 uint32_t get_guest_flags(const char* host_path, int fd, bool follow = true, uint32_t* document = nullptr);
+// A file's data protection class (sys/content_protection.h), persisted in user.idroid.protect
+// where one was asked for and otherwise D: readable at any time, which every file here is.
+inline constexpr char kProtectAttr[] = "user.idroid.protect";
+inline constexpr int kProtectionClassD = 4;
+int protection_class(const char* host_path, int fd);
+void set_protection_class(const char* host_path, int fd, int cls);
 // The creation time (setattrlist ATTR_CMN_CRTIME), persisted in user.idroid.crtime: Linux
 // keeps no settable birth time. Safari's SandboxBroker stamps a download bundle's creation
 // date and refuses to move the finished file out without it reading back (inferred from its

@@ -153,6 +153,8 @@ CONSTANTS = [
     # title, header, name pattern, files that serve the call
     ("fcntl commands", "bsd/sys/fcntl.h", r"F_[A-Z0-9_]+",
      ("bsd.cpp", "bsd_fd.cpp", "bsd_fs.cpp", "bsd_lock.cpp")),
+    ("private fcntl commands", "bsd/sys/fcntl_private.h", r"F_[A-Z0-9_]+",
+     ("bsd.cpp", "bsd_fd.cpp", "bsd_fs.cpp", "bsd_lock.cpp")),
     ("proc_info flavors and calls", "bsd/sys/proc_info.h",
      r"PROC_(?:PID\w+|INFO_CALL_\w+|PIDFD\w+|PIDFILEPORT\w+)", ("bsd_proc.cpp", "proc.cpp")),
     ("proc_info private flavors", "bsd/sys/proc_info_private.h",

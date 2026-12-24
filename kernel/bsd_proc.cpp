@@ -979,7 +979,8 @@ void fill_fileinfo(uint8_t* b, int hp, int fd, uint32_t type, bool port) {
   // sys/fcntl.h: FREAD, FWRITE, FNONBLOCK, FAPPEND. PROC_FP_CLEXEC is the descriptor's, not a port's.
   const uint32_t head[2] = {(mode != O_WRONLY ? 1u : 0) | (mode != O_RDONLY ? 2u : 0) | (flags & O_NONBLOCK ? 4u : 0) |
                                 (flags & O_APPEND ? 8u : 0),
-                            !port && (flags & O_CLOEXEC) ? 2u : 0};
+                            (!port && (flags & O_CLOEXEC) ? 2u : 0) |
+                                (!port && hp == getpid() && fd_clofork(fd) ? 4u : 0)};  // PROC_FP_CLFORK
   memcpy(b, head, sizeof head);
   memcpy(b + 8, &pos, 8);
   memcpy(b + 16, &type, 4);

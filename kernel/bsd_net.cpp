@@ -5681,7 +5681,53 @@ ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, ui
 uint32_t net_guest_ifindex_to_host(uint32_t gif) { return guest_ifindex_to_host(gif); }
 uint32_t net_host_ifindex_to_guest(uint32_t hif) { return host_ifindex_to_guest(hif); }
 
+namespace {
+
+// Descriptors that are close-on-fork (FP_CLOFORK) and those of a confined file (FG_CONFINED): Linux
+// has neither. A bit goes when its descriptor is closed, and with it at exec and in a forked child.
+struct FdBits {
+  std::atomic<uint64_t> words[kInertBits / 64];
+  bool get(int fd) const {
+    return fd >= 0 && fd < kInertBits && (words[fd / 64].load(std::memory_order_relaxed) >> (fd % 64) & 1);
+  }
+  void set(int fd, bool on) {
+    if (fd < 0 || fd >= kInertBits || get(fd) == on) return;
+    if (on) words[fd / 64].fetch_or(1ull << (fd % 64), std::memory_order_relaxed);
+    else words[fd / 64].fetch_and(~(1ull << (fd % 64)), std::memory_order_relaxed);
+  }
+};
+FdBits g_clofork, g_confined;
+
+void reset_clofork(NecpReset how) {
+  for (int w = 0; w < kInertBits / 64; ++w) {
+    for (uint64_t bits = g_clofork.words[w].load(std::memory_order_relaxed); bits; bits &= bits - 1) {
+      const int fd = w * 64 + __builtin_ctzll(bits);
+      if (how == NecpReset::Exec) {
+        const int fl = fcntl(fd, F_GETFD);
+        if (fl >= 0 && !(fl & FD_CLOEXEC)) continue;
+      } else {
+        close(fd);
+      }
+      g_clofork.set(fd, false);
+      g_confined.set(fd, false);
+    }
+  }
+}
+
+}  // namespace
+
+bool fd_confined(int fd) { return kevent::is_kqueue(fd) || g_confined.get(fd); }
+
+bool fd_confine(int fd) {
+  if (fd_confined(fd)) return true;
+  if (!g_clofork.get(fd)) return false;
+  g_confined.set(fd, true);
+  return true;
+}
+
 void net_fd_closed(int fd) {
+  g_clofork.set(fd, false);
+  g_confined.set(fd, false);
   bluetooth::audio::closed(fd);
   set_inert_ctl(fd, false);
   clear_local_dgram(fd);
@@ -5708,23 +5754,30 @@ void net_fd_closed(int fd) {
 void necp_duplicated(int from, int to, bool clofork, bool fileport) {
   clear_local_dgram(to);
   meta_duplicate(from, to);
+  if (from != to && !fileport) {  // finishdup: a confined file's every descriptor is close-on-fork
+    g_confined.set(to, g_confined.get(from));
+    g_clofork.set(to, clofork || g_confined.get(from));
+  }
   if (!g_has_necp || from == to) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);
   if (auto* desc = necp_descriptor(from)) desc->fds.push_back({to, clofork, fileport});
 }
 
 // Darwin's FD_CLOFORK (sys/fcntl.h) has no Linux fcntl counterpart.
-int necp_clofork(int fd, int flags) {
-  if (!g_has_necp) return 0;
-  std::lock_guard<std::mutex> lock(g_necp_lock);
-  for (auto& desc : g_necp) {
-    for (auto& f : desc.fds) {
-      if (f.number != fd) continue;
-      if (flags >= 0) f.clofork = flags & 2;
-      return f.clofork ? 2 : 0;
+int fd_clofork(int fd, int flags) {
+  if (g_has_necp) {
+    std::lock_guard<std::mutex> lock(g_necp_lock);
+    for (auto& desc : g_necp) {
+      for (auto& f : desc.fds) {
+        if (f.number != fd) continue;
+        if (flags >= 0) f.clofork = flags & 2;
+        return f.clofork ? 2 : 0;
+      }
     }
   }
-  return 0;
+  if (kevent::is_kqueue(fd)) return 2;  // of itself: no child has its parent's queues
+  if (flags >= 0) g_clofork.set(fd, (flags & 2) || g_confined.get(fd));
+  return g_clofork.get(fd) ? 2 : 0;
 }
 
 void necp_before_fork() { g_necp_lock.lock(); g_ctl_lock.lock(); g_meta_lock.lock(); }
@@ -5733,6 +5786,7 @@ void necp_after_fork() { g_meta_lock.unlock(); g_ctl_lock.unlock(); g_necp_lock.
 // XNU necp_open sets FP_CLOFORK and FP_CLOEXEC. A plain duplicate clears
 // both. Apply CLOFORK before spawn file actions, CLOEXEC after them.
 void necp_reset(NecpReset how) {
+  reset_clofork(how);
   if (how != NecpReset::Exec) {
     for (auto& w : g_local_dgram_state) w.store(0, std::memory_order_relaxed);
   } else {
