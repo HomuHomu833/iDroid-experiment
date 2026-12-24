@@ -18,6 +18,7 @@ void init();  // before the first fork
 int flags(bool lo, int host);  // IFF_*, from the ones the host's link has
 trap::Sys set_flags(bool lo, int host, uint16_t want);
 int32_t mtu(bool lo);
+int32_t metric(bool lo);
 uint32_t eflags(bool lo);
 uint32_t xflags(bool lo);
 bool link_quality(bool lo, int8_t* metric);  // false when none was set

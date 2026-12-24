@@ -57,6 +57,7 @@
 #include "memobj.h"
 #include "network_route.h"
 #include "path.h"
+#include "route_socket.h"
 #include "sandbox.h"
 #include "shm.h"
 #include "systm.h"
@@ -1115,27 +1116,12 @@ uint32_t host_ifindex_to_guest(uint32_t hif) {
   return hif;
 }
 
-// A connected datagram socket addressed to itself carries PF_ROUTE acknowledgements.
-// Linux allocates its unique local address (autobind). Its queue and address therefore
-// follow the socket through dup and fork without another descriptor to close or inherit.
-std::atomic<bool> g_has_routes{false};
-
-Sys open_route_socket(int type) {
-  if (type != SOCK_RAW) return Sys::fail(d::err(EPROTOTYPE));
-  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
-  if (fd < 0) return host(fd);
-  sockaddr_un name{};
-  name.sun_family = AF_UNIX;
-  sockaddr* addr = reinterpret_cast<sockaddr*>(&name);
-  socklen_t len = sizeof name;
-  if (bind(fd, addr, offsetof(sockaddr_un, sun_path)) || getsockname(fd, addr, &len) || connect(fd, addr, len)) {
-    int e = errno;
-    close(fd);
-    return Sys::fail(d::err(e));
-  }
+Sys open_route_socket(int type, int family) {
+  if (type != SOCK_RAW) return Sys::fail(d::err(EPROTONOSUPPORT));
+  const int fd = route::open(family);
+  if (fd < 0) return Sys::fail(d::err(-fd));
   set_local_dgram(fd, true);
   meta_install_fresh(fd, false);
-  g_has_routes = true;
   return Sys::ok(fd);
 }
 
@@ -3125,7 +3111,7 @@ Sys open_socket(int domain, int type, int protocol) {
     if (fd >= 0 && type != SOCK_DGRAM) kevent::socket_waiting(fd);
     return host(fd);
   }
-  if (domain == 17) return open_route_socket(type);  // Darwin PF_ROUTE
+  if (domain == 17) return open_route_socket(type, protocol);  // Darwin PF_ROUTE
   // XNU uipc_socket.c socreate: PF_SYSTEM has the event protocol (1) on SOCK_RAW alone
   // (kern_event.c) and the control protocol (2) on SOCK_DGRAM and SOCK_STREAM (kern_control.c);
   // protocol 0 takes the first of the type, and another type for a known protocol is EPROTOTYPE.
@@ -5451,19 +5437,7 @@ int carplay_socket_alias(int closing, dev_t dev, ino_t ino) {
   return -1;
 }
 
-namespace {
-bool self_connected(int fd) {
-  sockaddr_un local{}, peer{};
-  socklen_t len = sizeof local, n = sizeof peer;
-  return getsockname(fd, reinterpret_cast<sockaddr*>(&local), &len) == 0 &&
-         local.sun_family == AF_UNIX && len > offsetof(sockaddr_un, sun_path) + 1 &&
-         len <= sizeof local && !local.sun_path[0] &&
-         getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &n) == 0 && n == len &&
-         !memcmp(&local, &peer, len);
-}
-}  // namespace
-
-bool net_route_fd(int fd) { return g_has_routes && self_connected(fd); }
+bool net_route_fd(int fd) { return local_dgram(fd) && route::is(fd); }
 
 // `fd` may be another process's socket. A datagram socket that stands for a loopback UDP one is none.
 LocalSocket net_local_socket(int fd, uint8_t (&name)[256], uint8_t (&peer)[256]) {
@@ -5475,7 +5449,7 @@ LocalSocket net_local_socket(int fd, uint8_t (&name)[256], uint8_t (&peer)[256])
   if (getsockname(fd, reinterpret_cast<sockaddr*>(&own.storage), &own.len) || own.storage.ss_family != AF_UNIX ||
       lo_bound_port(fd) >= 0)
     return LocalSocket::kNone;
-  if (self_connected(fd)) return LocalSocket::kRoute;
+  if (route::is(fd)) return LocalSocket::kRoute;
   own.local_name(name);
   if (!getpeername(fd, reinterpret_cast<sockaddr*>(&other.storage), &other.len)) other.local_name(peer);
   return LocalSocket::kLocal;
@@ -5522,7 +5496,9 @@ void necp_route_event() {
   }
 }
 
+// A socket whose messages this kernel reads: statistics or routes.
 bool net_ctl_fd(int fd) {
+  if (net_route_fd(fd)) return true;
   if (!g_has_nstat.load(std::memory_order_acquire) || fd < 0) return false;
   std::lock_guard<std::mutex> lock(g_ctl_lock);
   for (const auto& s : g_ctl_sockets)
@@ -5533,6 +5509,7 @@ bool net_ctl_fd(int fd) {
 Sys net_ctl_write(int fd, const void* buf, size_t len) {
   if (len > 65536) return Sys::fail(d::EINVAL_);
   if (!buf && len) return Sys::fail(d::EFAULT_);
+  if (net_route_fd(fd)) return route::write(fd, buf, len);
   std::lock_guard<std::mutex> lock(g_ctl_lock);
   for (auto& s : g_ctl_sockets) {
     if (s.fd == fd && s.ctl_id == kNstatCtlId) {

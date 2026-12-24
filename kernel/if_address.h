@@ -14,6 +14,7 @@ namespace idroid::netif {
 struct In4 {  // in network order; lo0 has its own address for a broadcast one
   uint32_t addr, mask, broadcast;
   uint32_t host;  // the 127/8 address that stands for it there
+  bool routed = false;  // the route to its subnet is this address's (IFA_ROUTE)
 };
 struct In6 {
   uint8_t addr[16], mask[16];

@@ -33,6 +33,7 @@
 #include "../../kernel/darwin.h"
 #include "../../kernel/hostlink.h"
 #include "../../kernel/network_route.h"
+#include "../../kernel/route_socket.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/torch.h"
 #include "../../kernel/trap.h"
@@ -41,6 +42,7 @@
 
 namespace idroid {
 namespace identity { bool mac() { return false; } bool phone() { return true; } }
+namespace route { void address_changed(bool, bool, const netif::In4&) {} }  // no routing socket
 bool g_carplay = false;
 char g_exe_path[1024]{};
 

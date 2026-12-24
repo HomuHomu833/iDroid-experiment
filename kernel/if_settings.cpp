@@ -119,6 +119,8 @@ Sys set_flags(bool lo, int host, uint16_t want) {
   return Sys::ok();
 }
 
+int32_t metric(bool lo) { return settings(lo).metric; }
+
 int32_t mtu(bool lo) {
   const int32_t set = settings(lo).mtu;
   return set ? set : lo ? 16384 : 1500;

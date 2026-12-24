@@ -46,6 +46,7 @@
 #include "../../kernel/path.h"
 #include "../../kernel/network_route.h"
 #include "../../kernel/proc.h"
+#include "../../kernel/route_socket.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/systm.h"
 #include "../../kernel/threads.h"
@@ -177,6 +178,11 @@ void sweep() {}  // no table: systm::init is not called here
 }  // namespace systm
 }  // namespace idroid
 
+namespace idroid::route {  // none is opened
+int open(int) { return -ENOSYS; }
+bool is(int) { return false; }
+trap::Sys write(int, const void*, size_t) { return trap::Sys::ok(); }
+}
 namespace idroid::netif {  // nothing set
 int32_t mtu(bool lo) { return lo ? 16384 : 1500; }
 uint32_t eflags(bool) { return 0; }

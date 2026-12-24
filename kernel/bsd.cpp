@@ -102,8 +102,6 @@ int net_lo_closing(int fd);
 void net_lo_closed(int port);
 bool local_dgram(int fd);
 Sys net_dgram_write(int fd, iovec* iov, int count);
-bool net_route_fd(int fd);
-Sys net_route_write(int fd, uint64_t buf, size_t len);
 bool net_ctl_fd(int fd);
 Sys net_ctl_write(int fd, const void* buf, size_t len);
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out);
@@ -4125,7 +4123,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       void* buf = gp<void>(args[0]);
       size_t len = args[1];
       bool dgram = local_dgram(fd);
-      if (dgram && net_route_fd(fd)) return net_route_write(fd, args[0], len);
       if (dgram && net_ctl_fd(fd)) {
         if (len > 65536) return Sys::fail(d::EINVAL_);
         std::vector<uint8_t> message(len);

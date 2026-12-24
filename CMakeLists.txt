@@ -46,6 +46,7 @@ add_executable(ikernel
   kernel/bsd_if.cpp
   kernel/if_address.cpp
   kernel/if_settings.cpp
+  kernel/route_socket.cpp
   kernel/bsd_misc.cpp
   kernel/fileport.cpp
   kernel/codesign.cpp

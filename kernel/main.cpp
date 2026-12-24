@@ -35,6 +35,7 @@
 #include "wifi.h"
 #include "if_address.h"
 #include "if_settings.h"
+#include "route_socket.h"
 #include "commpage.h"
 #include "loader.h"
 #include "log.h"
@@ -394,6 +395,7 @@ int main(int argc, char** argv) {
   wifi::init();
   netif::init();
   netif::init_addresses();
+  route::init();
   torch::init();  // before the first fork: shared torch state and requests
   if (wifi_socket) wifi::enable();
   // Start host link listeners before the rest of kernel setup so Android providers

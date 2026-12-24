@@ -26,6 +26,7 @@
 #include "path.h"
 #include "network_route.h"
 #include "proc.h"
+#include "route_socket.h"
 #include "trap.h"
 #include "wifi.h"
 
@@ -229,6 +230,32 @@ void interface_stats(uint8_t* data, bool wide, bool loopback) {
   }
 }
 
+// RTM_IFINFO's if_msghdr, or RTM_IFINFO2's if_msghdr2, without addresses.
+void put_interface(uint8_t* m, size_t size, bool v2, uint16_t index, uint8_t iftype, int32_t flags, uint32_t mtu,
+                   uint8_t mac_len) {
+  const auto msglen16 = static_cast<uint16_t>(size);
+  memcpy(m, &msglen16, 2);
+  m[2] = 5;                 // RTM_VERSION
+  m[3] = v2 ? 0x12 : 0x0e;  // RTM_IFINFO2 / RTM_IFINFO
+  memcpy(m + 8, &flags, 4);
+  memcpy(m + 12, &index, 2);
+  // if_data sits at offset 16 (RTM_IFINFO) or offset 32 (RTM_IFINFO2).
+  uint8_t* id = m + (v2 ? 32 : 16);
+  id[0] = iftype;            // ifi_type
+  id[3] = mac_len;           // ifi_addrlen
+  id[4] = mac_len ? 14 : 0;  // ifi_hdrlen
+  memcpy(id + 8, &mtu, 4);   // ifi_mtu
+  interface_stats(id, v2, index == 1);
+}
+
+// XNU bsd/net/rtsock.c rt_ifmsg: an interface went up or down, or has another MTU.
+void announce_interface(bool lo) {
+  uint8_t m[112] = {};
+  const int32_t flags = static_cast<uint16_t>(lo ? lo0_flags() : en0_flags(net_if_info()));
+  put_interface(m, sizeof m, false, lo ? 1 : kEn0Index, lo ? 0x18 : 6, flags, netif::mtu(lo), lo ? 0 : 6);
+  route::post(0, m, sizeof m);
+}
+
 Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlenp) {
   if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
   const NetIfInfo info = net_if_info();
@@ -268,21 +295,9 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
     size_t base = out.size();
     out.resize(base + msg_len, 0);
     uint8_t* m = out.data() + base;
-    uint16_t msglen16 = static_cast<uint16_t>(msg_len);
-    memcpy(m + 0, &msglen16, 2);
-    m[2] = 5;                       // RTM_VERSION
-    m[3] = v2 ? 0x12 : 0x0e;        // RTM_IFINFO2 / RTM_IFINFO
+    put_interface(m, msg_len, v2, index, iftype, flags, mtu, mac_len);
     int32_t addrs = 0x10;           // RTA_IFP
     memcpy(m + 4, &addrs, 4);
-    memcpy(m + 8, &flags, 4);
-    memcpy(m + 12, &index, 2);
-    // if_data sits at offset 16 (RTM_IFINFO) or offset 32 (RTM_IFINFO2).
-    uint8_t* id = m + (v2 ? 32 : 16);
-    id[0] = iftype;                 // ifi_type
-    id[3] = mac_len;                // ifi_addrlen
-    id[4] = mac_len ? 14 : 0;       // ifi_hdrlen
-    memcpy(id + 8, &mtu, 4);        // ifi_mtu
-    if (index == 1 || index == 4) interface_stats(id, v2, index == 1);
     // sockaddr_dl (AF_LINK = 18), padded to 24 bytes (divisible by both 4 and 8).
     uint8_t* sdl = m + hdr_len;
     size_t nlen = strlen(ifname);
@@ -439,23 +454,6 @@ Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
   }
   if (n >= 5 && name[1] == 18) return net_if_mib(name, n, oldp, oldlenp);
   return Sys::fail(d::ENOENT_);
-}
-
-// configd listens for its own route acknowledgements. As the actual route belongs
-// to Android, requests don't change it. Return an error if no reply could be queued.
-Sys net_route_write(int fd, uint64_t buf, size_t len) {
-  if (len < 92 || len > UINT16_MAX) return Sys::fail(d::EINVAL_);
-  std::vector<uint8_t> packet(len);
-  if (!copy_in(packet.data(), buf, len)) return Sys::fail(d::EFAULT_);
-  uint16_t size;
-  memcpy(&size, packet.data(), 2);
-  if (size != len || packet[2] != 5) return Sys::fail(d::EINVAL_);
-  packet[8] |= 0x40;  // RTF_DONE
-  int32_t pid = proc::self_pid();
-  memcpy(packet.data() + 16, &pid, 4);
-  memset(packet.data() + 24, 0, 4);
-  ssize_t n = send(fd, packet.data(), len, MSG_DONTWAIT | MSG_NOSIGNAL);
-  return n < 0 ? Sys::fail(d::err(errno)) : Sys::ok(n);
 }
 
 // SIOCGIFCONF on Darwin arm64 uses 4-byte packing, including the user pointer.
@@ -617,15 +615,21 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     *out = copy_out(arg + 16, &v, sizeof v) ? Sys::ok() : Sys::fail(d::EFAULT_);
     return true;
   };
-  if (netif::request(cmd, arg, lo, out)) return true;
+  if (netif::request(cmd, arg, lo, out)) {
+    if (cmd == 0x80206934u && !out->err) announce_interface(lo);  // SIOCSIFMTU
+    return true;
+  }
   const int32_t mtu = netif::mtu(lo);
   switch (cmd) {
     case 0xc0206911u:  // SIOCGIFFLAGS
       return answer(static_cast<int16_t>(lo ? lo0_flags() : en0_flags(net_if_info())));
     case 0x80206910u: {  // SIOCSIFFLAGS
       uint16_t want;
+      const auto up = [&] { return (lo ? lo0_flags() : en0_flags(net_if_info())) & 1; };
+      const int was = up();
       *out = copy_in(&want, arg + 16, sizeof want) ? netif::set_flags(lo, lo ? 0x8049 : en0_link_flags(net_if_info()), want)
                                                    : Sys::fail(d::EFAULT_);
+      if (!out->err && up() != was) announce_interface(lo);
       return true;
     }
     case 0xc0206937u: {  // SIOCSIFMEDIA: the medium en0 has, or any

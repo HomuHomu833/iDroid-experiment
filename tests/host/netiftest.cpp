@@ -20,6 +20,7 @@ bool powered() { return false; }
 bool associated() { return false; }
 }
 namespace idroid::proc { int32_t self_pid() { return 1; } Transfers& transfers() { static Transfers value{}; return value; } }
+namespace idroid::route { void post(int, const void*, size_t) {} }
 namespace idroid::netif {  // nothing set
 int flags(bool, int host) { return host; }
 trap::Sys set_flags(bool, int, uint16_t) { return trap::Sys::ok(); }

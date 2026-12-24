@@ -30,6 +30,7 @@
 #include "identity.h"
 #include "log.h"
 #include "network_route.h"
+#include "route_socket.h"
 #include "shm.h"
 #include "signals.h"
 #include "vm.h"
@@ -890,6 +891,12 @@ bool push_transition_locked(const Report& prev, const Report& now, uint32_t prev
   if (prev_addr != addr || prev_mask != mask) {
     if (prev_addr) push_inet_event_locked(kKevInetAddrDeleted, prev_addr, prev_mask);
     if (addr) push_inet_event_locked(kKevInetNewAddr, addr, mask);
+    auto tell = [](bool added, uint32_t ip, uint32_t m) {
+      if (!m) m = htonl(0xffffff00u);
+      if (ip) route::address_changed(added, false, netif::In4{ip, m, ip | ~m, ip});
+    };
+    tell(false, prev_addr, prev_mask);
+    tell(true, addr, mask);
     pushed = true;
   }
   return pushed;

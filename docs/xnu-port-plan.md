@@ -471,8 +471,16 @@ other a 127.254.1.n stands, or for an IPv6 one `::ffff:127.254.2.n`, which socke
 client that chose no address comes from the one it reaches, as on XNU. Shortcuts: an address Android
 gave en0 can be neither changed nor removed (EOPNOTSUPP); nothing outside the guest reaches an added
 one; at an IPv6 one a client finds a server on 0.0.0.0 too, but none on `::` with `IPV6_V6ONLY`; a
-socket with a port and no address connects from 127.0.0.1; routing sockets hear no `RTM_NEWADDR`; 64
-addresses of each family an interface.
+socket with a port and no address connects from 127.0.0.1; 64 addresses of each family an interface.
+
+Routing sockets hear of those (`kernel/route_socket.cpp`, `tests/guest/routemsg.c`), so
+`route monitor` follows them: `RTM_NEWADDR` and `RTM_DELADDR`, `RTM_ADD` and `RTM_DELETE` of the
+address's own route and its prefix's, with XNU's bytes, order and filter by family; `RTM_IFINFO` when
+an interface goes up or down or has another MTU; the answers to each other's requests; and en0's IPv4
+address when Android changes it. Shortcuts: routes are Android's, so a request to add, change or get
+one (`route get`) is acknowledged as it came; no message of Android's IPv6 addresses or of multicast
+memberships; an IPv6 prefix's route goes with its last address, not a moment later, and stays silent
+when that address expires; 128 routing sockets.
 
 `ping6` works, to the guest's own addresses and out: `ICMP6_FILTER`, `IPV6_USE_MIN_MTU` as a control
 message, and `IPV6_RECVPATHMTU`. The host gives an app echo replies alone, so the filter decides only

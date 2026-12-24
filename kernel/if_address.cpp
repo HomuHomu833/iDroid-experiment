@@ -7,9 +7,8 @@
 // An app can give Android's interfaces no address. One of 127/8 is the host's already; for any
 // other a 127.254.1.n stands, or for an IPv6 one ::ffff:127.254.2.n, so the guest's own programs
 // reach each other at it.
-// shortcut: nothing outside the guest reaches an added address, routing sockets hear nothing of it
-// (event sockets do), and at an IPv6 one a client finds a server on 0.0.0.0 but none on :: with
-// IPV6_V6ONLY; a userspace network stack would lift these.
+// shortcut: nothing outside the guest reaches an added address, and at an IPv6 one a client finds
+// a server on 0.0.0.0 but none on :: with IPV6_V6ONLY; a userspace network stack would lift these.
 #include "if_address.h"
 
 #include <arpa/inet.h>
@@ -22,6 +21,7 @@
 
 #include "darwin.h"
 #include "proc.h"
+#include "route_socket.h"
 #include "shm.h"
 #include "wifi.h"
 
@@ -98,6 +98,7 @@ Table& current(bool lo) {
   for (uint32_t i = t.n6; i--;)
     if (t.v6[i].valid != kForever && now >= t.v6[i].since + t.v6[i].valid) {
       post(lo, kDeleted, t.v6[i]);
+      route::address_changed(false, lo, t.v6[i]);
       remove(t.v6, t.n6, &t.v6[i]);
     }
   return t;
@@ -199,7 +200,7 @@ void init_addresses() {
   g_shared = new (shm::alloc(sizeof(Shared))) Shared();
   Table& t = table(true);
   const uint32_t ip = htonl(0x7f000001);
-  t.v4[t.n4++] = {ip, htonl(0xff000000), ip, ip};
+  t.v4[t.n4++] = {ip, htonl(0xff000000), ip, ip, true};
   In6 self{}, local{};  // ::1/128, fe80::1/64
   memset(self.mask, 0xff, 16);
   memset(local.mask, 0xff, 8);
@@ -325,6 +326,19 @@ Sys ipv4_request(uint32_t cmd, uint64_t arg, bool lo, const std::vector<In4>& ho
   In4* own = ia && std::none_of(host.begin(), host.end(), [&](const In4& h) { return &h == ia; })
                  ? const_cast<In4*>(ia) : nullptr;
   auto sin = [&](uint32_t ip) { return answer(arg, Sin{16, 2, 0, ip, {}}); };
+  // in_ifinit and in_ifscrub: only an address that gets the route to its subnet is told of, and
+  // lo0's have one each.
+  auto routed = [&](const In4& a) {
+    auto taken = [&](const In4& b) { return b.mask == a.mask && !((a.addr ^ b.addr) & a.mask); };
+    return lo || (std::none_of(host.begin(), host.end(), taken) &&
+                  std::none_of(t.v4, t.v4 + t.n4, [&](const In4& b) { return &b != &a && b.routed && taken(b); }));
+  };
+  auto up = [&](In4& a) {
+    if ((a.routed = routed(a))) route::address_changed(true, lo, a);
+  };
+  auto down = [&](const In4& a) {
+    if (a.routed) route::address_changed(false, lo, a);
+  };
   auto spread = [&](const In4& a) { return lo ? a.addr : a.addr | ~a.mask; };
 
   switch (cmd) {
@@ -366,9 +380,11 @@ Sys ipv4_request(uint32_t cmd, uint64_t arg, bool lo, const std::vector<In4>& ho
   }
   switch (cmd) {
     case 0x8020690cu:
+      down(*own);
       assign(*own, r.addr.ip);
       if (!own->mask) own->mask = htonl(class_mask(ntohl(r.addr.ip)));
       own->broadcast = spread(*own);
+      up(*own);
       return Sys::ok();
     case 0x80206913u:  // SIOCSIFBRDADDR
       own->broadcast = r.addr.ip;
@@ -379,14 +395,17 @@ Sys ipv4_request(uint32_t cmd, uint64_t arg, bool lo, const std::vector<In4>& ho
       post(lo, kMaskSet, *own);
       return Sys::ok();
     case 0x80206919u:
+      down(*own);
       post(lo, kDeleted, *own);
       remove(t.v4, t.n4, own);
       return Sys::ok();
     default:
       if (!exact) assign(*own, r.addr.ip);
       if (!exact || r.mask.len) {
+        down(*own);
         own->mask = r.mask.len && r.mask.ip ? r.mask.ip : htonl(class_mask(ntohl(own->addr)));
         own->broadcast = spread(*own);
+        up(*own);
       }
       if (!lo && r.broadcast.family == 2) own->broadcast = r.broadcast.ip;
       post(lo, exact ? kChanged : kNew, *own);
@@ -438,8 +457,25 @@ Sys ipv6_request(uint32_t cmd, uint64_t arg, bool lo, const std::vector<In6>& ho
     return Sys::ok();
   }
   if (want.family != 30 || want.len != 28) return fail(d::EAFNOSUPPORT_);
+  // The route to an address's prefix comes with the first address of it and goes with the last
+  // (nd6_prefix_onlink), and is of the interface's link-local address if it has one.
+  auto prefix = [&](bool added, const In6& a) {
+    auto shares = [&](const In6& b) {
+      bool all = &b != &a && !memcmp(a.mask, b.mask, 16);
+      for (int i = 0; i < 16; ++i) all = all && !((a.addr[i] ^ b.addr[i]) & a.mask[i]);
+      return all;
+    };
+    if (a.mask[15] == 0xff || std::any_of(host.begin(), host.end(), shares) || std::any_of(t.v6, t.v6 + t.n6, shares))
+      return;
+    auto local = [](const In6& b) { return link_local(b.addr); };
+    const auto h = std::find_if(host.begin(), host.end(), local);
+    const In6* mine = std::find_if(t.v6, t.v6 + t.n6, local);
+    route::prefix_changed(added, lo, a, h != host.end() ? *h : mine != t.v6 + t.n6 ? *mine : a);
+  };
   if (removing) {
     if (!own) return fail(d::EOPNOTSUPP_);
+    route::address_changed(false, lo, *own);
+    prefix(false, *own);
     post(lo, kDeleted, *own);
     remove(t.v6, t.n6, own);
     return Sys::ok();
@@ -473,6 +509,10 @@ Sys ipv6_request(uint32_t cmd, uint64_t arg, bool lo, const std::vector<In6>& ho
   own->valid = add.life.valid;
   own->preferred = add.life.preferred;
   own->since = seconds(CLOCK_BOOTTIME);
+  if (!ia) {
+    route::address_changed(true, lo, *own);
+    prefix(true, *own);
+  }
   if (!ia && !lo) post(lo, kNew, *own);  // sent once no duplicate is found, which lo0 does not ask
   return Sys::ok();
 }
