@@ -8,6 +8,12 @@
 #include <string.h>
 #include <unistd.h>
 
+// The library exports these; the iOS SDK's headers leave them out.
+kern_return_t mach_zone_force_gc(host_t);
+kern_return_t mach_zone_info_for_largest_zone(host_priv_t, mach_zone_name_t*, mach_zone_info_t*);
+kern_return_t mach_zone_get_zlog_zones(host_priv_t, mach_zone_name_array_t*, mach_msg_type_number_t*);
+kern_return_t clock_get_attributes(clock_serv_t, clock_flavor_t, clock_attr_t, mach_msg_type_number_t*);
+
 static int bad;
 static void check(const char* what, int ok) {
   printf("%-60s %s\n", what, ok ? "ok" : "FAIL");

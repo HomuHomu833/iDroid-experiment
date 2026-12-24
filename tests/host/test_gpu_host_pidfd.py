@@ -95,6 +95,9 @@ namespace trap {
 namespace d = idroid::darwin;
 struct Ctx { void* th = nullptr; };
 bool syscall_cancel_check(void*, bool) { return false; }
+bool compiled_out(int) { return false; }
+bool ios_enosys(int) { return false; }
+void post_sigsys_to_caller() {}
 struct Sys { int err; static Sys ok() { return {0}; } static Sys fail(int e) { return {e}; } };
 bool is_open_receiver(int) { return false; }
 bool net_is_internal_fd(int) { return false; }

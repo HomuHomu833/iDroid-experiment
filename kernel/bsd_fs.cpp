@@ -1263,8 +1263,11 @@ Sys sync_volume(int fd, uint64_t path_addr, uint64_t data) {
   if (root < 0) return host(root);
   // Android lets an app call syncfs from API 28 on; sync(2), before, is every file system's.
   int r = 0;
-  if (android_get_device_api_level() >= 28) r = static_cast<int>(syscall(SYS_syncfs, root));
-  else sync();
+#ifdef __ANDROID__
+  if (android_get_device_api_level() < 28) sync();
+  else
+#endif
+    r = static_cast<int>(syscall(SYS_syncfs, root));
   const Sys out = host(r);
   close(root);
   return out;
