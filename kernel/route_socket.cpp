@@ -3,7 +3,7 @@
 // A routing socket is a datagram socket with a name of its own that any process of the guest can
 // send to, so it hears messages wherever dup, fork and exec take it, and is gone with its last
 // descriptor. The numbers and layouts are of XNU bsd/net/route.h and bsd/net/if.h.
-// shortcut: routes are Android's, so a request changes none and only its answer is real, and
+// shortcut: routes are Android's, so a request to change them is acknowledged and changes none, and
 // multicast memberships are not told (RTM_NEWMADDR); both need a routing table of the guest's own.
 #include "route_socket.h"
 
@@ -90,10 +90,6 @@ void deliver(int family, const void* message, size_t size, uint32_t except) {
 struct Part { int32_t bit; uint8_t size; uint8_t bytes[28]; };
 enum { kDst = 1, kGateway = 2, kNetmask = 4, kIfp = 0x10, kIfa = 0x20, kBrd = 0x80 };  // RTA_*
 enum { kAdd = 1, kDelete = 2, kNewAddr = 12, kDelAddr = 13 };                          // RTM_*
-enum : uint32_t {  // RTF_*
-  kUp = 1, kHost = 4, kDone = 0x40, kCloning = 0x100, kLlinfo = 0x400, kPrCloning = 0x10000,
-  kLocal = 0x200000, kIfScope = 0x1000000, kCondemned = 0x2000000,
-};
 
 uint16_t index_of(bool lo) { return lo ? 1 : 4; }
 bool link_local(const uint8_t* ip) { return ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80; }
@@ -136,10 +132,19 @@ Part link(int32_t bit, bool lo, bool name, bool mac) {  // sockaddr_dl
   return p;
 }
 
-// rt_msg1: the header, then its addresses, each but the last filled up to four bytes
-void send(int family, uint8_t type, uint16_t index, uint32_t flags, std::initializer_list<Part> parts) {
-  const bool of_address = type == kNewAddr || type == kDelAddr;  // ifa_msghdr, or rt_msghdr
-  std::vector<uint8_t> m(of_address ? 20 : 92);
+// A route's mask as RTM_GET has it: without the zeros at its end, for IPv6 too, and empty for the default route's
+Part mask_of(int family, const Route& r) {
+  Part p{kNetmask, 0, {}};
+  const int start = family == 2 ? 4 : 8;
+  for (int i = 0; i < (family == 2 ? 4 : 16); ++i)
+    if ((p.bytes[start + i] = r.mask[i])) p.size = static_cast<uint8_t>(start + i + 1);
+  if (p.size) memset(p.bytes, 0xff, start);
+  p.bytes[0] = p.size;
+  return p;
+}
+
+// The addresses after a header, each but the last filled up to four bytes: their RTA_* bits
+int32_t append(std::vector<uint8_t>& m, const std::vector<Part>& parts) {
   int32_t bits = 0;
   size_t at = m.size();
   for (const Part& p : parts) {
@@ -148,6 +153,14 @@ void send(int family, uint8_t type, uint16_t index, uint32_t flags, std::initial
     memcpy(m.data() + at, p.bytes, p.size);
     at += p.size ? (p.size + 3) & ~3 : 4;
   }
+  return bits;
+}
+
+// rt_msg1
+void send(int family, uint8_t type, uint16_t index, uint32_t flags, std::initializer_list<Part> parts) {
+  const bool of_address = type == kNewAddr || type == kDelAddr;  // ifa_msghdr, or rt_msghdr
+  std::vector<uint8_t> m(of_address ? 20 : 92);
+  const int32_t bits = append(m, parts);
   const auto size = static_cast<uint16_t>(m.size());
   memcpy(m.data(), &size, 2);
   m[2] = 5;  // RTM_VERSION
@@ -160,6 +173,119 @@ void send(int family, uint8_t type, uint16_t index, uint32_t flags, std::initial
     memcpy(m.data() + 16, &metric, 4);
   }
   deliver(family, m.data(), m.size(), 0);
+}
+
+// node_lookup: the longest match, of the routes scoped to an interface or, with 0, of the others.
+// With a mask, only where its destination has a route of that very mask.
+const Route* match(const std::vector<Route>& routes, int width, const uint8_t* dst, const uint8_t* mask,
+                   uint32_t scope) {
+  const Route* best = nullptr;
+  auto usable = [&](const Route& r) { return ((r.flags & kIfScope) ? index_of(r.ifa_lo) : 0u) == scope; };
+  for (const Route& r : routes) {
+    if (!usable(r)) continue;
+    bool in = true;
+    for (int i = 0; i < width && in; ++i) in = (dst[i] & r.mask[i]) == r.dst[i];
+    if (!in) continue;
+    const int longer = best ? memcmp(r.mask, best->mask, width) : 1;
+    if (longer > 0 || (!longer && (r.flags & kHost) && !(best->flags & kHost))) best = &r;
+  }
+  if (!best || !mask) return best;
+  for (const Route& r : routes)
+    if (usable(r) && !(r.flags & kHost) && !memcmp(r.dst, best->dst, width) && !memcmp(r.mask, mask, width)) return &r;
+  return nullptr;
+}
+
+// rt_lookup_common (XNU bsd/net/route.c), which prefers a route scoped to the interface asked for,
+// the default route's, or that of the route found.
+const Route* lookup(const std::vector<Route>& routes, int width, const uint8_t* dst, const uint8_t* mask,
+                    uint32_t scope) {
+  constexpr uint8_t none[16] = {};
+  auto is_default = [&](const Route* r) { return !memcmp(r->dst, none, width) && !memcmp(r->mask, none, width); };
+  const Route* first = nullptr;  // the default route
+  for (const Route& r : routes)
+    if (!first && !(r.flags & kIfScope) && is_default(&r)) first = &r;
+  const bool any = !scope;
+  const Route *plain = match(routes, width, dst, mask, 0), *found = plain;
+  if (any && first) scope = index_of(first->lo);
+  if (plain && (!plain->lo || (plain->flags & kGatewayed))) {
+    found = nullptr;
+    if (index_of(plain->lo) != scope) {
+      if (any) scope = index_of(plain->lo);
+      else if (scope != index_of(true) || memcmp(dst, plain->ifa, width)) plain = nullptr;
+    }
+  }
+  if (!found) found = match(routes, width, dst, mask, scope);
+  if (!found || (plain && ((is_default(found) && !is_default(plain)) || (!(found->flags & kHost) && (plain->flags & kHost)))))
+    found = plain;
+  if (!found && first && index_of(first->lo) == scope) found = first;
+  return found;
+}
+
+// RTM_GET (rtsock.c route_output): makes of the request `m` its answer, or says why there is none.
+int answer(std::vector<uint8_t>& m, int& family) {
+  int32_t bits;
+  uint32_t flags;
+  memcpy(&flags, &m[8], 4);
+  memcpy(&bits, &m[12], 4);
+  uint8_t dst[28] = {}, gateway[28] = {}, netmask[28] = {};  // as much of each as is read (rt_xaddrs)
+  for (size_t bit = 0, at = 92; bit < 8 && at < m.size(); ++bit) {  // RTAX_MAX
+    if (!(bits & 1 << bit)) continue;
+    const size_t size = m[at];
+    if (at + size > m.size() || size > 128 || size == 1) return d::EINVAL_;
+    if (bit < 3) memcpy(bit == 0 ? dst : bit == 1 ? gateway : netmask, &m[at], size < 28 ? size : 28);
+    if (!size) break;  // the last one, whatever else is said to follow
+    at += (size + 3) & ~size_t{3};
+  }
+  const int asked = dst[1];
+  auto too_short = [](const uint8_t* sa) { return (sa[1] == 2 && sa[0] < 8) || (sa[1] == 30 && sa[0] < 28); };
+  constexpr int kMax = 41;  // AF_MAX
+  if (!(bits & kDst) || m.size() == 92 || asked >= kMax || gateway[1] >= kMax || too_short(dst) ||
+      too_short(gateway))
+    return d::EINVAL_;
+  const bool v4 = asked == 2, internet = v4 || asked == 30;
+  if (((flags & kIfScope) && !internet) || (flags & kProxy)) return d::EINVAL_;
+  if (!internet) return d::EAFNOSUPPORT_;
+  const int width = v4 ? 4 : 16, start = v4 ? 4 : 8;
+  uint8_t* ip = dst + start;
+  uint32_t scope = 0;
+  if (flags & kIfScope) scope = m[4] | m[5] << 8;
+  if (!v4 && (link_local(ip) || (ip[0] == 0xff && (ip[1] & 0xf0) != 0x30 && ((ip[1] & 15) == 1 || (ip[1] & 15) == 2)))) {
+    uint32_t said;  // IN6_IS_SCOPE_EMBED: its interface is inside it, or beside
+    memcpy(&said, dst + 24, 4);
+    if (!said) said = ip[2] << 8 | ip[3];
+    ip[2] = ip[3] = 0;
+    if (!scope) scope = said;
+  }
+
+  const std::vector<Route> routes = all(asked);
+  const Route* r = lookup(routes, width, ip, (bits & kNetmask) ? netmask + start : nullptr, scope);
+  if (!r) return d::ESRCH_;
+  auto address = [&](int32_t bit, const uint8_t* bytes) {
+    uint32_t ip4;
+    memcpy(&ip4, bytes, 4);
+    return v4 ? sin(bit, ip4) : sin6(bit, bytes, r->ifa_lo);
+  };
+  const bool own = r->flags & kLocal;
+  std::vector<Part> parts = {address(kDst, r->dst),
+                             r->link ? link(kGateway, r->ifa_lo, false, own) : address(kGateway, r->gateway)};
+  if (!(r->flags & kHost)) parts.push_back(mask_of(asked, *r));
+  if (bits & (kIfp | kIfa)) {
+    parts.push_back(link(kIfp, r->lo, true, true));
+    parts.push_back(address(kIfa, r->ifa));
+  }
+  m.resize(92);
+  const int32_t has = append(m, parts);
+  m.resize(parts.back().size ? (m.size() + 3) & ~size_t{3} : m.size() + 4);  // rt_msg2 fills up the last too
+  const uint16_t index = index_of(r->lo), size = static_cast<uint16_t>(m.size());
+  const uint32_t mtu = netif::mtu(r->lo);
+  memcpy(&m[0], &size, 2);
+  memcpy(&m[4], &index, 2);
+  memcpy(&m[8], &r->flags, 4);
+  memcpy(&m[12], &has, 4);
+  memset(&m[36], 0, 56);  // rt_metrics
+  memcpy(&m[40], &mtu, 4);
+  family = asked;
+  return 0;
 }
 }  // namespace
 
@@ -202,6 +328,14 @@ bool is(int fd) {
   return g_shared && g_shared->count.load(std::memory_order_relaxed) && own_name(fd, name, len);
 }
 
+// Whether that socket hears of a family. One that is not listed, its creator being gone, does.
+static bool hears(uint32_t id, int family) {
+  shm::Hold hold(g_shared->lock);
+  for (const auto& s : g_shared->of)
+    if (s.id == id) return !s.family || s.family == family;
+  return true;
+}
+
 // configd listens for its own route acknowledgements. As the actual route belongs
 // to Android, requests don't change it. Return an error if no reply could be queued.
 Sys write(int fd, const void* message, size_t size) {
@@ -209,23 +343,32 @@ Sys write(int fd, const void* message, size_t size) {
   std::vector<uint8_t> packet(static_cast<const uint8_t*>(message), static_cast<const uint8_t*>(message) + size);
   uint16_t said;
   memcpy(&said, packet.data(), 2);
-  if (said != size || packet[2] != 5) return Sys::fail(d::EINVAL_);
-  packet[8] |= kDone;
+  if (said != size) return Sys::fail(d::EINVAL_);
+  if (packet[2] != 5) return Sys::fail(d::EPROTONOSUPPORT_);
   const int32_t pid = proc::self_pid();
   memcpy(packet.data() + 16, &pid, 4);
-  memset(packet.data() + 24, 0, 4);
   sockaddr_un name;
   socklen_t len;
   if (!own_name(fd, name, len)) return Sys::fail(d::EINVAL_);
-  const ssize_t n = sendto(fd, packet.data(), size, MSG_DONTWAIT | MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&name), len);
-  if (n < 0) return Sys::fail(d::err(errno));
-  // The others hear of it too, unless it asks for silence (RTM_GET_SILENT).
   uint32_t kernel = 0, id = 0;
   char text[sizeof name.sun_path] = {};
   memcpy(text, name.sun_path + 1, len - offsetof(sockaddr_un, sun_path) - 1);
-  if (packet[3] != 0x11 && sscanf(text + sizeof kPrefix - 1, "%x.%x", &kernel, &id) == 2)
-    deliver(size > 93 ? packet[93] : 0, packet.data(), size, id);
-  return Sys::ok(static_cast<uint64_t>(n));
+  sscanf(text + sizeof kPrefix - 1, "%x.%x", &kernel, &id);
+
+  const bool silent = packet[3] == 0x11, get = silent || packet[3] == 4;  // RTM_GET_SILENT, RTM_GET
+  int family = !get && size > 93 ? packet[93] : 0, error = 0;
+  if (get) {
+    packet[3] = 4;
+    error = answer(packet, family);
+  }
+  if (!error) packet[8] |= kDone;
+  if (error || !get) memcpy(packet.data() + 24, &error, 4);
+  if ((silent || !get || hears(id, family)) &&
+      sendto(fd, packet.data(), packet.size(), MSG_DONTWAIT | MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&name), len) < 0)
+    return Sys::fail(d::err(errno));
+  if (silent) return Sys::ok(size);  // its answer alone says how it went, and nobody else hears of it
+  deliver(family, packet.data(), packet.size(), id);
+  return error ? Sys::fail(error) : Sys::ok(size);
 }
 
 void post(int family, const void* message, size_t size) { deliver(family, message, size, 0); }

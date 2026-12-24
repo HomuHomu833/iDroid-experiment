@@ -49,19 +49,20 @@ int lo0_flags() { return netif::flags(true, 0x8049); }
 
 // Without a panel (shell and local targets), ask Linux for this route. A direct
 // route, e.g. a cellular link, need not have a gateway. Never guess one from the IP.
-uint32_t gateway_to(uint32_t dest, uint32_t src, bool& routed) {
+template <class Ip>  // uint32_t, or in6_addr
+Ip gateway_to(const Ip& dest, const Ip& src, bool& routed) {
   int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
-  if (fd < 0) return 0;
+  if (fd < 0) return {};
   struct Request {
     nlmsghdr hdr;
     rtmsg rt;
-    struct { rtattr attr; uint32_t addr; } dst, from;
+    struct { rtattr attr; Ip addr; } dst, from;
   } req{};
   req.hdr.nlmsg_len = sizeof req;
   req.hdr.nlmsg_type = RTM_GETROUTE;
   req.hdr.nlmsg_flags = NLM_F_REQUEST;
-  req.rt.rtm_family = AF_INET;
-  req.rt.rtm_src_len = req.rt.rtm_dst_len = 32;
+  req.rt.rtm_family = sizeof(Ip) == 4 ? AF_INET : AF_INET6;
+  req.rt.rtm_src_len = req.rt.rtm_dst_len = 8 * sizeof(Ip);
   req.dst = {{sizeof req.dst, RTA_DST}, dest};
   req.from = {{sizeof req.from, RTA_SRC}, src};
   sockaddr_nl kernel{};
@@ -75,18 +76,18 @@ uint32_t gateway_to(uint32_t dest, uint32_t src, bool& routed) {
   close(fd);
   auto* h = reinterpret_cast<nlmsghdr*>(buf);
   if (n < static_cast<ssize_t>(NLMSG_LENGTH(sizeof(rtmsg))) || h->nlmsg_type != RTM_NEWROUTE ||
-      h->nlmsg_len > n || h->nlmsg_len < NLMSG_LENGTH(sizeof(rtmsg))) return 0;
-  if (reinterpret_cast<rtmsg*>(NLMSG_DATA(h))->rtm_type != RTN_UNICAST) return 0;
+      h->nlmsg_len > n || h->nlmsg_len < NLMSG_LENGTH(sizeof(rtmsg))) return {};
+  if (reinterpret_cast<rtmsg*>(NLMSG_DATA(h))->rtm_type != RTN_UNICAST) return {};
   routed = true;
   int len = static_cast<int>(RTM_PAYLOAD(h));
   for (auto* a = RTM_RTA(NLMSG_DATA(h)); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-    if (a->rta_type == RTA_GATEWAY && RTA_PAYLOAD(a) == 4) {
-      uint32_t gw;
+    if (a->rta_type == RTA_GATEWAY && RTA_PAYLOAD(a) == sizeof(Ip)) {
+      Ip gw;
       memcpy(&gw, RTA_DATA(a), sizeof gw);
       return gw;
     }
   }
-  return 0;
+  return {};
 }
 
 // The same effective route as Network.framework's NECP path, including CLAT
@@ -194,6 +195,25 @@ std::vector<netif::In6> all_ipv6(bool lo) {
   std::vector<netif::In6> all = lo ? std::vector<netif::In6>{} : en0_ipv6();
   for (const netif::In6& a : netif::ipv6(lo)) all.push_back(a);
   return all;
+}
+
+// The IPv6 default route's source address and gateway, if Android has one. The connect sends no packet.
+bool ipv6_default(in6_addr& source, in6_addr& gateway) {
+  sockaddr_in6 dest{}, src{};
+  dest.sin6_family = AF_INET6;
+  dest.sin6_port = htons(80);
+  inet_pton(AF_INET6, "2001:db8::1", &dest.sin6_addr);  // the documentation's (RFC 3849)
+  const int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return false;
+  socklen_t len = sizeof src;
+  const bool ok = !connect(fd, reinterpret_cast<sockaddr*>(&dest), sizeof dest) &&
+                  !getsockname(fd, reinterpret_cast<sockaddr*>(&src), &len);
+  close(fd);
+  if (!ok) return false;
+  bool routed;
+  source = src.sin6_addr;
+  gateway = gateway_to(dest.sin6_addr, source, routed);
+  return true;
 }
 
 // Darwin sockaddr_in6 (28 bytes).
@@ -800,3 +820,79 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
   }
 }
 }  // namespace idroid::trap
+
+namespace idroid {
+// Where a route goes, from the rest of it: XNU's (in_ifinit, in6_ifloop_request, nd6_prefix_onlink), and those
+// configd's IPMonitor adds for a network. Clones are made on use there, so of them only an address's own is here.
+// shortcut: a host met on the link has no route of its own (its MAC, RTF_LLINFO), it matches its subnet's.
+std::vector<route::Route> route::all(int family) {
+  using netif::In4;
+  using netif::In6;
+  std::vector<Route> routes;
+  const bool v4 = family == 2;
+  // `via` null: the interface itself
+  auto add = [&](const void* dst, const void* mask, const void* via, const void* ifa, uint32_t flags, bool lo, bool ifa_lo) {
+    const int width = v4 ? 4 : 16;
+    Route r{};
+    memcpy(r.mask, mask, width);
+    for (int i = 0; i < width; ++i) r.dst[i] = static_cast<const uint8_t*>(dst)[i] & r.mask[i];
+    if (via) memcpy(r.gateway, via, width);
+    memcpy(r.ifa, ifa, width);
+    r.flags = kUp | flags;
+    r.link = !via;
+    r.lo = lo;
+    r.ifa_lo = ifa_lo;
+    routes.push_back(r);
+  };
+  const trap::NetIfInfo info = trap::net_if_info();
+  const bool up = trap::en0_flags(info) & 1;
+  if (v4) {
+    const uint32_t ones = UINT32_MAX, zero = 0, local = htonl(INADDR_LOOPBACK), class_a = htonl(0xff000000);
+    add(&local, &class_a, &local, &local, kCloning | kStatic, true, true);
+    for (const In4& a : netif::ipv4(true)) add(&a.addr, &ones, &a.addr, &a.addr, kHost | kLocal, true, true);
+    if (!up) return routes;
+    const size_t androids = trap::en0_ipv4(info).size();
+    size_t i = 0;
+    for (const In4& a : trap::all_ipv4(false, info)) {
+      const bool given = i++ < androids;
+      if (given || a.routed) add(&a.addr, &a.mask, nullptr, &a.addr, kCloning | (given ? kStatic : 0), false, false);
+      add(&a.addr, &ones, nullptr, &a.addr, kHost | kLlinfo | kWasCloned | kLocal | kIfScope, true, false);
+    }
+    if (!info.addr) return routes;
+    const uint32_t group = htonl(0xe0000000), class_d = htonl(0xf0000000);
+    add(&ones, &ones, nullptr, &info.addr, kCloning | kStatic, false, false);
+    add(&group, &class_d, nullptr, &info.addr, kCloning | kStatic | kMulticast, false, false);
+    if (info.gateway) add(&info.gateway, &ones, nullptr, &info.addr, kCloning | kStatic, false, false);
+    if (info.has_default)
+      add(&zero, &zero, info.gateway ? &info.gateway : nullptr, &info.addr,
+          kStatic | kGlobal | (info.gateway ? kGatewayed | kPrCloning : kCloning), false, false);
+    return routes;
+  }
+  if (family != 30) return routes;
+  uint8_t ones[16], group[16] = {0xff};
+  const uint8_t zero[16] = {};
+  memset(ones, 0xff, 16);
+  auto link_local = [](const In6& a) { return a.addr[0] == 0xfe && (a.addr[1] & 0xc0) == 0x80; };
+  for (const bool lo : {true, false}) {
+    if (!lo && !up) continue;
+    const auto addresses = trap::all_ipv6(lo);
+    if (addresses.empty()) continue;
+    const auto first = std::find_if(addresses.begin(), addresses.end(), link_local);
+    const In6& via = first == addresses.end() ? addresses[0] : *first;
+    for (const In6& a : addresses) {
+      const uint32_t scoped = link_local(a) ? kIfScope : 0;
+      add(a.addr, ones, lo && IN6_IS_ADDR_LOOPBACK(reinterpret_cast<const in6_addr*>(a.addr)) ? a.addr : nullptr, a.addr,
+          kHost | kLlinfo | kLocal | scoped, true, lo);
+      if (a.mask[15] != 0xff)
+        add(a.addr, a.mask, lo ? via.addr : nullptr, via.addr, scoped | (lo ? kPrCloning : kCloning), lo, lo);
+    }
+    add(group, group, nullptr, via.addr, kCloning | kMulticast | kIfScope, lo, lo);
+  }
+  if (in6_addr source, gateway; up && trap::ipv6_default(source, gateway)) {
+    const bool direct = IN6_IS_ADDR_UNSPECIFIED(&gateway);
+    add(zero, zero, direct ? nullptr : &gateway, &source,
+        kGlobal | (direct ? kCloning : kGatewayed | kPrCloning), false, false);
+  }
+  return routes;
+}
+}  // namespace idroid

@@ -110,7 +110,12 @@ static int routing_socket(void) {
   int fd = kqueue();
   if (fd < 0 || close(fd) || dup2(orig, fd) != fd) { close(orig); return 1; }
   close(orig);
-  uint8_t query[92] = {92, 0, 5, 4};
+  uint8_t query[108] = {108, 0, 5, 4}, reply[256];  // RTM_GET of 127.0.0.1
+  query[12] = 1;
+  query[92] = 16;
+  query[93] = AF_INET;
+  query[96] = 127;
+  query[99] = 1;
   if (write(fd, query, 1) != -1 || errno != EINVAL) { close(fd); return 1; }
   pid_t child = fork();
   if (child < 0) { close(fd); return 1; }
@@ -118,8 +123,8 @@ static int routing_socket(void) {
   int status = 0;
   struct pollfd ready = {.fd = fd, .events = POLLIN};
   bad |= waitpid(child, &status, 0) != child || status || poll(&ready, 1, 3000) != 1 ||
-         read(fd, query, sizeof query) != sizeof query || !(query[8] & 0x40) ||
-         memcmp(query + 16, &child, sizeof child);
+         read(fd, reply, sizeof reply) != 124 || !(reply[8] & 0x40) ||
+         memcmp(reply + 16, &child, sizeof child);
   // A full acknowledgement queue must fail instead of silently dropping a reply.
   int i = 0;
   while (i < 8192 && write(fd, query, sizeof query) == sizeof query) ++i;

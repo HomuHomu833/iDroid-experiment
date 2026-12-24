@@ -4,6 +4,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "if_address.h"
 #include "trap.h"
@@ -15,6 +16,21 @@ void init();  // before the first fork
 int open(int family);
 bool is(int fd);  // any process's
 trap::Sys write(int fd, const void* message, size_t size);
+
+// A route of the guest's. An IPv4 address is the first four bytes; interfaces are lo0 or en0.
+struct Route {
+  uint8_t dst[16], mask[16], gateway[16], ifa[16];
+  uint32_t flags;  // RTF_*. With RTF_IFSCOPE only a request for ifa's interface finds it
+  bool link;       // the gateway is ifa's interface, not an address
+  bool lo, ifa_lo;  // the route's interface, and ifa's
+};
+enum : uint32_t {  // RTF_* (XNU bsd/net/route.h)
+  kUp = 1, kGatewayed = 2, kHost = 4, kDone = 0x40, kCloning = 0x100, kLlinfo = 0x400, kStatic = 0x800,
+  kPrCloning = 0x10000, kWasCloned = 0x20000, kLocal = 0x200000, kMulticast = 0x800000,
+  kIfScope = 0x1000000, kCondemned = 0x2000000, kProxy = 0x8000000, kGlobal = 0x40000000,
+};
+// Those of a family (Darwin's), the first of two alike being the one there is (bsd_if.cpp).
+std::vector<Route> all(int family);
 
 void post(int family, const void* message, size_t size);
 // RTM_NEWADDR and RTM_ADD of the address's own route, or RTM_DELETE and RTM_DELADDR

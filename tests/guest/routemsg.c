@@ -190,15 +190,17 @@ static void interface(int all) {
 
 // A request's answer, which everyone hears unless it asks for silence.
 static void requests(int all, int only4, int only6) {
-  uint8_t get[108] = {108, 0, 5, 4};  // RTM_GET
+  uint8_t get[108] = {108, 0, 5, 4};  // RTM_GET of 127.0.0.1 (routeget.c has the answers)
   get[12] = 1;
   get[92] = 16;
   get[93] = 2;
-  check("a request is answered", write(only4, get, sizeof get) == sizeof get && next(only4) == 108 && (got[8] & 0x40));
-  check("everyone hears of it", next(all) == 108 && *(int*)&got[16] == getpid());
+  get[96] = 127;
+  get[99] = 1;
+  check("a request is answered", write(only4, get, sizeof get) == sizeof get && next(only4) == 124 && (got[8] & 0x40));
+  check("everyone hears of it", next(all) == 124 && *(int*)&got[16] == getpid());
   check("but one that hears of another family", quiet(only6));
   get[3] = 0x11;  // RTM_GET_SILENT
-  check("a silent one", write(only4, get, sizeof get) == sizeof get && next(only4) == 108 && quiet(all));
+  check("a silent one", write(only4, get, sizeof get) == sizeof get && next(only4) == 124 && quiet(all));
 }
 
 int main(void) {
