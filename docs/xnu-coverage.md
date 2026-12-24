@@ -146,7 +146,7 @@ _DKIOCCSUNMAP _DKIOCCSUNPINEXTENT _DKIOCGETMIGRATIONUNITBYTESIZE _DKIOCSETSTATIC
 
 ## sysctl names (SYSCTL_* declarations, debug.* left out)
 
-440 of 2603 handled, 2163 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
+443 of 2603 handled, 2160 with no mention. Parents are guessed from the C name (`_kern_proc` -> `kern.proc`), and many are DEVELOPMENT/DEBUG-only in XNU, so read each before adding it.
 
 ```
 hw.busfrequency hw.busfrequency_compat hw.busfrequency_max hw.busfrequency_min
@@ -336,45 +336,44 @@ kern.stackshot_entitlement_status kern.stackshot_single_thread kern.stackshot_st
 kern.stackshot_test_blocker_tid kern.static_if_modified_keys kern.static_scalable_counter_test_add
 kern.sugid_scripts kern.surt_list_len kern.surt_ready kern.surt_test kern.suspend_cluster_powerdown
 kern.symfile kern.syscall_rejection_masks kern.sysent_const_check kern.systemfilesetuuid kern.sysv
-kern.sysv.ipcs kern.sysv.ipcs.msg kern.sysv.ipcs.sem kern.sysv.ipcs.shm kern.task_conclave
-kern.task_conclave_untaintable kern.task_exc_guard_default kern.task_set_filter_msg_flag
-kern.tcsm_enable kern.test_ca_event kern.test_panic_with_thread kern.test_record_system_event
-kern.tfp kern.thread_block_count_on_reg_waitq kern.thread_block_count_on_turnstile
-kern.thread_block_hint kern.thread_group_count kern.thread_group_id kern.threadname
-kern.ticket_lock_spins kern.timer kern.timer.coalescing_enabled kern.timer.deadline_tracking_bin_1
-kern.timer.deadline_tracking_bin_2 kern.timer.longterm kern.timer.longterm.dequeues
-kern.timer.longterm.enqueues kern.timer.longterm.escalates kern.timer.longterm.latency
-kern.timer.longterm.latency_max kern.timer.longterm.latency_min kern.timer.longterm.preempts
-kern.timer.longterm.qlen kern.timer.longterm.scan_interval kern.timer.longterm.scan_limit
-kern.timer.longterm.scan_pauses kern.timer.longterm.scans kern.timer.longterm.threshold
-kern.timer.scan_interval kern.timer.scan_limit kern.timer.scan_pauses kern.timer.scan_postpones
-kern.timer_coalesce_bg_ns_max kern.timer_coalesce_bg_scale kern.timer_coalesce_fp_ns_max
-kern.timer_coalesce_fp_scale kern.timer_coalesce_idle_entry_hard_deadline_max
-kern.timer_coalesce_kt_ns_max kern.timer_coalesce_kt_scale kern.timer_coalesce_tier0_ns_max
-kern.timer_coalesce_tier0_scale kern.timer_coalesce_tier1_ns_max kern.timer_coalesce_tier1_scale
-kern.timer_coalesce_tier2_ns_max kern.timer_coalesce_tier2_scale kern.timer_coalesce_tier3_ns_max
-kern.timer_coalesce_tier3_scale kern.timer_coalesce_tier4_ns_max kern.timer_coalesce_tier4_scale
-kern.timer_coalesce_tier5_ns_max kern.timer_coalesce_tier5_scale kern.timer_coalesce_ts_ns_max
-kern.timer_coalesce_ts_scale kern.timer_resort_threshold_ns kern.total_corpses_allowed
-kern.total_corpses_count kern.trial kern.tty kern.tty.ptmx_max kern.turnstile_boost_stats
-kern.turnstile_unboost_stats kern.turnstiles_test_lock kern.turnstiles_test_unlock
-kern.ulock_adaptive_spin_usecs kern.unlink_kernelcore kern.unrestrict_coalitions kern.unwedge_thread
-kern.usrstack kern.vm_max_batch kern.vm_max_delayed_work_limit kern.vm_page_free_min
-kern.vm_page_free_reserved kern.vm_page_free_target kern.vm_page_max_speculative_age_q
-kern.vm_page_speculative_percentage kern.vm_page_speculative_q_age_ms
-kern.vm_pressure_level_transition_threshold kern.vnguard kern.vnguard.flags kern.wakereason
-kern.wedge_thread kern.workload_config kern.zleak kern.zleak.active kern.zleak.max_zonemap_size
-kern.zleak.zone_threshold kern.zone_guard_pages kern.zone_map_jetsam_limit
-kern.zone_map_size_and_capacity kern.zone_reset_all_peaks kern.zone_reset_peak kern.zone_wired_pages
-kpc.actionid kpc.classes kpc.config kpc.config_count kpc.counter_count kpc.counters kpc.counting
-kpc.pc_capture_supported kpc.period kpc.pmu_version kpc.sw_inc kpc.thread_counters
-kpc.thread_counting kperf.action kperf.action.count kperf.action.filter_by_pid
-kperf.action.filter_by_task kperf.action.kcallstack_depth kperf.action.samplers
-kperf.action.ucallstack_depth kperf.action.userdata kperf.already_pending_ipis kperf.blessed_pid
-kperf.blessed_preempt kperf.debug_level kperf.kdbg_cswitch kperf.kdebug kperf.kdebug.action
-kperf.kdebug.filter kperf.lazy kperf.lazy.cpu_action kperf.lazy.cpu_time_threshold
-kperf.lazy.wait_action kperf.lazy.wait_time_threshold kperf.lightweight_pet kperf.limits
-kperf.limits.max_action_count kperf.limits.timer_min_bg_period_ns
+kern.sysv.ipcs kern.task_conclave kern.task_conclave_untaintable kern.task_exc_guard_default
+kern.task_set_filter_msg_flag kern.tcsm_enable kern.test_ca_event kern.test_panic_with_thread
+kern.test_record_system_event kern.tfp kern.thread_block_count_on_reg_waitq
+kern.thread_block_count_on_turnstile kern.thread_block_hint kern.thread_group_count
+kern.thread_group_id kern.threadname kern.ticket_lock_spins kern.timer kern.timer.coalescing_enabled
+kern.timer.deadline_tracking_bin_1 kern.timer.deadline_tracking_bin_2 kern.timer.longterm
+kern.timer.longterm.dequeues kern.timer.longterm.enqueues kern.timer.longterm.escalates
+kern.timer.longterm.latency kern.timer.longterm.latency_max kern.timer.longterm.latency_min
+kern.timer.longterm.preempts kern.timer.longterm.qlen kern.timer.longterm.scan_interval
+kern.timer.longterm.scan_limit kern.timer.longterm.scan_pauses kern.timer.longterm.scans
+kern.timer.longterm.threshold kern.timer.scan_interval kern.timer.scan_limit kern.timer.scan_pauses
+kern.timer.scan_postpones kern.timer_coalesce_bg_ns_max kern.timer_coalesce_bg_scale
+kern.timer_coalesce_fp_ns_max kern.timer_coalesce_fp_scale
+kern.timer_coalesce_idle_entry_hard_deadline_max kern.timer_coalesce_kt_ns_max
+kern.timer_coalesce_kt_scale kern.timer_coalesce_tier0_ns_max kern.timer_coalesce_tier0_scale
+kern.timer_coalesce_tier1_ns_max kern.timer_coalesce_tier1_scale kern.timer_coalesce_tier2_ns_max
+kern.timer_coalesce_tier2_scale kern.timer_coalesce_tier3_ns_max kern.timer_coalesce_tier3_scale
+kern.timer_coalesce_tier4_ns_max kern.timer_coalesce_tier4_scale kern.timer_coalesce_tier5_ns_max
+kern.timer_coalesce_tier5_scale kern.timer_coalesce_ts_ns_max kern.timer_coalesce_ts_scale
+kern.timer_resort_threshold_ns kern.total_corpses_allowed kern.total_corpses_count kern.trial
+kern.tty kern.tty.ptmx_max kern.turnstile_boost_stats kern.turnstile_unboost_stats
+kern.turnstiles_test_lock kern.turnstiles_test_unlock kern.ulock_adaptive_spin_usecs
+kern.unlink_kernelcore kern.unrestrict_coalitions kern.unwedge_thread kern.usrstack
+kern.vm_max_batch kern.vm_max_delayed_work_limit kern.vm_page_free_min kern.vm_page_free_reserved
+kern.vm_page_free_target kern.vm_page_max_speculative_age_q kern.vm_page_speculative_percentage
+kern.vm_page_speculative_q_age_ms kern.vm_pressure_level_transition_threshold kern.vnguard
+kern.vnguard.flags kern.wakereason kern.wedge_thread kern.workload_config kern.zleak
+kern.zleak.active kern.zleak.max_zonemap_size kern.zleak.zone_threshold kern.zone_guard_pages
+kern.zone_map_jetsam_limit kern.zone_map_size_and_capacity kern.zone_reset_all_peaks
+kern.zone_reset_peak kern.zone_wired_pages kpc.actionid kpc.classes kpc.config kpc.config_count
+kpc.counter_count kpc.counters kpc.counting kpc.pc_capture_supported kpc.period kpc.pmu_version
+kpc.sw_inc kpc.thread_counters kpc.thread_counting kperf.action kperf.action.count
+kperf.action.filter_by_pid kperf.action.filter_by_task kperf.action.kcallstack_depth
+kperf.action.samplers kperf.action.ucallstack_depth kperf.action.userdata kperf.already_pending_ipis
+kperf.blessed_pid kperf.blessed_preempt kperf.debug_level kperf.kdbg_cswitch kperf.kdebug
+kperf.kdebug.action kperf.kdebug.filter kperf.lazy kperf.lazy.cpu_action
+kperf.lazy.cpu_time_threshold kperf.lazy.wait_action kperf.lazy.wait_time_threshold
+kperf.lightweight_pet kperf.limits kperf.limits.max_action_count kperf.limits.timer_min_bg_period_ns
 kperf.limits.timer_min_bg_pet_period_ns kperf.limits.timer_min_period_ns
 kperf.limits.timer_min_pet_period_ns kperf.pet_idle_rate kperf.reset kperf.sampling kperf.timer
 kperf.timer.action kperf.timer.count kperf.timer.period kperf.timer.pet_timer ktrace.active_mask
