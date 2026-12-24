@@ -233,6 +233,7 @@ struct IcmpProbe {
   uint16_t seq = 0;            // network byte order as sent by guest
   uint32_t dst_ip = 0;         // network byte order IPv4 destination
   uint8_t dst_ip6[16]{};       // network byte order IPv6 destination
+  sockaddr_in6 own{};          // the guest's own address pinged, which ::1 stood for (ping_self)
   uint16_t orig_icmp_len = 8;  // original ICMP Echo length (>= 8)
   uint8_t ttl = 64;            // per-probe TTL
   uint8_t data_len = 0;        // prefix bytes stored in data[]
@@ -248,12 +249,14 @@ struct IcmpState {
   uint8_t last_ttl = 64;
   uint64_t next_order = 1;
   IcmpProbe probes[32]{};
+  sockaddr_in6 own_peer{};  // as IcmpProbe's own, of a connected socket
   // Cached error-queue packet preserved across MSG_PEEK (Linux ip_recv_error dequeues on peek).
   bool has_peeked_err = false;
   bool has_peeked_err_peer = false;
   uint8_t peeked_err_pkt[56]{};
   size_t peeked_err_len = 0;
   sockaddr_in peeked_err_peer{};
+  uint32_t filter6[8] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  // ICMP6_FILTER: a bit a type let through
 };
 
 struct SocketMeta {
@@ -441,8 +444,25 @@ uint16_t rfc1624_update(uint16_t old_csum, uint16_t old_w, uint16_t new_w) {
   return res == 0 ? 0xffffu : res;
 }
 
-void icmp6_note_send(int fd, const uint8_t* buf, size_t len,
-                     const sockaddr* dst, socklen_t dst_len) {
+uint32_t guest_ifindex_to_host(uint32_t gif);
+// Linux's ping socket refuses the mapped address that stands for one the guest added
+// (if_address.h); ::1 answers in its place.
+// shortcut: the socket's names and IPV6_PKTINFO then say ::1, though the answer's sender does not.
+bool ping_self(void* ip, sockaddr_in6& own) {
+  own = {};
+  own.sin6_family = AF_INET6;
+  memcpy(&own.sin6_addr, ip, 16);
+  uint32_t scope = 0;
+  if (!netif::to_guest6(&own.sin6_addr, &scope)) return false;
+  own.sin6_scope_id = guest_ifindex_to_host(scope);
+  memcpy(ip, &in6addr_loopback, 16);
+  return true;
+}
+
+void icmp6_note_send(int fd, const uint8_t* buf, size_t len, sockaddr* dst, socklen_t dst_len) {
+  sockaddr_in6 own{};
+  if (dst && dst_len >= sizeof own && dst->sa_family == AF_INET6 &&
+      !ping_self(&reinterpret_cast<sockaddr_in6*>(dst)->sin6_addr, own)) own = {};
   // XNU bsd/netinet/icmp6.h: ICMP6_ECHO_REQUEST == 128, icmp6_id at +4, icmp6_seq at +6.
   if (len < 8 || !buf || buf[0] != 128) return;
   uint16_t gid = 0, gseq = 0;
@@ -477,13 +497,13 @@ void icmp6_note_send(int fd, const uint8_t* buf, size_t len,
     pr.guest_id = gid;
     pr.seq = gseq;
     pr.is_v6 = true;
+    pr.own = dst ? own : st.own_peer;
     if (have_dst6) memcpy(pr.dst_ip6, dst6, 16);
     pr.active = true;
   }
 }
 
-void icmp6_fixup_reply_header(int fd, uint8_t hdr[8],
-                              const sockaddr* peer, socklen_t peer_len, int flags) {
+void icmp6_fixup_reply_header(int fd, uint8_t hdr[8], sockaddr* peer, socklen_t peer_len, int flags) {
   // XNU bsd/netinet/icmp6.h: ICMP6_ECHO_REPLY == 129, icmp6_cksum at +2, icmp6_id at +4, icmp6_seq at +6.
   if (hdr[0] != 129) return;
   auto m = socket_meta(fd, false);
@@ -525,6 +545,8 @@ void icmp6_fixup_reply_header(int fd, uint8_t hdr[8],
     }
     if (best >= 0) {
       want_id = st.probes[best].guest_id;
+      if (st.probes[best].own.sin6_family && peer && peer_len >= sizeof(sockaddr_in6))
+        memcpy(peer, &st.probes[best].own, sizeof(sockaddr_in6));
       if (!(flags & MSG_PEEK)) st.probes[best].active = false;
     }
   }
@@ -2126,6 +2148,7 @@ constexpr int kDarwinIpRecvTos = 27;
 constexpr int kDarwinIpv62292PktInfo = 19;
 constexpr int kDarwinIpv62292HopLimit = 20;
 constexpr int kDarwinIpv6Tclass = 36;
+constexpr int kDarwinIpv6UseMinMtu = 42;
 constexpr int kDarwinIpv6RecvHopLimit = 37;
 constexpr int kDarwinIpv6PktInfo = 46;
 constexpr int kDarwinIpv6HopLimit = 47;
@@ -2255,6 +2278,7 @@ int control_to_host(int sock, uint64_t addr, uint32_t len, std::vector<uint8_t>&
       uint32_t ifidx = 0;
       memcpy(&ifidx, hc.payload + 16, 4);
       ifidx = netif::to_host6(hc.payload, ifidx) ? 0 : guest_ifindex_to_host(ifidx);
+      if (sockaddr_in6 own; is_icmp_v6_fd(sock)) ping_self(hc.payload, own);
       memcpy(hc.payload + 16, &ifidx, 4);
       items.push_back(hc);
     } else if (level == IPPROTO_IPV6 &&
@@ -2269,6 +2293,12 @@ int control_to_host(int sock, uint64_t addr, uint32_t len, std::vector<uint8_t>&
       HostCmsg hc{IPPROTO_IPV6, ltype, sizeof(int)};
       memcpy(hc.payload, &val, sizeof val);
       items.push_back(hc);
+    } else if (level == IPPROTO_IPV6 && type == kDarwinIpv6UseMinMtu && control_for(sock) == ControlFor::kIPv6Datagram) {
+      // Checked and left at that, as the option is: the host sends at the path's MTU.
+      int val = 0;
+      if (dlen != sizeof val) return d::EINVAL_;
+      memcpy(&val, cdata, sizeof val);
+      if (val < -1 || val > 1) return d::EINVAL_;
     } else {
       switch (control_for(sock)) {
         case ControlFor::kIPv4Datagram: break;
@@ -2561,7 +2591,7 @@ void connect_from(int fd, const Address& dst) {
   bind(fd, reinterpret_cast<const sockaddr*>(&at), dst.len);
 }
 void send_from(int fd, const Address& dst, std::vector<uint8_t>& control) {
-  if (!dst.own || !from_any(fd)) return;
+  if (!dst.own || is_icmp_v6_fd(fd) || !from_any(fd)) return;
   msghdr msg{};
   msg.msg_control = control.data();
   msg.msg_controllen = control.size();
@@ -2595,6 +2625,8 @@ bool filter_carplay_peer(int fd, uint32_t peer) {
 }
 
 Sys bind_guest(int fd, Address& addr) {
+  if (sockaddr_in6 own; addr.own && addr.storage.ss_family == AF_INET6 && is_icmp_v6_fd(fd))
+    ping_self(&reinterpret_cast<sockaddr_in6&>(addr.storage).sin6_addr, own);
   const auto link = wifi::carplay_link();
   auto ordinary = [&] { return host(bind(fd, addr.ptr(), addr.len)); };
   if (!link || strcmp(g_exe_path, "/usr/libexec/airplayd")) return ordinary();
@@ -3236,6 +3268,14 @@ bool global_ipv6_unreachable(int fd, const sockaddr* sa) {
 }
 
 Sys connect_socket(int fd, Address& dst) {
+  if (dst.storage.ss_family == AF_INET6 && is_icmp_v6_fd(fd)) {
+    sockaddr_in6 own{};
+    if (ping_self(&reinterpret_cast<sockaddr_in6&>(dst.storage).sin6_addr, own)) dst.own = false;
+    else own = {};
+    auto m = socket_meta(fd, false);
+    std::lock_guard<std::mutex> hold(g_meta_lock);
+    ensure_icmp_locked(*m).own_peer = own;
+  }
   if (int e = route_carplay(fd, dst)) {
     kevent::socket_ready(fd);
     return Sys::fail(e);
@@ -3599,6 +3639,35 @@ Sys reuse_socket_option(int fd, const uint64_t* a, bool get, bool is_reuseport) 
   }
   return Sys::ok();
 }
+
+// XNU bsd/netinet6/icmp6.c icmp6_ctloutput. The host hands a ping socket echo replies alone, so
+// what is left of ICMP6_FILTER is whether they pass; one that blocks them has the host drop them,
+// for poll and kevent too.
+Sys icmp6_option(int fd, const uint64_t* a, bool get, int opt) {
+  if (!is_icmp_v6_fd(fd)) return Sys::fail(d::EINVAL_);
+  if (opt != 18) return Sys::fail(d::ENOPROTOOPT_);
+  uint32_t filter[8];
+  auto m = socket_meta(fd, false);
+  if (get) {
+    {
+      std::lock_guard<std::mutex> hold(g_meta_lock);
+      memcpy(filter, ensure_icmp_locked(*m).filter6, sizeof filter);
+    }
+    return option_result(a, filter);
+  }
+  const auto len = static_cast<uint32_t>(a[4]);
+  if (len && len != sizeof filter) return Sys::fail(d::err(EMSGSIZE));
+  if (!len) memset(filter, 0xff, sizeof filter);
+  else if (!copy_in(filter, a[3], sizeof filter)) return Sys::fail(d::EFAULT_);
+  sock_filter none = BPF_STMT(BPF_RET | BPF_K, 0);
+  const sock_fprog drop{1, &none};
+  const bool pass = filter[129 >> 5] >> (129 & 31) & 1;  // ICMP6_ECHO_REPLY
+  if (setsockopt(fd, SOL_SOCKET, pass ? SO_DETACH_FILTER : SO_ATTACH_FILTER, &drop, sizeof drop) && !(pass && errno == ENOENT))
+    return Sys::fail(d::err(errno));
+  std::lock_guard<std::mutex> hold(g_meta_lock);
+  memcpy(ensure_icmp_locked(*m).filter6, filter, sizeof filter);
+  return Sys::ok();
+}
 
 Sys socket_option(int fd, const uint64_t* a, bool get) {
   int level = a[1], opt = a[2];
@@ -3672,6 +3741,7 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   }
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;
   const int darwin_level = level, darwin_opt = opt;
+  if (level == IPPROTO_ICMPV6) return icmp6_option(fd, a, get, opt);
   bool policy = false;       // advisory int Darwin options: set is accepted, get answers 0
   bool uuid_policy = false;  // NECP / delegation uuid_t (16-byte) options
   bool bytes_policy = false; // variable-length NECP attributes option
@@ -3993,7 +4063,8 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case 35: opt = kLinuxIpv6RecvTclass; break;  // Darwin IPV6_RECVTCLASS (35, XNU bsd/netinet6/in6.h)
       case kDarwinIpv6Tclass: opt = IPV6_TCLASS; break;
       case kDarwinIpv6HopLimit: opt = kLinuxIpv6HopLimit; break;
-      case 42:  // Darwin IPV6_USE_MIN_MTU (XNU bsd/netinet6/in6.h)
+      case 43: opt = 60; break;  // Darwin IPV6_RECVPATHMTU
+      case kDarwinIpv6UseMinMtu:
       case 63:  // Darwin IPV6_PREFER_TEMPADDR
       case 125: // Darwin IPV6_BOUND_IF
         if (!get) return Sys::ok();

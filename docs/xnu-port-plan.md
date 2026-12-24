@@ -472,7 +472,13 @@ client that chose no address comes from the one it reaches, as on XNU. Shortcuts
 gave en0 can be neither changed nor removed (EOPNOTSUPP); nothing outside the guest reaches an added
 one; at an IPv6 one a client finds a server on 0.0.0.0 too, but none on `::` with `IPV6_V6ONLY`; a
 socket with a port and no address connects from 127.0.0.1; routing sockets hear no `RTM_NEWADDR`; 64
-addresses of each family an interface. Not there: `ICMP6_FILTER`, which `ping6` sets first.
+addresses of each family an interface.
+
+`ping6` works, to the guest's own addresses and out: `ICMP6_FILTER`, `IPV6_USE_MIN_MTU` as a control
+message, and `IPV6_RECVPATHMTU`. The host gives an app echo replies alone, so the filter decides only
+whether those pass. Shortcuts: `::1` stands for an added address pinged, which `getsockname`,
+`getpeername` and `IPV6_PKTINFO` show (the answer's sender is right); node information queries
+(`ping6 -w`) and lo0's multicast (`ff02::1%lo0`) are the host's to refuse.
 
 `netstat -s`, `-m`, `-i` and `-a` of both systems run to their end (`tests/guest/netstats.c`): the
 statistics of each protocol have XNU's sizes, names and numbers, and are 0, as Android shows an app
