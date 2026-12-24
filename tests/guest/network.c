@@ -61,19 +61,20 @@ static int interfaces(void) {
          memcmp(data, "lo0", 4) || memcmp(data + 180, "en0", 4);
   int route[] = {CTL_NET, PF_ROUTE, 0, AF_INET, 2, 2};
   len = sizeof data;
-  bad |= sysctl(route, 6, data, &len, NULL, 0) || (len && (len != 140 || data[4] != index));
-  if (len == 140) printf("default gateway %u.%u.%u.%u\n", data[112], data[113], data[114], data[115]);
+  bad |= sysctl(route, 6, data, &len, NULL, 0) || (len && (len != 144 || data[4] != index));
+  if (len == 144) printf("default gateway %u.%u.%u.%u\n", data[112], data[113], data[114], data[115]);
 
   size_t gateway_len = len;
-  route[4] = 1;  // NET_RT_DUMP includes directly attached defaults
+  route[4] = 1;  // NET_RT_DUMP includes directly attached defaults, and the default route is the first
   route[5] = 0;
-  len = sizeof data;
-  bad |= sysctl(route, 6, data, &len, NULL, 0) || (len && data[4] != index);
+  unsigned char table[8192];
+  len = sizeof table;
+  bad |= sysctl(route, 6, table, &len, NULL, 0) || len < 92 + 16;
   if (gateway_len) {
-    bad |= len != 140 || !(data[8] & 2) || data[109] != AF_INET;
-  } else if (len) {
-    bad |= len != 144 || (data[8] & 2) || data[109] != AF_LINK || data[110] != index;
-    printf("direct default link %u\n", data[110]);
+    bad |= table[4] != index || memcmp(table, data, gateway_len);
+  } else if (!table[96]) {
+    bad |= table[4] != index || (table[8] & 2) || table[109] != AF_LINK || table[110] != index;
+    printf("direct default link %u\n", table[110]);
   }
 
   int fd = socket(AF_INET, SOCK_DGRAM, 0);

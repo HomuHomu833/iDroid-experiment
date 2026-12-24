@@ -31,6 +31,8 @@ enum : uint32_t {  // RTF_* (XNU bsd/net/route.h)
 };
 // Those of a family (Darwin's), the first of two alike being the one there is (bsd_if.cpp).
 std::vector<Route> all(int family);
+// What sysctl's NET_RT_DUMP, NET_RT_DUMP2, NET_RT_FLAGS and NET_RT_FLAGS_PRIV give, of a family or with 0 of all
+std::vector<uint8_t> dump(uint8_t family, int op, uint32_t flags);
 
 void post(int family, const void* message, size_t size);
 // RTM_NEWADDR and RTM_ADD of the address's own route, or RTM_DELETE and RTM_DELADDR

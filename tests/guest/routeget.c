@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// RTM_GET, which `route get` asks with: the route XNU finds for an address (bsd/net/rtsock.c
+// The routes `netstat -rn` lists (sysctl_rtsock), and RTM_GET, which `route get` asks with: the route XNU finds for an address (bsd/net/rtsock.c
 // route_output, bsd/net/route.c rt_lookup_common), each answer in full. The numbers are of
 // bsd/net/route.h and bsd/sys/sockio.h.
 #include <errno.h>
@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 static int bad, fd, mtu_lo, mtu_en;
@@ -150,6 +151,73 @@ static void ipv6(void) {
   check("fd00::1 is gone", change("lo0", 0x81206919u, AF_INET6));
 }
 
+// The table as sysctl gives it, by CTL_NET (4) and PF_ROUTE (17): DUMP 1, FLAGS 2, DUMP2 7. Its size, checked to be of whole messages
+static uint8_t table[16384];
+static int list(int family, int op, int flags) {
+  int mib[] = {4, 17, 0, family, op, flags}, at = 0;
+  size_t need = 0, size = sizeof table;
+  memset(table, 0, sizeof table);
+  if (sysctl(mib, 6, NULL, &need, NULL, 0) || sysctl(mib, 6, table, &size, NULL, 0) || need < size) return -1;
+  while (at < (int)size && *(uint16_t*)&table[at] >= 92 + 16 && table[at + 2] == 5 && table[at + 3] == (op == 7 ? 0x14 : 4))
+    at += *(uint16_t*)&table[at];
+  return at == (int)size ? at : -1;
+}
+// Where in it that route is, or -1
+static int at(int size, int type, int index, uint32_t flags, uint32_t parent, uint32_t addrs, const struct part* parts) {
+  uint8_t want[512] = {0};
+  int length = 92;
+  for (; parts->size >= 0; ++parts) length = put(want, length, parts);
+  *(uint16_t*)want = (uint16_t)length;
+  want[2] = 5;
+  want[3] = (uint8_t)type;
+  *(uint16_t*)&want[4] = (uint16_t)index;
+  *(uint32_t*)&want[8] = flags;
+  *(uint32_t*)&want[12] = addrs;
+  *(uint32_t*)&want[20] = parent;
+  *(int*)&want[40] = index == 1 ? mtu_lo : mtu_en;
+  for (int i = 0; i + length <= size; i += *(uint16_t*)&table[i])
+    if (!memcmp(table + i, want, (size_t)length)) return i;
+  return -1;
+}
+static void dump(void) {
+  const struct part one = V4(127, 0, 0, 1), five = {5, {5, 255, 255, 255, 255}}, all = V6(0, 0, 0, 1);
+  const struct part net[] = {V4(127, 0, 0, 0), one, five, one, END}, host[] = {one, one, one, END}, host6[] = {all, all, all, END};
+  int size = list(AF_INET, 1, 0), first = at(size, 4, 1, 0x901, 0, 0x27, net);
+  check("the table has 127/8, then 127.0.0.1", first >= 0 && at(size, 4, 1, 0x200005, 0, 0x23, host) == first + *(uint16_t*)&table[first]);
+  check("and IPv4's routes alone", at(size, 4, 1, 0x200405, 0, 0x23, host6) == -1);
+  size = list(AF_INET6, 1, 0);
+  check("IPv6's has ::1", at(size, 4, 1, 0x200405, 0, 0x23, host6) >= 0 && at(size, 4, 1, 0x200005, 0, 0x23, host) == -1);
+  size = list(0, 7, 0);
+  first = at(size, 0x14, 1, 0x200005, 0, 0x23, host);
+  check("all of them, IPv4's first (netstat's)", first >= 0 && at(size, 0x14, 1, 0x200405, 0, 0x23, host6) > first);
+  check("a family without routes has none", list(AF_UNIX, 1, 0) == 0);
+
+  const struct part self = V4(10, 9, 8, 1), link = {20, {20, 18, 4, 0, 6}};
+  const struct part subnet[] = {V4(10, 9, 8, 0), link, {7, {7, 255, 255, 255, 255, 255, 255}}, self, END};
+  struct part mine[] = {self, {20, {20, 18, 4, 0, 6, 0, 6}}, self, END};
+  memcpy(mine[1].bytes + 8, en0.bytes + 11, 6);
+  check("en0 takes 10.9.8.1/24 again", change("en0", 0x8040691au, AF_INET));
+  size = list(0, 7, 0);
+  first = at(size, 0x14, 4, 0x101, 0, 0x27, subnet);
+  check("its network", first >= 0);
+  check("then itself, with its network's flags beside its own",
+        first >= 0 && at(size, 0x14, 1, 0x1220405, 0x101, 0x23, mine) == first + *(uint16_t*)&table[first]);
+  size = list(0, 2, 0x400);  // RTF_LLINFO
+  check("those of a flag: itself, not its network", at(size, 4, 1, 0x1220405, 0, 0x23, mine) >= 0 && at(size, 4, 4, 0x101, 0, 0x27, subnet) == -1);
+  int only = size > 0;
+  for (int i = 0; i < size; i += *(uint16_t*)&table[i]) only &= !!(*(uint32_t*)&table[i + 8] & 0x400);
+  check("and no other", only);
+  uint8_t r[32] = "en0";
+  const int s = socket(AF_INET, SOCK_DGRAM, 0);
+  size = list(0, 1, 0);
+  uint32_t count = 0;
+  for (int i = 0; i < size; i += *(uint16_t*)&table[i]) count += table[i + 4] == 4;
+  check("en0 counts its routes", !ioctl(s, 0xc0206989ul, r) && *(uint32_t*)&r[16] == count);  // SIOCGIFGETRTREFCNT
+  close(s);
+  check("10.9.8.1 is gone again", change("en0", 0x80206919u, AF_INET));
+  check("and its routes", at(list(0, 7, 0), 0x14, 4, 0x101, 0, 0x27, subnet) == -1);
+}
+
 static void refusals(void) {
   const struct part self[] = {V4(127, 0, 0, 1), END}, none[] = {END}, strange[] = {{16, {16, 1}}, END},
                     high[] = {{16, {16, 41}}, END}, tiny[] = {{7, {7, 2, 0, 0, 127, 0, 0}}, END},
@@ -230,6 +298,7 @@ int main(void) {
   loopback();
   subnet();
   ipv6();
+  dump();
   refusals();
   away();
   printf("%s\n", bad ? "failed" : "done");

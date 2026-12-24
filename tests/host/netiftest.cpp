@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Synthetic route records; exercise the real production NET_RT_DUMP serializer.
+// Synthetic route records: the default route made of them, and the interface list.
 #include <arpa/inet.h>
 #include <initializer_list>
 #include <cstdio>
@@ -12,6 +12,7 @@
 #include "../../kernel/trap.h"
 #include "../../kernel/if_address.h"
 #include "../../kernel/if_settings.h"
+#include "../../kernel/route_socket.h"
 namespace idroid::wifi {
 CarPlayLink active;
 CarPlayLink carplay_link() { return active; }
@@ -20,7 +21,10 @@ bool powered() { return false; }
 bool associated() { return false; }
 }
 namespace idroid::proc { int32_t self_pid() { return 1; } Transfers& transfers() { static Transfers value{}; return value; } }
-namespace idroid::route { void post(int, const void*, size_t) {} }
+namespace idroid::route {
+void post(int, const void*, size_t) {}
+std::vector<uint8_t> dump(uint8_t, int, uint32_t) { return {}; }
+}
 namespace idroid::netif {  // nothing set
 int flags(bool, int host) { return host; }
 trap::Sys set_flags(bool, int, uint16_t) { return trap::Sys::ok(); }
@@ -52,27 +56,26 @@ Sys net_mib(const int*, unsigned, uint64_t, uint64_t);
 int main() {
   using namespace idroid::trap;
   fixture.addr = 1; fixture.mask = 0xffffff; fixture.published = true; fixture.flags = 0x0864;
-  const int name[] = {4,17,0,2,1,0};
   unsigned char bytes[512] = {};
-  auto dump = [&] {
-    uint64_t size = sizeof bytes;
-    auto result = net_mib(name, 6, reinterpret_cast<uint64_t>(bytes), reinterpret_cast<uint64_t>(&size));
-    return result.err ? UINT64_MAX : size;
+  auto defaults = [] {  // of no gateway
+    int count = 0;
+    for (const auto& r : idroid::route::all(2)) count += !r.mask[0] && r.link && !(r.flags & idroid::route::kGatewayed);
+    return count;
   };
-  if (!fixture.routed() || dump() != 0) {
-    fprintf(stderr, "NET_RT_DUMP published nondefault omitted: FAILED\n"); return 1;
+  if (!fixture.routed() || defaults() != 0) {
+    fprintf(stderr, "published nondefault omitted: FAILED\n"); return 1;
   }
   fixture.flags |= 1;
-  if (!fixture.routed() || dump() != 144 || bytes[2] != 5 || bytes[3] != 4) return 2;
+  if (!fixture.routed() || defaults() != 1) return 2;
   fixture.addr = 0;
-  if (fixture.routed() || dump() != 0) return 3;
+  if (fixture.routed() || defaults() != 0) return 3;
   // CarPlay is an extra local address for the sender. Both copies of
-  // getifaddrs see it, but NET_RT_DUMP and the default address stay intact.
+  // getifaddrs see it, but the default route and the default address stay intact.
   using idroid::wifi::active;
   active = {htonl(0xc0a80132), htonl(0xffffff00), htonl(0xc0a80116), 1};
-  if (dump() != 0) return 4;
+  if (defaults() != 0) return 4;
   fixture.addr = htonl(0x0a000002);
-  if (dump() != 144) return 5;
+  if (defaults() != 1) return 5;
   uint32_t addr, mask;
   if (!net_en0_ipv4(&addr, &mask) || addr != fixture.addr || mask != fixture.mask) return 6;
   for (int op : {3, 6}) {

@@ -363,51 +363,6 @@ Sys net_rt_iflist(int af, int op, int idx_filter, uint64_t oldp, uint64_t oldlen
   return read_blob(out.data(), out.size(), oldp, oldlenp);
 }
 
-// NET_RT_DUMP (op == 1), NET_RT_DUMP2 (op == 7), and NET_RT_FLAGS[_PRIV] (op == 2, 10):
-// Darwin arm64 routing table dump (XNU bsd/net/route.h rt_msghdr / rt_msghdr2, 92 bytes).
-// Emits a default IPv4 route via en0 (index 4) when online so SCNetworkReachability and
-// configd see a default path.
-Sys net_rt_dump(int af, int op, int flags_arg, uint64_t oldp, uint64_t oldlenp) {
-  if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
-  const NetIfInfo info = net_if_info();
-  std::vector<uint8_t> out;
-  const int32_t flags = 0x1 | 0x40 | 0x800 | (info.gateway ? 0x2 : 0);  // UP, DONE, STATIC, [GATEWAY]
-  const bool want_flags = (op != 2 && op != 10) || (flags & flags_arg) != 0;
-  if (want_flags && info.addr && info.has_default && (af == 0 || af == 2)) {
-    const bool v2 = (op == 7);
-    constexpr size_t kHdrLen = 92;
-    const size_t gwlen = info.gateway ? 16 : 20;  // sockaddr_in or sockaddr_dl
-    out.resize(kHdrLen + 16 + gwlen + 16, 0);
-    uint8_t* m = out.data();
-    uint16_t msglen16 = static_cast<uint16_t>(out.size());
-    memcpy(m + 0, &msglen16, 2);
-    m[2] = 5;                             // RTM_VERSION
-    m[3] = v2 ? 0x14 : 0x04;              // RTM_GET2 / RTM_GET
-    uint16_t idx = 4;                     // en0
-    memcpy(m + 4, &idx, 2);
-    memcpy(m + 8, &flags, 4);
-    int32_t addrs = 0x1 | 0x2 | 0x4;      // RTA_DST | RTA_GATEWAY | RTA_NETMASK
-    memcpy(m + 12, &addrs, 4);
-    if (v2) {
-      int32_t refcnt = 1;
-      memcpy(m + 16, &refcnt, 4);
-    }
-    put_sin(m + kHdrLen + 0, 0);          // DST: 0.0.0.0
-    uint8_t* gw = m + kHdrLen + 16;
-    if (info.gateway) {
-      put_sin(gw, info.gateway);
-    } else {
-      // A direct route names the link in RTA_GATEWAY without RTF_GATEWAY.
-      gw[0] = static_cast<uint8_t>(gwlen);
-      gw[1] = 18;  // AF_LINK
-      memcpy(gw + 2, &idx, 2);
-      gw[4] = 6;   // IFT_ETHER
-    }
-    put_sin(gw + gwlen, 0);              // NETMASK: 0.0.0.0
-  }
-  return read_blob(out.data(), out.size(), oldp, oldlenp);
-}
-
 // CTL_NET (4) / PF_LINK (18) / NETLINK_GENERIC (0): Darwin arm64 IFMIB
 // (XNU bsd/net/if_mib.h struct ifmibdata with #pragma pack(4) struct if_data64, 180 bytes).
 Sys net_if_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
@@ -470,7 +425,11 @@ Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
   if (n == 6 && name[1] == 17 && name[2] == 0) {  // PF_ROUTE
     int af = name[3], op = name[4], arg = name[5];
     if (op == 3 || op == 6) return net_rt_iflist(af, op, arg, oldp, oldlenp);
-    if (op == 1 || op == 2 || op == 7 || op == 10) return net_rt_dump(af, op, arg, oldp, oldlenp);
+    if (op == 1 || op == 2 || op == 7 || op == 10) {
+      if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
+      const auto out = route::dump(static_cast<uint8_t>(af), op, static_cast<uint32_t>(arg));
+      return read_blob(out.data(), out.size(), oldp, oldlenp);
+    }
   }
   if (n >= 5 && name[1] == 18) return net_if_mib(name, n, oldp, oldlenp);
   return Sys::fail(d::ENOENT_);
@@ -666,8 +625,12 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
       memcpy(sa + 2, device_id::mac_wifi(), 6);
       return answer(sa);
     }
-    case 0xc0206989u:  // SIOCGIFGETRTREFCNT: the routes NET_RT_DUMP lists
-      return answer(uint32_t{!lo && net_if_info().has_default});
+    case 0xc0206989u: {  // SIOCGIFGETRTREFCNT: its routes
+      const auto table = route::dump(0, 1, 0);
+      uint32_t count = 0;
+      for (size_t i = 0; i < table.size(); i += table[i] | table[i + 1] << 8) count += table[i + 4] == (lo ? 1 : 4);
+      return answer(count);
+    }
     case 0xc030694cu: {  // SIOCGIFINFO_IN6, in6_ondireq (bsd/netinet6/nd6.h)
       struct NdInfo {
         uint32_t link_mtu, max_mtu, base_reachable, reachable, retrans, flags;

@@ -483,10 +483,13 @@ address when Android changes it. `RTM_GET` (`route get`, `tests/guest/routeget.c
 route XNU's `rt_lookup_common` finds among those it and configd have for the phone's addresses and
 gateways, by mask, scope and family, with its errors. Shortcuts: routes are Android's, so a request
 to add, change or delete one is acknowledged as it came; a host met on the link matches its
-subnet's route, not one of its own; `NET_RT_DUMP` still lists the default route alone; no message
-of Android's IPv6 addresses or of multicast memberships; an IPv6 prefix's route goes with its last
-address, not a moment later, and stays silent
+subnet's route, not one of its own; no message of Android's IPv6 addresses or of multicast
+memberships; an IPv6 prefix's route goes with its last address, not a moment later, and stays silent
 when that address expires; 128 routing sockets.
+
+`netstat -rn` lists those same routes: `NET_RT_DUMP`, `NET_RT_DUMP2`, `NET_RT_FLAGS` and
+`NET_RT_FLAGS_PRIV` give each with its addresses, in the order XNU walks its table. Not kept: a
+route's use, its reference count and when it expires.
 
 `ping6` works, to the guest's own addresses and out: `ICMP6_FILTER`, `IPV6_USE_MIN_MTU` as a control
 message, and `IPV6_RECVPATHMTU`. The host gives an app echo replies alone, so the filter decides only

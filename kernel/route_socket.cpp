@@ -11,11 +11,13 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <vector>
 
 #include "darwin.h"
@@ -221,6 +223,31 @@ const Route* lookup(const std::vector<Route>& routes, int width, const uint8_t* 
   return found;
 }
 
+// A route in full: rt_msghdr, or as much of rt_msghdr2 as is the same, and its addresses (rt_msg2)
+void describe(std::vector<uint8_t>& m, int family, const Route& r, bool ifp, bool ifa) {
+  auto address = [&](int32_t bit, const uint8_t* bytes) {
+    uint32_t ip4;
+    memcpy(&ip4, bytes, 4);
+    return family == 2 ? sin(bit, ip4) : sin6(bit, bytes, r.ifa_lo);
+  };
+  std::vector<Part> parts = {address(kDst, r.dst), r.link ? link(kGateway, r.ifa_lo, false, r.flags & kLocal)
+                                                          : address(kGateway, r.gateway)};
+  if (!(r.flags & kHost)) parts.push_back(mask_of(family, r));
+  if (ifp) parts.push_back(link(kIfp, r.lo, true, true));
+  if (ifa) parts.push_back(address(kIfa, r.ifa));
+  m.resize(92);
+  const int32_t has = append(m, parts);
+  m.resize(parts.back().size ? (m.size() + 3) & ~size_t{3} : m.size() + 4);  // the last is filled up too
+  const uint16_t index = index_of(r.lo), size = static_cast<uint16_t>(m.size());
+  const uint32_t mtu = netif::mtu(r.lo);
+  memcpy(&m[0], &size, 2);
+  memcpy(&m[4], &index, 2);
+  memcpy(&m[8], &r.flags, 4);
+  memcpy(&m[12], &has, 4);
+  memset(&m[36], 0, 56);  // rt_metrics
+  memcpy(&m[40], &mtu, 4);
+}
+
 // RTM_GET (rtsock.c route_output): makes of the request `m` its answer, or says why there is none.
 int answer(std::vector<uint8_t>& m, int& family) {
   int32_t bits;
@@ -260,34 +287,50 @@ int answer(std::vector<uint8_t>& m, int& family) {
   const std::vector<Route> routes = all(asked);
   const Route* r = lookup(routes, width, ip, (bits & kNetmask) ? netmask + start : nullptr, scope);
   if (!r) return d::ESRCH_;
-  auto address = [&](int32_t bit, const uint8_t* bytes) {
-    uint32_t ip4;
-    memcpy(&ip4, bytes, 4);
-    return v4 ? sin(bit, ip4) : sin6(bit, bytes, r->ifa_lo);
-  };
-  const bool own = r->flags & kLocal;
-  std::vector<Part> parts = {address(kDst, r->dst),
-                             r->link ? link(kGateway, r->ifa_lo, false, own) : address(kGateway, r->gateway)};
-  if (!(r->flags & kHost)) parts.push_back(mask_of(asked, *r));
-  if (bits & (kIfp | kIfa)) {
-    parts.push_back(link(kIfp, r->lo, true, true));
-    parts.push_back(address(kIfa, r->ifa));
-  }
-  m.resize(92);
-  const int32_t has = append(m, parts);
-  m.resize(parts.back().size ? (m.size() + 3) & ~size_t{3} : m.size() + 4);  // rt_msg2 fills up the last too
-  const uint16_t index = index_of(r->lo), size = static_cast<uint16_t>(m.size());
-  const uint32_t mtu = netif::mtu(r->lo);
-  memcpy(&m[0], &size, 2);
-  memcpy(&m[4], &index, 2);
-  memcpy(&m[8], &r->flags, 4);
-  memcpy(&m[12], &has, 4);
-  memset(&m[36], 0, 56);  // rt_metrics
-  memcpy(&m[40], &mtu, 4);
+  describe(m, asked, *r, bits & (kIfp | kIfa), bits & (kIfp | kIfa));
   family = asked;
   return 0;
 }
 }  // namespace
+
+// sysctl_dumpentry for each route, in the order rn_walktree comes by: by address, then interface it is
+// scoped to, and of one network the longest mask first.
+std::vector<uint8_t> dump(uint8_t family, int op, uint32_t flags) {
+  const bool by_flags = op == 2 || op == 10, second = op == 7;  // NET_RT_FLAGS[_PRIV], NET_RT_DUMP2
+  std::vector<uint8_t> out;
+  for (const int af : {2, 30}) {
+    if (family && family != af) continue;
+    std::map<std::array<uint8_t, 34>, Route> table;
+    const std::vector<Route> routes = all(af);
+    for (const Route& r : routes) {
+      std::array<uint8_t, 34> key;
+      memcpy(&key[0], r.dst, 16);
+      if (af == 30 && link_local(r.dst)) key[3] = static_cast<uint8_t>(index_of(r.ifa_lo));
+      key[16] = static_cast<uint8_t>((r.flags & kIfScope) ? index_of(r.ifa_lo) : 0);
+      key[17] = !(r.flags & kHost);
+      for (int i = 0; i < 16; ++i) key[18 + i] = static_cast<uint8_t>(~r.mask[i]);
+      table.emplace(key, r);
+    }
+    for (const auto& [key, r] : table) {
+      if (by_flags && !(r.flags & flags)) continue;
+      std::vector<uint8_t> m(92);
+      m[2] = 5;                  // RTM_VERSION
+      m[3] = second ? 0x14 : 4;  // RTM_GET2 or RTM_GET
+      describe(m, af, r, false, true);
+      if (second && (r.flags & kWasCloned)) {  // rtm_parentflags: of the network it was cloned from
+        const Route* parent = nullptr;
+        for (const Route& p : routes) {
+          bool in = p.flags & (kCloning | kPrCloning);
+          for (int i = 0; i < 16 && in; ++i) in = (r.dst[i] & p.mask[i]) == p.dst[i];
+          if (in && (!parent || memcmp(p.mask, parent->mask, 16) > 0)) parent = &p;
+        }
+        if (parent) memcpy(&m[20], &parent->flags, 4);
+      }
+      out.insert(out.end(), m.begin(), m.end());
+    }
+  }
+  return out;
+}
 
 void init() {
   g_shared = new (shm::alloc(sizeof(Shared))) Shared();
