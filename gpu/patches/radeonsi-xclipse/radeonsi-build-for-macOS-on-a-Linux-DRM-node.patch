@@ -17,13 +17,15 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  include/xclipse_linux_compat/android/log.h    |  52 ++++++++
  .../sys/system_properties.h                   |  40 +++++++
  meson.build                                   |  13 +-
+ src/amd/common/ac_gpu_info.c                  |   2 +
  src/amd/common/ac_xclipse_log.h               |   2 +-
  src/egl/drivers/dri2/egl_dri2.h               |   3 +
  src/egl/drivers/dri2/platform_surfaceless.c   |  27 +++++
  src/egl/main/eglcontext.c                     |   2 +
+ src/util/os_file.c                            |  12 ++
  subprojects/libdrm.wrap                       |   2 +-
  subprojects/packagefiles/libdrm-darwin.patch  | 112 ++++++++++++++++++
- 9 files changed, 249 insertions(+), 4 deletions(-)
+ 11 files changed, 263 insertions(+), 4 deletions(-)
  create mode 100644 include/xclipse_linux_compat/android/log.h
  create mode 100644 include/xclipse_linux_compat/sys/system_properties.h
  create mode 100644 subprojects/packagefiles/libdrm-darwin.patch
@@ -163,6 +165,23 @@ index 3415121557f6c09071c510d003e870b60e630d9b..be3a737658d214b4a000f1d220af9783
    with_dri_platform = 'apple'
    pre_args += '-DBUILDING_MESA'
  elif ['windows', 'cygwin'].contains(host_machine.system())
+diff --git a/src/amd/common/ac_gpu_info.c b/src/amd/common/ac_gpu_info.c
+index 4842070276c6269baa64c49afee1d602650c8445..1e3107fb52a065fbd3b103df5fc2945d5bc81031 100644
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -1984,10 +1984,12 @@ ac_query_gpu_info(int fd, void *dev_p, struct radeon_info *info,
+    assert(info->drm_major == 3);
+    info->is_amdgpu = true;
+ 
++#ifndef __APPLE__ /* every program's terminal there would have it: always so on an Xclipse */
+    if (info->drm_minor < 54) {
+       fprintf(stderr, "amdgpu: DRM version is %u.%u.%u (< 3.54); continuing.\n",
+               info->drm_major, info->drm_minor, info->drm_patchlevel);
+    }
++#endif
+ 
+    if (ac_drm_device_get_sync_provider(dev)->wait == NULL) {
+       fprintf(stderr, "amdgpu: syncobj support is missing but is required.\n");
 diff --git a/src/amd/common/ac_xclipse_log.h b/src/amd/common/ac_xclipse_log.h
 index 2cd006ed498ba45a0d4d6079e19cb71b3fe8fbe7..e1f87375a4ba2ef87fb2792be27c269cf634fd1f 100644
 --- a/src/amd/common/ac_xclipse_log.h
@@ -262,6 +281,29 @@ index cbe01771888f9339f7da6df689b1f3b2a1541c38..13b5fefeaeaddcf16704c98d77454aff
  
     /* If the context has a config then it must match that of the two
      * surfaces */
+diff --git a/src/util/os_file.c b/src/util/os_file.c
+index 7d99383e8b75f0fb74ce843e37b8697d0b141358..3778d7e904ca7dcd47f6a6403951984bf1f3a32c 100644
+--- a/src/util/os_file.c
++++ b/src/util/os_file.c
+@@ -257,6 +257,18 @@ os_same_file_description(int fd1, int fd2)
+ 
+ #ifdef SYS_kcmp
+    return syscall(SYS_kcmp, pid, pid, KCMP_FILE, fd1, fd2);
++#elif DETECT_OS_APPLE
++   /* No call tells: a status flag changed through one is seen through the other. */
++   const int flags1 = fcntl(fd1, F_GETFL), flags2 = fcntl(fd2, F_GETFL);
++   if (flags1 < 0 || flags2 < 0)
++      return -1;
++   if ((flags1 ^ flags2) & O_NONBLOCK)
++      return 1;
++   if (fcntl(fd1, F_SETFL, flags1 ^ O_NONBLOCK) < 0)
++      return -1;
++   const int now = fcntl(fd2, F_GETFL);
++   fcntl(fd1, F_SETFL, flags1);
++   return now < 0 ? -1 : !((now ^ flags2) & O_NONBLOCK);
+ #elif DETECT_OS_DRAGONFLY || DETECT_OS_FREEBSD
+    int mib[] = { CTL_KERN, KERN_FILE };
+    size_t len;
 diff --git a/subprojects/libdrm.wrap b/subprojects/libdrm.wrap
 index 8e7850e4d983e22a0af50251333381422928c366..bb17bd5131bb4f8486bb932291dcbed99989d90a 100644
 --- a/subprojects/libdrm.wrap
