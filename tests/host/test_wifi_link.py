@@ -110,11 +110,12 @@ STUBS.update({
         public boolean isWifiEnabled() { return true; }
         public boolean startScan() { return true; }
         public Runnable duringInfo, duringScan;
+        public WifiInfo connectionInfo;
         public int level;
         public WifiInfo getConnectionInfo() {
             Runnable r = duringInfo; duringInfo = null;
             if (r != null) r.run();
-            return null;
+            return connectionInfo;
         }
         public java.util.List<ScanResult> getScanResults() {
             ScanResult result = new ScanResult(); result.level = level;
@@ -355,17 +356,33 @@ public class WifiReplay {
             old.onLost(wifi);
             WifiLink.refresh();
             report(s, true);
+            app.wm.duringInfo = () -> { throw new AssertionError("queried WifiInfo while unassociated"); };
             app.cm.callback.onLost(wifi);
-            report(s, false);
+            ByteBuffer idle = report(s, false);
+            if (!Arrays.equals(Arrays.copyOfRange(idle.array(), 72, 78), new byte[6]))
+                throw new AssertionError("idle report must zero BSSID");
             old.onAvailable(wifi);
             old.onCapabilitiesChanged(wifi, new NetworkCapabilities());
             old.onLinkPropertiesChanged(wifi, new LinkProperties());
             WifiLink.refresh();
-            report(s, false);
+            ByteBuffer stillIdle = report(s, false);
+            if (!Arrays.equals(Arrays.copyOfRange(stillIdle.array(), 72, 78), new byte[6]))
+                throw new AssertionError("idle refresh must zero BSSID");
+            app.wm.duringInfo = null;
+
+            // Associated networks reporting 00:00:00:00:00:00 must keep six zero bytes
+            // as the kernel's unknown-BSSID sentinel rather than falling back to FALLBACK_BSSID.
+            WifiInfo zeroBssid = new WifiInfo();
+            zeroBssid.ssid = "\"zero-bssid-ap\"";
+            zeroBssid.bssid = "00:00:00:00:00:00";
+            app.wm.connectionInfo = zeroBssid;
+            app.cm.callback.onAvailable(wifi);
+            ByteBuffer assocZero = report(s, true);
+            if (!Arrays.equals(Arrays.copyOfRange(assocZero.array(), 72, 78), new byte[6]))
+                throw new AssertionError("associated all-zero BSSID must stay all-zero sentinel");
+            app.wm.connectionInfo = null;
 
             // Finish a query after another callback has published a newer snapshot.
-            app.cm.callback.onAvailable(wifi);
-            report(s, true);
             app.wm.duringInfo = () -> app.cm.callback.onLost(wifi);
             WifiLink.refresh();
             app.wm.duringScan = () -> {

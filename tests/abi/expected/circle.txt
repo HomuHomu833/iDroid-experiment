@@ -1,0 +1,14 @@
+a port sent to itself: kr=0 dead
+a in b's queue: kr=0 a alive, b receive right here
+then b in a's: kr=0 a dead, b dead
+a in b's queue, b in c's: kr=0 0 a alive, b alive, c receive right here
+then c in a's: kr=0 a dead, b dead, c dead
+nested rights received again: kr=0 0 b is itself 1, a is itself 1
+and c sent to a: kr=0 a receive right here, c alive
+port-destroyed requests to each other: kr=0 0
+the first ends: kr=0 a alive, b receive right here
+and the second: kr=0 a dead, b dead
+nested ports told dead: 1203
+MOVE_RECEIVE of the destination: kr=0x10000010 receive right here
+MOVE_RECEIVE of the reply port: kr=0x10000010 receive right here
+end: reached

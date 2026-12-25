@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run the actual Classic inquiry on a simulated 24B156 clock, without a radio."""
+"""Replay Android broadcasts and the 24B156 inquiry deadline without a radio."""
 
 from pathlib import Path
 import subprocess
@@ -22,11 +22,21 @@ STUBS = {
     """,
     "android.content.BroadcastReceiver": "public void onReceive(Context c, Intent i) {}",
     "android.content.Intent": """
-        public String getAction() { return android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED; }
-        public <T> T getParcelableExtra(String name) { return null; }
-        public String getStringExtra(String name) { return null; }
-        public int getIntExtra(String name, int fallback) { return fallback; }
-        public short getShortExtra(String name, short fallback) { return fallback; }
+        private final String action;
+        private final java.util.Map<String, Object> extras = new java.util.HashMap<>();
+        public Intent(String action) { this.action = action; }
+        public String getAction() { return action; }
+        public Intent putExtra(String name, Object value) { extras.put(name, value); return this; }
+        public boolean hasExtra(String name) { return extras.containsKey(name); }
+        @SuppressWarnings("unchecked")
+        public <T> T getParcelableExtra(String name) { return (T) extras.get(name); }
+        public String getStringExtra(String name) { return (String) extras.get(name); }
+        public int getIntExtra(String name, int fallback) {
+            return extras.get(name) instanceof Integer ? (Integer) extras.get(name) : fallback;
+        }
+        public short getShortExtra(String name, short fallback) {
+            return extras.get(name) instanceof Short ? (Short) extras.get(name) : fallback;
+        }
     """,
     "android.content.IntentFilter": "public IntentFilter(String action) {} public void addAction(String action) {}",
     "android.bluetooth.BluetoothManager": """
@@ -49,37 +59,60 @@ STUBS = {
     """,
     "android.bluetooth.BluetoothDevice": """
         public static final int TRANSPORT_BREDR=1, TRANSPORT_LE=2, DEVICE_TYPE_UNKNOWN=0, DEVICE_TYPE_CLASSIC=1,
-            DEVICE_TYPE_DUAL=3;
+            DEVICE_TYPE_LE=2, DEVICE_TYPE_DUAL=3;
         public static final String ACTION_FOUND="found", ACTION_NAME_CHANGED="name", ACTION_CLASS_CHANGED="class",
-            ACTION_ACL_CONNECTED="acl", EXTRA_DEVICE="", EXTRA_DISCOVERY_RESULT_TYPE="", EXTRA_RSSI="", EXTRA_NAME="",
-            EXTRA_CLASS="";
+            ACTION_ACL_CONNECTED="acl", EXTRA_DEVICE="device", EXTRA_DISCOVERY_RESULT_TYPE="type", EXTRA_RSSI="rssi",
+            EXTRA_NAME="name", EXTRA_CLASS="class";
+        private final String address;
+        public BluetoothDevice() { this("01:02:03:04:05:06"); }
+        public BluetoothDevice(String address) { this.address = address; }
+        public boolean equals(Object o) {
+            return o instanceof BluetoothDevice && address.equals(((BluetoothDevice)o).address);
+        }
+        public int hashCode() { return address.hashCode(); }
         public boolean isConnected(int transport) { return false; }
-        public BluetoothClass getBluetoothClass() { return new BluetoothClass(); }
-        public String getName() { return "test"; }
-        public String getAddress() { return ""; }
+        public BluetoothClass cls = new BluetoothClass();
+        public String name = "test";
+        public BluetoothClass getBluetoothClass() { return cls; }
+        public String getName() { return name; }
+        public String getAddress() { return address; }
         public int getType() { return DEVICE_TYPE_CLASSIC; }
     """,
     "android.bluetooth.BluetoothClass": """
         public static class Device { public static class Major { public static final int AUDIO_VIDEO=1024; } }
-        public int getMajorDeviceClass() { return Device.Major.AUDIO_VIDEO; }
-        public int getDeviceClass() { return Device.Major.AUDIO_VIDEO; }
-        public boolean hasService(int bit) { return false; }
+        private final int cod;
+        public BluetoothClass() { this(0x240418); }
+        public BluetoothClass(int value) { cod = value; }
+        public int getMajorDeviceClass() { return cod & 0x1f00; }
+        public int getDeviceClass() { return cod & 0x1ffc; }
+        public boolean hasService(int bit) { return (cod & bit) != 0; }
     """,
     "android.net.MacAddress": """
         public static MacAddress fromString(String value) { return new MacAddress(); }
-        public byte[] toByteArray() { return new byte[6]; }
+        public byte[] toByteArray() { return new byte[]{1,2,3,4,5,6}; }
     """,
     "android.system.ErrnoException": "",
     "android.system.StructPollfd": "public java.io.FileDescriptor fd = new java.io.FileDescriptor();",
     "android.system.OsConstants": "public static final int SHUT_RDWR=2;",
+    "android.util.Log": """
+        public static String last;
+        public static int i(String tag, String message) { last = message; return 0; }
+    """,
     "android.system.Os": """
         public static boolean shortWrite, acl, ended;
         public static long written;
+        public static final java.util.List<byte[]> packets = new java.util.ArrayList<>();
+        public static final java.util.List<android.content.Intent> broadcasts = new java.util.ArrayList<>();
         public static int poll(StructPollfd[] fds, int timeout) throws ErrnoException {
             android.os.SystemClock.now += timeout;
+            if (timeout > 0) {
+                for (android.content.Intent i : broadcasts) android.content.Context.listener.onReceive(null, i);
+                broadcasts.clear();
+            }
             if (acl && android.os.SystemClock.now >= 2000) {
                 acl = false;
-                android.content.Context.listener.onReceive(null, new android.content.Intent());
+                android.content.Context.listener.onReceive(null,
+                        new android.content.Intent(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED));
             }
             return ended || android.os.SystemClock.now >= 5120 ? 1 : 0;
         }
@@ -87,6 +120,7 @@ STUBS = {
         public static int write(java.io.FileDescriptor fd, byte[] b, int offset, int size)
                 throws java.io.IOException, ErrnoException {
             written = android.os.SystemClock.now;
+            if (!shortWrite) packets.add(java.util.Arrays.copyOfRange(b, offset, offset + size));
             return shortWrite ? size-1 : size;
         }
     """,
@@ -117,12 +151,73 @@ STUBS = {
 
 DRIVER = """package dev.idroid.panel;
 import android.bluetooth.*;
+import static android.bluetooth.BluetoothDevice.*;
 import android.content.Context;
+import android.content.Intent;
 import android.os.SystemClock;
 import android.system.*;
 
 public class InquiryReplay {
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
+    private static void results(BluetoothDevice device, Integer expectedRssi, Intent... events) throws Exception {
+        SystemClock.now = 350;
+        BluetoothAdapter.connected = 0;
+        Os.shortWrite = Os.ended = Os.acl = false;
+        Os.packets.clear();
+        java.util.Collections.addAll(Os.broadcasts, events);
+        BluetoothPairing pairing = new BluetoothPairing();
+        BluetoothInquiry.scan(new Context(), new StructPollfd[]{new StructPollfd()}, new BluetoothDiscovery(), pairing, 0);
+        check(Context.listener == null && Os.broadcasts.isEmpty());
+        check(Os.packets.size() == (expectedRssi == null ? 0 : 1));
+        if (expectedRssi != null) {
+            byte[] packet = Os.packets.get(0);
+            check(packet[6] == 0x18 && packet[7] == 0x04 && packet[8] == 0x24);
+            check(packet[9] == expectedRssi);
+            check("Headset".equals(new String(packet, 10, packet.length - 10, java.nio.charset.StandardCharsets.UTF_8)));
+        }
+        byte[] request = {'C',1,2,3,4,5,6};
+        check(pairing.audio.take(request, SystemClock.now) == null);
+        pairing.audio.input(SystemClock.now + 1);
+        BluetoothDevice selected = pairing.audio.take(request, SystemClock.now + 2);
+        check(expectedRssi == null ? selected == null : device.equals(selected));
+    }
+    private static void sightings() throws Exception {
+        BluetoothDevice device = new BluetoothDevice();
+        device.name = null;
+        device.cls = null;
+        Intent found = new Intent(ACTION_FOUND).putExtra(EXTRA_DEVICE, device)
+                .putExtra(EXTRA_CLASS, new BluetoothClass()).putExtra(EXTRA_NAME, "Headset");
+        // Android can deliver a different BluetoothDevice object for the same address.
+        BluetoothDevice update = new BluetoothDevice(device.getAddress());
+        update.cls = null;
+        Intent named = new Intent(ACTION_NAME_CHANGED).putExtra(EXTRA_DEVICE, update).putExtra(EXTRA_NAME, "Headset");
+        results(device, 0, found, found, named); // optional RSSI, repeated sightings
+        check("Classic discovery: found=2 classic=2 missingRssi=2 forwarded=1".equals(android.util.Log.last));
+        results(device, null, named); // a late name alone cannot create a sighting in another scan
+        Intent measured = new Intent(ACTION_FOUND).putExtra(EXTRA_DEVICE, device)
+                .putExtra(EXTRA_CLASS, new BluetoothClass()).putExtra(EXTRA_RSSI, (short)-74);
+        results(device, -74, measured, named); // no class in the name update or the getter
+        update.cls = new BluetoothClass(0);
+        results(device, -74, measured, named); // an empty getter must not replace the broadcast class
+        Intent unresolved = new Intent(ACTION_FOUND).putExtra(EXTRA_DEVICE, device)
+                .putExtra(EXTRA_CLASS, new BluetoothClass(0)).putExtra(EXTRA_RSSI, (short)-66);
+        update.cls = new BluetoothClass();
+        results(device, -66, unresolved, named); // a later getter can resolve an initially empty class
+        update.cls = null;
+        results(device, -66, measured, unresolved, named); // a zero broadcast must not erase a known class
+        results(device, -74, measured, found); // missing RSSI must not erase a measurement
+        results(device, -57, found.putExtra(EXTRA_RSSI, (short)-57));
+        results(device, null, found.putExtra(EXTRA_RSSI, (short)127), named);
+        results(device, null, found.putExtra(EXTRA_RSSI, (short)-128), named);
+        results(device, null, found.putExtra(EXTRA_RSSI, "bad"), named);
+        Intent unnamed = new Intent(ACTION_FOUND).putExtra(EXTRA_DEVICE, device)
+                .putExtra(EXTRA_CLASS, new BluetoothClass());
+        results(device, 0, unnamed, named);
+        results(device, null, unnamed, new Intent(ACTION_NAME_CHANGED)
+                .putExtra(EXTRA_DEVICE, new BluetoothDevice("01:02:03:04:05:07")).putExtra(EXTRA_NAME, "Headset"));
+        results(device, -61, unnamed, found.putExtra(EXTRA_RSSI, (short)-61));
+        results(device, null, unnamed.putExtra(EXTRA_DISCOVERY_RESULT_TYPE, DEVICE_TYPE_LE), named);
+    }
     private static void scan(int profile, boolean car, boolean shortWrite) throws Exception {
         SystemClock.now = 350; // BluetoothLink's debounce
         BluetoothAdapter.connected = profile;
@@ -148,7 +243,10 @@ public class InquiryReplay {
     public static void main(String[] args) throws Exception {
         scan(0, false, false);
         scan(BluetoothProfile.A2DP, false, false);
+        android.os.Build.VERSION.SDK_INT = 31;
+        sightings();
         android.os.Build.VERSION.SDK_INT = 36;
+        sightings();
         scan(0, true, false);
         scan(BluetoothProfile.HEADSET, true, false);
         scan(BluetoothProfile.HEADSET, true, true);
@@ -158,7 +256,7 @@ public class InquiryReplay {
 
 
 class BluetoothInquiryTest(unittest.TestCase):
-    def test_guest_deadline(self):
+    def test_sightings_and_guest_deadline(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             for qualified, body in STUBS.items():

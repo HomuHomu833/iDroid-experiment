@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -960,10 +961,27 @@ void test_carplay() {
   wifi::report(r);
   strcpy(g_exe_path, "/usr/libexec/another");
   check(!wifi::carplay_link(), "unrelated processes keep Android's normal route");
+  strcpy(g_exe_path, "/usr/libexec/configd");
+  check(wifi::carplay_link().local == r.ipv4_addr && !wifi::carplay_link().mdns_responder,
+        "configd observes CarPlay IPv4 for SCDynamicStore updates");
+  strcpy(g_exe_path, "/usr/sbin/wifid");
+  check(wifi::carplay_link().local == r.ipv4_addr && !wifi::carplay_link().mdns_responder &&
+            wifi::control_plane(),
+        "wifid observes CarPlay IPv4 and control-plane media when CarPlay is enabled");
+  strcpy(g_exe_path, "/usr/sbin/mediaserverd");
+  check(wifi::carplay_link().local == r.ipv4_addr && !wifi::carplay_link().mdns_responder,
+        "mediaserverd observes CarPlay IPv4 for wireless audio routing");
+  strcpy(g_exe_path, "/usr/libexec/audiomxd");
+  check(wifi::carplay_link().local == r.ipv4_addr && !wifi::carplay_link().mdns_responder,
+        "audiomxd observes CarPlay IPv4 for wireless audio routing");
+  strcpy(g_exe_path, "/usr/sbin/mDNSResponder");
+  check(wifi::carplay_link().local == r.ipv4_addr && wifi::carplay_link().mdns_responder,
+        "mDNSResponder observes CarPlay IPv4 with mdns_responder flag");
   strcpy(g_exe_path, "/usr/libexec/airplayd");
   auto link = wifi::carplay_link();
   check(link.local == r.ipv4_addr && link.mask == r.ipv4_mask && link.peer == r.carplay_peer &&
-        link.session == r.carplay_session, "session keeps real local address and negotiated peer");
+        link.session == r.carplay_session && !link.mdns_responder,
+        "session keeps real local address and negotiated peer");
   for (uint32_t ip : {0u, 0x7f000001u, 0xc0a80100u, 0xc0a801ffu, 0xc0a80132u, 0xc0a80216u, 0xe00000fbu}) {
     auto bad = r;
     bad.carplay_peer = htonl(ip);
@@ -1032,8 +1050,173 @@ void test_carplay() {
   }
   wifi::set_client_connected(true);
   check(!wifi::carplay_link(), "panel reconnect waits for a new report");
+
+  // Scoped CarPlay IPv4 address notifications: verify that unrelated processes
+  // keep their default-route IPv4 unaffected when CarPlay connects/disconnects,
+  // still observe default-route IPv4 changes while CarPlay is active, and that
+  // airplayd and mDNSResponder receive their exact bsd_if-matching event views
+  // (including across ASSOCIATE).
+  {
+    const uint32_t cell1 = htonl(0x0a6b0109u);  // 10.107.1.9
+    const uint32_t cell2 = htonl(0x0a6b010au);  // 10.107.1.10
+    const uint32_t cell_mask = htonl(0xffffff00u);
+    const uint32_t cp_ip = htonl(0xc0a80132u);  // 192.168.1.50
+    const uint32_t cp_peer = htonl(0xc0a80116u);
+    const uint32_t cp_mask = htonl(0xffffff00u);
+
+    trap::route = {cell1, cell_mask, 0, 0x2d, true};  // known cellular path
+    g_mock_en0_addr.store(cell1, std::memory_order_release);
+    g_mock_en0_mask.store(cell_mask, std::memory_order_release);
+    wifi::Report base_r = make_report("Home", wifi::kSecWpa2Psk, 5180, cell1);
+    base_r.ipv4_mask = cell_mask;
+    wifi::report(base_r);
+
+    auto run_subscriber = [&](const char* exe, int phase_in, int ack_out) -> int {
+      strcpy(g_exe_path, exe);
+      int kfd = open_filtered_kev(1, 1);  // KEV_NETWORK_CLASS, KEV_INET_SUBCLASS
+      auto read_ip = [](const KevMsg& m) {
+        uint32_t ip = 0;
+        memcpy(&ip, m.data + 24, 4);
+        return ip;
+      };
+      auto expect_ev = [&](uint32_t code, uint32_t ip) {
+        KevMsg m{};
+        return recv_kev(kfd, &m, 1000) && m.event_code == code && read_ip(m) == ip;
+      };
+      auto expect_quiet = [&]() {
+        KevMsg m{};
+        return !recv_kev(kfd, &m, 120);
+      };
+      const bool is_other = !strcmp(exe, "/usr/libexec/another");
+      const bool is_mdns = !strcmp(exe, "/usr/sbin/mDNSResponder");
+      char c = 'R';
+      if (write(ack_out, &c, 1) != 1) return 10;
+
+      // Phase 1: CarPlay connects while cell1 remains default route.
+      if (read(phase_in, &c, 1) != 1) return 11;
+      bool ok = true;
+      if (is_other) {
+        ok = expect_quiet();
+      } else if (is_mdns) {
+        ok = expect_ev(3, cell1) && expect_ev(1, cp_ip) && expect_quiet();
+      } else {
+        ok = expect_ev(1, cp_ip) && expect_quiet();
+      }
+      if (!ok) return 12;
+      if (write(ack_out, &c, 1) != 1) return 13;
+
+      // Phase 2: Default cellular IP changes cell1 -> cell2 while CarPlay stays active.
+      if (read(phase_in, &c, 1) != 1) return 21;
+      if (is_mdns) {
+        ok = expect_quiet();
+      } else {
+        ok = expect_ev(3, cell1) && expect_ev(1, cell2) && expect_quiet();
+      }
+      if (!ok) return 22;
+      if (write(ack_out, &c, 1) != 1) return 23;
+
+      // Phase 3: ASSOCIATE while CarPlay is active.
+      if (read(phase_in, &c, 1) != 1) return 31;
+      if (is_other) {
+        ok = expect_ev(1, cell2) && expect_quiet();
+      } else if (is_mdns) {
+        ok = expect_ev(1, cp_ip) && expect_quiet();
+      } else {
+        KevMsg m1{}, m2{};
+        ok = recv_kev(kfd, &m1, 1000) && recv_kev(kfd, &m2, 1000) &&
+             m1.event_code == 1 && m2.event_code == 1 &&
+             ((read_ip(m1) == cp_ip && read_ip(m2) == cell2) ||
+              (read_ip(m1) == cell2 && read_ip(m2) == cp_ip)) &&
+             expect_quiet();
+      }
+      if (!ok) return 32;
+      if (write(ack_out, &c, 1) != 1) return 33;
+
+      // Phase 4: CarPlay disconnects while cell2 remains default route.
+      if (read(phase_in, &c, 1) != 1) return 41;
+      if (is_other) {
+        ok = expect_quiet();
+      } else if (is_mdns) {
+        ok = expect_ev(3, cp_ip) && expect_ev(1, cell2) && expect_quiet();
+      } else {
+        ok = expect_ev(3, cp_ip) && expect_quiet();
+      }
+      if (!ok) return 42;
+      if (write(ack_out, &c, 1) != 1) return 43;
+      wifi::on_fd_closed(kfd);
+      close(kfd);
+      return 0;
+    };
+
+    const char* roles[3] = {"/usr/libexec/another", "/usr/libexec/airplayd", "/usr/sbin/mDNSResponder"};
+    int to_child[3][2]{}, from_child[3][2]{};
+    pid_t pids[3]{-1, -1, -1};
+    for (int i = 0; i < 3; ++i) {
+      check(pipe(to_child[i]) == 0 && pipe(from_child[i]) == 0, "carplay scope pipes");
+      wifi::before_fork();
+      pid_t pid = fork();
+      wifi::after_fork(pid == 0);
+      if (pid == 0) {
+        alarm(10);
+        shm::reset_after_fork();
+        for (int j = 0; j <= i; ++j) {
+          close(to_child[j][1]);
+          close(from_child[j][0]);
+        }
+        int rc = run_subscriber(roles[i], to_child[i][0], from_child[i][1]);
+        if (rc != 0) fprintf(stderr, "subscriber %s failed rc=%d\n", roles[i], rc);
+        _exit(rc);
+      }
+      pids[i] = pid;
+      close(to_child[i][0]);
+      close(from_child[i][1]);
+      char rdy = 0;
+      check(read(from_child[i][0], &rdy, 1) == 1 && rdy == 'R', "carplay scope subscriber ready");
+    }
+    auto step_all = [&](char tag) {
+      for (int i = 0; i < 3; ++i) check(write(to_child[i][1], &tag, 1) == 1, "signal subscriber");
+      for (int i = 0; i < 3; ++i) {
+        char ack = 0;
+        check(read(from_child[i][0], &ack, 1) == 1 && ack == tag, "subscriber verified phase");
+      }
+    };
+
+    // Phase 1: CarPlay connects on cp_ip while default route stays cell1.
+    wifi::Report cp_r = make_report("Car", wifi::kSecWpa2Psk, 5180, cp_ip);
+    cp_r.ipv4_mask = cp_mask;
+    cp_r.carplay_peer = cp_peer;
+    cp_r.carplay_session = 900;
+    wifi::report(cp_r);
+    step_all('1');
+
+    // Phase 2: Default route cellular IP updates cell1 -> cell2 during CarPlay.
+    g_mock_en0_addr.store(cell2, std::memory_order_release);
+    wifi::report(cp_r);
+    step_all('2');
+
+    // Phase 3: ASSOCIATE emits scoped KEV_INET_NEW_ADDR for each audience.
+    check(!a80211_set(20, nullptr, 0).err, "ASSOCIATE during CarPlay");
+    step_all('3');
+
+    // Phase 4: CarPlay disconnects while cell2 stays default route.
+    wifi::Report after_r = make_report("Home", wifi::kSecWpa2Psk, 5180, cell2);
+    after_r.ipv4_mask = cell_mask;
+    wifi::report(after_r);
+    step_all('4');
+
+    for (int i = 0; i < 3; ++i) {
+      close(to_child[i][1]);
+      close(from_child[i][0]);
+      int st = 0;
+      check(waitpid(pids[i], &st, 0) == pids[i] && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+            "scoped CarPlay IPv4 subscriber exited cleanly");
+    }
+  }
+
   wifi::set_client_connected(false);
   g_carplay = false;
+  strcpy(g_exe_path, "/usr/sbin/wifid");
+  check(!wifi::control_plane(), "control_plane stays off when CarPlay is disabled");
   g_exe_path[0] = 0;
 }
 
@@ -1176,8 +1359,10 @@ void test_kev_filter_and_concurrency() {
     KevMsg msg{};
     check(!recv_kev(fd_bad_vendor, &msg, 30), "non-matching vendor gets no initial LINK_CHANGED");
     check(!recv_kev(fd_bad_sub, &msg, 30), "non-matching subclass gets no initial LINK_CHANGED");
-    check(recv_kev(fd_wild, &msg, 200) && msg.event_code == 4,
-          "wildcard vendor/subclass 802.11 filter gets initial LINK_CHANGED");
+    // The watcher may still be delivering the report's own events, which this filter takes too.
+    bool got = false;
+    while ((got = recv_kev(fd_wild, &msg, 200)) && msg.event_code != 4) {}
+    check(got, "wildcard vendor/subclass 802.11 filter gets initial LINK_CHANGED");
     for (int fd : {fd_bad_vendor, fd_bad_sub, fd_wild}) {
       wifi::on_fd_closed(fd);
       close(fd);
@@ -1222,6 +1407,35 @@ void test_kev_filter_and_concurrency() {
   reporter.join();
 }
 
+void test_idle_bssid_noise_suppressed() {
+  wifi::Report idle{};
+  idle.powered = 1;
+  idle.associated = 0;
+  idle.rssi = -52;
+  idle.frequency = 5180;
+  idle.link_speed = 866;
+  wifi::report(idle);
+
+  int fd = open_filtered_kev(6 /* KEV_IEEE80211_CLASS */, 1);
+  KevMsg ev{};
+  while (recv_kev(fd, &ev, 20)) {}
+
+  // Changing BSSID/frequency while remaining unassociated must not emit 802.11 link storms.
+  idle.frequency = 2462;
+  idle.bssid[0] = 0x02;
+  idle.bssid[1] = 0xd2;
+  idle.bssid[5] = 0x02;
+  wifi::report(idle);
+
+  idle.frequency = 5180;
+  memset(idle.bssid, 0, sizeof idle.bssid);
+  wifi::report(idle);
+
+  check(!recv_kev(fd, &ev, 80), "idle->idle BSSID/freq noise emits no 802.11 events");
+  wifi::on_fd_closed(fd);
+  close(fd);
+}
+
 }  // namespace
 
 int main() {
@@ -1236,6 +1450,7 @@ int main() {
   test_carplay();
   test_bad_guest_pointers();
   test_kev_filter_and_concurrency();
+  test_idle_bssid_noise_suppressed();
 
   if (g_failures) {
     fprintf(stderr, "wifitest: %d failure(s)\n", g_failures);

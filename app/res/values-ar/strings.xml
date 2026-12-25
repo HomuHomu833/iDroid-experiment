@@ -172,7 +172,7 @@
     <string name="share_failed">تعذّر تحميل iDroid Assistant</string>
     <string name="ipa_no_picker">لا يتوفر منتقي ملفات.</string>
     <string name="ipa_invalid_selection">تعذّرت قراءة التحديد. اختر ملف IPA محليًا.</string>
-    <string name="ipa_target">التثبيت في iOS</string>
+    <string name="ipa_target">تثبيت IPA عبر iDroid</string>
     <string name="ipa_not_ipa">اختر ملف IPA أو TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s ليس ملف IPA (ليس أرشيف ZIP).</string>
     <string name="ipa_no_payload">%1$s لا يحتوي على تطبيق (لا يوجد مجلد Payload).</string>

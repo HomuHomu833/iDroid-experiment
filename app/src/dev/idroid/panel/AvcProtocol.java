@@ -434,6 +434,20 @@ final class AvcProtocol {
         return (int) (pts / 1000);
     }
 
+    static int carPlayBitrate(int w, int h) {
+        long target = (long) w * h * 4L;
+        if (target < 2_500_000L) return 2_500_000;
+        if (target > 5_500_000L) return 5_500_000;
+        return (int) target;
+    }
+
+    static long nextCarPlayPtsUs(long lastPtsUs, long elapsedUs) {
+        long delta = elapsedUs;
+        if (delta < 1_000L) delta = 1_000L;
+        else if (delta > 250_000L) delta = 250_000L;
+        return lastPtsUs + delta;
+    }
+
     void checkReply(boolean outputEos, boolean decodeOrder) throws IOException {
         // 按解码顺序出帧时，空回复会让等待回调的播放器和等下一包的线程相互等待。
         if (decodeOrder && size != 0 && awaitingLatest())

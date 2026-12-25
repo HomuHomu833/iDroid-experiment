@@ -334,4 +334,30 @@ inline void fill_cpu_to_cluster(const Info& t, uint8_t* table, size_t len) {
   }
 }
 
+// What TPIDR_EL0 holds for a thread on `cpu`: the CPU's number in bits 0-11 and its cluster,
+// as in the commpage's map, from bit 12 (XNU osfmk/arm64/machine_machdep.h MACHDEP_TPIDR_*).
+inline uint64_t cpu_register(const Info& t, uint32_t cpu) {
+  uint8_t cluster[256];
+  fill_cpu_to_cluster(t, cluster, sizeof cluster);
+  return cpu | (cpu < sizeof cluster ? static_cast<uint64_t>(cluster[cpu]) << 12 : 0);
+}
+
+// The CPU the process's `n`th thread is told it runs on. Which one a thread is really on
+// cannot be read cheaply enough (every contended malloc asks): it takes a system call, and
+// rseq, which would keep it in memory, is not among the calls Android lets an app make. The
+// guest only spreads its threads by it, and a thread may be moved right after it asked, so a
+// number of its own serves a thread as well. The clusters alternate, also when one has fewer
+// CPUs and so gives its numbers out more often: malloc goes by the cluster, and threads that
+// run together and are all told the same one share its locks.
+inline uint32_t thread_cpu(const Info& t, uint32_t n) {
+  if (t.total < 1) return 0;
+  if (!t.heterogeneous) return n % static_cast<uint32_t>(t.total);
+  const bool on_p = n % 2 == 0;
+  uint32_t nth = n / 2 % static_cast<uint32_t>(on_p ? t.p_cpus : t.e_cpus);
+  for (int c = 0; c < t.total; ++c) {
+    if (CPU_ISSET(c, on_p ? &t.p_mask : &t.e_mask) && nth-- == 0) return static_cast<uint32_t>(c);
+  }
+  return 0;
+}
+
 }  // namespace idroid::cpu_topo

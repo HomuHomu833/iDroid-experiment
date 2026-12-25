@@ -171,6 +171,11 @@ final class HostPrivilege {
         }
     }
 
+    /** Whether Auto may use root without asking: root was authorized through it before. */
+    static boolean isAutoRootAuthorized() {
+        return autoRootAuthorized;
+    }
+
     private static void setAutoRootAuthorized(boolean authorized) {
         autoRootAuthorized = authorized;
         Context ctx = appContext;

@@ -53,6 +53,7 @@ add_executable(ikernel
   kernel/capture.cpp
   kernel/bsd_misc.cpp
   kernel/fileport.cpp
+  kernel/fsevents.cpp
   kernel/codesign.cpp
   kernel/mach.cpp
   kernel/mig.cpp

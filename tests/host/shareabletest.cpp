@@ -411,6 +411,10 @@ int main() {
       uint64_t ios_cage = 0;
       check(vm::map_anon(&ios_cage, 16ull << 30, 0, 1 /*ANYWHERE*/, PROT_NONE) == 3,
             "iOS non-heap map_anon keeps 16 GiB cap (KERN_NO_SPACE)");
+      uint64_t ios_tcmalloc = 0;
+      check(vm::map_anon(&ios_tcmalloc, 64ull << 20, (32ull << 30) - 1,
+                         1 /*ANYWHERE*/ | (53u << 24), PROT_NONE) == 3,
+            "iOS heap-tagged 32 GiB-aligned map_anon stays confined (KERN_NO_SPACE)");
     }
 
     // On macOS (192 GiB guest VA), non-heap map_anon uses [kHeapRangeHi, kGuestHiMac) for large
@@ -460,12 +464,60 @@ int main() {
       ok = ok && kr4 == 0 && heap_a >= vm::kHeapRangeLo && heap_a + vm::kPage <= vm::kHeapRangeHi;
       if (kr4 == 0) vm::deallocate(heap_a, vm::kPage);
       vm::mark(vm::kGuestLo, vm::kDefaultRangeEnd - vm::kGuestLo, false);
+
+      // Heap-tagged reservations that can never fit in [kHeapRangeLo, kHeapRangeHi) because of
+      // alignment or size (e.g. Bun's 32 GiB-aligned VM_MEMORY_TCMALLOC MarkedBlockCage) use
+      // [kHeapRangeHi, kGuestHiMac), while requests that can fit remain strictly confined.
+      const uint64_t mask32g = (32 * kGiB) - 1;
+      uint64_t bun_min = 0;
+      const int kr5 = vm::map_anon(&bun_min, 64ull << 20, mask32g,
+                                   1 /*ANYWHERE*/ | (53u << 24), PROT_NONE);
+      ok = ok && kr5 == 0 && (bun_min & mask32g) == 0 && bun_min >= vm::kHeapRangeHi &&
+           bun_min + (64ull << 20) <= vm::kGuestHiMac &&
+           !(bun_min < vm::kNestingEnd && bun_min + (64ull << 20) > vm::kNestingStart);
+      if (kr5 == 0) vm::deallocate(bun_min, 64ull << 20);
+
+      uint64_t bun_full = 0;
+      const int kr6 = vm::map_anon(&bun_full, 32 * kGiB, mask32g,
+                                   1 /*ANYWHERE*/ | (53u << 24), PROT_NONE);
+      ok = ok && kr6 == 0 && (bun_full & mask32g) == 0 && bun_full >= vm::kHeapRangeHi &&
+           bun_full + 32 * kGiB <= vm::kGuestHiMac &&
+           !(bun_full < vm::kNestingEnd && bun_full + 32 * kGiB > vm::kNestingStart);
+      if (kr6 == 0) vm::deallocate(bun_full, 32 * kGiB);
+
+      uint64_t heap_16g = 0;
+      const int kr7 = vm::map_anon(&heap_16g, 16 * kGiB, 0,
+                                   1 /*ANYWHERE*/ | (53u << 24), PROT_NONE);
+      ok = ok && kr7 == 0 && heap_16g >= vm::kHeapRangeHi &&
+           heap_16g + 16 * kGiB <= vm::kGuestHiMac &&
+           !(heap_16g < vm::kNestingEnd && heap_16g + 16 * kGiB > vm::kNestingStart);
+      if (kr7 == 0) vm::deallocate(heap_16g, 16 * kGiB);
+
+      // 8 GiB-aligned 64 MiB fits inside [kHeapRangeLo, kHeapRangeHi) at 0x600000000.
+      const uint64_t mask8g = (8 * kGiB) - 1;
+      uint64_t heap_8g = 0;
+      const int kr8 = vm::map_anon(&heap_8g, 64ull << 20, mask8g,
+                                   1 /*ANYWHERE*/ | (53u << 24), PROT_NONE);
+      ok = ok && kr8 == 0 && (heap_8g & mask8g) == 0 && heap_8g >= vm::kHeapRangeLo &&
+           heap_8g + (64ull << 20) <= vm::kHeapRangeHi;
+      if (kr8 == 0) vm::deallocate(heap_8g, 64ull << 20);
+
+      // Small heap-tagged requests still fail with KERN_NO_SPACE when the heap range is full.
+      vm::mark(vm::kHeapRangeLo, vm::kHeapRangeHi - vm::kHeapRangeLo, true);
+      uint64_t heap_full = 0;
+      const int kr9 = vm::map_anon(&heap_full, vm::kPage, 0,
+                                   1 /*ANYWHERE*/ | (53u << 24), PROT_READ | PROT_WRITE);
+      ok = ok && kr9 == 3;
+      vm::mark(vm::kHeapRangeLo, vm::kHeapRangeHi - vm::kHeapRangeLo, false);
+
       if (!ok) {
         fprintf(stderr,
-                "mac_child: guest_hi=%#llx kr1=%d cage=%#llx kr2=%d aligned4g=%#llx kr3=%d spill=%#llx kr4=%d heap_a=%#llx\n",
+                "mac_child: guest_hi=%#llx kr1=%d cage=%#llx kr2=%d aligned4g=%#llx kr3=%d spill=%#llx kr4=%d heap_a=%#llx kr5=%d bun_min=%#llx kr6=%d bun_full=%#llx kr7=%d heap_16g=%#llx kr8=%d heap_8g=%#llx kr9=%d\n",
                 (unsigned long long)vm::guest_hi(), kr1, (unsigned long long)mac_cage, kr2,
                 (unsigned long long)aligned4g, kr3, (unsigned long long)spill, kr4,
-                (unsigned long long)heap_a);
+                (unsigned long long)heap_a, kr5, (unsigned long long)bun_min, kr6,
+                (unsigned long long)bun_full, kr7, (unsigned long long)heap_16g, kr8,
+                (unsigned long long)heap_8g, kr9);
       }
 
       _exit(ok ? 0 : 1);

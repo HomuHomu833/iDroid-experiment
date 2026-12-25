@@ -33,10 +33,33 @@ func receiveFirmwareFD(path string) (*os.File, error) {
 	}
 	b, control := make([]byte, 1), make([]byte, syscall.CmsgSpace(4)*4)
 	n, oobn, flags, _, err := c.ReadMsgUnix(b, control)
+	return parseFirmwareFD(n, b, control[:oobn], flags, err)
+}
+
+func closeControlFDs(control []byte) {
+	msgs, err := syscall.ParseSocketControlMessage(control)
 	if err != nil {
-		return nil, err
+		return
 	}
-	msgs, err := syscall.ParseSocketControlMessage(control[:oobn])
+	for _, m := range msgs {
+		if m.Header.Level == syscall.SOL_SOCKET && m.Header.Type == syscall.SCM_RIGHTS {
+			if rights, err := syscall.ParseUnixRights(&m); err == nil {
+				for _, fd := range rights {
+					syscall.Close(fd)
+				}
+			}
+		}
+	}
+}
+
+func parseFirmwareFD(n int, b, control []byte, flags int, readErr error) (*os.File, error) {
+	if readErr != nil {
+		if len(control) > 0 {
+			closeControlFDs(control)
+		}
+		return nil, readErr
+	}
+	msgs, err := syscall.ParseSocketControlMessage(control)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +76,7 @@ func receiveFirmwareFD(path string) (*os.File, error) {
 			fds = append(fds, rights...)
 		}
 	}
-	if n != 1 || b[0] != 1 || flags&syscall.MSG_CTRUNC != 0 || len(fds) != 1 {
+	if n != 1 || len(b) < 1 || b[0] != 1 || flags&syscall.MSG_CTRUNC != 0 || len(fds) != 1 || fds[0] < 0 {
 		for _, fd := range fds {
 			syscall.Close(fd)
 		}

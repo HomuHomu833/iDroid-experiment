@@ -82,7 +82,7 @@ final class BluetoothRfcomm {
     private static final int MAX_PENDING = 65536;
     private final Factory factory;
     private final Sender output;
-    private boolean control, sentStatus, ready;
+    private boolean control, sentStatus, ready, closingPort;
     private int frameSize, credits;
     private Port port;
 
@@ -112,8 +112,13 @@ final class BluetoothRfcomm {
                 return;
             }
             sendStatus();
+        } else if (client == Client.CLOSED && (dlci == channel || dlci == 0) && port == null) {
+            // Delayed UA after our DISC(channel) or during multiplexer teardown:
+            // ignore instead of aborting the L2CAP/ACL link.
+            closingPort = false;
         } else {
             require(dlci == channel && port == null); // response to our DISC
+            closingPort = false;
         }
     }
 
@@ -171,6 +176,7 @@ final class BluetoothRfcomm {
             if (port != this) return; // duplicate EOF or a previous connection
             if (accessory == null) throw new IOException("RFCOMM port still opening");
             closePort();
+            closingPort = true;
             BluetoothRfcomm.this.send(channel, DISC);
         }
 
@@ -199,6 +205,7 @@ final class BluetoothRfcomm {
         port = next;
         try {
             next.accessory = factory.open(next);
+            if (next.accessory != null) closingPort = false;
             return next.accessory != null;
         } catch (IOException unavailable) {
             return false;
@@ -222,6 +229,7 @@ final class BluetoothRfcomm {
     void close() {
         control = false;
         closePort();
+        closingPort = false;
         client = null;
         channel = 2;
     }
@@ -245,8 +253,21 @@ final class BluetoothRfcomm {
                 send(0, UIH, (byte) 0x81, (byte) 17, (byte) channel, (byte) 0xe0, data[4],
                         (byte) 0, (byte) frameSize, (byte) 0, (byte) 0, (byte) 7);
             }
-        } else if (type == 0xe3 || type == 0xe1) { // MSC and its response
-            require(port != null && data.length == 4 && (data[2] & 255) == (channel << 2 | 3));
+        } else if (type == 0xe3 || type == 0xe1) { // MSC and its response (4 bytes, or 5 bytes with break signal)
+            if (port == null && (client == Client.CLOSED || closingPort)
+                    && (data.length == 4 || data.length == 5)
+                    && (data[2] & 255) == (channel << 2 | 3)) {
+                // In-flight modem status arriving while our DISC(channel) is on the wire
+                // (in either client or responder role): reply to a command and ignore a
+                // late response instead of tearing down ACL.
+                if (type == 0xe3) {
+                    data[0] = (byte) 0xe1;
+                    send(0, UIH, data);
+                }
+                return;
+            }
+            require(port != null && (data.length == 4 || data.length == 5)
+                    && (data[2] & 255) == (channel << 2 | 3));
             if (type == 0xe3) {
                 data[0] = (byte) 0xe1;
                 send(0, UIH, data);
@@ -277,7 +298,10 @@ final class BluetoothRfcomm {
         if (reply) {
             require(size == 0 && (dlci == 0 || dlci == channel));
             if (type == UA) acknowledged(dlci);
-            else closePort();
+            else {
+                closePort();
+                if (dlci == channel) closingPort = false;
+            }
             return;
         }
         if (type == SABM || type == DISC) {

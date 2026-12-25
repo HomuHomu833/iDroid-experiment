@@ -17,6 +17,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
   name=$(basename "${src%.*}")
   extra=
   case "$name" in
+    avcpreset) extra="-framework AVFoundation -framework CoreMedia" ;;
     bootfixes) extra="-lobjc" ;;
     network) extra="-framework Network" ;;
     motionattitude) extra="-framework UIKit -framework CoreMotion -framework CoreLocation" ;;

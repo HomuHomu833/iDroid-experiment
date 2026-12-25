@@ -26,4 +26,26 @@
     <string name="nav_pin">화면 고정(Android 제스처 차단)</string>
     <string name="nav_unpin">화면 고정 해제</string>
     <string name="nav_pin_unavailable">먼저 Android 보안 설정에서 앱 고정을 켜세요</string>
+    <string name="companion_alarms">새 Apple Watch 알람 동기화</string>
+    <string name="companion_alarms_detail">두 시스템을 다시 시작하고 양쪽 알람 목록을 여세요. 연결된 동안 새로운 일회성 알람의 시간, 스위치 및 삭제가 동기화됩니다. 첫 1분 동안 한쪽을 끄면 양쪽이 꺼질 수 있습니다. 다시 알림은 각 기기에 유지됩니다. 연결이 끊긴 뒤에도 양쪽이 울릴 수 있습니다.</string>
+    <string name="companion_auto_float">iPhone과 함께 Apple Watch 열기</string>
+    <string name="companion_auto_float_detail">iPhone이 시작될 때 시계를 플로팅 창으로 엽니다. 두 시스템을 동시에 실행하면 메모리와 배터리를 더 많이 사용합니다.</string>
+    <string name="companion_connecting">디스플레이 확인 중…</string>
+    <string name="companion_crown">Digital Crown 누르기</string>
+    <string name="companion_failed">연동 Apple Watch를 시작할 수 없습니다. iPhone이 실행 중이고 watchOS가 설정되어 있는지 확인하세요.</string>
+    <string name="companion_home">홈 화면으로 이동</string>
+    <string name="companion_off">디스플레이 꺼짐</string>
+    <string name="companion_on">디스플레이 켜짐</string>
+    <string name="companion_open">Apple Watch 열기</string>
+    <string name="companion_pip">플로팅</string>
+    <string name="companion_pip_failed">화면 속 화면(PiP)을 사용할 수 없습니다. Android에서 iDroid 권한을 확인하세요.</string>
+    <string name="companion_received">원격 패널이 버튼 입력을 수신했습니다. %1$s.</string>
+    <string name="companion_refresh">새로 고침</string>
+    <string name="companion_remote">원격 제어</string>
+    <string name="companion_restart">iPhone을 다시 시작하고 Apple Watch를 끌까요? 먼저 두 기기에서 작업 내용을 저장하세요.</string>
+    <string name="companion_return">iPhone</string>
+    <string name="companion_sending">다른 기기 대기 중…</string>
+    <string name="companion_switch">시스템을 전환하면 iPhone과 Apple Watch가 모두 꺼집니다. 먼저 두 기기에서 작업 내용을 저장하세요. 펌웨어가 없는 시스템은 다운로드합니다.</string>
+    <string name="companion_unavailable">연결되지 않았습니다. 먼저 두 시스템을 모두 여세요.</string>
+    <string name="companion_unconfirmed">버튼 입력이 확인되지 않았습니다. 다시 시도하기 전에 다른 기기를 확인하세요.</string>
 </resources>

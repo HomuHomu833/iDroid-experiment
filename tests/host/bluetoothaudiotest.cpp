@@ -5,6 +5,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -204,6 +205,189 @@ static Id round_trip(int controller, Id provider, Id previous, int pid) {
   return instance;
 }
 
+static void stage_tx(uint8_t* mem, unsigned slot, uint32_t len, uint32_t tag) {
+  auto* ring = mem + get<uint64_t>(mem, 368);
+  auto* desc = ring + get<uint64_t>(ring, 56);
+  unsigned index = get<unsigned>(desc, 8 * slot);
+  auto* md = ring + get<uint64_t>(ring, 48) + index * get<uint16_t>(ring, 24);
+  auto* buf = ring + get<uint64_t>(ring, 32) + get<unsigned>(md, 68) * get<unsigned>(ring, 16);
+  put(buf, 0, tag);
+  put(md, 32, len);
+  put(md, 80, 0u);
+  put(md, 84, len);
+}
+
+static void check_partial_sync(int controller, Id provider, Id previous, int pid) {
+  Id instance{};
+  assert(invoke(server, B___nexus_create, controller, ptr(&provider), 16, ptr(&instance), 16) == 0);
+  assert(instance != previous && instance != Id{});
+  Id keys[2]{{3}, {4}};
+  for (unsigned i = 0; i < 2; ++i) {
+    uint8_t binding[56]{};
+    put(binding, 0, instance);
+    put(binding, 16, uint16_t(i));
+    put(binding, 20, 4u);
+    put(binding, 40, ptr(&keys[i]));
+    put(binding, 48, 16u);
+    assert(invoke(server, B___nexus_set_opt, controller, 21, ptr(binding), 56) == 0);
+  }
+  int sfd = connect(server, 1, instance, keys[1]);
+  assert(sfd >= 0);
+  int small_buf = 8192;
+  setsockopt(sfd, SOL_SOCKET, SO_RCVBUF, &small_buf, sizeof small_buf);
+  uint8_t* smem = rings(server, sfd);
+  int gate[2];
+  assert(pipe(gate) == 0);
+  int task = ipc::task_create_for_spawn(pid, ipc::current_task());
+  assert(task >= 0);
+  fileport::before_fork();
+  pid_t child = fork();
+  if (!child) audio::reset_after_fork();
+  fileport::after_fork(child == 0);
+  assert(child >= 0);
+  if (!child) {
+    close(gate[0]);
+    drop(sfd);
+    drop(controller);
+    ipc::become_task(task);
+    int cfd = connect(client, 0, instance, keys[0]);
+    assert(cfd >= 0);
+    setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, &small_buf, sizeof small_buf);
+    uint8_t* cmem = rings(client, cfd);
+    // Queue 2 TX slots: slot 0 valid, slot 1 invalid length -> partial TX must flush cursor.
+    auto* tx = cmem + get<uint64_t>(cmem, 368);
+    unsigned slots = get<unsigned>(tx, 12);
+    unsigned head = get<unsigned>(tx, 0);
+    assert(head == 0 && slots == 8);
+    stage_tx(cmem, 0, 4u, 0x11111111u);
+    stage_tx(cmem, 1, 2049u, 0x22222222u);
+    put(tx, 0, 2u);
+    assert(invoke(client, B___channel_sync, cfd, 0) == -d::EINVAL_);
+    assert(get<unsigned>(tx, 4) == 0u && get<unsigned>(tx, 8) == 1u);
+    stage_tx(cmem, 1, 4u, 0x22222222u);
+    assert(invoke(client, B___channel_sync, cfd, 0) == 0);
+    assert(get<unsigned>(tx, 4) == 1u && get<unsigned>(tx, 8) == 2u);
+    // Let the server verify those two packets arrived once each, then stop reading.
+    uint8_t done = 1;
+    assert(write(gate[1], &done, 1) == 1);
+    // Exercise backpressure: fill the seqpacket buffer until EAGAIN and verify cursor
+    // advances by the exact number of packets transmitted before EAGAIN.
+    unsigned cur = 2u, sent = 0;
+    bool hit_eagain = false;
+    for (unsigned round = 0; round < 2048; ++round) {
+      unsigned s0 = cur % slots, s1 = (cur + 1) % slots;
+      stage_tx(cmem, s0, 2048u, 0xA0000000u + sent);
+      stage_tx(cmem, s1, 2048u, 0xA0000000u + sent + 1);
+      put(tx, 0, (cur + 2) % slots);
+      int rc = invoke(client, B___channel_sync, cfd, 0);
+      unsigned ktail = get<unsigned>(tx, 8);
+      unsigned moved = (ktail + slots - cur) % slots;
+      assert(get<unsigned>(tx, 4) == (ktail + slots - 1) % slots);
+      if (rc == 0) {
+        assert(moved == 2);
+        sent += 2;
+        cur = ktail;
+        continue;
+      }
+      assert(rc == -d::EAGAIN_);
+      assert(moved <= 1);
+      sent += moved;
+      cur = ktail;
+      hit_eagain = true;
+      break;
+    }
+    assert(hit_eagain && sent > 0);
+    // Tell the server how many packets our TX cursor reports transmitted, then stop sending.
+    uint32_t tx_sent = sent;
+    assert(write(gate[1], &tx_sent, sizeof tx_sent) == sizeof tx_sent);
+    close(gate[1]);
+    pollfd p{cfd, POLLIN | POLLHUP, 0};
+    assert(poll(&p, 1, 3000) == 1 && (p.revents & POLLIN));
+    // Give the server's close() a moment to pair with the queued packet in one sync(1).
+    for (int i = 0; i < 100; ++i) {
+      pollfd h{cfd, POLLHUP, 0};
+      if (poll(&h, 1, 5) > 0 && (h.revents & POLLHUP)) break;
+    }
+    auto* rx = cmem + get<uint64_t>(cmem, 384);
+    assert(invoke(client, B___channel_sync, cfd, 1) == -d::EPIPE_);
+    assert(get<unsigned>(rx, 4) == 1u && get<unsigned>(rx, 8) == 0u);
+    auto* rdesc = rx + get<uint64_t>(rx, 56);
+    unsigned ridx = get<unsigned>(rdesc, 0);
+    auto* rmd = rx + get<uint64_t>(rx, 48) + ridx * get<uint16_t>(rx, 24);
+    auto* rbuf = rx + get<uint64_t>(rx, 32) + get<unsigned>(rmd, 68) * get<unsigned>(rx, 16);
+    assert(get<unsigned>(rmd, 32) == 4u && get<unsigned>(rbuf, 0) == 0x33333333u);
+    // Releasing the received slot must also advance ktail even when recv hits EPIPE.
+    put(rx, 0, 1u);
+    assert(invoke(client, B___channel_sync, cfd, 1) == -d::EPIPE_);
+    assert(get<unsigned>(rx, 4) == 1u && get<unsigned>(rx, 8) == 1u);
+    drop(cfd);
+    _exit(0);
+  }
+  close(gate[1]);
+  uint8_t step = 0;
+  assert(read(gate[0], &step, 1) == 1);
+  // Drain the first two packets and confirm slot 0 was not duplicated on retry.
+  auto* srx = smem + get<uint64_t>(smem, 384);
+  unsigned sslots = get<unsigned>(srx, 12);
+  unsigned sread = 0;
+  uint32_t expected[2] = {0x11111111u, 0x22222222u};
+  while (sread < 2) {
+    pollfd p{sfd, POLLIN, 0};
+    assert(poll(&p, 1, 3000) == 1);
+    assert(invoke(server, B___channel_sync, sfd, 1) == 0);
+    unsigned rhead = get<unsigned>(srx, 0), khead = get<unsigned>(srx, 4);
+    while (rhead != khead && sread < 2) {
+      auto* sdesc = srx + get<uint64_t>(srx, 56);
+      unsigned idx = get<unsigned>(sdesc, 8 * rhead);
+      auto* smd = srx + get<uint64_t>(srx, 48) + idx * get<uint16_t>(srx, 24);
+      auto* sbuf = srx + get<uint64_t>(srx, 32) + get<unsigned>(smd, 68) * get<unsigned>(srx, 16);
+      assert(get<unsigned>(smd, 32) == 4u && get<unsigned>(sbuf, 0) == expected[sread]);
+      rhead = (rhead + 1) % sslots;
+      ++sread;
+    }
+    put(srx, 0, rhead);
+    assert(invoke(server, B___channel_sync, sfd, 1) == 0);
+  }
+  // Wait until the child fills the socket buffer, then drain every queued packet and
+  // confirm the server received the exact count the child's TX cursor reported. Draining
+  // also empties sfd's receive queue so drop(sfd) sends clean EOF rather than ECONNRESET.
+  uint32_t expected_sent = 0;
+  assert(read(gate[0], &expected_sent, sizeof expected_sent) == sizeof expected_sent);
+  close(gate[0]);
+  unsigned drained = 0;
+  for (;;) {
+    assert(invoke(server, B___channel_sync, sfd, 1) == 0);
+    unsigned rhead = get<unsigned>(srx, 0), khead = get<unsigned>(srx, 4);
+    if (rhead == khead) {
+      pollfd p{sfd, POLLIN, 0};
+      int wait_ms = drained < expected_sent ? 3000 : 20;
+      int pr = poll(&p, 1, wait_ms);
+      if (pr == 0) break;
+      assert(pr == 1 && (p.revents & POLLIN));
+      continue;
+    }
+    while (rhead != khead) {
+      auto* sdesc = srx + get<uint64_t>(srx, 56);
+      unsigned idx = get<unsigned>(sdesc, 8 * rhead);
+      auto* smd = srx + get<uint64_t>(srx, 48) + idx * get<uint16_t>(srx, 24);
+      auto* sbuf = srx + get<uint64_t>(srx, 32) + get<unsigned>(smd, 68) * get<unsigned>(srx, 16);
+      assert(get<unsigned>(smd, 32) == 2048u && get<unsigned>(sbuf, 0) == 0xA0000000u + drained);
+      rhead = (rhead + 1) % sslots;
+      ++drained;
+    }
+    put(srx, 0, rhead);
+  }
+  assert(drained == expected_sent);
+  auto* stx = smem + get<uint64_t>(smem, 368);
+  stage_tx(smem, 0, 4u, 0x33333333u);
+  put(stx, 0, 1u);
+  assert(invoke(server, B___channel_sync, sfd, 0) == 0);
+  drop(sfd);
+  int status = 0;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  assert(invoke(server, B___nexus_destroy, controller, ptr(&instance), 16) == 0);
+}
+
 int main() {
   rlimit was, now;
   assert(fileport::raise_open_files(was, now));
@@ -230,7 +414,8 @@ int main() {
          == -d::EBADF_);
   assert(invoke(server, B___nexus_register, controller, ptr(reg), sizeof reg, ptr(&provider), 16) == 0);
   Id first = round_trip(controller, provider, {}, 101);
-  round_trip(controller, provider, first, 102);
+  Id second = round_trip(controller, provider, first, 102);
+  check_partial_sync(controller, provider, second, 103);
   assert(invoke(server, B___nexus_deregister, controller, ptr(&provider), 16) == 0);
   drop(controller);
   assert(invoke(server, B___nexus_register, controller, ptr(reg), sizeof reg, ptr(&provider), 16)

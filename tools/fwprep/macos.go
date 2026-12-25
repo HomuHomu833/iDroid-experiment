@@ -1510,11 +1510,20 @@ func pruneMacLaunchDir(root, relDir string, core map[string]bool, reabsorbDisabl
 			if reabsorbDisabled {
 				// Re-absorb any plists moved to LaunchAgents.disabled by an earlier build.
 				dis := dir + ".disabled"
-				if disEntries, derr := os.ReadDir(dis); derr == nil {
-					for _, e := range disEntries {
-						_ = os.Rename(filepath.Join(dis, e.Name()), filepath.Join(dir, e.Name()))
+				entries, err := os.ReadDir(dis)
+				if err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				if err == nil {
+					// Leave unmoved jobs for a retry before taking the .orig snapshot.
+					for _, e := range entries {
+						if err := os.Rename(filepath.Join(dis, e.Name()), filepath.Join(dir, e.Name())); err != nil {
+							return err
+						}
 					}
-					_ = os.RemoveAll(dis)
+					if err := os.Remove(dis); err != nil {
+						return err
+					}
 				}
 			}
 			if err := os.Rename(dir, orig); err != nil {
@@ -2144,7 +2153,38 @@ func ensureMacFramebufferPrefs(root string) error {
 		}
 		_ = os.Chmod(dst, 0o644)
 	}
-	return nil
+	return ensureMacLinearWindowServerSurfaces(root)
+}
+
+// iDroid normalizes compressed IOSurface formats to linear storage. If
+// WindowServer expects compressed display pages it can reject the returned
+// format and clear a page before each composite. Set the default in the
+// WindowServer domain, which is distinct from the lowercase framebuffer plist.
+func ensureMacLinearWindowServerSurfaces(root string) error {
+	const key = "CAEnableIOSurfaceCompression"
+	path := filepath.Join(root, "Library/Preferences/com.apple.WindowServer.plist")
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var prefs map[string]any
+		if _, err := plist.Unmarshal(raw, &prefs); err != nil {
+			return fmt.Errorf("decode %s: %w", path, err)
+		}
+		if _, set := prefs[key]; set {
+			return nil
+		}
+		return mergePlist(path, map[string]any{key: false})
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := plist.Marshal(map[string]any{key: false}, plist.BinaryFormat)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data)
 }
 
 // macIdentityPanel reads the panel geometry from the root's identity file.
@@ -2464,21 +2504,21 @@ func preferMacLoginJPEG(root string) error {
 	return os.Rename(heic, backup)
 }
 
-// Photos and photolibraryd both link Data/Pictures to ~/Pictures. A dangling
-// link prevents the default library from being created and the Photos widget
-// exits before providing a timeline. Leave existing entries, including links,
-// alone. Photos itself owns the library inside the directory.
-func ensureMacPictures(root string) error {
+// Photos needs a real Pictures directory for its library. Foundation uses
+// ~/.Trash when resolving the home volume's Trash. Prepare both before login
+// and leave existing entries, including links, alone.
+func ensureMacHomeDirectories(root string) error {
 	r, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	err = r.Mkdir(filepath.Join("Users", macDefaultUser, "Pictures"), 0o700)
-	if os.IsExist(err) {
-		return nil
+	for _, name := range []string{"Pictures", ".Trash"} {
+		if err := r.Mkdir(filepath.Join("Users", macDefaultUser, name), 0o700); err != nil && !os.IsExist(err) {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // prepareMacOSData initializes a macOS root extracted from an IPSW so it boots directly to the
@@ -2541,7 +2581,7 @@ func prepareMacOSData(root string) error {
 			return err
 		}
 	}
-	if err := ensureMacPictures(root); err != nil {
+	if err := ensureMacHomeDirectories(root); err != nil {
 		return err
 	}
 	if _, err := ensureDeviceIdentity(root); err != nil {

@@ -42,6 +42,30 @@ class PanelArgumentsTest(unittest.TestCase):
             panel.main(["listen", "out.wav", "1.25"])
             listen.assert_called_once_with("out.wav", 1.25)
 
+    def test_hold_rejects_invalid_duration(self):
+        for duration in ("0", "-1", "1.2.3", "1..5", "nan", "inf", "abc"):
+            with self.subTest(duration=duration), patch.object(panel, "touch") as touch:
+                with patch.object(panel.socket, "create_connection"), patch.object(panel, "Frames") as frames:
+                    frames.return_value.cond = threading.Condition()
+                    with self.assertRaises(SystemExit) as caught:
+                        panel.main(["hold", "0.5", "0.5", duration])
+                self.assertEqual(caught.exception.code, panel.__doc__)
+                touch.assert_not_called()
+
+    def test_hold_keeps_default_and_given_duration(self):
+        for argv, seconds in ((["hold", "0.5", "0.25"], 0.6),
+                              (["hold", "0.5", "0.25", "1.2"], 1.2),
+                              (["hold", "0.5", "0.25", ".5"], 0.5)):
+            with self.subTest(argv=argv), patch.object(panel, "touch") as touch, patch.object(
+                panel.socket, "create_connection"
+            ), patch.object(panel, "Frames") as frames, patch.object(panel.time, "sleep") as sleep:
+                frames.return_value.cond = threading.Condition()
+                panel.main(list(argv))
+                self.assertEqual(touch.call_count, 2)
+                self.assertEqual(touch.call_args_list[0].args[1:], (0, 0.5, 0.25))
+                self.assertEqual(touch.call_args_list[1].args[1:], (2, 0.5, 0.25))
+                self.assertEqual(sleep.call_args_list[0].args, (seconds,))
+
     def test_swipe_rejects_invalid_duration(self):
         for duration in ("1.2.3", "1..5"):
             with self.subTest(duration=duration), patch.object(panel, "touch") as touch:

@@ -21,4 +21,9 @@
     <string name="settings_dynamic_island_activities">May Live Activities</string>
     <string name="settings_dynamic_island_always">Palagi</string>
     <string name="settings_dynamic_island_detail">Ipinapakita ng iOS ang sarili nitong Dynamic Island kung saan may notch ang iPhone 14, na naka-size ayon sa interface. Sa May Live Activities, lalabas lamang ang island habang may tumatakbo; sa Palagi, ipinapakita rin ang pill nito kapag walang ginagawa, tulad ng sa iPhone. Malalapat sa susunod na pag-boot ng iPhone.</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt para sa mga app na natatakpan ng keyboard</string>
+    <string name="phone_immersive">Immersive</string>
+    <string name="phone_immersive_detail">Nagbibigay ng mas maraming patayong espasyo para sa layout ng iPhone sa mga teleponong mas mahaba sa 21:9, hanggang 22.5:9, upang mapanatili ang hugis ng larawan at mapuno ang screen nang walang itim na border. Nananatiling 390 × 844 pt ang preset ng iPhone 14 kaya maaari pa ring magkaroon ng border. Magkakabisa sa susunod na boot ng iPhone. Naka-center pa rin sa 1:1 ang pixel-perfect na display.</string>
+    <string name="settings_lock_screen">Lock Screen</string>
+    <string name="settings_lock_screen_detail">Nila-lock ang iOS kapag umalis ka sa iDroid o namatay ang screen ng Android, at gumigising sa sarili nitong Lock Screen pagbalik mo. Mag-swipe pataas upang i-unlock. Walang guest passcode kaya hindi ito proteksiyon; ang lock ng Android ang proteksiyon. I-restart ang iOS pagkatapos i-on o i-off ito.</string>
 </resources>

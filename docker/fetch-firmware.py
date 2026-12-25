@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import sys
+import tempfile
 import time
 import urllib.request
 import zlib
@@ -282,15 +283,20 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
         if len(data) != m["usize"] or (zlib.crc32(data) & 0xFFFFFFFF) != m["crc"]:
             os.remove(part)
             raise RuntimeError(f"{m['basename']}: CRC/size mismatch after inflate")
-        with open(part, "wb") as f:
-            f.write(data)
+        # A restart resumes .part at a compressed byte offset. Keep it intact
+        # until the inflated member has been written and published.
+        with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+            inflated = os.path.join(stage, m["basename"])
+            with open(inflated, "wb") as f:
+                f.write(data)
+            os.replace(inflated, whole)
+        os.remove(part)
     else:
         got_crc = file_crc32(part)
         if got_crc != m["crc"]:
             os.remove(part)
             raise RuntimeError(f"{m['basename']}: CRC mismatch (got {got_crc:#x}, want {m['crc']:#x})")
-
-    os.replace(part, whole)
+        os.replace(part, whole)
     print(f"[fetch] ready: {m['basename']}", flush=True)
 
 

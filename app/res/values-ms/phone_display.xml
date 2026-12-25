@@ -21,4 +21,9 @@
     <string name="settings_dynamic_island_activities">Dengan Live Activities</string>
     <string name="settings_dynamic_island_always">Sentiasa</string>
     <string name="settings_dynamic_island_detail">iOS memaparkan Dynamic Island sendiri di tempat takuk iPhone 14, bersaiz mengikut antara muka. Dengan Live Activities, island hanya muncul semasa satu aktiviti berjalan; Sentiasa turut memaparkan bentuk pilnya semasa melahu, seperti pada iPhone. Berkuat kuasa pada but iPhone seterusnya.</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt untuk apl bertindih papan kekunci</string>
+    <string name="phone_immersive">Imersif</string>
+    <string name="phone_immersive_detail">Memberi lebih ruang menegak kepada reka letak iPhone pada telefon yang lebih panjang daripada 21:9, sehingga 22.5:9, supaya gambar mengekalkan bentuknya dan memenuhi skrin tanpa bar hitam. Pratetap iPhone 14 kekal 390 × 844 pt jadi bar hitam masih mungkin kelihatan. Berkuat kuasa pada but iPhone seterusnya. Paparan tepat piksel kekal memusatkan gambar pada 1:1.</string>
+    <string name="settings_lock_screen">Skrin Kunci</string>
+    <string name="settings_lock_screen_detail">Mengunci iOS apabila anda meninggalkan iDroid atau skrin Android dimatikan, dan bangun ke Skrin Kunci iOS apabila anda kembali. Leret ke atas untuk membuka kunci. Tiada kod laluan tetamu jadi ini bukan perlindungan; kunci Android yang melindungi. Mulakan semula iOS selepas menghidupkan atau mematikan ini.</string>
 </resources>

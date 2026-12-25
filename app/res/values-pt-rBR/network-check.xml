@@ -1,0 +1,30 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="net_lan">Rede local</string>
+    <string name="net_lan_on">Permitido · Gerencie o acesso nas configurações do Android</string>
+    <string name="net_lan_off">Permitir que apps do convidado se conectem a dispositivos na sua rede local</string>
+    <string name="net_check">Diagnóstico de rede</string>
+    <string name="net_check_detail">Verificar conectividade do Android, DNS do convidado e HTTPS</string>
+    <string name="net_host">Android · %s</string>
+    <string name="net_validated">Internet verificada</string>
+    <string name="net_unverified">Internet não verificada</string>
+    <string name="net_unknown">Status desconhecido</string>
+    <string name="net_offline">Nenhuma rede ativa</string>
+    <string name="net_consent">Rede do convidado ainda não testada. Executar um teste em %1$s? Ele verificará a interface, resolverá example.com e enviará uma solicitação HTTPS HEAD para https://example.com/ sem cookies, credenciais ou arquivos. O site pode ver seu endereço IP público.</string>
+    <string name="net_run">Executar teste</string>
+    <string name="net_not_running">Convidado não testado. Inicie o sistema selecionado e tente novamente.</string>
+    <string name="net_unavailable">Nenhum resultado do convidado. Verifique se o convidado está executando a versão atual do assistente do iDroid.</string>
+    <string name="net_in_progress">Verificando %s…</string>
+    <string name="net_busy">Um teste anterior ainda está em execução em %s. Tente novamente mais tarde.</string>
+    <string name="net_previous">Teste anterior\n\n%s</string>
+    <string name="net_report">%1$s · example.com\nInterface (en0 IPv4) · %2$s\nDNS · %3$s\nHTTPS · %4$s</string>
+    <string name="net_ok">Aprovado</string>
+    <string name="net_failed">Falhou</string>
+    <string name="net_timeout">Tempo esgotado</string>
+    <string name="net_skipped">Não testado</string>
+    <string name="net_http">Conectado, o servidor retornou um status não 2xx</string>
+    <string name="net_tls">Erro de TLS ou certificado</string>
+    <string name="net_context">VPN · %1$s\nDNS privado · %2$s</string>
+    <string name="net_enabled">Ligado</string>
+    <string name="net_disabled">Desligado</string>
+</resources>

@@ -1,0 +1,50 @@
+dead name, DEAD_NAME -2: kr=18 refs=1
+dead name, DEAD_NAME +65536: kr=18 refs=1
+dead name, DEAD_NAME +65535: kr=0 refs=65535
+dead name, DEAD_NAME -1 of the most: kr=0 refs=65535
+dead name, DEAD_NAME -65535 of the most: kr=0 refs=-15
+dead name's count: exit 0
+send right, SEND -2: kr=18 refs=1
+send right, SEND +65536: kr=18 refs=1
+send right, SEND INT_MAX: kr=18 refs=1
+send right, SEND INT_MIN: kr=18 refs=1
+send right, SEND +65535: kr=0 refs=65535
+send right, SEND +1 of the most: kr=0 refs=65535
+send right, SEND -1 of the most: kr=0 refs=65535
+send right, SEND -65535 of the most: kr=0 refs=0
+send right's count: exit 0
+receive right, RECEIVE +1: kr=18 refs=1
+receive right, RECEIVE -2: kr=18 refs=1
+receive right, RECEIVE 0: kr=0 refs=1
+port set, PORT_SET +1: kr=18 refs=1
+port set, PORT_SET -2: kr=18 refs=1
+port set, PORT_SET 0: kr=0 refs=1
+send-once right, SEND_ONCE +1: kr=18 refs=1
+send-once right, SEND_ONCE -2: kr=18 refs=1
+send-once right, SEND_ONCE 0: kr=0 refs=1
+send-once right, SEND_ONCE -1: kr=0 refs=-15
+rights there is one of: exit 0
+receive right, SEND +1: kr=17 refs=0
+receive right, SEND 0: kr=17 refs=0
+receive right, SEND_ONCE -1: kr=17 refs=1
+receive right, PORT_SET -1: kr=17 refs=1
+receive right, DEAD_NAME -1: kr=17 refs=1
+rights a receive right is not: exit 0
+port set, SEND +1: kr=17 refs=1
+port set, RECEIVE -1: kr=17 refs=1
+port set, DEAD_NAME -1: kr=17 refs=1
+rights a port set is not: exit 0
+send-once right, SEND +1: kr=17 refs=1
+send-once right, DEAD_NAME -1: kr=17 refs=1
+rights a send-once right is not: exit 0
+dead name, SEND +1: kr=17 refs=1
+dead name, SEND -1: kr=17 refs=1
+dead name, SEND_ONCE -1: kr=17 refs=1
+dead name, RECEIVE -1: kr=17 refs=1
+rights a dead name is not: exit 0
+send right, its port ended, SEND -1: kr=17 refs=1
+send right, its port ended, DEAD_NAME -1: kr=0 refs=-15
+send-once right, its port ended, SEND_ONCE -1: kr=17 refs=1
+send-once right, its port ended, DEAD_NAME -1: kr=0 refs=-15
+rights whose port ended: exit 0
+end: reached

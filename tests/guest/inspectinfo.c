@@ -153,7 +153,9 @@ int main(void) {
     check("set the null voucher, get gives null",
           set_voucher(me, MACH_PORT_NULL) == KERN_SUCCESS && get_voucher(me, 0, &got) == KERN_SUCCESS &&
               got == MACH_PORT_NULL);
-    check("a port that is no voucher", set_voucher(me, a) == KERN_INVALID_ARGUMENT);
+    check("a port that is no voucher is the null one",  // XNU convert_port_to_voucher
+          set_voucher(me, v) == KERN_SUCCESS && set_voucher(me, a) == KERN_SUCCESS &&
+              get_voucher(me, 0, &got) == KERN_SUCCESS && got == MACH_PORT_NULL);
     pthread_t other;
     pthread_create(&other, NULL, idle, NULL);
     check("another, started thread's voucher is not ours to set",

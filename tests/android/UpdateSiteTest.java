@@ -35,7 +35,11 @@ public class UpdateSiteTest {
                 "https://g\u0131thub.com/HomuHomu833/iDroid-experiment/releases/tag/v0.9",
                 "https://g\u0130thub.com:443/HomuHomu833/iDroid-experiment/releases/tag/v0.9",
                 page + "v 0.9", page + "v0.9%", page + "../v0.9",
-                page + "%2e%2e/v0.9", page + "a//b", page + "%2f", page + "/"})
+                page + "%2e%2e/v0.9", page + "a//b", page + "%2f", page + "/",
+                page + "v0.9%2F", page + "v0.9%2f", page + "a%2Fb",
+                page + "v0.9%5C..%5Cv0.8", page + "v0.9%5cfoo",
+                page + "v0.9%00", page + "v0.9%0A", page + "v0.9%0D",
+                page + "v0.9%7F", page + "v0.9%20", page + "v0.9%C2%A0"})
             if (UpdateSite.tagOf(none) != null) throw new AssertionError(none);
 
         // Versions as the API's tags and release names gave them.

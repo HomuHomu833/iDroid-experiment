@@ -33,6 +33,9 @@
 #define BSD_setrlimit 195
 #define BSD_access_extended 284
 #define BSD_shared_region_check_np 294
+#define BSD_psynch_cvbroad 303
+#define BSD_psynch_cvsignal 304
+#define BSD_psynch_cvwait 305
 #define BSD_stat64 338
 #define BSD_fstat64 339
 #define BSD_lstat64 340
@@ -410,6 +413,24 @@ static void check_iov_and_ulock(void* bad) {
   assert(bsd(BSD_ulock_wait, 5, (long)bad, 0, 1000, 0, 0) == -1 && errno == EFAULT);
 }
 
+static void check_psynch_cv(void* bad) {
+  // On arm64 XNU, psynch_cv* validates the condvar object via ksyn lookup and returns
+  // EINVAL (or ESRCH for directed signal); under ikernel invalid guest pointers return EFAULT.
+  // Assert failure (never crashing) and EFAULT/EINVAL (or ESRCH for directed cvsignal).
+  errno = 0;
+  assert(bsd(BSD_psynch_cvbroad, (long)bad, 0, 0, 0, 0, 0) == -1 &&
+         (errno == EFAULT || errno == EINVAL));
+  errno = 0;
+  assert(bsd(BSD_psynch_cvsignal, (long)bad, 0, 0, 0, 0, 0) == -1 &&
+         (errno == EFAULT || errno == EINVAL));
+  errno = 0;
+  assert(bsd(BSD_psynch_cvsignal, (long)bad, 0, 0, 1, 0, 0) == -1 &&
+         (errno == EFAULT || errno == EINVAL || errno == ESRCH));
+  errno = 0;
+  assert(bsd(BSD_psynch_cvwait, (long)bad, 0, 0, 0, 0, 0) == -1 &&
+         (errno == EFAULT || errno == EINVAL));
+}
+
 int main(void) {
   size_t page = (size_t)getpagesize();
   void* bad = mmap(NULL, page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -427,6 +448,7 @@ int main(void) {
   check_stat_open_access_readlink(bad, ro);
   check_getdirentries_and_ids(bad, ro);
   check_iov_and_ulock(bad);
+  check_psynch_cv(bad);
 
   assert(munmap(bad, page) == 0);
   assert(munmap(ro, page) == 0);

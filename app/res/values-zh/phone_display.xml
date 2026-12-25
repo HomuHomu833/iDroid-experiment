@@ -24,4 +24,6 @@
     <string name="phone_points_auto_cpu">自动 · 使用 CPU 渲染时为 %1$d 点（%2$s，2×）</string>
     <string name="settings_lock_screen">锁屏</string>
     <string name="settings_lock_screen_detail">离开 iDroid 或安卓屏幕熄灭时锁定 iOS，返回时唤醒到 iOS 自己的锁屏。上滑解锁。访客没有密码，这不提供保护；请依靠安卓的锁屏。开关后请重启 iOS。</string>
+    <string name="phone_immersive">沉浸模式</string>
+    <string name="phone_immersive_detail">在比 21:9 更修长（最高 22.5:9）的手机上为 iPhone 布局提供更多纵向空间，使画面保持比例并填满屏幕，避免黑边。iPhone 14 界面尺寸预设仍保持 390 × 844 pt，因此该选项仍可能出现黑边。将在下次启动 iPhone 时生效。点对点显示仍按 1:1 居中，可能保留黑边。</string>
 </resources>

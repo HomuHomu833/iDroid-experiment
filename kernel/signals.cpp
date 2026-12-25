@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <cstdlib>
+#include <sched.h>
 #include <signal.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
@@ -32,6 +33,7 @@
 #include "avc.h"
 #include "iokit.h"
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "home_cores.h"
@@ -831,14 +833,25 @@ bool stop_exec_siblings() {
 }
 
 int thread_resume_port(uint32_t port) {
+  RetiredHold h;
   ThreadHost* th = live_find(port);
   if (!th) return 4;
   for (int32_t c = load(&th->suspend_count);;) {
     if (c - load(&th->token_count) <= 0) return 5;  // KERN_FAILURE: not suspended, or only by thread_suspend2
-    if (__atomic_compare_exchange_n(&th->suspend_count, &c, c - 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-      if (c == 1) futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
+    if (c == 1) {
+      // Serialize the final startup resume with peer thread_set_mach_voucher so
+      // peer voucher eligibility closes before thread_resume returns to its caller.
+      while (__atomic_exchange_n(&th->startup_lock, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
+      const bool resumed = __atomic_compare_exchange_n(&th->suspend_count, &c, 0, false,
+                                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+      if (resumed) __atomic_store_n(&th->unstarted, 0, __ATOMIC_RELEASE);
+      __atomic_store_n(&th->startup_lock, 0, __ATOMIC_RELEASE);
+      if (!resumed) continue;
+      futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
       return 0;
     }
+    if (__atomic_compare_exchange_n(&th->suspend_count, &c, c - 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+      return 0;
   }
 }
 
@@ -1394,6 +1407,11 @@ ThreadHost* thread_prepare() {
   th->nice_delta = INT32_MIN;
   th->nice_lock = 0;
   th->cancel_flags = 0;
+  static std::atomic<uint32_t> threads{0};
+  const auto& topo = cpu_topo::info();
+  th->cpu_register = cpu_topo::cpu_register(topo, cpu_topo::thread_cpu(topo, threads.fetch_add(1)));
+  th->startup_lock = 0;
+  th->unstarted = 0;
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
@@ -1426,7 +1444,7 @@ ThreadHost* current_thread() {
 
 ThreadHost* self_thread() { return g_tls_th; }
 
-bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx) {
+bool thread_with_port_key(uint32_t port, void (*fn)(ThreadHost* th, uint64_t key, void* ctx), void* ctx) {
   if (!port || !fn) return false;
   // Confirm `port` is a live kThread send right owned by this task so a foreign task's
   // thread port or recycled name can never touch a local thread.
@@ -1436,19 +1454,41 @@ bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void
     const uint64_t k = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
     return k ? k == key : __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port;
   };
-  if (g_tls_th && matches(g_tls_th)) { fn(g_tls_th, ctx); return true; }
+  if (g_tls_th && matches(g_tls_th)) { fn(g_tls_th, key, ctx); return true; }
   RetiredHold h;
   ThreadHost* fallback = nullptr;
   for (auto& slot : g_live) {
     ThreadHost* th = slot.load(std::memory_order_acquire);
     if (!th) continue;
     const uint64_t tk = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
-    if (tk == key) { fn(th, ctx); return true; }
+    if (tk == key) { fn(th, key, ctx); return true; }
     if (!tk && !fallback && __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port) fallback = th;
   }
   if (!fallback) return false;
-  fn(fallback, ctx);
+  fn(fallback, key, ctx);
   return true;
+}
+
+bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx) {
+  if (!fn) return false;
+  struct Wrap {
+    void (*fn)(ThreadHost*, void*);
+    void* ctx;
+  } w{fn, ctx};
+  return thread_with_port_key(
+      port,
+      [](ThreadHost* th, uint64_t, void* p) {
+        auto* wp = static_cast<Wrap*>(p);
+        wp->fn(th, wp->ctx);
+      },
+      &w);
+}
+
+void thread_mark_started(ThreadHost* th) {
+  if (!th) return;
+  while (__atomic_exchange_n(&th->startup_lock, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
+  __atomic_store_n(&th->unstarted, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&th->startup_lock, 0, __ATOMIC_RELEASE);
 }
 
 void log_guest_frames(uint64_t fp) {
@@ -2759,6 +2799,8 @@ void guest_signals_on_fork(ThreadHost* th) {
     th->stopped_uc = nullptr;
     th->call_state = th->in_call ? 1 : 0;
     th->location_wait = nullptr;
+    th->startup_lock = 0;
+    th->unstarted = 0;
   }
 }
 
@@ -2794,6 +2836,8 @@ void guest_signals_on_exec(ThreadHost* th) {
     th->thread_port_key = 0;
     th->pthread_made = 0;  // the new image's main thread
     th->location_wait = nullptr;
+    th->startup_lock = 0;
+    th->unstarted = 0;
   }
 }
 

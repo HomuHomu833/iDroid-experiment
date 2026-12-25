@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Built into H264H7.videoencoder for airplayd: CarPlay and H.264 screen mirroring.
-// The kernel selects camera.sock mode 8 and checks the guest and executable
+// The kernel selects camera.sock mode 11 (mode 8 wire format) and checks the guest and executable
 // before exposing or opening /dev/idroid-carplay-encoder.
 #include "ftvc.h"
 #include <fcntl.h>

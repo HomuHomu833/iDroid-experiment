@@ -575,18 +575,54 @@ bool is_tsd_read(uint32_t insn) {
   return (insn & 0xFFFFFFE0u) == kMovFromX18 && rd != 18 && rd != 31;
 }
 
+// The fields of ThreadHost that stubs load.
+constexpr uint32_t kOffTsd = __builtin_offsetof(ThreadHost, tsd);
+constexpr uint32_t kOffCpuRegister = __builtin_offsetof(ThreadHost, cpu_register);
+static_assert(kOffTsd % 8 == 0 && kOffTsd / 8 < 4096);
+static_assert(kOffCpuRegister % 8 == 0 && kOffCpuRegister / 8 < 4096);
+
 // B to the stub and back, changing only the original destination register.
-bool emit_tsd_read(uint32_t* stub, uint64_t site, uint32_t rd, uint32_t* branch) {
-  constexpr uint32_t off = __builtin_offsetof(ThreadHost, tsd);
-  static_assert(off % 8 == 0 && off / 8 < 4096);
+bool emit_host_read(uint32_t* stub, uint64_t site, uint32_t rd, uint32_t off, uint32_t* branch) {
   const uint64_t at = reinterpret_cast<uint64_t>(stub);
+  if (rd == 31) return false;  // as the base of a load it would be sp
   if (!encode_b(site, at, branch) || !encode_b(at + 8, site + 4, &stub[2])) return false;
   stub[0] = kMrsTpidrEl0 | rd;                                 // mrs xN, tpidr_el0
-  stub[1] = 0xF9400000u | ((off / 8) << 10) | (rd << 5) | rd;  // ldr xN, [xN, #tsd]
+  stub[1] = 0xF9400000u | ((off / 8) << 10) | (rd << 5) | rd;  // ldr xN, [xN, #off]
   return true;
 }
 
 using TSDSites = std::vector<std::pair<uint64_t, uint32_t>>;
+
+// Builds the stubs for `sites` (PC and Rd, sorted), which load the ThreadHost field at `off`,
+// and turns each Rd into the word that branches to its stub. False: none, `sites` as it was.
+bool emit_host_reads(TSDSites& sites, uint32_t off) {
+  // The first gap after a subcache can be over 120 MiB away. Check both
+  // branches before publishing any of this batch's sites.
+  const uint64_t len = vm::round_up(sites.size() * 12);
+  const uint64_t addr = alloc_trampoline_near(sites.front().first, sites.back().first + 4, len, 1ull << 27);
+  if (!addr || g_nro_ranges >= kMaxRoRanges) return false;
+  void* mem = mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (mem == MAP_FAILED) return false;
+  auto* stub = static_cast<uint32_t*>(mem);
+  TSDSites branches = sites;
+  for (auto& [pc, word] : branches) {
+    if (!emit_host_read(stub, pc, word, off, &word)) {
+      vm::release(addr, len);
+      return false;
+    }
+    stub += 3;
+  }
+  __builtin___clear_cache(static_cast<char*>(mem), reinterpret_cast<char*>(stub));
+  if (mprotect(mem, len, PROT_READ | PROT_EXEC) != 0) {
+    vm::release(addr, len);
+    return false;
+  }
+  vm::mark(addr, len, true);
+  g_ro_ranges[g_nro_ranges++] = {addr, addr + len};
+  sites.swap(branches);
+  return true;
+}
 
 // fwprep's writeTSDIndex records (PC << 5 | Rd) before rewriting the MRS.
 // Validate the entire index before using any entry. An empty index is
@@ -704,35 +740,11 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
 
 void patch_tsd_sites(TSDSites& patches, vm::Range mapping = {}) {
   if (patches.empty()) return;
-
-  // The first gap after a subcache can be over 120 MiB away. Check both
-  // branches before publishing any of this batch's sites.
   const uint64_t first = patches.front().first;
-  const uint64_t len = vm::round_up(patches.size() * 12);
-  const uint64_t addr = alloc_trampoline_near(first, patches.back().first + 4, len, 1ull << 27);
-  if (!addr || g_nro_ranges >= kMaxRoRanges) {
-    ILOG(kLoad, "no room for TSD stubs near %#llx", (unsigned long long)first);
+  if (!emit_host_reads(patches, kOffTsd)) {
+    ILOG(kLoad, "no TSD stubs near %#llx", (unsigned long long)first);
     return;
   }
-  void* mem = mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-  if (mem == MAP_FAILED) return;
-  auto* stub = static_cast<uint32_t*>(mem);
-  for (auto& [pc, word] : patches) {
-    const uint32_t rd = word;
-    if (!emit_tsd_read(stub, pc, rd, &word)) {
-      vm::release(addr, len);
-      return;
-    }
-    stub += 3;
-  }
-  __builtin___clear_cache(static_cast<char*>(mem), reinterpret_cast<char*>(stub));
-  if (mprotect(mem, len, PROT_READ | PROT_EXEC) != 0) {
-    vm::release(addr, len);
-    return;
-  }
-  vm::mark(addr, len, true);
-  g_ro_ranges[g_nro_ranges++] = {addr, addr + len};
   const size_t count = patches.size();
   patch_tsd_branches(patches, mapping);
   ILOG(kLoad, "patched %zu TSD reads in shared cache at %#llx", count, (unsigned long long)first);
@@ -759,10 +771,10 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
   }
 }
 
-// Rewrites `mrs xN, tpidr_el0` -> `mov xN, xzr` (so TPIDR_EL0 can hold ThreadHost* in
-// guest mode) and redirects `svc #0x80` in libsystem_kernel.dylib and in-cache dyld to
-// userspace trampolines, bypassing seccomp/SIGSYS on >99% of guest traps.
-void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text) {
+// Redirects `svc #0x80` in libsystem_kernel.dylib and in-cache dyld to userspace trampolines,
+// bypassing seccomp/SIGSYS on >99% of guest traps. On the same pass it finds what is patched
+// after it: the code to search for TSD reads, and the reads of TPIDR_EL0, by image.
+void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<TSDSites>& cpu_reads) {
   const uint64_t base = g_cache.base;
   if (!base) return;
   uint32_t images[2];  // imagesOffset, imagesCount
@@ -770,7 +782,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text) {
   if (images[1] > 20000) return;
 
   std::vector<std::pair<uint64_t, uint32_t>> word_patches;
-  size_t total_svc = 0, total_tpidr = 0;
+  size_t total_svc = 0;
 
   for (uint32_t idx = 0; idx < images[1]; ++idx) {
     struct { uint64_t address, mod_time, inode; uint32_t path_offset, pad; } info;
@@ -793,6 +805,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text) {
     const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
 
     std::vector<uint64_t> svc_sites;
+    TSDSites tpidr_sites;
     for (uint32_t at = 0, k = 0; k < mh[4] && at + 8 <= mh[5]; ++k) {
       uint32_t cmd = rd<uint32_t>(cmds + at), len = rd<uint32_t>(cmds + at + 4);
       if (len < 8 || len > mh[5] - at) break;
@@ -826,8 +839,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text) {
             for (uint64_t i = 0; i < nw; ++i) {
               uint32_t insn = w[i];
               if (do_tpidr && (insn & kMrsTpidrMask) == kMrsTpidrEl0) {
-                word_patches.emplace_back(saddr + i * 4, kMovFromXzr | (insn & 31u));
-                ++total_tpidr;
+                tpidr_sites.emplace_back(saddr + i * 4, insn & 31u);
               } else if (do_svc && insn == kSvcInsn && i + 1 < nw && is_safe_svc_next(w[i + 1])) {
                 // Keep sigreturn (184) and indirect syscall (0) on the SIGSYS path so Linux's
                 // rt_sigreturn restores all 31 GPRs (including live x17), FPCR/FPSR, and uc_sigmask.
@@ -841,6 +853,11 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text) {
         }
       }
       at += len;
+    }
+
+    if (!tpidr_sites.empty()) {
+      std::sort(tpidr_sites.begin(), tpidr_sites.end());
+      cpu_reads.push_back(std::move(tpidr_sites));
     }
 
     if (!svc_sites.empty()) {
@@ -864,7 +881,24 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text) {
   }
 
   patch_pages_words(word_patches);
-  ILOG(kLoad, "fast-svc: patched %zu svc + %zu tpidr_el0 sites in shared cache", total_svc, total_tpidr);
+  ILOG(kLoad, "fast-svc: patched %zu svc sites in shared cache", total_svc);
+}
+
+// Has each `mrs xN, tpidr_el0` load the thread's cpu_register instead (TPIDR_EL0 holds
+// ThreadHost* in guest mode), or 0 where a stub for that cannot be made. The images are too
+// far apart for one region of stubs: each has its own. Only after reserve_pacga_regions: these
+// stubs go where they find room within reach, those regions have to begin where the code ends.
+void patch_cpu_reads(std::vector<TSDSites>& images) {
+  std::vector<std::pair<uint64_t, uint32_t>> word_patches;
+  size_t total = 0, zero = 0;
+  for (TSDSites& sites : images) {
+    const bool stubs = emit_host_reads(sites, kOffCpuRegister);
+    total += sites.size();
+    if (!stubs) zero += sites.size();
+    for (auto& [pc, word] : sites) word_patches.emplace_back(pc, stubs ? word : kMovFromXzr | word);
+  }
+  patch_pages_words(word_patches);
+  ILOG(kLoad, "patched %zu tpidr_el0 reads in shared cache, %zu of them to 0", total, zero);
 }
 
 
@@ -1044,7 +1078,8 @@ void map_shared_cache(const char* guest_dir) {
   if (g_cache_cpu_apps) apply_cache_words(host, "idroid-cpu-apps");
   if (identity::phone()) set_counter_rate();
   std::vector<vm::Range> tsd_text;
-  patch_shared_cache_fast_svc(tsd_text);
+  std::vector<TSDSites> cpu_reads;
+  patch_shared_cache_fast_svc(tsd_text, cpu_reads);
   make_dynamic_region(guest_dir);
   {
     char soft_stamp[path::kMax];
@@ -1065,6 +1100,7 @@ void map_shared_cache(const char* guest_dir) {
       g_cache_overflow = true;
     }
   }
+  patch_cpu_reads(cpu_reads);
   patch_tsd_reads(dirfd(d), tsd_text);
   closedir(d);
   if (!g_cache_overflow && g_nro_ranges > 0) {

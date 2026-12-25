@@ -236,6 +236,14 @@ var codePatches = []codePatch{
 		words: []uint32{0x911E8108}},
 	{addr: 0x1B41B2640, cpuSubcache: ".13", always: true, padCPU: true, sum: "1239d82441fbff8dac609ced4f401f6f5aba694f4442a062fb46c0ca8a689db0",
 		words: []uint32{0x911E8108}},
+	// AVIOKitOutputSettingsAssistantVideoEncoderCapabilities on iPhone 24B156:
+	// averageNonDroppableFrameIntervalIsSupportedByDefaultEncoderForVideoCodec:
+	// assumes any H.264 encoder supports temporal layers. The software encoder
+	// rejects AverageNonDroppableFrameRate, so AVAssetWriterInput throws on
+	// AVOutputSettingsAssistant's own 60 fps preset (#4572). Report NO here
+	// (mov w0, #0; ret) to omit that hint and keep ExpectedFrameRate intact.
+	{addr: 0x19692D6E4, phone: true, sum: "25bf99d71a3670d53ce414cec458f5dca0d00305cfa6694de97b6d7f359001e5",
+		words: []uint32{0x52800000, 0xD65F03C0}},
 	// H264SW (24B156): a non-reference B picture can repeat the preceding reference's
 	// frame_num in some streams. With gaps enabled, treating that as a full wrap fills
 	// the reference list with missing pictures and turns subsequent frames green (#2139).
@@ -1508,7 +1516,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-14\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU
+	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
 )
 
 func refreshCachePatches(root string) error {
@@ -1894,7 +1902,12 @@ func refreshMacCachePatches(root string) error {
 var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(\.[0-9]+(\.dyld[a-z]+)?)?$`)
 
 func cloneCache(src, dir string) error {
-	all, err := filepath.Glob(filepath.Join(src, "dyld_shared_cache_arm64e*"))
+	if dir == "" {
+		return errors.New("missing cache destination directory")
+	}
+	// Match the paths filepath.Join will use for each cache file.
+	src, dir = filepath.Clean(src), filepath.Clean(dir)
+	all, err := fs.Glob(os.DirFS(src), "dyld_shared_cache_arm64e*")
 	if err != nil {
 		return err
 	}
@@ -1904,12 +1917,27 @@ func cloneCache(src, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, p := range all {
-		if !cacheFileName.MatchString(filepath.Base(p)) {
+	// Check the directories before unlinking any destination. Different paths
+	// can name the same cache, including through a symlink.
+	from, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	dest, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if os.SameFile(from, dest) {
+		return errors.New("cache -from requires a separate destination directory")
+	}
+	for _, name := range all {
+		if !cacheFileName.MatchString(name) {
 			continue
 		}
-		to := filepath.Join(dir, filepath.Base(p))
-		os.Remove(to)
+		p, to := filepath.Join(src, name), filepath.Join(dir, name)
+		if err := os.Remove(to); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		if runtime.GOOS == "darwin" && exec.Command("cp", "-c", p, to).Run() == nil {
 			continue
 		}

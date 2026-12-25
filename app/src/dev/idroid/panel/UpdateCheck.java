@@ -15,14 +15,17 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
 /**
@@ -257,7 +260,8 @@ final class UpdateCheck {
             if (code != 200) throw new IOException("HTTP " + code);
             UpdateFeed feed;
             try (InputStream in = h.getInputStream()) {
-                feed = UpdateFeed.read(in);
+                byte[] body = UpdateVersion.readBoundedBytes(in, UpdateVersion.MAX_RESPONSE_BYTES);
+                feed = UpdateFeed.read(new ByteArrayInputStream(body));
             } catch (IOException e) {
                 throw e;
             } catch (Exception e) {  // the parser's word for a feed that is not one
@@ -287,10 +291,18 @@ final class UpdateCheck {
 
     /** What the feed said of the release of a tag, as it was read (keep); null where nothing was. */
     private static Cached kept(Context c, String tag) throws IOException {
+        String name = UpdateVersion.cacheFileName(tag);
+        if (name == null) return null;
         synchronized (cacheLock) {
-            File f = new File(new File(Kernel.home(c), "update-feed"), tag.replace('/', '_') + ".txt");
-            if (!f.isFile()) return null;
-            String all = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            Path p = new File(new File(Kernel.home(c), "update-feed"), name).toPath();
+            if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) return null;
+            if (Files.size(p) > UpdateVersion.MAX_CACHE_BYTES) return null;
+            String all;
+            try (InputStream in = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS)) {
+                all = UpdateVersion.readBounded(in, UpdateVersion.MAX_CACHE_BYTES);
+            } catch (UpdateVersion.TooLargeException ignored) {
+                return null;
+            }
             int etag = all.indexOf('\n'), title = all.indexOf('\n', etag + 1), link = all.indexOf('\n', title + 1);
             if (etag < 0 || title < 0 || link < 0) return null;
             // The ETag is kept with the entry it was read with, so a 304 names the same thing.
@@ -300,16 +312,31 @@ final class UpdateCheck {
     }
 
     private static void keep(Context c, String tag, UpdateFeed.Entry e, String etag) throws IOException {
+        String name = UpdateVersion.cacheFileName(tag);
+        if (name == null) throw new IOException("invalid update tag");
         synchronized (cacheLock) {
-            File dir = new File(Kernel.home(c), "update-feed");
-            Files.createDirectories(dir.toPath());
-            File f = new File(dir, tag.replace('/', '_') + ".txt"),
-                    next = new File(f.getPath() + "." + Thread.currentThread().getId() + ".new");
-            // Written whole or not at all: a reader never sees a half-written entry and its ETag.
-            Files.write(next.toPath(), (etag + "\n" + e.title + "\n" + e.link + "\n" + e.html).getBytes(StandardCharsets.UTF_8));
-            if (!next.renameTo(f)) {
-                next.delete();
-                throw new IOException("cannot rename " + next);
+            Path dir = new File(Kernel.home(c), "update-feed").toPath();
+            Files.createDirectories(dir);
+            Path target = dir.resolve(name);
+            String payload = UpdateVersion.singleLine(etag) + "\n"
+                    + UpdateVersion.singleLine(e.title) + "\n"
+                    + UpdateVersion.singleLine(e.link) + "\n"
+                    + (e.html == null ? "" : e.html);
+            byte[] bytes = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (bytes.length > UpdateVersion.MAX_CACHE_BYTES) return;
+            // Written to an unpredictable temp file, then atomically moved into place.
+            Path next = Files.createTempFile(dir, name + ".", ".new");
+            boolean moved = false;
+            try {
+                Files.write(next, bytes);
+                try {
+                    Files.move(next, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(next, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                moved = true;
+            } finally {
+                if (!moved) Files.deleteIfExists(next);
             }
         }
     }
@@ -468,10 +495,7 @@ final class UpdateCheck {
 
     private static String read(InputStream in) throws java.io.IOException {
         try (InputStream i = in) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            for (int n; (n = i.read(buf)) > 0; ) out.write(buf, 0, n);
-            return out.toString("UTF-8");
+            return UpdateVersion.readBounded(i, UpdateVersion.MAX_RESPONSE_BYTES);
         }
     }
 
@@ -517,18 +541,7 @@ final class UpdateCheck {
      * that tag's version, so the next release is offered to it and the same one is not.
      */
     static int compare(String a, String b) {
-        String[] x = release(a).split("[^0-9]+"), y = release(b).split("[^0-9]+");
-        for (int i = 0; i < Math.max(x.length, y.length); i++) {
-            long p = i < x.length && !x[i].isEmpty() ? Long.parseLong(x[i]) : 0;
-            long q = i < y.length && !y[i].isEmpty() ? Long.parseLong(y[i]) : 0;
-            if (p != q) return p < q ? -1 : 1;
-        }
-        return 0;
-    }
-
-    private static String release(String version) {
-        int dash = version.indexOf('-');
-        return dash < 0 ? version : version.substring(0, dash);
+        return UpdateVersion.compare(a, b);
     }
 
     /**
@@ -538,12 +551,6 @@ final class UpdateCheck {
      * installs by.
      */
     static int compareBuild(String a, String b) {
-        int c = compare(a, b);
-        return c != 0 ? c : Long.compare(commitsAfter(a), commitsAfter(b));
-    }
-
-    private static long commitsAfter(String version) {
-        String[] parts = version.split("-");
-        return parts.length > 1 && parts[1].matches("[0-9]{1,18}") ? Long.parseLong(parts[1]) : 0;
+        return UpdateVersion.compareBuild(a, b);
     }
 }

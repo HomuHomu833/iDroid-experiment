@@ -174,7 +174,7 @@
     <string name="share_failed">iDroid Assistant लोड नहीं किया जा सका</string>
     <string name="ipa_no_picker">कोई फ़ाइल पिकर उपलब्ध नहीं है।</string>
     <string name="ipa_invalid_selection">चयन पढ़ा नहीं जा सका। एक स्थानीय IPA फ़ाइल चुनें।</string>
-    <string name="ipa_target">iOS में इंस्टॉल करें</string>
+    <string name="ipa_target">iDroid से IPA इंस्टॉल करें</string>
     <string name="ipa_not_ipa">एक IPA या TIPA फ़ाइल चुनें: %1$s</string>
     <string name="ipa_not_zip">%1$s एक IPA फ़ाइल नहीं है (ZIP संग्रह नहीं है)।</string>
     <string name="ipa_no_payload">%1$s में कोई ऐप नहीं है (कोई Payload फ़ोल्डर नहीं)।</string>
@@ -430,4 +430,10 @@
     <string name="settings_priv_status_shizuku_root">सक्रिय (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">सक्रिय (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · कनेक्ट करने या मोड बदलने के लिए टैप करें</string>
+    <string name="media_next">अगला</string>
+    <string name="media_pause">रोकें</string>
+    <string name="media_play">चलाएँ</string>
+    <string name="media_previous">पिछला</string>
+    <string name="settings_background_audio">बैकग्राउंड में चलाएँ</string>
+    <string name="settings_background_audio_detail">iDroid छोड़ने या स्क्रीन लॉक करने के बाद भी iOS चलता रहता है, और नोटिफ़िकेशन व हेडसेट पर नियंत्रण उपलब्ध रहते हैं।</string>
 </resources>

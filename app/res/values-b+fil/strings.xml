@@ -171,7 +171,7 @@
     <string name="share_failed">Hindi ma-load ang iDroid Assistant</string>
     <string name="ipa_no_picker">Walang magagamit na file picker.</string>
     <string name="ipa_invalid_selection">Hindi mabasa ang napili. Pumili ng lokal na IPA file.</string>
-    <string name="ipa_target">I-install sa iOS</string>
+    <string name="ipa_target">I-install ang IPA gamit ang iDroid</string>
     <string name="ipa_not_ipa">Pumili ng IPA o TIPA file: %1$s</string>
     <string name="ipa_not_zip">Ang %1$s ay hindi IPA file (hindi ZIP archive).</string>
     <string name="ipa_no_payload">Walang app sa loob ng %1$s (walang Payload folder).</string>
@@ -424,4 +424,10 @@
     <string name="settings_priv_status_shizuku_root">Aktibo (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Aktibo (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · I-tap upang kumonekta o baguhin ang mode</string>
+    <string name="media_next">Susunod</string>
+    <string name="media_pause">I-pause</string>
+    <string name="media_play">I-play</string>
+    <string name="media_previous">Nakaraan</string>
+    <string name="settings_background_audio">I-play sa background</string>
+    <string name="settings_background_audio_detail">Patuloy na nagpe-play ang iOS kapag umalis ka sa iDroid o ni-lock ang screen, na may mga kontrol sa notification at sa iyong headset.</string>
 </resources>

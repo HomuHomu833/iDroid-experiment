@@ -172,7 +172,7 @@
     <string name="share_failed">Không thể tải iDroid Assistant</string>
     <string name="ipa_no_picker">Không có trình chọn tệp khả dụng.</string>
     <string name="ipa_invalid_selection">Không thể đọc mục đã chọn. Hãy chọn tệp IPA cục bộ.</string>
-    <string name="ipa_target">Cài vào iOS</string>
+    <string name="ipa_target">Cài IPA bằng iDroid</string>
     <string name="ipa_not_ipa">Hãy chọn tệp IPA hoặc TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s không phải tệp IPA (không phải tệp nén ZIP).</string>
     <string name="ipa_no_payload">%1$s không chứa ứng dụng nào (thiếu thư mục Payload).</string>
@@ -435,4 +435,7 @@
     <string name="settings_right_edge_home_off">Cử chỉ vuốt cạnh phải được tách khỏi phím Quay lại Android và gửi vào iOS</string>
     <string name="settings_right_edge_home_on">Vuốt từ cạnh phải Android sẽ bấm nút Home của iOS thay vì gửi vào iOS</string>
     <string name="status_failed_phantom">Có thể đã bị giới hạn 32 tiến trình con của Android dừng. Hãy gỡ giới hạn trong Tùy chọn nhà phát triển hoặc bằng ADB.</string>
+    <string name="settings_mac_orientation">Hướng hiển thị</string>
+    <string name="settings_mac_orientation_landscape">Ngang</string>
+    <string name="settings_mac_orientation_portrait">Dọc</string>
 </resources>

@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -45,6 +46,17 @@ final class InstallJobs {
         return key.substring("install-".length(), REQUEST_LENGTH);
     }
 
+    private static boolean validShareKey(String key) {
+        return key != null && key.matches(SHARE_KEY)
+                && key.indexOf('/') < 0 && key.indexOf('\\') < 0 && key.indexOf('\0') < 0;
+    }
+
+    private static boolean absentOrRealDir(File dir) {
+        Path p = dir.toPath();
+        return Files.notExists(p, LinkOption.NOFOLLOW_LINKS)
+                || Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS);
+    }
+
     // Called only after the previous guest has stopped. No preview can still be active.
     void discardPreviews() {
         File[] files = shares.listFiles();
@@ -60,7 +72,9 @@ final class InstallJobs {
     // Keep the original request outside the guest root until extraction has a durable outcome.
     // Assistant 11 sent a single install-UUID-filename file instead of a directory.
     File claimShare(String key) throws IOException {
-        if (!key.matches(SHARE_KEY)) return null;
+        if (!validShareKey(key)) return null;
+        if (!absentOrRealDir(shares) || !absentOrRealDir(pendingShares))
+            throw new IOException("Share directory is not a real directory");
         File entry = new File(pendingShares, key);
         if (!Files.exists(entry.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             File source = new File(shares, key);
@@ -286,7 +300,7 @@ final class InstallJobs {
         boolean canTrim = keys != null || Files.notExists(pendingShares.toPath(), LinkOption.NOFOLLOW_LINKS);
         Set<String> claimed = new HashSet<>();
         if (keys != null) for (String key : keys)
-            if (key.matches(SHARE_KEY)) claimed.add(requestUuid(key));
+            if (validShareKey(key)) claimed.add(requestUuid(key));
 
         int keep = 0;
         for (Job j : list()) {

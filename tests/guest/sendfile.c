@@ -90,6 +90,18 @@ static void check_errors(int file, const char* path, int sv[2]) {
   struct iovec iov = {(void*)"x", 1};
   struct sf_hdtr none = {.headers = &iov, .hdr_cnt = 0};
   fails(file, sv[0], 0, &len, &none, 0, EINVAL);
+  struct iovec bad_hdr_iov[2] = {{(void*)"x", 1}, {(void*)1, 1}};
+  struct sf_hdtr bad_hdr = {.headers = bad_hdr_iov, .hdr_cnt = 2};
+  fails(file, sv[0], 0, &len, &bad_hdr, 0, EFAULT);
+  drained(sv[1]);
+
+  struct iovec bad_trl_iov = {(void*)1, 1};
+  struct sf_hdtr bad_trl = {.trailers = &bad_trl_iov, .trl_cnt = 1};
+  len = 1;
+  errno = 0;
+  assert(sendfile(file, sv[0], 0, &len, &bad_trl, 0) == -1 && errno == EFAULT && len == 1);
+  receive(sv[1], got, 1);
+  assert(got[0] == data[0]);
   drained(sv[1]);
 
   assert(close(writer) == 0 && close(dir) == 0 && close(lone) == 0);
@@ -181,10 +193,21 @@ static void check_full_headers(int file) {
   assert(fcntl(sv[0], F_SETFL, O_NONBLOCK) == 0);
   while (write(sv[0], data, 1024) > 0) {}
   while (write(sv[0], data, 1) == 1) {}
-  assert(errno == EAGAIN && fcntl(sv[0], F_SETFL, 0) == 0);
+  assert(errno == EAGAIN);
+
+  // Invalid header and trailer iovecs must fail with EFAULT before socket I/O,
+  // rather than returning EAGAIN because the nonblocking socket is full.
+  struct iovec bad_iov[2] = {{(void*)"x", 1}, {(void*)1, 1}};
+  struct sf_hdtr bad_hdr = {.headers = bad_iov, .hdr_cnt = 2};
+  off_t len = 0;
+  fails(file, sv[0], 0, &len, &bad_hdr, 0, EFAULT);
+  struct sf_hdtr bad_trl = {.trailers = bad_iov, .trl_cnt = 2};
+  fails(file, sv[0], kBig, &len, &bad_trl, 0, EFAULT);
+
+  assert(fcntl(sv[0], F_SETFL, 0) == 0);
   struct iovec iov = {(void*)"x", 1};
   struct sf_hdtr hdtr = {&iov, 1, NULL, 0};
-  off_t len = 0;
+  len = 0;
   interrupted(file, sv[0], &len, &hdtr);
   assert(len == 0);
   assert(close(sv[0]) == 0 && close(sv[1]) == 0);

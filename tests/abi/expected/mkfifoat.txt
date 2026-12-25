@@ -1,0 +1,17 @@
+in the descriptor's directory: r=0 errno=0
+what it made: fifo=1 mode=644
+the same name again: r=-1 errno=17
+over a file: r=-1 errno=17
+below the descriptor: r=0 errno=0
+what it made below: fifo=1 mode=600
+in a directory that is absent: r=-1 errno=2
+with another umask: r=0 errno=0
+what the umask left: fifo=1 mode=640
+a descriptor that is not open: r=-1 errno=9
+a descriptor that is a file: r=-1 errno=20
+AT_FDCWD: r=0 errno=0
+what AT_FDCWD made: fifo=1 mode=644
+an absolute name, no descriptor: r=0 errno=0
+what the absolute name made: fifo=1 mode=644
+a NULL name: r=-1 errno=14
+end: reached

@@ -80,3 +80,11 @@ Use-in-place-XR-blending-past-the-dual-source-attach.patch
 The-input-attachment-reads-row-covers-every-Qualcomm.patch
 Refresh-shader-API-and-runtime-records-for-the-rebas.patch
 Count-an-asynchronous-copy-s-loops-in-32-bits.patch
+Runtime-avoid-optimal-color-compression-on-one-Mali-.patch
+Allow-unordered-in-place-shader-blends-on-BGRA10_XR.patch
+Disable-bufferDeviceAddressCaptureReplay-on-Qualcomm.patch
+Runtime-record-a-render-pass-object-s-begins-and-end.patch
+Skip-the-final-command-buffer-end-on-a-lost-device.patch
+Runtime-allow-coherent-shader_tile_image-without-fee.patch
+Runtime-keep-renderable-two-plane-XR10-surface-targe.patch
+Runtime-query-the-copy-aspect-for-linear-image-align.patch

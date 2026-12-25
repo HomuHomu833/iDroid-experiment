@@ -181,7 +181,9 @@ std::vector<netif::In4> en0_ipv4(const NetIfInfo& info) {
   };
   const auto link = wifi::carplay_link();
   if (link) add(link.local, link.mask);
-  if (info.addr && info.addr != link.local) add(info.addr, info.mask);
+  // mDNSResponder advertises only the CarPlay address on en0, so head units that resolve
+  // _carplay-ctrl._tcp never receive a cellular one.
+  if (info.addr && info.addr != link.local && !link.mdns_responder) add(info.addr, info.mask);
   return found;
 }
 
@@ -716,7 +718,7 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
       }
       const auto route = network_route();
       const auto link = wifi::carplay_link();
-      const int32_t media = link ? 0x80 : route.media(wifi::enabled());
+      const int32_t media = (link || wifi::control_plane()) ? 0x80 : route.media(wifi::enabled());
       if (count > 0 && list && !copy_out(list, &media, sizeof media)) {
         *out = Sys::fail(d::EFAULT_);
         return true;

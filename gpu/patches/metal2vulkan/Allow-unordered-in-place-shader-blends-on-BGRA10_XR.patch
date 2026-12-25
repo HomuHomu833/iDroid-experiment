@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wkbin <wangkebin1997@gmail.com>
+Date: Thu, 24 Dec 2026 17:58:41 +0800
+Subject: [PATCH] Allow unordered in-place shader blends on BGRA10_XR
+
+Devices exposing neither VK_EXT_attachment_feedback_loop_layout nor
+VK_EXT_rasterization_order_attachment_access (such as Adreno 750/830 on
+Qualcomm's proprietary driver) already allow unordered in-place input
+attachment shader blends for RGB10A8_2P_XR10 and BGR10_XR, with draws
+ordered by in-pass barriers and UnorderedFetchWithinDraw recorded.
+
+BGRA10_XR (MTLPixelFormat 552) was omitted from that match in
+extended_unorm_color::blend_read(), causing WebKit.GPU to abort in a
+loop on fixed_frag_lph_cph ("Metal failed to build render pipeline") when
+WKWebView pages (e.g. DingTalk Workbench) blend into BGRA10_XR targets.
+
+Include PixelFormat::BGRA10XR in blend_read()'s unordered input check,
+update xr_source_color::bgra_blends, and add a unit test covering bare
+refusal plus unordered own-input compilation, linking, and L3 validation.
+
+SEMANTICS_VERSION 2531 -> 2532.
+
+Upstream-Status: Pending
+Signed-off-by: wkbin <wangkebin1997@gmail.com>
+---
+ .../src/tests/xr_source_color.rs              |  2 +-
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ .../lower/stage_io/extended_unorm_color.rs    |  7 ++-
+ .../tests/engine_extended_range/targets.rs    | 61 +++++++++++++++++++
+ 4 files changed, 68 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs b/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
+index fc0f2be4e1aaa6497028171d17eb03e31691b00e..2e25c79fe5d3dc42598c95cbc888cd100b645df6 100644
+--- a/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
++++ b/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
+@@ -640,12 +640,12 @@ mod on_device {
+         cases: impl IntoIterator<Item = &'static Case>,
+     ) {
+         let core = device.core();
+-        let can_read = core.feedback_loop || core.raster_order;
+         let format = PixelFormat::BGRA10XR;
+         let _grant = device
+             .grant_indices(IndexClass::Texture, 1, 1)
+             .expect("texture grant");
+         let target = target(name, device, format, (W, H));
++        let can_read = core.feedback_loop || core.raster_order || target.takes_input();
+         let outputs = outputs();
+         let mut buffers = Buffers::sized(device, 1 << 20);
+         let values: Vec<u8> = outputs
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 2d190608585d18f66f56aff633f9fc2f244cd827..361fd834a2979ed9b5b246f4876381ff7a59f36f 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2531;
++pub const SEMANTICS_VERSION: u32 = 2532;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index 0cd2e9cd3de35e35c280ab554feae5504c994bb1..df9e70d9f0d6d1df42999b80cf1f6b181e119ed8 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -211,7 +211,7 @@ pub(super) fn replace_second(
+ /// only in a subpass that orders its input reads. `NeedsInput(OrderedColorInput)` where the inputs
+ /// give the colour no input attachment of its numeric class to read in place (tile images, which
+ /// only the loop's devices take, and an arrayed fetch, whose element alone reads an array, among
+-/// them). The two-plane and BGR10 formats can also take an unordered input, with
++/// them). The two-plane, BGR10_XR and BGRA10_XR formats can also take an unordered input, with
+ /// `UnorderedFetchWithinDraw` as for an explicit fetch. Without an eligible input the blend is
+ /// refused (`FramebufferFetch`, at the attachment) on a profile with neither, naming the
+ /// loop and the ordering, and without the loop for a colour from `IN_PLACE_COLORS` on, which no
+@@ -236,7 +236,10 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32, format: PixelFormat) -> Result<
+     if !enabled.contains(&VkFeature::RasterizationOrderColorAttachmentAccess) {
+         // Adreno can expose neither read order. As for an explicit colour fetch, the
+         // encoder orders draws with a barrier. Do not advertise order within a draw.
+-        if matches!(format, PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR)
++        if matches!(
++            format,
++            PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR | PixelFormat::BGRA10XR
++        )
+             && !cx.inputs.tile_image_attachments
+             && cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
+             && !cx.inputs.arrayed_fetches.contains(&color)
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index 060ab7124cf4518697a9ffede0a6160ebada6b21..82ca0778caeeaee1f4fcbf05366de922e79df5f0 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -2478,6 +2478,67 @@ fn two_plane_blends_share_the_inputs_of_an_explicit_read() {
+     }
+ }
+ 
++/// Without the feedback loop or rasterization-order reads, `BGRA10_XR` refuses its bare form
++/// (`FramebufferFetch`, naming both) and compiles/links through an unordered input attachment
++/// with `UnorderedFetchWithinDraw`, passing L3.
++#[test]
++fn bgra10_xr_unordered_input_shader_blends() {
++    use crate::device::VkFeature;
++    use crate::error::Capability;
++    use crate::metal::{BlendFactor as F, BlendOperation as O, ColorWriteMask as M};
++    use crate::pipeline::PrecisionNote as Note;
++    let Some(bc) = fixture() else { return };
++    let device = xr_device(false, false, false);
++    let p = device.profile();
++    let v = compile(&bc, "rt6_fill_vertex", p).expect("vertex");
++    for (src, dst, op) in [
++        (F::DestinationAlpha, F::Zero, O::Add),
++        (F::One, F::OneMinusSourceAlpha, O::Add),
++    ] {
++        let mut r = pipeline_of(PixelFormat::BGRA10XR, M::ALL, true);
++        let color = r.color_attachments[0].as_mut().unwrap();
++        color.source_rgb_blend_factor = src;
++        color.destination_rgb_blend_factor = dst;
++        color.rgb_blend_operation = op;
++        color.source_alpha_blend_factor = F::One;
++        color.destination_alpha_blend_factor = F::OneMinusSourceAlpha;
++        color.alpha_blend_operation = O::Add;
++        let mut inputs = fragment_inputs(&r, p);
++        match compile_with(&bc, "rt6_fill_rgba16float", p, &inputs) {
++            Err(Error::Unsupported(u)) => {
++                assert_eq!(u.feature, Feature::FramebufferFetch);
++                assert_eq!(
++                    u.needs,
++                    Needs::AnyOf(vec![
++                        vec![Capability::Feature(VkFeature::AttachmentFeedbackLoopLayout)],
++                        vec![Capability::Feature(
++                            VkFeature::RasterizationOrderColorAttachmentAccess,
++                        )],
++                    ])
++                );
++            }
++            other => panic!("bare BGRA10_XR {src:?}/{dst:?}: {:?}", other.map(|_| ())),
++        }
++        inputs.input_attachments =
++            crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, p);
++        let f = compile_with(&bc, "rt6_fill_rgba16float", p, &inputs).expect("unordered input");
++        let l = link(&[&v, &f], &render(&r), p).expect("link");
++        let a = l.graphics.as_ref().unwrap().color_attachments[0].unwrap();
++        assert_eq!(a.blend, None);
++        assert_eq!(f.interface.in_place_colors, vec![0]);
++        assert!(f.precision.contains(&Note::ExtendedRangeFetch));
++        assert!(f.precision.contains(&Note::ExtendedRangeBlend));
++        assert!(f.precision.contains(&Note::UnorderedFetchWithinDraw));
++        assert!(!f
++            .requirements
++            .features
++            .contains(&VkFeature::RasterizationOrderColorAttachmentAccess));
++        assert!(!f.requirements.features.contains(&VkFeature::DualSrcBlend));
++        let words = relocate(&f, &l.table).expect("relocation");
++        check_words_valid(&words, &f.requirements, p).expect("L3");
++    }
++}
++
+ /// Under both ways of reading the destination the BGRA shader blend uses one output,
+ /// the current sample and the mask of the stored fields. A masked write reads nothing.
+ /// Link cannot reuse a single-sample read at four samples or replace an encoded alpha

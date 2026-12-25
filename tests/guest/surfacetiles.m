@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <CoreVideo/CVPixelBuffer.h>
+#include <dlfcn.h>
 #import <stdio.h>
 
 int main(void) {
@@ -19,6 +20,15 @@ int main(void) {
     };
     IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)description);
     if (!surface) return 1;
+    // IOSurface.framework on 24B156: even a surface with no transactions
+    // returns a list. A failed IOSurfaceRoot call returns nil instead.
+    id (*query)(IOSurfaceRef, size_t, uint64_t, uint32_t) =
+        dlsym(RTLD_DEFAULT, "IOSurfaceQueryTransactionList");
+    if (!query || !query(surface, 8, 0, 0)) {
+      puts("IOSurfaceQueryTransactionList failed");
+      CFRelease(surface);
+      return 1;
+    }
     size_t stride = IOSurfaceGetBytesPerRowOfPlane(surface, 0);
     size_t allocation = IOSurfaceGetAllocSize(surface);
     size_t rows = 3, minimum = 3 * 2048;

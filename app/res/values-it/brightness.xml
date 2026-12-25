@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="panel_brightness">Luminosità di iDroid</string>
+    <string name="panel_brightness_follow">Segui la luminosità del sistema</string>
+    <string name="panel_guest">Usa la luminosità dell’ospite</string>
+    <string name="panel_guest_detail">Usa il cursore del Centro di Controllo invece delle impostazioni qui sopra mentre l’ospite è in esecuzione. Influisce solo su questa finestra.</string>
+</resources>

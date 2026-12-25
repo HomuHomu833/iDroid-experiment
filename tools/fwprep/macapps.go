@@ -137,6 +137,11 @@ func unpackMacApps(home, name string) error {
 	defer dest.Close()
 	w := appWriter{root: dest, quarantine: q, left: 4 << 30, buf: make([]byte, 128<<10)}
 	if err := w.unpack(vol); err != nil {
+		// Unpacking writes into a fresh private staging directory, so any
+		// existence conflict comes from duplicate or colliding entries in the image.
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%w: duplicate entry in disk image", errDMGFormat)
+		}
 		return err
 	}
 	after, err := file.Stat()
@@ -404,7 +409,7 @@ func (w *appWriter) write(v appVolume, item apfs.Entry, name string, depth int) 
 		if _, err := fork.ReadAt(target, 0); err != nil {
 			return err
 		}
-		if target[0] == '/' || !utf8.Valid(target) {
+		if target[0] == '/' || bytes.IndexByte(target, 0) >= 0 || !utf8.Valid(target) {
 			return errDMGFormat
 		}
 		w.links = append(w.links, name)

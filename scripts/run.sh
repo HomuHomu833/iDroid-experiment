@@ -62,7 +62,13 @@ if [ "${IDROID_TARGET:-shell}" = app ]; then
     dstop $DEV/ikernel  # what an earlier run left running
     dsh "mkdir -p $DEV/run $D/root/usr/local/bin"
     dput build/android/ikernel $DEV/ikernel
-    (cd build/guest && COPYFILE_DISABLE=1 tar cf - --exclude '*.dSYM' .) | adb exec-in $AS tar xf - -C $D/root/usr/local/bin
+    # A pipeline reports only adb's status. Do not send a partial archive if tar fails.
+    (
+      archive=$(mktemp)
+      trap 'rm -f "$archive"' EXIT
+      (cd build/guest && COPYFILE_DISABLE=1 tar cf - --exclude '*.dSYM' .) > "$archive"
+      adb exec-in $AS tar xf - -C $D/root/usr/local/bin < "$archive"
+    )
     if [ "${IDROID_PREPARE:-}" = only ]; then exit 0; fi
   else
     dstop $DEV/ikernel  # what an earlier run left running

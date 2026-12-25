@@ -25,4 +25,26 @@
     <string name="nav_pin">Ghim màn hình (chặn cử chỉ Android)</string>
     <string name="nav_unpin">Bỏ ghim màn hình</string>
     <string name="nav_pin_unavailable">Trước tiên, hãy bật Ghim ứng dụng trong phần cài đặt Bảo mật của Android</string>
+    <string name="companion_alarms">Đồng bộ báo thức Apple Watch mới</string>
+    <string name="companion_alarms_detail">Khởi động lại cả hai hệ thống và mở danh sách báo thức trên cả hai. Khi đang kết nối, các báo thức dùng một lần mới sẽ đồng bộ giờ, trạng thái bật/tắt và việc xóa. Tắt trên một thiết bị trong phút đầu có thể tắt trên cả hai. Báo lại vẫn giữ cục bộ. Cả hai vẫn có thể đổ chuông sau khi ngắt kết nối.</string>
+    <string name="companion_auto_float">Mở Apple Watch cùng iPhone</string>
+    <string name="companion_auto_float_detail">Hiển thị đồng hồ dạng cửa sổ nổi khi iPhone khởi động. Chạy đồng thời cả hai hệ thống sẽ tốn nhiều bộ nhớ và pin hơn.</string>
+    <string name="companion_connecting">Đang kiểm tra màn hình…</string>
+    <string name="companion_crown">Nhấn Digital Crown</string>
+    <string name="companion_failed">Không thể khởi động Apple Watch đi kèm. Hãy kiểm tra iPhone đang chạy và watchOS đã được thiết lập.</string>
+    <string name="companion_home">Về Màn hình chính</string>
+    <string name="companion_off">Màn hình đang tắt</string>
+    <string name="companion_on">Màn hình đang bật</string>
+    <string name="companion_open">Mở Apple Watch</string>
+    <string name="companion_pip">Cửa sổ nổi</string>
+    <string name="companion_pip_failed">Chế độ hình trong hình không khả dụng. Hãy kiểm tra quyền của iDroid trong cài đặt Android.</string>
+    <string name="companion_received">Bảng điều khiển từ xa đã nhận lệnh bấm nút. %1$s.</string>
+    <string name="companion_refresh">Làm mới</string>
+    <string name="companion_remote">Điều khiển từ xa</string>
+    <string name="companion_restart">Khởi động lại iPhone và tắt Apple Watch? Hãy lưu công việc trên cả hai thiết bị trước.</string>
+    <string name="companion_return">iPhone</string>
+    <string name="companion_sending">Đang chờ thiết bị kia…</string>
+    <string name="companion_switch">Chuyển hệ thống sẽ tắt cả iPhone và Apple Watch. Hãy lưu công việc trên cả hai thiết bị trước. Hệ thống chưa có firmware sẽ tự tải về.</string>
+    <string name="companion_unavailable">Chưa kết nối. Hãy mở cả hai hệ thống trước.</string>
+    <string name="companion_unconfirmed">Chưa xác nhận được lệnh bấm nút. Hãy kiểm tra thiết bị kia trước khi thử lại.</string>
 </resources>

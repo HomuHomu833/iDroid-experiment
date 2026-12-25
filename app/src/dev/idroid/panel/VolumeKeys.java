@@ -10,7 +10,8 @@ abstract class VolumeKeys implements Runnable {
 
     abstract void delay(boolean start);
     abstract void key(int usage, boolean down);
-    abstract void pair(int first, boolean firstDown, int second, boolean secondDown);
+    // One outbox entry. Negative usages release the key.
+    abstract void chord(int... changes);
 
     private enum State { IDLE, PENDING, VOLUME, SCREENSHOT, DRAIN }
     private State state = State.IDLE;
@@ -27,7 +28,7 @@ abstract class VolumeKeys implements Runnable {
         if (!down) {
             if (state == State.PENDING && !canceled) {
                 int usage = up ? VOLUME_UP : VOLUME_DOWN;
-                pair(usage, true, usage, false);
+                chord(usage, -usage);
             } else {
                 release(up);
             }
@@ -37,9 +38,12 @@ abstract class VolumeKeys implements Runnable {
             // volume down held with power: iOS would show its emergency slider.
             if (state == State.VOLUME && !up) {
                 key(POWER, true);  // volume up is already down
+            } else if (state == State.VOLUME) {
+                // Switch to volume up before pressing power, as in the up-first case.
+                // Keep the writer from draining the release on its own (#4656).
+                chord(-VOLUME_DOWN, VOLUME_UP, POWER);
             } else {
-                if (state == State.VOLUME) key(VOLUME_DOWN, false);
-                pair(POWER, true, VOLUME_UP, true);
+                chord(POWER, VOLUME_UP);
             }
             state = State.SCREENSHOT;
         } else {
@@ -56,7 +60,7 @@ abstract class VolumeKeys implements Runnable {
     }
 
     private void release(boolean up) {
-        if (state == State.SCREENSHOT) pair(VOLUME_UP, false, POWER, false);
+        if (state == State.SCREENSHOT) chord(-VOLUME_UP, -POWER);
         if (state == State.VOLUME) key(up ? VOLUME_UP : VOLUME_DOWN, false);
     }
 

@@ -96,6 +96,13 @@ struct ThreadHost {
   // How many of suspend_count are thread_suspend2's, which only its token takes back.
   int32_t token_count;
   char name[64];  // pthread_setname_np's (XNU uthread pth_name, MAXTHREADNAMESIZE)
+  // What the shared cache's reads of TPIDR_EL0 get: the thread's CPU and cluster
+  // (cpu_topo.h cpu_register, loader.cpp patch_shared_cache_fast_svc).
+  uint64_t cpu_register;
+  // Held at PTHREAD_START_SUSPENDED before entering guest code (allows thread_set_mach_voucher).
+  // startup_lock serializes the unstarted -> started transition with peer thread_set_mach_voucher.
+  int32_t startup_lock;
+  int32_t unstarted;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -147,6 +154,10 @@ ThreadHost* self_thread();     // valid on any host thread after thread_prepare
 // Invokes `fn` on the live thread of this task named by `port` (holding retired-thread
 // teardown while looking up a peer so its ThreadHost and host_tid stay live).
 bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx);
+// Same as thread_with_port, also passing the validated stable kThread port key.
+bool thread_with_port_key(uint32_t port, void (*fn)(ThreadHost* th, uint64_t key, void* ctx), void* ctx);
+// Serializes leaving PTHREAD_START_SUSPENDED hold with peer thread_set_mach_voucher.
+void thread_mark_started(ThreadHost* th);
 
 // pthread cancellation and per-thread signals, as XNU bsd/kern/kern_sig.c answers them.
 // uu_flag bits (bsd/sys/user.h): an ending thread takes no signal, the thread is in a system

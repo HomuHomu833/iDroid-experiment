@@ -62,6 +62,17 @@ public final class PenStateTest {
         check(!mouse.button(10, false, false), "no click after reset");
         check(!mouse.reset(), "nothing to let go");
 
+        // Primary-down cleanup (cancelStroke) releases an orphaned right-click stroke while
+        // preserving the current stylus DOWN's button sample across a stationary tap (no MOVE).
+        mouse.strokeBegins(9, true);  // orphaned right-click stroke whose UP was lost
+        check(!mouse.button(5000, true, true), "onTouchEvent records button-held stylus DOWN");
+        check(mouse.cancelStroke(), "cancelStroke releases the orphaned stroke");
+        check(!mouse.rightStroke(9) && !mouse.cancelStroke(), "orphaned stroke cleared once");
+        check(mouse.strokeBegins(0, true), "current stylus DOWN starts its right-click stroke");
+        check(!mouse.button(5040, true, false), "stationary tip UP with button still held");
+        check(mouse.strokeEnds(0), "tip UP ends the right-click stroke");
+        check(!mouse.button(5080, false, false), "releasing button within CLICK_MS produces no second click");
+
         // A Mac's pen tip as a mouse's buttons (tip).
         PenState mac = new PenState(PenState.Target.MOUSE);
         check(mac.tip(PenState.Tip.DOWN, 3, true) == PenState.RIGHT, "button held: a right-click stroke");

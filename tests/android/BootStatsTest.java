@@ -56,6 +56,18 @@ public class BootStatsTest {
             throw new AssertionError("panel spec for " + extra + ": expected " + expected + " got " + got);
     }
 
+    private static void carPlay(BootStats.CarPlayMode expected, String args, String left) {
+        java.util.List<String> list = words(args);
+        BootStats.CarPlayMode got = BootStats.takeCarPlay(list);
+        if (got != expected || !list.equals(words(left)))
+            throw new AssertionError("CarPlay for \"" + args + "\": " + got + ", left " + list);
+    }
+
+    private static java.util.List<String> words(String line) {
+        return new java.util.ArrayList<>(line.isEmpty() ? java.util.Collections.<String>emptyList()
+                : java.util.Arrays.asList(line.split(" ")));
+    }
+
     public static void main(String[] args) {
         if (!Boolean.TRUE.equals(BootStats.macPanelPortrait("650x1440@144")))
             throw new AssertionError("running portrait panel");
@@ -69,31 +81,22 @@ public class BootStatsTest {
         if (!Boolean.FALSE.equals(BootStats.macPanelPortrait(portraitBoot)))
             throw new AssertionError("effective panel override wins over portrait preference");
         slowBoot();
-        String display = "--carplay";
-        java.util.List<String> withDisplay = new java.util.ArrayList<>(java.util.Arrays.asList(
-                "--serial", display, "--carplay-bluetooth", display, display));
-        if (!BootStats.takeCarPlay(withDisplay) || !BootStats.takeCarPlayBluetooth(withDisplay)
-                || !withDisplay.equals(java.util.Arrays.asList("--serial", display))
-                || BootStats.takeCarPlay(withDisplay))
-            throw new AssertionError("only a standalone display option should enable CarPlay");
-        withDisplay.add(0, display);
-        withDisplay.add("/bin/test");
-        if (BootStats.takeCarPlay(withDisplay))
-            throw new AssertionError("a custom guest command may not enable CarPlay");
-        String iap = "--carplay-bluetooth";
-        java.util.List<String> opts = new java.util.ArrayList<>(java.util.Arrays.asList(
-                "--serial", iap, "--keyboard", "0", "1", "2", "3", "4", iap, "/bin/test", iap));
-        if (BootStats.takeCarPlayBluetooth(opts) || opts.size() != 11)
-            throw new AssertionError("an argument must not enable an RFCOMM listener");
-        opts.add(0, iap);
-        if (BootStats.takeCarPlayBluetooth(opts) || opts.size() != 11)
-            throw new AssertionError("a custom guest command may not open the listener");
-        opts.subList(9, 11).clear();
-        opts.add(0, iap);
-        opts.add(1, iap);
-        if (BootStats.optionWidth(iap) != 1 || !BootStats.takeCarPlayBluetooth(opts)
-                || opts.size() != 9 || !iap.equals(opts.get(1)) || !iap.equals(opts.get(8)))
-            throw new AssertionError("consume only explicit RFCOMM options");
+        carPlay(BootStats.CarPlayMode.DISPLAY, "", "");
+        carPlay(BootStats.CarPlayMode.DISPLAY, "--sileo --panel 1x1@1", "--sileo --panel 1x1@1");
+        carPlay(BootStats.CarPlayMode.DISPLAY, "--carplay --sileo --carplay", "--sileo");
+        carPlay(BootStats.CarPlayMode.DISPLAY, "--carplay-bluetooth --carplay", "");
+        carPlay(BootStats.CarPlayMode.BLUETOOTH, "--sileo --carplay-bluetooth", "--sileo");
+        carPlay(BootStats.CarPlayMode.OFF, "--no-carplay --sileo", "--sileo");
+        carPlay(BootStats.CarPlayMode.OFF, "--carplay --no-carplay --carplay-bluetooth", "");
+        // An option's value is not an option, whatever it says.
+        carPlay(BootStats.CarPlayMode.DISPLAY, "--serial --no-carplay", "--serial --no-carplay");
+        carPlay(BootStats.CarPlayMode.DISPLAY, "--serial --carplay-bluetooth --keyboard 0 1 2 3 4 --no-carplay",
+                "--serial --carplay-bluetooth --keyboard 0 1 2 3 4 --no-carplay");
+        // Neither a guest program nor its arguments start CarPlay.
+        carPlay(BootStats.CarPlayMode.OFF, "/bin/test", "/bin/test");
+        carPlay(BootStats.CarPlayMode.OFF, "--carplay --sileo /bin/test --carplay", "--sileo /bin/test --carplay");
+        carPlay(BootStats.CarPlayMode.OFF, "--carplay-bluetooth -- --carplay", "-- --carplay");
+        carPlay(BootStats.CarPlayMode.OFF, "--serial", "--serial");  // ikernel refuses these
         java.util.List<String> filtered = BootStats.withoutPhonePackageFlags(java.util.Arrays.asList(
                 "--sileo", "--guest-env", "VALUE=--tweaks", "--tweaks", "--gpu", "@host",
                 "/bin/example", "--sileo"));
@@ -116,7 +119,7 @@ public class BootStatsTest {
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--dynamic-island", "always", "--gpu", "@host")))
             throw new AssertionError("GPU after the Dynamic Island's mode");
         for (String flag : new String[]{"--no-qos-nice", "--pacga-trap", "--home-cores", "--adaptive-phase", "--no-frame-pace",
-                "--direct-lookup", "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder"}) {
+                "--direct-lookup", "--carplay", "--no-carplay", "--carplay-bluetooth", "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder"}) {
             if (BootStats.optionWidth(flag) != 1) throw new AssertionError("expected width 1 for " + flag);
             if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", flag, "--gpu", "@host")))
                 throw new AssertionError("GPU host after " + flag);

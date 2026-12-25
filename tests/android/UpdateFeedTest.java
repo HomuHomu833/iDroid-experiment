@@ -56,6 +56,16 @@ public class UpdateFeedTest {
         } catch (org.xml.sax.SAXException expected) {
             // refused before anything in it is followed
         }
+        try {
+            UpdateFeed.read(new ByteArrayInputStream(
+                    "<!DOCTYPE feed SYSTEM \"http://127.0.0.1:1/nope.dtd\"><feed/>".getBytes(StandardCharsets.UTF_8)));
+            throw new AssertionError("an external DTD was read");
+        } catch (org.xml.sax.SAXException expected) {
+            // refused without attempting network access
+        }
+        UpdateFeed minimal = UpdateFeed.read(new ByteArrayInputStream(
+                "<feed><entry><title>No link</title></entry></feed>".getBytes(StandardCharsets.UTF_8)));
+        if (minimal.entries.size() != 1 || minimal.of("v0.9") != null) throw new AssertionError();
         System.out.println("UpdateFeed OK");
     }
 

@@ -174,7 +174,7 @@
     <string name="share_failed">Не вдалося завантажити iDroid Assistant</string>
     <string name="ipa_no_picker">Немає доступного засобу вибору файлів.</string>
     <string name="ipa_invalid_selection">Не вдалося прочитати вибраний файл. Виберіть локальний файл IPA.</string>
-    <string name="ipa_target">Установити в iOS</string>
+    <string name="ipa_target">Установити IPA через iDroid</string>
     <string name="ipa_not_ipa">Виберіть файл IPA або TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s не є файлом IPA (не архів ZIP).</string>
     <string name="ipa_no_payload">%1$s не містить застосунку (немає папки Payload).</string>
@@ -430,4 +430,10 @@
     <string name="settings_priv_status_shizuku_root">Активно (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Активно (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · Натисніть, щоб підключити або змінити режим</string>
+    <string name="media_next">Далі</string>
+    <string name="media_pause">Пауза</string>
+    <string name="media_play">Відтворити</string>
+    <string name="media_previous">Назад</string>
+    <string name="settings_background_audio">Відтворення у фоні</string>
+    <string name="settings_background_audio_detail">iOS продовжує відтворення після виходу з iDroid або блокування екрана з керуванням у сповіщенні та на гарнітурі.</string>
 </resources>

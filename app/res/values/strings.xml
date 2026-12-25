@@ -173,14 +173,14 @@
     <string name="share_failed">Cannot load iDroid Assistant</string>
     <string name="ipa_no_picker">No file picker available.</string>
     <string name="ipa_invalid_selection">Cannot read the selection. Choose a local IPA file.</string>
-    <string name="ipa_target">Install in iOS</string>
+    <string name="ipa_target">Install IPA with iDroid</string>
     <string name="ipa_not_ipa">Select an IPA or TIPA file: %1$s</string>
     <string name="ipa_not_zip">%1$s is not an IPA file (not a ZIP archive).</string>
     <string name="ipa_no_payload">%1$s has no app in it (no Payload folder).</string>
     <string name="ipa_no_ios">Set up iOS in iDroid first.</string>
     <string name="ipa_storage_full">Storage filled up while unpacking the IPA. Free space and try again.</string>
     <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
-    <string name="ipa_phone_only">Apps are installed on the iPhone or the iPad: switch to one in Settings first.</string>
+    <string name="ipa_phone_only">Apps are installed on the iPhone, iPad, or Apple TV: switch to one in Settings first.</string>
     <string name="ipa_read_failed">Could not read %1$s.</string>
 
     <string name="homeview_zoom_guest">Send two-finger gestures to HomeView</string>
@@ -310,6 +310,10 @@
     <string name="settings_mac_keyboard_button_detail">Show the ⌨ button in the bottom-right corner. You can still open the keyboard from the top bar when its handle is enabled; hiding both requires re-enabling one in Settings.</string>
     <string name="settings_mac_top_handle">Top shortcut pull-down handle</string>
     <string name="settings_mac_top_handle_detail">Show the pull-down shortcut bar handle at the top center of the menu bar. Hiding both this handle and the floating keyboard button requires re-enabling one in Settings to open the on-screen keyboard.</string>
+    <string name="settings_mac_capture_keys">Send all keys to macOS</string>
+    <string name="settings_mac_capture_keys_on">While iDroid is in front, a physical keyboard belongs to macOS alone: Win/Command, Ctrl, Alt and their shortcuts (Command-Tab, Control-Space…) reach the Mac instead of Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Needs the privileged bridge (Shizuku or Root) below. Until then Android keeps Win/Command, Alt-Tab, Ctrl-Space and other system shortcuts for itself.</string>
+    <string name="settings_mac_capture_keys_off">Off: Android sees the keyboard first and keeps its system shortcuts. Turn on to give macOS Win/Command, Alt-Tab, Ctrl-Space and the rest through the privileged bridge below.</string>
     <string name="mac_bar_handle_desc">Open Mac controls bar</string>
     <string name="settings_mac_resolution">Display resolution</string>
     <string name="settings_mac_resolution_auto_detail">Auto (%1$s)</string>
@@ -431,7 +435,7 @@
     <string name="safemode_body_loaded">SpringBoard crashed repeatedly with tweaks enabled, so tweaks were temporarily disabled.\n\nLoaded tweaks: %1$s\n\nOpen Sileo to remove incompatible tweaks.</string>
     <string name="safemode_body_unknown">SpringBoard crashed repeatedly with tweaks enabled, so tweaks were temporarily disabled.\n\nOpen Sileo to remove recently installed tweaks.</string>
     <string name="settings_privilege">Privileged bridge (Shizuku / Root)</string>
-    <string name="settings_privilege_help">Optional backend for unthrottled Wi-Fi scanning and privileged Wi-Fi status queries via Shizuku or Direct Root. Standard Android SDK APIs remain active when turned off or unavailable.</string>
+    <string name="settings_privilege_help">Optional backend for unthrottled Wi-Fi scanning and privileged Wi-Fi status queries via Shizuku or Direct Root. Standard Android SDK APIs remain active when turned off or unavailable. On a Mac, it lets iDroid hand the whole physical keyboard to macOS while in front.</string>
     <string name="settings_priv_mode_off">Off (standard Android SDK)</string>
     <string name="settings_priv_mode_auto">Auto (Shizuku or Direct Root)</string>
     <string name="settings_priv_mode_shizuku">Shizuku only</string>

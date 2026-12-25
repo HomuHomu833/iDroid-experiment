@@ -267,7 +267,10 @@ Sys send_video_surface(int fd, uint64_t arg) {
   if (!iosurface::ram_pixels(frame.id, frame.y, bytes, &at) ||
       !gpu::surface_ram(&ram, &capacity) || at > capacity || bytes > capacity - at || at > INT32_MAX)
     return Sys::fail(d::EINVAL_);
+  // The app writes the pages itself, and does not stop where this process is killed.
+  if (!iosurface::keep(frame.id)) return Sys::fail(d::EINVAL_);
   auto result = avc::write_surface(fd, ram, static_cast<uint32_t>(at), static_cast<uint32_t>(frame.uv - frame.y));
+  iosurface::let_go(frame.id);
   if (result == avc::Transfer::Fallback) return Sys::fail(d::EIO_);
   return Sys::ok(result == avc::Transfer::Complete ? 0 : 1);
 }
@@ -417,7 +420,6 @@ Sys open_microphone(int dflags, bool demand) {
 }
 
 // Guard private reply sockets and video fences across guest fork, close, dup and exec.
-std::vector<int> g_pending_opens;
 unsigned g_opening;
 
 struct LockedOpen {
@@ -481,6 +483,33 @@ struct VolumePin {
   }
   VolumePin(const VolumePin&) = delete;
   VolumePin& operator=(const VolumePin&) = delete;
+};
+
+// A read's own descriptor of an FSEvents watcher, a pending open as above. The guest may close or
+// replace its own while the read waits, whose number is then another file's.
+struct WatcherPin {
+  int fd = -1;  // -1: err
+  int err = 0;
+  WatcherPin(uint64_t watcher, int from) {
+    Hold hold(g_open_lock);
+    fd = fcntl(from, F_DUPFD_CLOEXEC, fileport::kPrivate);
+    if (fd < 0) {
+      err = errno;
+    } else if (fsevents::watcher(fd) != watcher) {
+      close(std::exchange(fd, -1));
+      err = EBADF;
+    } else {
+      g_pending_opens.push_back(fd);
+    }
+  }
+  ~WatcherPin() {
+    if (fd < 0) return;
+    Hold hold(g_open_lock);
+    std::erase(g_pending_opens, fd);
+    close(fd);
+  }
+  WatcherPin(const WatcherPin&) = delete;
+  WatcherPin& operator=(const WatcherPin&) = delete;
 };
 
 // A successful exclusive creation is the only proof that this caller
@@ -558,6 +587,37 @@ int reopen_last_slot(int path, int flags) {
   return result;
 }
 
+// open(), telling an FSEvents watcher whether it made the file, which a look beforehand cannot:
+// another process may make or remove it in between. created is the caller's guess, tried first and
+// kept where nobody watches or only the host could tell.
+int open_telling(const char* name, int flags, mode_t mode, bool& created) {
+  if (!(flags & O_CREAT) || (flags & (O_PATH | O_DIRECTORY)) || !fsevents::wanted(fsevents::kCreateFile) ||
+      !strncmp(name, "/dev/", 5))
+    return open(name, flags, mode);
+  bool make = created || (flags & O_EXCL);
+  for (int i = 0; i < 32; ++i, make = !make) {
+    if (make) {
+      const int fd = open(name, flags | O_EXCL, mode);
+      if (fd >= 0) created = true;
+      if (fd >= 0 || errno != EEXIST || (flags & O_EXCL)) return fd;
+      continue;
+    }
+    const int fd = open(name, flags & ~O_CREAT);
+    if (fd < 0) {
+      if (errno == ENOENT) continue;  // none, removed meanwhile, or a link to nothing
+      return -1;
+    }
+    created = false;
+    // O_CREAT refuses a directory, as writing does anyway.
+    struct stat st;
+    if (needs_write(flags) || fstat(fd, &st) || !S_ISDIR(st.st_mode)) return fd;
+    close(fd);
+    errno = EISDIR;
+    return -1;
+  }
+  return open(name, flags, mode);  // a link to nothing, which O_EXCL does not follow
+}
+
 // For an ordinary destructive open, pin the inode before checking the
 // virtual mode. Closing O_PATH cannot release POSIX record locks. Keep
 // the private slot protected, but do not hold the guard over a FIFO open.
@@ -584,7 +644,7 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
       may_block_fifo = stat(name, &st) == 0 && S_ISFIFO(st.st_mode);
     }
     threads::BlockingGuard bg(may_block_fifo);
-    return open(name, flags, mode);
+    return open_telling(name, flags, mode, created);
   }
   int pinned;
   int reopen = flags & ~(O_CREAT | O_EXCL | O_NOFOLLOW);
@@ -989,11 +1049,12 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
       return Sys::fail(d::EACCES_);
     return host(bluetooth::open_endpoint(commands, lflags));
   }
-  // airplayd's display encoder has its own encoder-only device. Select mode 8
-  // before returning the socket. Camera capture nodes remain camera-only.
+  // airplayd's display encoder has its own encoder-only device. Select mode 11
+  // (low-latency real-time CarPlay/AirPlay AVC: BT.709, CBR, 30 fps operating rate,
+  // dynamic PTS) before returning the socket. Camera capture nodes remain camera-only.
   if (!strcmp(host_path, "/dev/idroid-carplay-encoder")) {
     if (!carplay_encoder_allowed() || (lflags & O_ACCMODE) != O_RDWR) return Sys::fail(d::EACCES_);
-    return open_bridge(lflags, "camera.sock", 8);
+    return open_bridge(lflags, "camera.sock", 11);
   }
   if (!strcmp(host_path, "/dev/idroid-camera-encoder")) return open_camera(lflags, 8);
   if (!strcmp(host_path, "/dev/idroid-screen-encoder")) return open_screen_encoder(lflags);
@@ -1022,7 +1083,15 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
   // shortcut: the nodes are there to open and not to list or stat; make them when a program looks first
   if (unsigned minor, end = 0; sscanf(host_path, "/dev/bpf%3u%n", &minor, &end) == 1 && !host_path[end])
     return bpf::open(minor, lflags);
-  if (!strcmp(host_path, "/dev/fsevents")) return host(open("/dev/null", O_RDONLY | (lflags & O_CLOEXEC)));
+  if (!strcmp(host_path, "/dev/fsevents")) {
+    if (proc::cred().euid) return Sys::fail(d::EPERM_);
+    int fd = open("/dev/null", O_RDONLY | (lflags & O_CLOEXEC));
+    if (fd >= 0 && !fsevents::note(fd)) {
+      close(fd);
+      return Sys::fail(d::EMFILE_);
+    }
+    return host(fd);
+  }
   if (!strcmp(host_path, torch::kDevice))
     return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
                                    (lflags & O_NONBLOCK) != 0));
@@ -1045,6 +1114,7 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
   if (fd >= 0 && narrow && creating) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
   if (fd >= 0 && creating && protection > 0) d::set_protection_class(nullptr, fd, protection);
+  if (fd >= 0 && creating) event_created(host_path);
   // A new pair: its number may be one a closed pair had, whose grant is not this one's.
   if (unsigned ptn = 0; fd >= 0 && !strcmp(host_path, "/dev/ptmx") && ioctl(fd, 0x80045430u, &ptn) == 0)
     proc::forget_pty_owner(ptn);
@@ -1414,17 +1484,21 @@ bool anonymous_pipe(int fd) {
 }
 
 // Guest exec replaces the image without a host execve. Host helpers also
-// own CLOEXEC pipes, so remember only guest markings. A slot may be closed,
+// own CLOEXEC pipes, so remember only guest markings, of pipes and of FSEvents
+// watchers (whose places are few). A slot may be closed,
 // reused or unmarked before exec: recheck the pipe identity and flag then.
 // Serialize the marking syscall and registration together with fork.
 Lock g_pipe_exec_lock;
 std::unordered_map<int, ino_t> g_exec_pipes;
 std::vector<int> g_pending_pipe_dups;
 
+bool closes_on_exec(int fd, const struct stat& st) {
+  return S_ISFIFO(st.st_mode) ? anonymous_pipe(fd) : S_ISSOCK(st.st_mode) && fsevents::watcher(fd);
+}
+
 void note_exec_pipe(int fd) {
   struct stat st;
-  if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode) && anonymous_pipe(fd))
-    g_exec_pipes[fd] = st.st_ino;
+  if (fd >= 0 && !fstat(fd, &st) && closes_on_exec(fd, st)) g_exec_pipes[fd] = st.st_ino;
 }
 
 int set_fd_flags(int fd, int flags) {
@@ -3151,10 +3225,12 @@ Sys ulock_result(uint32_t op, int err, uint64_t value = 0) {
 // for the value it saw, so a signal that came first is never lost, and returns EINTR:
 // libpthread treats that as a wakeup and settles S itself (one waiter fewer).
 uint32_t* cv_useq(uint64_t cv) {
+  if (!vm::range_in_guest(cv, 48)) return nullptr;
   uint32_t bits = 0;
-  copy_in(&bits, cv + 12, 4);
-  bool misalign = (bits >> 29) & 1;
-  return reinterpret_cast<uint32_t*>(cv + (misalign ? 24 : 32));
+  if (!copy_in(&bits, cv + 12, sizeof bits)) return nullptr;
+  uint64_t u_addr = cv + (((bits >> 29) & 1) ? 24 : 32);
+  if ((u_addr & 3) || !vm::range_in_guest(u_addr, 4)) return nullptr;
+  return reinterpret_cast<uint32_t*>(u_addr);
 }
 
 Sys psynch_mutexdrop(uint64_t m);
@@ -3162,6 +3238,7 @@ Sys psynch_mutexdrop(uint64_t m);
 Sys psynch_cvwait(const uint64_t* a) {
   // (cv, cvlsgen, cvugen, mutex, mugen, flags, sec, nsec)
   uint32_t* u = cv_useq(a[0]);
+  if (!u) return Sys::fail(d::EFAULT_);
   uint32_t seen = static_cast<uint32_t>(a[2]);
   int64_t sec = static_cast<int64_t>(a[6]);
   int32_t nsec = static_cast<int32_t>(a[7]);
@@ -3171,12 +3248,16 @@ Sys psynch_cvwait(const uint64_t* a) {
   if (a[3]) psynch_mutexdrop(a[3]);
   threads::BlockingGuard bg;
   long r = syscall(SYS_futex, u, FUTEX_WAIT, seen, tp, nullptr, 0);
-  if (r != 0 && errno == ETIMEDOUT) return Sys::fail(d::ETIMEDOUT_);
+  if (r < 0 && errno == EFAULT) return Sys::fail(d::EFAULT_);
+  if (r < 0 && errno == ETIMEDOUT) return Sys::fail(d::ETIMEDOUT_);
   return Sys::fail(d::EINTR_);
 }
 
 Sys psynch_cvwake(uint64_t cv, bool all) {
-  syscall(SYS_futex, cv_useq(cv), FUTEX_WAKE, all ? INT32_MAX : 1, nullptr, nullptr, 0);
+  uint32_t* u = cv_useq(cv);
+  if (!u) return Sys::fail(d::EFAULT_);
+  if (syscall(SYS_futex, u, FUTEX_WAKE, all ? INT32_MAX : 1, nullptr, nullptr, 0) < 0 && errno == EFAULT)
+    return Sys::fail(d::EFAULT_);
   return Sys::ok(0);
 }
 
@@ -3187,12 +3268,8 @@ Sys psynch_cvsignal(const uint64_t* a) {
   // pthread_cond_signal_thread_np does not advance U before entering the kernel.
   // Publish the signaller's L before waking: a waiter may have released its
   // mutex and sampled U without having reached FUTEX_WAIT yet.
-  if (!vm::range_in_guest(a[0], 48)) return Sys::fail(d::EFAULT_);
-  uint32_t bits = 0;
-  if (!copy_in(&bits, a[0] + 12, sizeof bits)) return Sys::fail(d::EFAULT_);
-  uint64_t u_addr = a[0] + (((bits >> 29) & 1) ? 24 : 32);
-  if ((u_addr & 3) || !vm::range_in_guest(u_addr, 4)) return Sys::fail(d::EFAULT_);
-  uint32_t* u = reinterpret_cast<uint32_t*>(u_addr);
+  uint32_t* u = cv_useq(a[0]);
+  if (!u) return Sys::fail(d::EFAULT_);
 
   uint32_t seen = static_cast<uint32_t>(a[2]);
   uint32_t limit = static_cast<uint32_t>(a[1]) & ~0xffu;
@@ -3640,7 +3717,11 @@ int spawn_open(const char* name, int flags, unsigned mode) {
       errno = pin.err;
       return -1;
     }
-    if (pin.fd >= 0) return checked_write_open(pin.name, flags, mode, created);
+    if (pin.fd >= 0) {
+      const int fd = checked_write_open(pin.name, flags, mode, created);
+      if (fd >= 0 && created) event_created(name);
+      return fd;
+    }
     if (d::is_read_only_host_path(name)) {
       errno = EROFS;
       return -1;
@@ -3651,7 +3732,9 @@ int spawn_open(const char* name, int flags, unsigned mode) {
     errno = EBUSY;
     return -1;
   }
-  return checked_write_open(name, flags, mode, created);
+  const int fd = checked_write_open(name, flags, mode, created);
+  if (fd >= 0 && created) event_created(name);
+  return fd;
 }
 
 Sys checked_truncate(const char* name, int64_t length) {
@@ -3809,8 +3892,8 @@ void close_exec_pipes() {
   // The only surviving guest thread, after spawn actions and queue reset.
   for (auto [fd, ino] : g_exec_pipes) {
     struct stat st;
-    if (fd == kLogFd || fstat(fd, &st) || st.st_ino != ino || !S_ISFIFO(st.st_mode) ||
-        !anonymous_pipe(fd) || fileport::is_internal_fd(fd)) continue;
+    if (fd == kLogFd || fstat(fd, &st) || st.st_ino != ino || !closes_on_exec(fd, st) ||
+        fileport::is_internal_fd(fd)) continue;
     int flags = fcntl(fd, F_GETFD);
     if (flags >= 0 && (flags & FD_CLOEXEC)) {
       fsevents::forget(fd);
@@ -3818,6 +3901,10 @@ void close_exec_pipes() {
     }
   }
   g_exec_pipes.clear();
+  // Left by threads that exec ended in a wait. An open counted in g_opening refuses the exec.
+  Hold hold(g_open_lock);
+  for (int fd : g_pending_opens) close(fd);
+  g_pending_opens.clear();
 }
 
 namespace {
@@ -4310,7 +4397,7 @@ static int sendfile_push(SendFile& f, iovec* iov, int count) {
 static int sendfile_vectors(SendFile& f, uint64_t addr, int count) {
   if (count <= 0 || count > 1024) return d::EINVAL_;
   std::vector<iovec> iov(count);
-  if (!copy_in(iov.data(), addr, iov.size() * sizeof(iovec))) return d::EFAULT_;
+  if (int e = copy_guest_iovecs(addr, count, iov.data(), 1024)) return e;
   const int err = sendfile_push(f, iov.data(), count);
   // These go by writev in XNU, so a closed peer is a SIGPIPE too; the file's own bytes only fail.
   if (err == d::EPIPE_ && !socket_nosigpipe(f.out.fd)) raise(SIGPIPE);
@@ -4524,32 +4611,81 @@ static bool ios_enosys(int n) {
   return false;
 }
 
-// The requests of a descriptor FSEVENTS_CLONE made (XNU bsd/vfs/vfs_fsevents.c
-// fseventsf_ioctl), which knows no others; false for the generic ones and for
-// FSEVENTS_GET_CURRENT_ID, answered with the rest. No event is ever written to one, so the
-// form asked for its events and the devices it leaves out are only checked.
-static bool fsevents_ioctl(int fd, uint32_t req, uint64_t arg, Sys* out) {
-  switch (req) {
-    case fsevents::kGetCurrentId:
-    case 0x20006601u: case 0x20006602u:                    // FIOCLEX, FIONCLEX
-    case 0x8004667eu: case 0x8004667du:                    // FIONBIO, FIOASYNC
-      return false;
-    case 0x20007365u: case 0x20007366u:                    // FSEVENTS_WANT_COMPACT_EVENTS, _EXTENDED_INFO
-      *out = Sys::ok();
-      return true;
-    case 0x800c7364u: {                                    // FSEVENTS_DEVICE_FILTER: a count, then dev_t *
-      uint32_t count, list[256];
-      uint64_t devices;
-      if (!copy_in(&count, arg, sizeof count) || !copy_in(&devices, arg + 4, sizeof devices)) *out = Sys::fail(d::EFAULT_);
-      else if (count > 256) *out = Sys::fail(d::EINVAL_);
-      else if (count && !copy_in(list, devices, count * sizeof list[0])) *out = Sys::fail(d::EFAULT_);
-      else *out = Sys::ok();
-      return true;
-    }
-    default:  // FSEVENTS_UNMOUNT_PENDING_ACK too: no unmount waits for one
-      *out = Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::EINVAL_);
-      return true;
+// The ioctls of /dev/fsevents and of a watcher. Apart from bsd() for the size of its stack.
+__attribute__((noinline)) static Sys fsevents_ioctl(int fd, uint32_t req, uint64_t arg) {
+  if (req == fsevents::kClone) {
+    struct { uint64_t list; int32_t count, depth; uint64_t fd; } args;  // fsevent_clone_args
+    int8_t list[fsevents::kMaxListed];
+    if (!fsevents::is_device(fd)) return Sys::fail(d::ENOTTY_);
+    if (!copy_in(&args, arg, sizeof args)) return Sys::fail(d::EFAULT_);
+    if (args.count <= 0 || args.count > fsevents::kMaxListed) return Sys::fail(d::EINVAL_);
+    if (!copy_in(list, args.list, static_cast<size_t>(args.count))) return Sys::fail(d::EFAULT_);
+    int e = 0;
+    const int32_t made = fsevents::clone(list, args.count, args.depth, &e);
+    if (made < 0) return Sys::fail(e);
+    if (copy_out(args.fd, &made, sizeof made)) return Sys::ok();
+    close_guest_slot(made);
+    return Sys::fail(d::EFAULT_);
   }
+  const uint64_t watcher = fsevents::watcher(fd);
+  if (!watcher) return Sys::fail(d::ENOTTY_);
+  int e = 0;
+  if (req == fsevents::kGetCurrentId) {
+    uint64_t id;
+    if (!(e = fsevents::current_id(watcher, &id)) && !copy_out(arg, &id, sizeof id)) e = d::EFAULT_;
+  } else if (req == fsevents::kDeviceFilter) {
+    uint32_t count;  // fsevent_dev_filter_args, packed to 4: { count, int32_t *devices }
+    uint64_t from;
+    int32_t devices[fsevents::kMaxDevices];
+    uint8_t args[sizeof count + sizeof from];
+    if (!copy_in(args, arg, sizeof args)) return Sys::fail(d::EFAULT_);
+    memcpy(&count, args, sizeof count);
+    memcpy(&from, args + sizeof count, sizeof from);
+    if (count > fsevents::kMaxDevices) return Sys::fail(d::EINVAL_);
+    if (count && !copy_in(devices, from, count * sizeof *devices)) return Sys::fail(d::EFAULT_);
+    e = fsevents::filter_devices(watcher, devices, count);
+  } else {
+    e = fsevents::want(watcher, req);
+  }
+  return e ? Sys::fail(e) : Sys::ok();
+}
+
+// put(at, from, n) stores n bytes of the read at at, counted from addr.
+template <typename Put>
+__attribute__((noinline)) static Sys read_watcher(uint64_t watcher, int fd, uint64_t addr, size_t len, Put&& put) {
+  // From here to the last look at the doorbell, which a duplicate of the guest's shares.
+  const WatcherPin pin(watcher, fd);
+  if (pin.fd < 0) return Sys::fail(d::err(pin.err));
+  int e;
+  // The doorbell is left for settle, so two readers waiting both look.
+  auto wait = [](int f) {
+    char bell;
+    return recv(f, &bell, sizeof bell, MSG_PEEK) < 0 ? errno : 0;
+  };
+  const long n = fsevents::read_events(watcher, pin.fd, addr, len, &e, wait, put, fsevents::settle);
+  return n < 0 ? Sys::fail(e) : Sys::ok(static_cast<uint64_t>(n));
+}
+
+// parts are count of them, checked by copy_guest_iovecs.
+__attribute__((noinline)) static Sys readv_watcher(uint64_t watcher, int fd, const iovec* parts, int count) {
+  size_t room = 0;
+  for (int i = 0; i < count; ++i) room += parts[i].iov_len;
+  return read_watcher(watcher, fd, 0, room, [&](uint64_t at, const void* from, size_t n) {
+    auto* bytes = static_cast<const uint8_t*>(from);
+    for (int i = 0; i < count && n; ++i) {
+      const iovec& part = parts[i];
+      if (at >= part.iov_len) {
+        at -= part.iov_len;
+        continue;
+      }
+      const size_t fits = std::min(n, part.iov_len - static_cast<size_t>(at));
+      if (!copy_out(reinterpret_cast<uint64_t>(part.iov_base) + at, bytes, fits)) return false;
+      bytes += fits;
+      n -= fits;
+      at = 0;
+    }
+    return true;
+  });
 }
 
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
@@ -4744,6 +4880,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return bpf::read(fd, minor, &part, 1, c.th);
       }
       threads::BlockingGuard bg(threads::fd_may_block(fd));
+      if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
       ssize_t r = read(fd, gp<void>(a[1]), a[2]);
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = read(fd, gp<void>(a[1]), a[2]);
@@ -4837,6 +4974,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
       if (const int minor = bpf::minor_of(fd); minor >= 0) return bpf::read(fd, minor, iovs, cnt, c.th);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
+      if (const uint64_t watcher = fsevents::watcher(fd)) return readv_watcher(watcher, fd, iovs, cnt);
       ssize_t r = readv(fd, iovs, cnt);
       if (r < 0 && errno == EFAULT) {
         bool hit = false;
@@ -5334,12 +5472,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       struct stat fd_stat{};
       const bool is_socket = fstat(fd, &fd_stat) == 0 && S_ISSOCK(fd_stat.st_mode);
+      // XNU's fseventsf_ioctl knows its own requests, beside FIOCLEX, FIONCLEX, FIONBIO and FIOASYNC.
+      if (is_socket && ((req >> 8) & 0xff) != 'f' && fsevents::watcher(fd)) {
+        const bool own = req == fsevents::kWantCompact || req == fsevents::kWantExtended ||
+                         req == fsevents::kDeviceFilter || req == fsevents::kGetCurrentId;
+        return own ? fsevents_ioctl(fd, req, a[2]) : Sys::fail(d::EINVAL_);
+      }
       // A terminal's request of a socket goes to the socket's protocol, which knows none
       // (soioctl): so isatty(3) of one fails with EOPNOTSUPP or ENXIO, not ENOTTY.
       if (is_socket && ((req >> 8) & 0xff) == 't') return Sys::fail(net_unknown_ioctl(fd));
-      if (fsevents::watched(fd)) {
-        if (Sys res; fsevents_ioctl(fd, req, a[2], &res)) return res;
-      }
       if (req == 0x40487413u || req == 0x80487414u || req == 0x80487415u || req == 0x80487416u)
         return do_ioctl_termios(fd, req, a[2]);
       if (req == 0x4004741au || req == 0x8004741bu)  // TIOCGETD, TIOCSETD
@@ -5445,36 +5586,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           }
           return copy_out(a[2], &id, sizeof id) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
-        case 0x80187301u: {  // FSEVENTS_CLONE: struct fsevent_clone_args { list, n, depth, int32_t *fd }
-          struct { uint64_t list; int32_t count, depth; uint64_t out_fd; } args;
-          if (!copy_in(&args, a[2], sizeof args)) return Sys::fail(d::EFAULT_);
-          if (!S_ISCHR(fd_stat.st_mode)) break;  // the fsevents device's own
-          const uint64_t out_fd_ptr = args.out_fd;
-          if (args.count <= 0 || args.count > 4096) return Sys::fail(d::EINVAL_);
-          uint8_t events[4096];  // what to report of each kind: nothing is ever reported
-          if (!copy_in(events, args.list, static_cast<size_t>(args.count))) return Sys::fail(d::EFAULT_);
-          if (!out_fd_ptr) return Sys::fail(d::EINVAL_);
-          int pfd[2];
-          if (pipe2(pfd, O_CLOEXEC) != 0) return Sys::fail(d::err(errno));
-          int32_t rfd = pfd[0];
-          if (!copy_out(out_fd_ptr, &rfd, sizeof rfd)) {
-            close(pfd[0]);
-            close(pfd[1]);
-            return Sys::fail(d::EFAULT_);
-          }
-          // Keep the write end open so the fsevents reader thread blocks idle instead of spinning on EOF.
-          static int g_fsevents_wr[8];
-          static int g_fsevents_n = 0;
-          if (g_fsevents_n < 8) g_fsevents_wr[g_fsevents_n++] = pfd[1];
-          fsevents::note(rfd);  // the descriptor the guest reads events from is a watcher
-          return Sys::ok();
-        }
-        case fsevents::kGetCurrentId: {  // FSEVENTS_GET_CURRENT_ID: the id of the descriptor's last event
-          // Only the descriptors FSEVENTS_CLONE handed out are watchers, so every other
-          // descriptor keeps the ENOTTY it had before.
-          if (int e = fsevents::current_id(static_cast<int>(a[0]), a[2], copy_out)) return Sys::fail(e);
-          return Sys::ok();
-        }
+        case fsevents::kClone: case fsevents::kWantCompact: case fsevents::kWantExtended:
+        case fsevents::kDeviceFilter: case fsevents::kGetCurrentId:
+          return fsevents_ioctl(fd, req, a[2]);
         case 0x8004667eu: {  // FIONBIO
           int fd = static_cast<int>(a[0]), on = 0;
           if (!copy_in(&on, a[2], sizeof on)) return Sys::fail(d::EFAULT_);
@@ -6082,6 +6196,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (!proc::set_container(static_cast<int32_t>(args[0]), cpath)) return Sys::fail(d::ESRCH_);
         return Sys::ok();
       }
+      // With a yes, a program takes its temporary directory inside its container. The argument's
+      // shape is only known from an iOS guest, so the other systems keep the answer below.
+      if (strcmp(policy, "Sandbox") == 0 && call == 0x43 && identity::ios()) {
+        const int e = sandbox::container_expected(a[2]);
+        return e ? Sys::fail(e) : Sys::ok();
+      }
       if (strcmp(policy, "Sandbox") == 0 && (call == 0 || call == 1 || call == 0x1e)) {
         // sandbox-exec must stop if ikernel cannot enforce its requested profile.
         if (identity::mac() && strcmp(g_exe_path, "/usr/bin/sandbox-exec") == 0) {
@@ -6107,9 +6227,17 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         } else {
           char op[64];
           if (int e = copy_in_str(args[2], op, sizeof op)) return Sys::fail(e);
+          // "file-test-existence" is a known path-filtered operation that resolves a path
+          // against the subject's policy, with /Applications restricted for containerized
+          // non-root iOS apps in the sandbox evaluator. Callers that invoke the raw
+          // __mac_syscall("Sandbox", 2, ...) directly, such as Microsoft Authenticator's
+          // +[AZFaceAnalyzerCreateOptions load] probing /Applications/Cydia.app/Cydia, expect
+          // a denied /Applications probe to surface as an error from the mac syscall rather
+          // than result=1; other denied operations and paths keep the result-word convention.
           const bool is_read = strncmp(op, "file-read", 9) == 0;
           const bool is_write = strncmp(op, "file-write", 10) == 0;
-          if (is_read || is_write || !strcmp(op, "process-exec")) {
+          const bool is_test_existence = strcmp(op, "file-test-existence") == 0;
+          if (is_read || is_write || is_test_existence || !strcmp(op, "process-exec")) {
             uint64_t extra[2] = {};
             if (!copy_in(extra, a[2] + sizeof args, sizeof extra)) return Sys::fail(d::EFAULT_);
             if ((extra[0] & 0xffu) == 1 /*SANDBOX_FILTER_PATH*/) {
@@ -6121,12 +6249,26 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                 if (path::resolve(gpth, true, hp, canon) == 0 && canon[0] == '/') target = canon;
                 bool denied = false;
                 if (int e = sandbox::check_profile(target_pid, op, target, &denied)) return Sys::fail(e);
+                // The sandbox evaluator normalizes its input before applying policy. For
+                // existence probes, use the same normalized path to select the syscall
+                // response so a failed resolution (e.g. /missing/../Applications/example)
+                // cannot disagree with the evaluator. Read/write probes keep their existing
+                // path handling.
+                char norm[sandbox::kMaxSubjectLen];
+                const char* decision_path = target;
+                if (is_test_existence && sandbox::normalize_guest_path(target, norm, sizeof norm))
+                  decision_path = norm;
+                const sandbox::CheckResult sb_check = sandbox::check_path_for_pid(
+                    target_pid, decision_path, is_write, is_test_existence && identity::ios());
                 if (denied) result = 1;
-                else switch (sandbox::check_path_for_pid(target_pid, target, is_write)) {
+                else switch (sb_check) {
                   case sandbox::CheckResult::kAllow:
                     result = 0;
                     break;
                   case sandbox::CheckResult::kDeny:
+                    if (is_test_existence && sandbox::is_app_sandbox_probe_path(decision_path)) {
+                      return Sys::fail(d::EPERM_);
+                    }
                     result = 1;
                     break;
                   case sandbox::CheckResult::kNoSuchProcess:
@@ -6360,8 +6502,23 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         case qos_nice::kCtlSetSelf: {  // 0x100: (priority, voucher, flags)
           const auto act = qos_nice::decode_bsdthread_set_self(a[1], a[3]);
+          if (!act.err && (act.update_qos || act.clear_rt)) threads::qos_nice_set_self(act);
+          int voucher_err = 0;
+          if (a[3] & qos_nice::kSetSelfVoucherFlag) {
+            uint64_t key = 0;
+            if (c.th) {
+              key = __atomic_load_n(&c.th->thread_port_key, __ATOMIC_ACQUIRE);
+              if (!key && c.th->thread_port) {
+                key = ipc::kobject_key(c.th->thread_port, mig::Kobj::kThread);
+                if (key) __atomic_store_n(&c.th->thread_port_key, key, __ATOMIC_RELEASE);
+              }
+            }
+            if (ipc::thread_set_voucher_by_key(key, static_cast<uint32_t>(a[2])) != 0)
+              voucher_err = d::ENOENT_;
+          }
+          if (act.err && voucher_err) return Sys::fail(d::EBADMSG_);
           if (act.err) return Sys::fail(act.err);
-          if (act.update_qos || act.clear_rt) threads::qos_nice_set_self(act);
+          if (voucher_err) return Sys::fail(voucher_err);
           return Sys::ok();
         }
         default:

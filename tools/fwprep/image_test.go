@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	apfs "github.com/blacktop/go-apfs"
 	"github.com/blacktop/go-apfs/types"
@@ -347,6 +348,33 @@ func TestExtractLinkDoesNotReplaceDirectory(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(outside, "file")); err == nil {
 		t.Error("wrote through the link")
+	}
+}
+
+// 40 directories, each with the next under two names: refused, not walked 2^40 times.
+func TestAPFSDirectoryInTwoPlaces(t *testing.T) {
+	v := testVolume{dirs: map[uint64][]apfs.Entry{}, files: map[uint64]*apfs.File{}}
+	for id := uint64(2); id < 42; id++ {
+		v.dirs[id] = []apfs.Entry{{ID: id + 1, Name: "a", Type: uint16(types.DT_DIR)}, {ID: id + 1, Name: "b", Type: uint16(types.DT_DIR)}}
+		v.files[id] = &apfs.File{Mode: 0o755}
+	}
+	for name, walk := range map[string]func() error{
+		"apfsNeed": func() error { _, _, err := apfsNeed(v, 2); return err },
+		"extract": func() error {
+			e := &extractor{jobs: make(chan fileJob, 64), first: map[uint64]*fileTarget{}}
+			return e.dir(v, 2, t.TempDir(), "", nil)
+		},
+	} {
+		done := make(chan error, 1)
+		go func() { done <- walk() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: no error", name)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: still walking after 20 seconds", name)
+		}
 	}
 }
 

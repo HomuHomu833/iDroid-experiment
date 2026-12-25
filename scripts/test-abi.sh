@@ -57,6 +57,7 @@ if [ "$mode" != ikernel ]; then
       rm -f "$out/$t.txt.new" || exit 1
       last=$(tail -1 "$out/$t.txt.records") || exit 1
       if [ $status = 0 ] && [ "$last" = "end: reached" ]; then
+        scripts/abi-compare.py --check-record "$out/$t.txt.records" || { rm -f "$out/$t.txt.records"; exit 1; }
         [ ! -d "$out/$t.txt" ] || { echo "$out/$t.txt is a directory" >&2; exit 1; }
         mv "$out/$t.txt.records" "$out/$t.txt" || exit 1
         echo "recorded  $t"

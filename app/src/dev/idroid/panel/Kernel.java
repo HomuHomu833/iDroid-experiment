@@ -166,8 +166,7 @@ final class Kernel {
         java.util.List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         // Before the options below are taken out: any kernel option makes this a custom boot.
         boolean customArgs = !extra.isEmpty();
-        boolean carPlay = BootStats.takeCarPlay(extra);
-        boolean wirelessIap = BootStats.takeCarPlayBluetooth(extra);
+        BootStats.CarPlayMode carPlay = BootStats.takeCarPlay(extra);
         if (device != Device.PHONE) extra = BootStats.withoutPhonePackageFlags(extra);
         java.util.List<String> decoders = takeDecoderOptions(extra, device == Device.MAC);
         String customSerial = serial(c);
@@ -201,7 +200,7 @@ final class Kernel {
         // Let iOS own its Bluetooth switch even before Android grants radio access.
         boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
         boolean regularPhone = bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
-        CarPlay.configure(c, regularPhone && carPlay);
+        CarPlay.configure(c, regularPhone && carPlay == BootStats.CarPlayMode.DISPLAY);
         if (bluetooth) {
             cmd.add("--bluetooth-socket");
             cmd.add(BluetoothLink.path(c).getPath());
@@ -273,7 +272,7 @@ final class Kernel {
         }
         // The worker can disable the display if the APK lacks the encoder.
         boolean displayReady = CarPlay.enabled(c);
-        boolean enableIap = regularPhone && (wirelessIap || displayReady);
+        boolean enableIap = regularPhone && (carPlay == BootStats.CarPlayMode.BLUETOOTH || displayReady);
         if (enableIap) cmd.add(displayReady ? "--carplay" : "--carplay-bluetooth");
         boolean sileo = sileoSetting && SileoBootstrap.isInstalled(root);
         boolean tweaks = sileo && panelPrefs.getBoolean(SileoBootstrap.TWEAKS_ENABLED + device.model, false);
@@ -396,7 +395,11 @@ final class Kernel {
         try {
             LogShare.beforeBoot(home);
             Pin.wrap(cmd);  // S20: keep ikernel and its guests off the M5 cores (#1961)
-            process = new ProcessBuilder(cmd)
+            ProcessBuilder builder = new ProcessBuilder(cmd);
+            String hole = device == Device.PHONE && (display != null || !PhoneDisplay.panel(extra))
+                    ? Device.cameraHole(c, display) : null;
+            if (hole != null) builder.environment().put("IDROID_CAMERA_HOLE", hole);
+            process = builder
                     .directory(home)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
@@ -615,9 +618,7 @@ final class Kernel {
         saveMacPanelSpec(c, null);
         // The processes are ending, not ended: the new device's system starts once the old
         // one's panel link is gone (its own socket), not beside the old one's last moments.
-        long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
-        while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
-            android.os.SystemClock.sleep(50);
+        awaitPanelGone(c);
         Device.select(c, d);
     }
 
@@ -955,6 +956,7 @@ final class Kernel {
         boolean restart = end == End.RESTART;
         Log.i(TAG, "iOS ended itself: " + (restart ? "restart" : "shut down"));
         shutdown(app);
+        if (restart) awaitPanelGone(app);  // both boots below look for a running system first
         EndListener listener = onEnd;
         if (listener != null) listener.onEnd(restart);
         else if (restart) boot(app);
@@ -1046,6 +1048,15 @@ final class Kernel {
     static synchronized void restart(Context c) {
         synchronized (bootLock) { ++generation; }  // a watcher's end belongs to this boot, not a failure
         shutdown(c);
+        awaitPanelGone(c);
+    }
+
+    /**
+     * Waits for the panel link of a system just killed to go away. Its processes may take a while
+     * to end where memory is short, and until they have, boot would take them for a system that
+     * still runs and start none.
+     */
+    private static void awaitPanelGone(Context c) {
         long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
         while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);

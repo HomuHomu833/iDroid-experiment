@@ -33,6 +33,8 @@ int workloop_ids(uint64_t* out, int cap);   // every workloop
 // `result` ({error, return value}) it only checks. `taken` is called once the event is collected.
 int post_aio(int kqfd, uint64_t aiocb, uint64_t udata, const int64_t* result, void (*taken)(uint64_t aiocb));
 int user_pointers(uint64_t* out, int cap);  // every knote's udata, then every workloop's id
+// Materialize eventfd readiness for a kqueue fd (or dup alias) before host poll/select.
+void prepare_poll_fd(int fd);
 bool is_internal_fd(int fd);
 // A file call that inotify does not tell of: posts `hint` (NOTE_*) to this process's notes on the
 // file (XNU post_event_if_success).

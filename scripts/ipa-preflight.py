@@ -31,6 +31,17 @@ def is_directory(info):
     return info.is_dir() and not stat.S_ISLNK(info.external_attr >> 16)
 
 
+def read_bounded(archive, info, limit):
+    # Central-directory sizes are untrusted; stop reading one byte past limit.
+    if info.file_size > limit:
+        return None
+    with archive.open(info) as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        return None
+    return data
+
+
 def resolve(archive, members, root, name):
     # Expand links before "..", as the staged filesystem does.
     parts = root.rstrip("/").split("/")
@@ -50,10 +61,13 @@ def resolve(archive, members, root, name):
         info = members.get(path)
         if info is not None and stat.S_ISLNK(info.external_attr >> 16):
             links += 1
-            if links > 40 or info.file_size > 4096:
+            if links > 40:
                 return None
-            target = archive.read(info).decode("utf-8", errors="surrogateescape")
-            if not target or posixpath.isabs(target):
+            raw = read_bounded(archive, info, 4096)
+            if raw is None:
+                return None
+            target = raw.decode("utf-8", errors="surrogateescape")
+            if not target or "\x00" in target or posixpath.isabs(target):
                 return None
             pending.extendleft(reversed(target.split("/")))
         else:
@@ -136,15 +150,67 @@ def check_executable(stream, size):
         previous_end = start + length
 
 
+def check_raw_member_names(archive):
+    # CPython's zipfile truncates member names at the first NUL byte while
+    # reading the central directory, so inspect raw CD and local header names.
+    fp = getattr(archive, "fp", None)
+    start_dir = getattr(archive, "start_dir", None)
+    if fp is None or not isinstance(start_dir, int):
+        return
+    saved = fp.tell()
+    try:
+        offset = start_dir
+        for entry in archive.infolist():
+            fp.seek(offset)
+            cd = fp.read(46)
+            if len(cd) != 46 or cd[:4] != b"PK\x01\x02":
+                fail("invalid ZIP central directory")
+            fname_len, extra_len, comment_len = struct.unpack_from("<HHH", cd, 28)
+            raw_name = fp.read(fname_len)
+            if len(raw_name) != fname_len:
+                fail("truncated ZIP central directory filename")
+            if b"\x00" in raw_name:
+                fail("invalid app member path")
+            raw_extra = fp.read(extra_len)
+            if len(raw_extra) != extra_len:
+                fail("truncated ZIP central directory extra field")
+            pos = 0
+            while pos + 4 <= len(raw_extra):
+                tp, ln = struct.unpack_from("<HH", raw_extra, pos)
+                pos += 4
+                if pos + ln > len(raw_extra):
+                    fail("invalid ZIP central directory extra field")
+                if tp == 0x7075 and ln >= 5:
+                    body = raw_extra[pos:pos + ln]
+                    if body[0] == 1 and b"\x00" in body[5:]:
+                        fail("invalid app member path")
+                pos += ln
+            offset += 46 + fname_len + extra_len + comment_len
+
+            fp.seek(entry.header_offset)
+            lfh = fp.read(30)
+            if len(lfh) != 30 or lfh[:4] != b"PK\x03\x04":
+                fail("invalid ZIP local file header")
+            local_name_len = struct.unpack_from("<H", lfh, 26)[0]
+            raw_local_name = fp.read(local_name_len)
+            if len(raw_local_name) != local_name_len:
+                fail("truncated ZIP local filename")
+            if b"\x00" in raw_local_name:
+                fail("invalid app member path")
+    finally:
+        fp.seek(saved)
+
+
 def payload(archive):
     # Index exactly what will be staged. AppleDouble metadata is not a second app.
+    check_raw_member_names(archive)
     apps = set()
     members = {}
     for entry in archive.infolist():
         parts = [s for s in entry.filename.split("/") if s not in ("", ".")]
         if not parts or parts[0] != "Payload" or entry.filename.startswith("/"):
             continue
-        if ".." in parts or "\\" in entry.filename:
+        if "\x00" in entry.filename or ".." in parts or "\\" in entry.filename:
             fail("invalid app member path")
         if len(parts) < 2 or any(s.startswith("._") for s in parts):
             continue
@@ -184,36 +250,44 @@ def extract(archive, members, root, out):
     if os.path.lexists(staged):
         fail("output directory already holds Payload: " + out)
     os.mkdir(staged)
-    links = []
-    for name, info in members.items():
-        dest = os.path.join(out, name)
-        if is_directory(info):
-            os.makedirs(dest, exist_ok=True)
-            continue
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        if stat.S_ISLNK(info.external_attr >> 16):
-            if info.file_size <= 4096:
-                links.append((name, dest, archive.read(info).decode("utf-8", errors="surrogateescape")))
-            continue
-        with archive.open(info) as src, open(dest, "xb") as dst:
-            shutil.copyfileobj(src, dst)
-        perm = (info.external_attr >> 16) & 0o777
-        if perm:
-            os.chmod(dest, perm)
-    for name, dest, target in links:
-        if os.path.isabs(target) or resolve(archive, members, root, name[len(root):]) is None:
-            continue
-        # Resolve against the complete index, including links not created yet.
-        os.symlink(target, dest)
+    try:
+        links = []
+        for name, info in members.items():
+            dest = os.path.join(out, name)
+            if is_directory(info):
+                os.makedirs(dest, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raw = read_bounded(archive, info, 4096)
+                if raw is not None:
+                    target = raw.decode("utf-8", errors="surrogateescape")
+                    if target and "\x00" not in target:
+                        links.append((name, dest, target))
+                continue
+            with archive.open(info) as src, open(dest, "xb") as dst:
+                shutil.copyfileobj(src, dst)
+            perm = (info.external_attr >> 16) & 0o777
+            if perm:
+                os.chmod(dest, perm)
+        for name, dest, target in links:
+            if os.path.isabs(target) or resolve(archive, members, root, name[len(root):]) is None:
+                continue
+            # Resolve against the complete index, including links not created yet.
+            os.symlink(target, dest)
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
 
 
 def preflight(archive, out=None):
     app, members = payload(archive)
     root = "Payload/" + app + "/"
     plist = member(archive, members, root, "Info.plist", 1)
-    if plist.file_size > 16 * 1024 * 1024:
+    raw_plist = read_bounded(archive, plist, 16 * 1024 * 1024)
+    if raw_plist is None:
         fail("Info.plist is too large")
-    info = plistlib.loads(archive.read(plist))
+    info = plistlib.loads(raw_plist)
     if not isinstance(info, dict):
         fail("Info.plist is not a dictionary")
     exe = info.get("CFBundleExecutable")

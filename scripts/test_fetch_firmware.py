@@ -32,12 +32,47 @@ class ShortBodyResponse:
 
 
 class FetchFirmwareTest(unittest.TestCase):
-    def test_failed_inflate_allows_a_fresh_download_on_restart(self):
+    @staticmethod
+    def deflated_member():
         data = b"test member"
         compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
         raw = compressor.compress(data) + compressor.flush()
         member = {"basename": "member.bin", "data": 10, "csize": len(raw), "usize": len(data),
                   "method": 8, "crc": zlib.crc32(data)}
+        return member, raw, data
+
+    def test_stored_member_is_published_directly(self):
+        data = b"stored"
+        member = {"basename": "member.bin", "data": 10, "csize": len(data), "usize": len(data),
+                  "method": 0, "crc": zlib.crc32(data)}
+        with tempfile.TemporaryDirectory() as out:
+            part = Path(out) / "member.bin.part"
+            part.write_bytes(data)
+            fetch_firmware.fetch_member("https://example.invalid/archive.ipsw", out, member)
+            self.assertEqual((Path(out) / "member.bin").read_bytes(), data)
+            self.assertFalse(part.exists())
+
+    def test_failed_publish_preserves_compressed_part_for_restart(self):
+        member, raw, data = self.deflated_member()
+        url = "https://example.invalid/archive.ipsw"
+        with tempfile.TemporaryDirectory() as out, patch.object(fetch_firmware.urllib.request, "urlopen") as get:
+            part = Path(out) / "member.bin.part"
+            whole = Path(out) / "member.bin"
+            part.write_bytes(raw)
+            with patch.object(fetch_firmware.os, "replace", side_effect=OSError("publish failed")):
+                with self.assertRaisesRegex(OSError, "publish failed"):
+                    fetch_firmware.fetch_member(url, out, member)
+            self.assertEqual(list(Path(out).iterdir()), [part])
+            self.assertEqual(part.read_bytes(), raw)
+
+            with patch.object(fetch_firmware.time, "sleep", side_effect=AssertionError("unexpected retry")):
+                fetch_firmware.fetch_member(url, out, member)
+            get.assert_not_called()
+            self.assertEqual(whole.read_bytes(), data)
+            self.assertEqual(list(Path(out).iterdir()), [whole])
+
+    def test_failed_inflate_allows_a_fresh_download_on_restart(self):
+        member, raw, data = self.deflated_member()
         url = "https://example.invalid/archive.ipsw"
         with tempfile.TemporaryDirectory() as out:
             whole = Path(out) / member["basename"]

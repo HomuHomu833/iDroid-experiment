@@ -66,11 +66,22 @@ final class UpdateSite {
             String tag = path.substring(prefix.length());
             while (tag.endsWith("/")) tag = tag.substring(0, tag.length() - 1);
             if (tag.isEmpty()) return null;
-            // Do not accept ambiguous path components, including encoded dot segments.
+            // Reject ambiguous path components, encoded slashes, backslashes, control chars, and whitespace.
+            String[] rawParts = tag.split("/", -1);
+            for (String raw : rawParts) {
+                if (raw.isEmpty() || raw.equals(".") || raw.equals("..")) return null;
+                if (raw.indexOf('%') >= 0 && raw.toLowerCase(java.util.Locale.ROOT).contains("%2f")) return null;
+            }
             String[] parts = uri.getPath().substring(prefix.length()).split("/");
-            if (parts.length == 0) return null;
-            for (String part : parts)
+            if (parts.length == 0 || parts.length != rawParts.length) return null;
+            for (String part : parts) {
                 if (part.isEmpty() || part.equals(".") || part.equals("..")) return null;
+                for (int i = 0; i < part.length(); i++) {
+                    char c = part.charAt(i);
+                    if (c == '\\' || c < 0x20 || c == 0x7f
+                            || Character.isWhitespace(c) || Character.isSpaceChar(c)) return null;
+                }
+            }
             return tag;
         } catch (URISyntaxException e) {
             return null;

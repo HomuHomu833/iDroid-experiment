@@ -3,10 +3,12 @@
 // Host test of consuming com.apple.sandbox.container tokens (kernel/bsd.cpp calls 5 and 6):
 // the first token assigns a process's own container; a second valid token for another app's
 // container keeps the original own container, acts only as a sandbox extension, and leaves a
-// third container denied.
+// third container denied. Also call 0x43, whether a process is expected to have a container.
 //   scripts/test-host.sh
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -45,13 +47,14 @@ void logf(const char* fmt, ...) {
 
 namespace idroid::trap {
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
+// Checked, as the kernel's: a bad or read-only pointer fails instead of faulting.
 bool copy_in(void* dst, uint64_t src, size_t n) {
-  memcpy(dst, reinterpret_cast<const void*>(src), n);
-  return true;
+  iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 bool copy_out(uint64_t dst, const void* src, size_t n) {
-  memcpy(reinterpret_cast<void*>(dst), src, n);
-  return true;
+  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 }  // namespace idroid::trap
 
@@ -88,6 +91,87 @@ static bool issue_and_consume_container(int32_t pid, const char* path, int64_t* 
   return true;
 }
 
+static void check_container_expected(int32_t pid, const char* container) {
+  uint64_t first = 7, second = 7;
+  uint64_t args[2] = {reinterpret_cast<uint64_t>(&first), reinterpret_cast<uint64_t>(&second)};
+  const uint64_t uargs = reinterpret_cast<uint64_t>(args);
+  check(sandbox::container_expected(uargs) == 0 && first == 0 && second == 0,
+        "no container is expected without one");
+  first = second = 7;
+  check(proc::set_container(pid, container) && sandbox::container_expected(uargs) == 0 &&
+            first == 1 && second == 0,
+        "a container is expected with one");
+  check(proc::set_container(pid, nullptr) && sandbox::container_expected(uargs) == 0 && first == 0,
+        "no container is expected once it is removed");
+
+  // A token that spells the process's own container through /var's target is still its own.
+  check(proc::set_container(pid, "/var/mobile/Containers/Data/Application/OWN"), "set container by /var");
+  proc::issue_container(pid, "/private/var/mobile/Containers/Data/Application/OWN");
+  check(proc::consume_container("/private/var/mobile/Containers/Data/Application/OWN"),
+        "the same container by /private/var is the process's own");
+  check(proc::set_container(pid, nullptr), "clear the aliased container");
+
+  void* page = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (page == MAP_FAILED) {
+    check(false, "map a read-only page");
+    return;
+  }
+  const uint64_t read_only = reinterpret_cast<uint64_t>(page);
+  check(sandbox::container_expected(0) == darwin::EFAULT_, "a null argument is EFAULT");
+  for (const uint64_t bad : {uint64_t{1}, read_only}) {
+    first = second = 7;
+    args[0] = bad;
+    args[1] = reinterpret_cast<uint64_t>(&second);
+    check(sandbox::container_expected(uargs) == darwin::EFAULT_ && second == 7,
+          "a bad first pointer is EFAULT and the second answer is not written");
+    args[0] = reinterpret_cast<uint64_t>(&first);
+    args[1] = bad;
+    check(sandbox::container_expected(uargs) == darwin::EFAULT_ && first == 7,
+          "a bad second pointer is EFAULT and the first answer is not written");
+  }
+  args[0] = args[1] = 0;
+  check(sandbox::container_expected(uargs) == 0, "null answer pointers are left alone");
+  munmap(page, 4096);
+}
+
+static void check_non_own_container_tokens(int32_t pid, const char* app_data_container) {
+  uint64_t first = 7, second = 7;
+  uint64_t args[2] = {reinterpret_cast<uint64_t>(&first), reinterpret_cast<uint64_t>(&second)};
+  const uint64_t uargs = reinterpret_cast<uint64_t>(args);
+
+  // An uncontainerized daemon with container-bypass / container-manager entitlements (such as
+  // idroid-installd calling MobileContainerManager) must not adopt a looked-up app container
+  // as its own, or Sandbox call 0x43 tells its spawned children a container is expected.
+  proc::set_sandbox_bypass(true);
+  int64_t h_bypass = -1;
+  check(issue_and_consume_container(pid, app_data_container, &h_bypass) && h_bypass > 0,
+        "bypass daemon consumes container token for app data container");
+  first = second = 7;
+  check(!proc::has_container() && !proc::container_expected() &&
+            sandbox::container_expected(uargs) == 0 && first == 0 && second == 0,
+        "bypass daemon does not adopt app data container as its own");
+  check(sandbox::release_extension(h_bypass) == 0, "release bypass daemon container handle");
+  proc::set_sandbox_bypass(false);
+
+  // Non-Data container tokens (Bundle, Shared/AppGroup, bare parent directory) must not set an
+  // uncontainerized process's own container either.
+  static constexpr const char* kNonOwnPaths[] = {
+      "/private/var/containers/Bundle/Application/UUID-BUNDLE",
+      "/private/var/mobile/Containers/Shared/AppGroup/UUID-GROUP",
+      "/private/var/mobile/Containers/Data/Application",
+  };
+  for (const char* non_own : kNonOwnPaths) {
+    int64_t h = -1;
+    check(issue_and_consume_container(pid, non_own, &h) && h > 0,
+          "consume non-Data container token");
+    first = second = 7;
+    check(!proc::has_container() && !proc::container_expected() &&
+              sandbox::container_expected(uargs) == 0 && first == 0 && second == 0,
+          "non-Data container token does not set own container");
+    check(sandbox::release_extension(h) == 0, "release non-Data container handle");
+  }
+}
+
 int main() {
   static constexpr char kAppA[] = "/private/var/mobile/Containers/Data/Application/UUID-A";
   static constexpr char kAppB[] = "/private/var/mobile/Containers/Data/Application/UUID-B";
@@ -106,6 +190,8 @@ int main() {
   char got[sandbox::kMaxPathLen] = {};
 
   check(!proc::has_container(), "process starts without a container");
+  check_container_expected(pid, kAppC);
+  check_non_own_container_tokens(pid, kAppA);
 
   // First container token assigns the process's own container.
   int64_t h_a = -1;
@@ -113,6 +199,12 @@ int main() {
         "issue and consume first container token (A)");
   check(proc::has_container() && proc::self_container(got, sizeof got) && strcmp(got, kAppA) == 0,
         "first container token sets own container to A");
+  uint64_t exp_first = 7, exp_second = 7;
+  uint64_t exp_args[2] = {reinterpret_cast<uint64_t>(&exp_first),
+                          reinterpret_cast<uint64_t>(&exp_second)};
+  check(sandbox::container_expected(reinterpret_cast<uint64_t>(exp_args)) == 0 &&
+            exp_first == 1 && exp_second == 0,
+        "first real app data container token marks a container as expected");
 
   // Check access policy as non-root mobile user (UID 501).
   check(proc::assume_identity(501, 501) == 0, "assume mobile identity (UID 501)");

@@ -114,6 +114,16 @@ class TranslationTest(unittest.TestCase):
         self.write("values-es/battery.xml", '<string name="battery"> </string>')
         self.check(error="battery")
 
+    def test_blank_android_escapes(self):
+        self.write("values/note.xml", '<string name="note">Note</string>')
+        for blank in (r"\u0020", r"\n\t", r" \t\u00a0 "):
+            with self.subTest(blank=blank):
+                self.write("values-es/note.xml", f'<string name="note" formatted="false">{blank}</string>')
+                self.check(error="note: empty text")
+        for text in (r"\\u0020", r"\\n", r"\nNota\t"):
+            self.write("values-es/note.xml", f'<string name="note">{text}</string>')
+            self.check()
+
     def write_plurals(self, folder, *forms):
         items = "".join(f'<item quantity="{q}">{text}</item>' for q, text in forms)
         self.write(f"{folder}/files.xml", f'<plurals name="files">{items}</plurals>')

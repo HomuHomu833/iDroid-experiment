@@ -609,6 +609,47 @@ int main() {
   rmdir(sys);
   rmdir(apps);
 
+  // Sockets and FIFOs inherit their immediate parent directory's guest owner (Linux forbids
+  // user.* xattrs on them): inside a user-owned dir they report 501:20; directly inside a
+  // root-owned dir they still report 0:0.
+  {
+    char udir[512], usock[512], ufifo[512];
+    snprintf(udir, sizeof udir, "%s/user-owned", dir);
+    snprintf(usock, sizeof usock, "%s/u.sock", udir);
+    snprintf(ufifo, sizeof ufifo, "%s/u.fifo", udir);
+    check(mkdir(udir, 0700) == 0 && darwin::set_owner(udir, -1, 501, 20, false, true) == 0,
+          "create user-owned directory for socket/FIFO owner check");
+    if (mkfifo(ufifo, 0600) == 0) {
+      struct stat st{};
+      check(lstat(ufifo, &st) == 0, "lstat FIFO in user-owned directory");
+      darwin::apply_guest_mode(st, ufifo, -1, false);
+      check(st.st_uid == 501 && st.st_gid == 20, "FIFO inherits owner from user-owned parent directory");
+      unlink(ufifo);
+    }
+    int usfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (usfd >= 0) {
+      struct sockaddr_un uaddr{};
+      uaddr.sun_family = AF_UNIX;
+      snprintf(uaddr.sun_path, sizeof uaddr.sun_path, "%s", usock);
+      if (bind(usfd, reinterpret_cast<struct sockaddr*>(&uaddr), sizeof uaddr) == 0) {
+        struct stat st{};
+        check(lstat(usock, &st) == 0, "lstat Unix socket in user-owned directory");
+        darwin::apply_guest_mode(st, usock, -1, false);
+        check(st.st_uid == 501 && st.st_gid == 20,
+              "Unix socket inherits owner from user-owned parent directory");
+        unlink(usock);
+      }
+      close(usfd);
+    }
+    struct stat root_fifo_st{};
+    if (lstat(fifo, &root_fifo_st) == 0) {
+      darwin::apply_guest_mode(root_fifo_st, fifo, -1, false);
+      check(root_fifo_st.st_uid == 0 && root_fifo_st.st_gid == 0,
+            "FIFO in root-owned directory still reports root:wheel");
+    }
+    rmdir(udir);
+  }
+
   unlink(reg);
   unlink(sock);
   unlink(fifo);

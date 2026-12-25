@@ -518,6 +518,49 @@ public final class SileoBootstrapTest {
             check(new File(tarDest, "ok/good").isFile(),
                     "tar extraction still writes safe entries after blocked escape");
 
+            // 5. Self-hardlinks, hardlinks aliased through an in-root symlinked directory, and
+            //    hardlinks whose target symlink resolves to dst must not delete the existing file;
+            //    alternating /./ prefixes normalize the same as hardlink targets.
+            File linkDest = Files.createTempDirectory(tmp, "linkdest").toFile();
+            ByteArrayOutputStream linkTar = new ByteArrayOutputStream();
+            writeTarEntry(linkTar, "/./.", 0700, (byte) '5', null, null);
+            writeTarEntry(linkTar, "/./self.txt", 0644, (byte) '0', null,
+                    "keep-self".getBytes(StandardCharsets.UTF_8));
+            writeTarEntry(linkTar, "self.txt", 0644, (byte) '1', "self.txt", null);
+            writeTarEntry(linkTar, "realdir/item.txt", 0644, (byte) '0', null,
+                    "keep-item".getBytes(StandardCharsets.UTF_8));
+            writeTarEntry(linkTar, "aliasdir", 0777, (byte) '2', "realdir", null);
+            writeTarEntry(linkTar, "aliasdir/item.txt", 0644, (byte) '1', "realdir/item.txt", null);
+            writeTarEntry(linkTar, "realdir/sym-to-item", 0777, (byte) '2', "item.txt", null);
+            writeTarEntry(linkTar, "realdir/item.txt", 0644, (byte) '1', "realdir/sym-to-item", null);
+            writeTarEntry(linkTar, "realdir/sym-replace", 0777, (byte) '2', "item.txt", null);
+            writeTarEntry(linkTar, "realdir/sym-replace", 0644, (byte) '1', "realdir/item.txt", null);
+            linkTar.write(new byte[1024]);
+            java.util.List<String> modePaths = new java.util.ArrayList<>();
+            boolean[] sawDir0700 = {false};
+            SileoBootstrap.extractTar(new ByteArrayInputStream(linkTar.toByteArray()), linkDest,
+                    (file, mode, dir) -> {
+                        modePaths.add(file.getPath());
+                        if (dir && mode == 0700) sawDir0700[0] = true;
+                        SileoBootstrap.setPosixMode(file, mode, dir);
+                    });
+            String expectedSelf = new File(linkDest, "self.txt.new").getPath();
+            check(!sawDir0700[0]
+                    && modePaths.contains(expectedSelf)
+                    && !modePaths.contains(new File(linkDest, "./self.txt.new").getPath()),
+                    "alternating /./ prefixes are normalized before resolving dst: " + modePaths);
+            check("keep-self".equals(new String(
+                    SileoBootstrap.readAll(new File(linkDest, "self.txt")), StandardCharsets.UTF_8)),
+                    "self-hardlink preserves existing file and normalizes /./ prefix");
+            check("keep-item".equals(new String(
+                    SileoBootstrap.readAll(new File(linkDest, "realdir/item.txt")), StandardCharsets.UTF_8)),
+                    "aliased and symlink-target hardlinks preserve existing file");
+            Path replaced = new File(linkDest, "realdir/sym-replace").toPath();
+            check(Files.exists(replaced, LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isSymbolicLink(replaced)
+                    && Files.isSameFile(replaced, new File(linkDest, "realdir/item.txt").toPath()),
+                    "hardlink replaces a symlink leaf pointing to target without deleting target");
+
         } finally {
             deleteTree(tmp);
         }

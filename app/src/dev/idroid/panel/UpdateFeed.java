@@ -6,10 +6,12 @@ import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 /**
@@ -34,14 +36,18 @@ final class UpdateFeed {
     /** The feed's entries, in its order (the first few: a feed is long, its notes are). */
     static UpdateFeed read(InputStream in) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        try {  // no document type in a feed: none is followed
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        } catch (Exception ignored) {
-            // a parser without that switch: a feed has no document type to guard against
-        }
-        Document document = factory.newDocumentBuilder().parse(new InputSource(in));
+        factory.setExpandEntityReferences(false);
+        feature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true);
+        feature(factory, "http://xml.org/sax/features/external-general-entities", false);
+        feature(factory, "http://xml.org/sax/features/external-parameter-entities", false);
+        feature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        DocumentBuilder builder = factory.newDocumentBuilder();
+        builder.setEntityResolver((id, system) -> new InputSource(new ByteArrayInputStream(new byte[0])));
+        Document document = builder.parse(new InputSource(in));
         UpdateFeed feed = new UpdateFeed();
-        NodeList entries = document.getDocumentElement().getElementsByTagName("entry");
+        Element root = document.getDocumentElement();
+        if (root == null) return feed;
+        NodeList entries = root.getElementsByTagName("entry");
         for (int i = 0; i < entries.getLength() && i < 20; i++) {
             Element e = (Element) entries.item(i);
             String link = null;
@@ -53,6 +59,14 @@ final class UpdateFeed {
             feed.entries.add(new Entry(link, text(e, "title"), text(e, "content")));
         }
         return feed;
+    }
+
+    private static void feature(DocumentBuilderFactory factory, String name, boolean value) {
+        try {
+            factory.setFeature(name, value);
+        } catch (Exception ignored) {
+            // Parsers differ in which of these they know; the resolver above still refuses entities.
+        }
     }
 
     private static String text(Element e, String name) {

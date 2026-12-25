@@ -174,7 +174,7 @@
     <string name="share_failed">Tidak dapat memuat iDroid Assistant</string>
     <string name="ipa_no_picker">Pemilih file tidak tersedia.</string>
     <string name="ipa_invalid_selection">Tidak dapat membaca pilihan. Pilih file IPA lokal.</string>
-    <string name="ipa_target">Instal di iOS</string>
+    <string name="ipa_target">Instal IPA dengan iDroid</string>
     <string name="ipa_not_ipa">Pilih file IPA atau TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s bukan file IPA (bukan arsip ZIP).</string>
     <string name="ipa_no_payload">%1$s tidak berisi aplikasi (tidak ada folder Payload).</string>
@@ -439,4 +439,7 @@
     <string name="settings_priv_status_shizuku_root">Aktif (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Aktif (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · Ketuk untuk menghubungkan atau mengubah mode</string>
+    <string name="settings_mac_orientation">Orientasi layar</string>
+    <string name="settings_mac_orientation_landscape">Lanskap</string>
+    <string name="settings_mac_orientation_portrait">Potret</string>
 </resources>

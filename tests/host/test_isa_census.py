@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check that fw/isa_census.py says when it has no cache to scan."""
+"""Exercise fw/isa_census.py on missing and synthetic caches."""
 import struct
 import subprocess
 import sys
@@ -35,17 +35,22 @@ class IsaCensusTest(unittest.TestCase):
 
     @unittest.skipIf(numpy is None, "numpy is not installed")
     def test_scans_a_cache(self):
-        # A cache with one executable mapping of two words: the scan still runs.
+        # fadd h0/h1/h2, fadd s0/s1/s2, fadd d0/d1/d2, then SDOT and UDOT
+        # on v0/v1/v2 in both vector widths, and an unrelated vector MUL.
+        code = struct.pack("<8I", 0x1EE22820, 0x1E222820, 0x1E622820,
+                           0x0E829420, 0x2E829420, 0x4E829420, 0x6E829420, 0x4EA29C20)
         with tempfile.TemporaryDirectory() as cache:
             header = bytearray(0x200)
             header[0:8] = b"dyld_v1\x00"
             struct.pack_into("<II", header, 0x10, 0x200, 1)
-            mapping = struct.pack("<QQQII", 0, 8, 0x200 + 32, 5, 4)
+            mapping = struct.pack("<QQQII", 0, len(code), 0x200 + 32, 5, 4)
             (Path(cache) / "dyld_shared_cache_arm64e").write_bytes(
-                bytes(header) + mapping + b"\x00" * 8)
+                bytes(header) + mapping + code)
             result = self.run_census(cache)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("executable words scanned: 2 ", result.stdout)
+        self.assertIn("executable words scanned: 8 ", result.stdout)
+        self.assertRegex(result.stdout, r"fp16 scalar \(approx\)\s+1\s")
+        self.assertRegex(result.stdout, r"sdot/udot vector\s+4\s")
 
 
 if __name__ == "__main__":

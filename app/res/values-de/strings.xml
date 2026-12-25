@@ -173,7 +173,7 @@
     <string name="share_failed">iDroid Assistant kann nicht geladen werden</string>
     <string name="ipa_no_picker">Keine Dateiauswahl verfügbar.</string>
     <string name="ipa_invalid_selection">Die Auswahl kann nicht gelesen werden. Wähle eine lokale IPA-Datei.</string>
-    <string name="ipa_target">In iOS installieren</string>
+    <string name="ipa_target">IPA mit iDroid installieren</string>
     <string name="ipa_not_ipa">Wähle eine IPA- oder TIPA-Datei: %1$s</string>
     <string name="ipa_not_zip">%1$s ist keine IPA-Datei (kein ZIP-Archiv).</string>
     <string name="ipa_no_payload">%1$s enthält keine App (kein Payload-Ordner).</string>

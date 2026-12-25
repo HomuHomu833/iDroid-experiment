@@ -369,6 +369,69 @@ public final class IpaPayloadTest {
             byte[] resolved = Files.readAllBytes(new File(movedApp, "Frameworks/Bar.framework/Bar").toPath());
             check("framework-bin".equals(new String(resolved, StandardCharsets.UTF_8)));
 
+            // check() must not follow symlinks for Payload/, the .app bundle, Info.plist, or the executable.
+            File external = new File(home, "external");
+            File externalApp = new File(external, "Reader.app");
+            check(externalApp.mkdirs());
+            File externalPlist = new File(externalApp, "Info.plist");
+            File externalExe = new File(externalApp, "Reader");
+            write(externalPlist, xml("com.example.reader", "Reader"));
+            write(externalExe, "Mach-O");
+
+            File symPayload = new File(home, "sym-payload");
+            check(symPayload.mkdirs());
+            Files.createSymbolicLink(new File(symPayload, "Payload").toPath(), external.toPath());
+            check(IpaPayload.ONE_APP.equals(IpaPayload.check(symPayload)));
+
+            File symApp = new File(home, "sym-app");
+            check(new File(symApp, "Payload").mkdirs());
+            Files.createSymbolicLink(new File(symApp, "Payload/Reader.app").toPath(), externalApp.toPath());
+            check(IpaPayload.ONE_APP.equals(IpaPayload.check(symApp)));
+
+            File symPlist = new File(home, "sym-plist");
+            File symPlistApp = app(symPlist, "Reader.app");
+            Files.createSymbolicLink(new File(symPlistApp, "Info.plist").toPath(), externalPlist.toPath());
+            write(new File(symPlistApp, "Reader"), "Mach-O");
+            check(IpaPayload.BAD_INFO.equals(IpaPayload.check(symPlist)));
+
+            File symExe = new File(home, "sym-exe");
+            File symExeApp = app(symExe, "Reader.app");
+            write(new File(symExeApp, "Info.plist"), xml("com.example.reader", "Reader"));
+            Files.createSymbolicLink(new File(symExeApp, "Reader").toPath(), externalExe.toPath());
+            check(IpaPayload.NO_EXECUTABLE.equals(IpaPayload.check(symExe)));
+
+            check(IpaPayload.check(null).equals(IpaPayload.ONE_APP));
+            check(IpaPayload.readBounded(externalPlist.toPath(), 16) == null);
+            check(IpaPayload.readBounded(externalExe.toPath(), 6).length == 6);
+            check(IpaPayload.readBounded(new File(symExeApp, "Reader").toPath(), 1024) == null);
+
+            // Standard predefined XML entities still decode; an entity expansion bomb is refused or ignored.
+            File ampAppStaging = new File(home, "amp-xml");
+            File ampApp = app(ampAppStaging, "Reader.app");
+            write(new File(ampApp, "Info.plist"), xml("com.example.a&amp;b", "Reader"));
+            write(new File(ampApp, "Reader"), "Mach-O");
+            check(IpaPayload.check(ampAppStaging) == null);
+
+            File bombStaging = new File(home, "bomb-xml");
+            File bombApp = app(bombStaging, "Reader.app");
+            write(new File(bombApp, "Info.plist"),
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist [\n"
+                    + "<!ENTITY a \"aaaaaaaaaa\">\n"
+                    + "<!ENTITY b \"&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;\">\n"
+                    + "<!ENTITY c \"&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;\">\n"
+                    + "<!ENTITY d \"&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;\">\n"
+                    + "<!ENTITY e \"&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;\">\n"
+                    + "<!ENTITY f \"&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;\">\n"
+                    + "]>\n"
+                    + "<plist version=\"1.0\"><dict>"
+                    + "<key>CFBundleIdentifier</key><string>&f;</string>"
+                    + "<key>CFBundleExecutable</key><string>Reader</string>"
+                    + "</dict></plist>\n");
+            write(new File(bombApp, "Reader"), "Mach-O");
+            String bombResult = IpaPayload.check(bombStaging);
+            check(IpaPayload.BAD_INFO.equals(bombResult) || IpaPayload.NO_NAMES.equals(bombResult));
+
             System.out.println("IpaPayloadTest passed: XML and binary Info.plist, truncation, missing app and executable, symlinks");
         } finally {
             delete(home);

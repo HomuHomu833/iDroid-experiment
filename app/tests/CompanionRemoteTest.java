@@ -60,6 +60,11 @@ public final class CompanionRemoteTest {
             if (usage == 0) continue;
             run(usage, -1, true, true, records(POWER, 0, 60, 0, POWER, 1, 60, 0));
             run(usage, -1, true, true, records(POWER, 1, 60, 0));
+            // A complete ACK is still valid if the sleeping peer closes before waking.
+            run(usage, 0, true, false, records(POWER, 0, 60, 0, CLOCK, 1, 0, 0));
+            // EOF before the ACK, or in the middle of a subsequent record, is not clean.
+            run(usage, -1, true, false, records(POWER, 0, 60, 0));
+            run(usage, -1, true, false, records(POWER, 0, 60, 0, CLOCK, 1, 0, 0, POWER));
             run(usage, -1, true, false, records(POWER, 1, 60, 0, FRAME, 1, 1, 0));
             run(usage, -1, true, false, records(POWER, 0, 60, 0, CLOCK, 1, 1, 0, CLOCK, 2, 1, 0));
             run(usage, -1, true, false, records(POWER, 1, 60, 0, CLOCK, 1));

@@ -8,17 +8,19 @@ register only the `avc1` encoder.
 
 ## Wireless setup
 
-This experimental path is off by default. Use Android 16 or later with
+This experimental path is on by default. It needs Android 16 or later and
 a regular iPhone14,7 guest on 24B156. The receiver must already be
-paired with Android and support Wireless iAP, a WPA2 access point and
-an IPv4 CarPlay session. Authentication remains between the guest and
+paired with Android and support Wireless iAP and an IPv4 CarPlay session:
+either a direct `0x4301` session on a WPA2 access point, or a credential-only
+`0x5701`/`0x5703` handoff (WPA2 or WPA3) with DHCP/gateway peer discovery.
+Authentication remains between the guest and
 the receiver. No accessory credentials are provided by this project.
 
-1. Build the VideoToolbox encoder plug-in (`scripts/build-airplay.sh`)
-   before packing the APK. Add a line containing `--carplay` to the
-   phone's `files/ikernel.args`, preserving other options. Restart the
-   guest. Safe mode, custom programs, iPad and Mac boots do not start a
-   display. For Bluetooth alone use `--carplay-bluetooth` instead.
+1. For an APK of your own, build the VideoToolbox encoder plug-in
+   (`scripts/build-airplay.sh`) before packing it. Safe mode, custom
+   programs, iPad and Mac boots do not start a display. For Bluetooth
+   alone add a line containing `--carplay-bluetooth` to the phone's
+   `files/ikernel.args`, preserving other options, and restart the guest.
 2. Enable Bluetooth and Wi-Fi on Android. Allow Nearby devices and
    precise location while using the app, and turn on location services
    so Android can provide the network identity to the guest. A VPN can
@@ -35,8 +37,8 @@ the receiver. No accessory credentials are provided by this project.
 
 To reconnect, reopen the guest Bluetooth page and start a fresh request
 on the receiver. To leave the local network, turn off Wi-Fi in the guest
-or shut down the guest. To disable the experiment, remove the option
-and restart the guest. An unavailable encoder disables the display for
+or shut down the guest. To disable the experiment, add a line containing
+`--no-carplay` to `files/ikernel.args` and restart the guest. An unavailable encoder disables the display for
 that boot and produces a warning in the app log.
 
 For troubleshooting, check for `Requested head unit Wi-Fi` and
@@ -65,9 +67,9 @@ loads natively when `airplayd` looks up `ftvc` (no `DYLD_INSERT_LIBRARIES`
 injection is needed). `H264H7EncoderRegister()` checks both the process
 name (`airplayd`) and `access("/dev/idroid-carplay-encoder", R_OK | W_OK)`.
 The kernel exposes and opens `/dev/idroid-carplay-encoder` only on an
-iPhone guest and only to `/usr/libexec/airplayd`, with or without
-`--carplay`: screen mirroring needs `ftvc` too. Opening an encoder session
-selects mode 8 on the same-UID `camera.sock` before returning the stream. All
+iPhone guest and only to `/usr/libexec/airplayd`, also with
+`--no-carplay`: screen mirroring needs `ftvc` too. Opening an encoder session
+selects mode 11 on the same-UID `camera.sock` before returning the stream. All
 camera capture devices remain exclusive to `cameracaptured`.
 
 The wire format follows [camera mode 8](../camera/README.md#hardware-avc-recording).
@@ -81,7 +83,7 @@ The encoder converts full-range `420f` to video levels and retains
 video-range `420v`. The source PTS and duration, including unknown
 duration, remain intact. For supported progressive AVC configurations
 with VUI but no clock, the SPS gets a nominal variable-rate clock.
-An existing clock wins. The Android mode 8 encoder runs at a nominal
+An existing clock wins. The Android mode 11 encoder runs at a nominal
 30 fps. Display hints such as an expected rate of 60 fps do not
 reconfigure the codec. The plugin also honors per-frame sync requests.
 

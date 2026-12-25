@@ -19,6 +19,7 @@
 #include "darwin.h"
 #include "device_id.h"
 #include "fileport.h"
+#include "fsevents.h"
 #include "identity.h"
 #include "ipc.h"
 #include "kevent.h"
@@ -239,10 +240,11 @@ Sys fileport_makefd(uint32_t name) {
     return Sys::fail(d::err(error));
   }
   adopt_socket(fd);
+  fsevents::fd_received(fd);
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 
-Sys persona_call(const uint64_t* a) {
+Sys persona_call(Ctx& c, const uint64_t* a) {
   // persona(operation, flags, kpersona_info* info, uid_t* id, size_t* idlen, char* path)
   uint32_t op = static_cast<uint32_t>(a[0]);
   PersonaTable* t = personas();
@@ -252,6 +254,17 @@ Sys persona_call(const uint64_t* a) {
   if (op == 6 && a[3] && !copy_in(&about, a[3], 4)) return Sys::fail(d::EFAULT_);
   if (op == 10 && a[3] && !copy_in(&about, a[3] + 20, 4)) return Sys::fail(d::EFAULT_);
   uint32_t current = proc::persona_of_pid(about);
+  // XNU current_persona_get_id(): GET (4) and INFO (5, id == 0) observe the calling
+  // thread's adopted voucher persona before falling back to the process persona, while
+  // PIDINFO (6, 10) always reports the target process's persona.
+  if (op == 4 || op == 5) {
+    ThreadHost* th = c.th ? c.th : self_thread();
+    uint64_t key = th ? __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE) : 0;
+    if (!key && th && th->thread_port) key = ipc::kobject_key(th->thread_port, mig::Kobj::kThread);
+    uint32_t vp = proc::kNoPersona;
+    if (key && ipc::thread_voucher_persona_by_key(key, &vp) && vp != proc::kNoPersona)
+      current = vp;
+  }
   auto id_of_buf = [](const uint8_t* buf) { uint32_t v; memcpy(&v, buf + 4, 4); return v; };
   auto type_of_buf = [](const uint8_t* buf) { int32_t v; memcpy(&v, buf + 8, 4); return v; };
   switch (op) {
@@ -1057,7 +1070,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_persona:
-      *out = persona_call(a);
+      *out = persona_call(c, a);
       return true;
     case B_fileport_makeport:
       *out = fileport_makeport(static_cast<int>(a[0]), a[1]);

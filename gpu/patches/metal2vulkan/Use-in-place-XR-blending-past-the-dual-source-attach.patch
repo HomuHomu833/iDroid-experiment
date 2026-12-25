@@ -13,6 +13,7 @@ Signed-off-by: Lancy <i@lancy.me>
 ---
  crates/metal2vulkan-runtime/src/render.rs     |  51 ++++++++
  .../src/tests/extended_range.rs               | 113 +++++++++++++++++
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  crates/metal2vulkan/src/cache/mod.rs          |   4 +-
  .../lower/stage_io/extended_unorm_color.rs    |  45 ++++++-
  .../metal2vulkan/src/lower/stage_io/plan.rs   |  23 ++++
@@ -20,7 +21,7 @@ Signed-off-by: Lancy <i@lancy.me>
  .../src/pipeline/extended_blend.rs            |   5 +
  .../src/pipeline/link/graphics.rs             |  21 +++-
  .../tests/engine_extended_range/targets.rs    | 116 ++++++++++++++++++
- 9 files changed, 387 insertions(+), 9 deletions(-)
+ 10 files changed, 388 insertions(+), 9 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
 index f0566e53e3e47da8617a8c96ab14994425a21e34..2755daa7224e2b17183a01ff06dc3094e5fa8c95 100644
@@ -92,7 +93,7 @@ index f0566e53e3e47da8617a8c96ab14994425a21e34..2755daa7224e2b17183a01ff06dc3094
      /// The translation of `lowered`, a descriptor whose `Function` stages are lowered
      /// ([`lower_stages`], [`recorded`]) for `content` ([`content`](Self::content)), its fragment
 diff --git a/crates/metal2vulkan-runtime/src/tests/extended_range.rs b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
-index 9d16cb25f006c340dfd68048cfc1046847308cf5..e4d6f40f13f1a62bf3d643be0bfdabce82451a1d 100644
+index 9d16cb25f006c340dfd68048cfc1046847308cf5..fb2d75dea52a45bfb553e8eadad38628376351ed 100644
 --- a/crates/metal2vulkan-runtime/src/tests/extended_range.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
 @@ -2636,4 +2636,117 @@ pub(crate) mod on_device {
@@ -143,7 +144,7 @@ index 9d16cb25f006c340dfd68048cfc1046847308cf5..e4d6f40f13f1a62bf3d643be0bfdabce
 +        let function = |lib: &Library, name| {
 +            StageSource::Function(FunctionDescriptor::new(lib.function(name).unwrap()))
 +        };
-+        each_device(Label::ExtendedRangeTargets, |name, _, device| {
++        each_device(Label::ExtendedRangeTargetsMrt, |name, _, device| {
 +            let core = device.core();
 +            if (!core.use_inputs(1) && !core.tile_reads(1))
 +                || core
@@ -213,6 +214,18 @@ index 9d16cb25f006c340dfd68048cfc1046847308cf5..e4d6f40f13f1a62bf3d643be0bfdabce
 +        });
 +    }
  }
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index 8108968095a21aecf63a74e19ebff3107021399c..c84b8ad8a58d924776a0cadffa808d2a5ab3a8d5 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -564,6 +564,7 @@ labels! {
+     ExtendedRangeSrgbMany = "extended_range_srgb_many",
+     ExtendedRangeSrgbVariants = "extended_range_srgb_variants",
+     ExtendedRangeTargets = "extended_range_targets",
++    ExtendedRangeTargetsMrt = "extended_range_targets_mrt",
+     ExtendedRangeViews = "extended_range_views",
+     FailedDeviceIdleWait = "failed_device_idle_wait",
+     FailedIdleWait = "failed_idle_wait",
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
 index 42efc452248884dc0862630851df2f26e591aba3..af0b347304eecd329910ec2cda6377388e3627d1 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs

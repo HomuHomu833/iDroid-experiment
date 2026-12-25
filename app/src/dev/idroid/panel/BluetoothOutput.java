@@ -107,6 +107,7 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
 
     @Override public void run() {
         BluetoothSink sink = car == null ? new BluetoothSink(this) : new BluetoothSink(this, car, false);
+        if (car != null) car.attachOwner();
         try (LocalSocket owned = socket) {
             StructPollfd p = new StructPollfd();
             p.fd = fd;
@@ -129,8 +130,21 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
                     discoverAt = Long.MAX_VALUE;
                     sink.startCarPlayClient();
                 }
-                if (car != null) car.pump();
-                if (Os.poll(fds, car != null ? 10 : 250) == 0) continue;
+                boolean rfcommLive = false;
+                if (car != null) {
+                    // Drain any queued input from a retiring reader before switching to a
+                    // staged replacement and triggering guest-side CarPlay restart.
+                    car.pump();
+                    if (car.consumeReattachNeeded()) {
+                        discoverAt = Long.MAX_VALUE;
+                        sink.restartCarPlayClient();
+                    }
+                    rfcommLive = car.hasAttachedSocket();
+                }
+                // Poll at 10 ms only while RFCOMM is actively streaming iAP2; once the head unit
+                // hands off to Wi-Fi CarPlay and drops RFCOMM, drop back to 250 ms to avoid
+                // 100 Hz idle wakeups while the virtual ACL stays open.
+                if (Os.poll(fds, rfcommLive ? 10 : 250) == 0) continue;
                 if (p.revents != OsConstants.POLLIN) break;
                 int n = Os.read(fd, data, 0, data.length);
                 if (n <= 0 || n == data.length || stopped) break;

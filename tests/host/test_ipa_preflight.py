@@ -393,6 +393,99 @@ class Staging(Installer):
                 self.assertIn("invalid Mach-O file type for the app executable", result.stderr)
                 self.assertFalse((out / "Payload").exists())
 
+    def test_nul_member_path_is_rejected(self):
+        root = "Payload/Demo.app/"
+        for where in ("central", "local", "both"):
+            with self.subTest(where=where):
+                self.write_ipa([(root + "badXname", b"data")])
+                raw = bytearray(self.ipa.read_bytes())
+                first = raw.find(b"badXname")
+                second = raw.find(b"badXname", first + 1)
+                self.assertNotEqual(first, -1)
+                self.assertNotEqual(second, -1)
+                if where in ("local", "both"):
+                    raw[first:first + 8] = b"bad\x00name"
+                if where in ("central", "both"):
+                    raw[second:second + 8] = b"bad\x00name"
+                self.ipa.write_bytes(raw)
+                result = self.preflight()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("invalid app member path", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_nul_unicode_path_extra_field_is_rejected(self):
+        import struct
+        import zlib
+
+        clean = b"Payload/Demo.app/clean"
+        self.write_ipa([(clean.decode("ascii"), b"data")])
+        raw = bytearray(self.ipa.read_bytes())
+        eocd = raw.rfind(b"PK\x05\x06")
+        self.assertNotEqual(eocd, -1)
+        cd_offset = struct.unpack_from("<I", raw, eocd + 16)[0]
+        cd_size = struct.unpack_from("<I", raw, eocd + 12)[0]
+        # Walk to our entry's central directory header (last entry written).
+        pos = cd_offset
+        entry_pos = None
+        while pos < cd_offset + cd_size:
+            self.assertEqual(raw[pos:pos + 4], b"PK\x01\x02")
+            fname_len, extra_len, comment_len = struct.unpack_from("<HHH", raw, pos + 28)
+            name = bytes(raw[pos + 46:pos + 46 + fname_len])
+            if name == clean:
+                entry_pos = (pos, fname_len, extra_len, comment_len)
+                break
+            pos += 46 + fname_len + extra_len + comment_len
+        self.assertIsNotNone(entry_pos)
+        pos, fname_len, extra_len, comment_len = entry_pos
+        unicode_name = b"Payload/Demo.app/bad\x00name"
+        payload = struct.pack("<BI", 1, zlib.crc32(clean) & 0xFFFFFFFF) + unicode_name
+        extra = struct.pack("<HH", 0x7075, len(payload)) + payload
+        insert_at = pos + 46 + fname_len + extra_len
+        raw[insert_at:insert_at] = extra
+        struct.pack_into("<H", raw, pos + 30, extra_len + len(extra))
+        new_eocd = eocd + len(extra)
+        struct.pack_into("<I", raw, new_eocd + 12, cd_size + len(extra))
+        self.ipa.write_bytes(raw)
+        result = self.preflight()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("invalid app member path", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_nul_symlink_target_is_skipped(self):
+        root = "Payload/Demo.app/"
+        self.write_ipa([(self.link(root + "Resources/nul"), b"ok\x00bad")])
+        result = self.preflight("--extract", self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / root / "Resources/nul").exists())
+
+    def test_bounded_read_and_cleanup_on_extract_error(self):
+        import importlib.util
+        import io
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("ipa_preflight", INSTALL.parent / "ipa-preflight.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        class FakeArchive:
+            def open(self, info):
+                return io.BytesIO(b"x" * 64)
+
+        fake_info = zipfile.ZipInfo("Payload/Demo.app/link")
+        fake_info.file_size = 4  # Lies about uncompressed length.
+        self.assertIsNone(mod.read_bounded(FakeArchive(), fake_info, 16))
+        fake_info.file_size = 32
+        self.assertIsNone(mod.read_bounded(FakeArchive(), fake_info, 16))
+        self.assertEqual(len(mod.read_bounded(FakeArchive(), fake_info, 64)), 64)
+
+        self.write_ipa()
+        out = self.root / "cleanup"
+        out.mkdir()
+        with zipfile.ZipFile(self.ipa) as archive, mock.patch.object(mod.shutil, "copyfileobj", side_effect=OSError("boom")):
+            with self.assertRaises(OSError):
+                mod.preflight(archive, str(out))
+        self.assertFalse((out / "Payload").exists())
+
 
 class Preflight(unittest.TestCase):
     def check(self, executable, code, fmt=plistlib.FMT_BINARY, name="Demo", paths=("Demo",), prefix=""):

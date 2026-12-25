@@ -229,6 +229,112 @@ int main() {
   at("/NetworkCache/Blobs", p); rmdir(p);
   at("/NetworkCache", p); rmdir(p);
 
+  // Sibling cache directories sharing a path prefix (e.g. "Version 1" vs "Version 17") and
+  // nested subdirectories must not be treated as aliases of another cache's backing blob or
+  // decrement/unlink its reference-counted file.
+  {
+    std::string wk = std::string(root) + "/WebKitCache";
+    std::string c1 = wk + "/Version 1";
+    std::string c1_blobs = c1 + "/Blobs";
+    std::string c1_rec = c1 + "/Records";
+    std::string c1_hash = c1_blobs + "/hash";
+    std::string c1_record = c1_rec + "/key-blob";
+    std::string c17 = wk + "/Version 17";
+    std::string c17_blobs = c17 + "/Blobs";
+    std::string c17_rec = c17 + "/Records";
+    std::string c17_link = c17_blobs + "/guest-link";
+    std::string c17_rec_link = c17_rec + "/key-blob";
+    std::string c1_sub = c1 + "/sub";
+    std::string c1_sub_blobs = c1_sub + "/Blobs";
+    std::string c1_sub_link = c1_sub_blobs + "/guest-link";
+    std::string c1_nested_blobs = c1_blobs + "/sub";
+    std::string c1_nested_link = c1_nested_blobs + "/guest-link";
+    std::string c1_idroid_link = c1_blobs + "/.idroid/guest-link";
+
+    bool ok_bound = !mkdir(wk.c_str(), 0700) &&
+                    !mkdir(c1.c_str(), 0700) && !mkdir(c1_blobs.c_str(), 0700) &&
+                    !mkdir(c1_rec.c_str(), 0700) &&
+                    !mkdir(c17.c_str(), 0700) && !mkdir(c17_blobs.c_str(), 0700) &&
+                    !mkdir(c17_rec.c_str(), 0700) &&
+                    !mkdir(c1_sub.c_str(), 0700) && !mkdir(c1_sub_blobs.c_str(), 0700) &&
+                    !mkdir(c1_nested_blobs.c_str(), 0700);
+    if (ok_bound) {
+      if (FILE* f = fopen(c1_hash.c_str(), "w")) {
+        fputs("body", f);
+        fclose(f);
+      } else {
+        ok_bound = false;
+      }
+    }
+    char c1_body[path::kMax] = {};
+    if (ok_bound) {
+      ok_bound = path::link_fallback(c1_hash.c_str(), c1_record.c_str(), EACCES) == 0 &&
+                 path::resolve("/WebKitCache/Version 1/Blobs/hash", true, c1_body) == 0;
+    }
+    const char* c1_body_guest = c1_body + strlen(root);
+    if (ok_bound) {
+      ok_bound = !symlink(c1_body_guest, c17_link.c_str()) &&
+                 !symlink(c1_body_guest, c17_rec_link.c_str()) &&
+                 !symlink(c1_body_guest, c1_sub_link.c_str()) &&
+                 !symlink(c1_body_guest, c1_nested_link.c_str()) &&
+                 !symlink(c1_body_guest, c1_idroid_link.c_str());
+    }
+    auto check_links = [&](uint32_t want_links) {
+      uint32_t got = 0;
+      return lgetxattr(c1_body, darwin::kBlobLinks, &got, sizeof got) == sizeof got &&
+             got == want_links;
+    };
+    if (ok_bound) {
+      if (path::blob_alias(c17_link.c_str(), alias) ||
+          path::blob_alias(c17_rec_link.c_str(), alias) ||
+          path::blob_alias(c1_sub_link.c_str(), alias) ||
+          path::blob_alias(c1_nested_link.c_str(), alias) ||
+          path::blob_alias(c1_idroid_link.c_str(), alias)) {
+        fprintf(stderr, "FAIL cross-cache or nested symlink accepted as blob_alias\n");
+        ok_bound = false;
+      }
+      if (path::unlink_file(c17_link.c_str()) || !check_links(2) ||
+          path::unlink_file(c17_rec_link.c_str()) || !check_links(2) ||
+          path::unlink_file(c1_sub_link.c_str()) || !check_links(2) ||
+          path::unlink_file(c1_nested_link.c_str()) || !check_links(2) ||
+          path::unlink_file(c1_idroid_link.c_str()) || !check_links(2) ||
+          access(c1_body, F_OK) != 0) {
+        fprintf(stderr, "FAIL unlinking sibling/nested symlink touched Version 1 blob refcount\n");
+        ok_bound = false;
+      }
+    }
+    if (ok_bound) {
+      // Legitimate aliases in Version 1 still resolve and decrement to zero cleanly.
+      ok_bound = path::blob_alias(c1_hash.c_str(), alias) && strcmp(alias, c1_body) == 0 &&
+                 path::unlink_file(c1_record.c_str()) == 0 && check_links(1) &&
+                 path::unlink_file(c1_hash.c_str()) == 0 && access(c1_body, F_OK) != 0;
+    }
+    if (!ok_bound) {
+      ++failures;
+    } else {
+      printf("ok blob_alias and unlink_file enforce cache directory boundary\n");
+    }
+    unlink(c17_link.c_str());
+    unlink(c17_rec_link.c_str());
+    unlink(c1_sub_link.c_str());
+    unlink(c1_nested_link.c_str());
+    unlink(c1_idroid_link.c_str());
+    unlink(c1_record.c_str());
+    unlink(c1_hash.c_str());
+    if (c1_body[0]) unlink(c1_body);
+    rmdir(c1_nested_blobs.c_str());
+    rmdir(c1_sub_blobs.c_str());
+    rmdir(c1_sub.c_str());
+    rmdir(c17_rec.c_str());
+    rmdir(c17_blobs.c_str());
+    rmdir(c17.c_str());
+    rmdir((c1_blobs + "/.idroid").c_str());
+    rmdir(c1_rec.c_str());
+    rmdir(c1_blobs.c_str());
+    rmdir(c1.c_str());
+    rmdir(wk.c_str());
+  }
+
   // A path through directories: "." and ".." take back what they follow.
   at("/dir/file", want);
   expect("/dir/sub/../file", 0, want);
@@ -742,7 +848,11 @@ int main() {
     ok_stage = ok_stage &&
                check_pub(stage_dir + "/state.json.tmp", stage_dir + "/state.json") &&
                check_pub(stage_dir + "/.config.json.42.tmp", stage_dir + "/config.json") &&
-               check_pub(stage_dir + "/.env.9f8a.tmp", stage_dir + "/.env");
+               check_pub(stage_dir + "/.env.9f8a.tmp", stage_dir + "/.env") &&
+               check_pub(stage_dir + "/.codex-profile.926aee0f-9066-4acb-b91d-1c10d57a6649",
+                         stage_dir + "/.codex-profile") &&
+               check_pub(stage_dir + "/state.json.0141A7CB-DB86-459C-8C8F-C36D9E8B43E4",
+                         stage_dir + "/state.json");
 
     // 3. Cross-dir, symlink, dir, out-of-root and multi-linked sources must NOT silently copy.
     //    An ordinary link in one folder is a second name of the same file, never a copy.
@@ -782,16 +892,24 @@ int main() {
     std::string other_tmp = stage_dir + "/other.tmp";
     std::string bad_dots = stage_dir + "/target..tmp";
     std::string tmp_to_tmp = stage_dir + "/target.tmp.tmp";
+    std::string bad_uuid_short = stage_dir + "/target.926aee0f-9066-4acb-b91d-1c10d57a664";
+    std::string bad_uuid_hex = stage_dir + "/target.926aee0f-9066-4acb-b91d-1c10d57a664g";
+    std::string bad_uuid_dash = stage_dir + "/target.926aee0f_9066-4acb-b91d-1c10d57a6649";
     std::string sym_tmp = stage_dir + "/sym.1.tmp";
     std::string dir_tmp = stage_dir + "/sub.1.tmp";
     std::string cross_tmp = stage_dir + "/xdir.1.tmp";
     ok_stage = ok_stage && write_file_str(other_tmp, "a", 1) && write_file_str(bad_dots, "a", 1) &&
-               write_file_str(tmp_to_tmp, "a", 1) && write_file_str(cross_tmp, "a", 1) &&
+               write_file_str(tmp_to_tmp, "a", 1) && write_file_str(bad_uuid_short, "a", 1) &&
+               write_file_str(bad_uuid_hex, "a", 1) && write_file_str(bad_uuid_dash, "a", 1) &&
+               write_file_str(cross_tmp, "a", 1) &&
                symlink("other.tmp", sym_tmp.c_str()) == 0 && mkdir(dir_tmp.c_str(), 0755) == 0;
     ok_stage = ok_stage &&
                second(other_tmp, stage_dir + "/target") &&
                second(bad_dots, stage_dir + "/target") &&
                second(tmp_to_tmp, stage_dir + "/target.tmp") &&
+               second(bad_uuid_short, stage_dir + "/target") &&
+               second(bad_uuid_hex, stage_dir + "/target") &&
+               second(bad_uuid_dash, stage_dir + "/target") &&
                path::link_fallback(sym_tmp.c_str(), (stage_dir + "/sym").c_str(), EACCES) == EACCES &&
                path::link_fallback(dir_tmp.c_str(), (stage_dir + "/sub").c_str(), EACCES) == EPERM &&
                path::link_fallback(cross_tmp.c_str(), (std::string(root) + "/other/xdir").c_str(), EACCES) == EACCES &&
@@ -799,6 +917,9 @@ int main() {
     unlink(other_tmp.c_str());
     unlink(bad_dots.c_str());
     unlink(tmp_to_tmp.c_str());
+    unlink(bad_uuid_short.c_str());
+    unlink(bad_uuid_hex.c_str());
+    unlink(bad_uuid_dash.c_str());
     unlink(sym_tmp.c_str());
     rmdir(dir_tmp.c_str());
     unlink(cross_tmp.c_str());

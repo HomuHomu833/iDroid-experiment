@@ -1851,8 +1851,8 @@ static void qlimit_and_send_timeout() {
   }
 }
 
-// What processor_set_tasks, *_get_exception_ports_info and the thread voucher calls rest on:
-// live_tasks, exception_ports_get's info mode, thread_voucher_set/get.
+// What processor_set_tasks and *_get_exception_ports_info rest on: live_tasks and
+// exception_ports_get's info mode.
 static void inspection_helpers() {
   constexpr uint32_t kBadAccess = 1u << 1, kArith = 1u << 3;
   const int me = ipc::current_task();
@@ -1883,26 +1883,6 @@ static void inspection_helpers() {
         "info: handlers cleared");
   ipc::port_destruct(h1, 0, 0);
   ipc::port_destruct(h2, 0, 0);
-
-  uint32_t th = ipc::kobject_port(mig::Kobj::kThread, 0), other = ipc::kobject_port(mig::Kobj::kThread, 0);
-  const uint64_t self_key = ipc::kobject_key(th, mig::Kobj::kThread);
-  uint32_t v = ipc::kobject_port(mig::Kobj::kVoucher, 7), plain = ipc::port_allocate(1), got = 99;
-  check(th && other && self_key && v, "voucher: thread and voucher ports");
-  check(ipc::thread_voucher_get(th, &got) == 0 && got == 0, "voucher: none at first");
-  check(ipc::thread_voucher_set(th, self_key, v) == 0 && ipc::thread_voucher_get(th, &got) == 0 && got == v,
-        "voucher: set, then get gives it back");
-  check(ipc::port_deallocate(got) == 0, "voucher: release the right get gave");
-  check(ipc::thread_voucher_set(other, self_key, v) == 4, "voucher: another thread's is not ours to set");
-  check(ipc::thread_voucher_set(th, self_key, plain) == 4, "voucher: a port that is no voucher");
-  check(ipc::thread_voucher_set(th, self_key, 0) == 0 && ipc::thread_voucher_get(th, &got) == 0 && got == 0,
-        "voucher: set null clears it");
-  check(ipc::thread_voucher_set(th, self_key, v) == 0, "voucher: set again before the thread dies");
-  ipc::kobject_destroy(th);
-  check(ipc::port_deallocate(th) == 0, "voucher: the thread port goes, with its voucher's right");
-  ipc::kobject_destroy(other);
-  ipc::port_deallocate(other);
-  check(ipc::port_deallocate(v) == 0, "voucher: our own right to it is still there");
-  ipc::port_destruct(plain, 0, 0);
 }
 
 // Host/task/thread exception port storage, atomic swap, spawn inheritance, and cleanup.
@@ -2108,6 +2088,231 @@ static void exception_ports_lifecycle() {
   check(ipc::port_destruct(h3, 0, 0) == 0, "exception_ports: destroy h3");
 }
 
+// mach_port_mod_refs: a right the name does not hold is KERN_INVALID_RIGHT, a count below zero or a
+// delta past MACH_PORT_UREFS_MAX KERN_INVALID_VALUE, and nothing changes; a count stops at the
+// maximum. A task that asks for 2^31 references must not keep the IPC lock when it ends.
+static void mod_refs_bounds() {
+  const int me = ipc::current_task();
+  auto refs = [&](uint32_t name, uint32_t right) {
+    uint32_t n = 0;
+    return ipc::port_get_refs(me, name, right, &n) ? UINT32_MAX : n;
+  };
+  const uint32_t dead = ipc::port_allocate(4), p = ipc::port_allocate(1), set = ipc::port_allocate(3);
+  check(ipc::port_mod_refs(dead, 4, -2) == 18 && refs(dead, 4) == 1, "mod_refs: a dead name's count is not negative");
+  check(ipc::port_mod_refs(dead, 4, 0xffff) == 0 && refs(dead, 4) == 0xffff && ipc::port_mod_refs(dead, 4, -1) == 0 &&
+            refs(dead, 4) == 0xffff && ipc::port_mod_refs(dead, 4, -0xffff) == 0 && refs(dead, 4) == UINT32_MAX,
+        "mod_refs: a dead name's count stays at the maximum until all are given up");
+  check(ipc::port_mod_refs(p, 0, 1) == 17 && ipc::port_mod_refs(set, 0, 1) == 17 && refs(p, 0) == 0 && refs(set, 0) == 0,
+        "mod_refs: no send right comes of a receive right or a port set");
+  check(ipc::port_mod_refs(p, 4, -1) == 17 && ipc::port_mod_refs(p, 2, -1) == 17 && ipc::port_mod_refs(p, 3, -1) == 17 &&
+            ipc::port_mod_refs(set, 1, -1) == 17,
+        "mod_refs: a right the name does not hold is KERN_INVALID_RIGHT");
+  check(ipc::port_mod_refs(p, 1, 1) == 18 && ipc::port_mod_refs(p, 1, -2) == 18 && ipc::port_mod_refs(set, 3, 1) == 18 &&
+            ipc::port_mod_refs(p, 1, 0) == 0 && refs(p, 1) == 1 && refs(set, 3) == 1,
+        "mod_refs: receive rights and port sets are given up one, not counted");
+  ipc::port_insert_right(p, p, 21 /*MAKE_SEND_ONCE*/);
+  check(refs(p, 2) == 1 && ipc::port_mod_refs(p, 2, 1) == 18 && ipc::port_mod_refs(p, 0, 1) == 17 &&
+            ipc::port_mod_refs(p, 2, -1) == 0 && refs(p, 2) == 0,
+        "mod_refs: nor is a send-once right, and it becomes no send right");
+  ipc::port_insert_right(p, p, 20 /*MAKE_SEND*/);
+  check(ipc::port_mod_refs(p, 0, INT32_MAX) == 18 && ipc::port_mod_refs(p, 0, INT32_MIN) == 18 && refs(p, 0) == 1,
+        "mod_refs: a delta past the maximum is KERN_INVALID_VALUE");
+  check(ipc::port_mod_refs(p, 0, 0xffff) == 0 && ipc::port_mod_refs(p, 0, 0xffff) == 0 && refs(p, 0) == 0xffff,
+        "mod_refs: send references stop at the maximum");
+  // Rights that come one by one are not stopped at the maximum here: giving up "all" still is all.
+  ipc::port_mod_refs(p, 0, -0xffff);
+  for (int i = 0; i < 70000; ++i) ipc::port_insert_right(p, p, 20);
+  check(ipc::port_mod_refs(p, 0, -1) == 0 && refs(p, 0) == 70000 && ipc::port_mod_refs(p, 0, -0xffff) == 0 &&
+            refs(p, 0) == 0,
+        "mod_refs: more than the maximum goes all at once");
+  // A send right and a send-once right whose port ends are dead names, reached as nothing else.
+  const uint32_t q = ipc::port_allocate(1), t = static_cast<uint32_t>(ipc::task_create_for_spawn(7801, me));
+  uint32_t send = 0, once = 0, disp = 0;
+  ipc::become_task(static_cast<int>(t));
+  ipc::port_extract_right(me, ipc::pid_of_task(me), q, 20, &send, &disp);
+  ipc::port_extract_right(me, ipc::pid_of_task(me), q, 21, &once, &disp);
+  ipc::become_task(me);
+  ipc::port_mod_refs(q, 1, -1);
+  ipc::become_task(static_cast<int>(t));
+  const int as_send = ipc::port_mod_refs(send, 0, -1), as_dead = ipc::port_mod_refs(send, 4, -1);
+  const int once_send = ipc::port_mod_refs(once, 2, -1), once_dead = ipc::port_mod_refs(once, 4, -1);
+  uint32_t type = 0;
+  const bool gone = ipc::port_type(send, &type) != 0 && ipc::port_type(once, &type) != 0;
+  ipc::become_task(me);
+  check(as_send == 17 && as_dead == 0 && once_send == 17 && once_dead == 0 && gone,
+        "mod_refs: a right whose port ended is a dead name only");
+  ipc::task_destroy(static_cast<int>(t), 7801);
+  ipc::port_destroy(me, p);
+  ipc::port_destroy(me, set);
+}
+
+// Receive rights that lead back to their own queue: nobody can ever receive them, so the message
+// is destroyed with them and the ports end, as XNU ends them, instead of staying in the
+// system-wide table after their task. And rights nested deep, one port in the next one's queue,
+// end without a stack frame for each.
+static void* destroy_task(void* arg) {
+  const int t = *static_cast<int*>(arg);
+  ipc::task_destroy(t, ipc::pid_of_task(t));
+  return nullptr;
+}
+static void receive_rights_in_circles() {
+  const int me = ipc::current_task();
+  const int t = ipc::task_create_for_spawn(7501, me);
+  // A send right of this task's to port `name` of t's, to see it die by.
+  auto watch = [&](uint32_t name) {
+    uint32_t out = 0, disp = 0;
+    ipc::port_extract_right(t, 7501, name, 20 /*MAKE_SEND*/, &out, &disp);
+    return out;
+  };
+  auto dead = [](uint32_t name) {
+    uint32_t type = 0;
+    return ipc::port_type(name, &type) == 0 && type == ipc::TYPE_DEAD_NAME;
+  };
+  // Works as task t for one call of `f`.
+  auto in_t = [&](auto f) {
+    ipc::become_task(t);
+    auto r = f();
+    ipc::become_task(me);
+    return r;
+  };
+  auto port = [&] { return in_t([] { return ipc::port_allocate(1); }); };
+
+  uint32_t p = port(), wp = watch(p);
+  check(in_t([&] { return send_right(p, p, 16 /*MOVE_RECEIVE*/); }) && dead(wp),
+        "circle: a port sent to itself is sent, and dead");
+  ipc::port_deallocate(wp);
+
+  // p's right goes into q's queue, then q's into p's, which t still has a send right to.
+  p = port();
+  uint32_t q = port();
+  wp = watch(p);
+  uint32_t wq = watch(q);
+  check(in_t([&] {
+          ipc::port_insert_right(p, p, 20);
+          return send_right(q, p, 16);
+        }) && !dead(wp), "circle: a port in another's queue lives");
+  // send_right makes its send right (MAKE_SEND), so q's message goes to p by hand.
+  uint8_t msg[24 + 4 + 12] = {};
+  const uint32_t one = 1;
+  memcpy(msg + 24, &one, 4);
+  memcpy(msg + 28, &q, 4);
+  msg[28 + 10] = 16;
+  ipc::MsgArgs a{};
+  a.options = 1;
+  a.bits = 0x80000000u | 19 /*COPY_SEND*/;
+  a.send_size = sizeof msg;
+  a.remote = p;
+  a.buf = reinterpret_cast<uint64_t>(msg);
+  trap::Ctx ctx{};
+  check(in_t([&] { return task_msg(ctx, a); }) == ipc::MACH_MSG_SUCCESS && dead(wp) && dead(wq),
+        "circle: two ports in each other's queues are dead");
+  ipc::port_deallocate(wp);
+  ipc::port_deallocate(wq);
+
+  // Out-of-circle nesting is untouched: r in s's queue, s in u's, and all come out again.
+  const uint32_t r = port(), s1 = port(), u = port(), wr = watch(r), ws = watch(s1);
+  check(in_t([&] { return send_right(s1, r, 16) && send_right(u, s1, 16); }) && !dead(wr) && !dead(ws),
+        "circle: nested receive rights are no circle");
+  auto take = [&](uint32_t from) {
+    uint8_t b[128] = {};
+    uint32_t size = 0, name = 0;
+    if (ipc::receive_into(from, 2, reinterpret_cast<uint64_t>(b), sizeof b, &size) == 0) memcpy(&name, b + 28, 4);
+    return name;
+  };
+  const uint32_t r2 = in_t([&] { return take(take(u)); });
+  check(r2 && in_t([&] { return send_right(r2, u, 16); }) && !dead(wr),
+        "circle: received again, they can be sent the other way round");
+
+  // Each other's port-destroyed port: the second one's right would go where the first's waits.
+  p = port(), q = port(), wp = watch(p), wq = watch(q);
+  in_t([&] {
+    uint32_t prev = 0;
+    ipc::port_request_notification(p, 69 /*PORT_DESTROYED*/, 0, q, 21 /*MAKE_SEND_ONCE*/, &prev);
+    return ipc::port_request_notification(q, 69, 0, p, 21, &prev);
+  });
+
+  // The header takes no receive right: it would go to nobody.
+  const uint32_t h = port(), wh = watch(h);
+  a.bits = 16;
+  a.send_size = 24;
+  a.remote = h;
+  check(in_t([&] { return task_msg(ctx, a); }) == ipc::MACH_SEND_INVALID_HEADER,
+        "circle: MOVE_RECEIVE of the destination is MACH_SEND_INVALID_HEADER");
+
+  // The look for a circle is short however deep the ports are nested (a task's end sends one
+  // message for each port-destroyed request it leaves, all under one hold of the lock): a queue
+  // more than 256 deep in others takes no more receive rights that have messages of their own.
+  auto nest = [&](int levels) {
+    uint32_t in = port(), at = in, r = port();
+    for (int i = 0; i < levels; ++i) {
+      const uint32_t out = port();
+      in_t([&] { if (at == in) ipc::port_insert_right(in, in, 20); return send_right(out, at, 16); });
+      at = out;
+    }
+    const uint32_t seen = watch(r);
+    in_t([&] {
+      send_empty(r, 20);  // MAKE_SEND
+      a.bits = 0x80000000u | 19;
+      a.send_size = sizeof msg;
+      a.remote = in;
+      memcpy(msg + 28, &r, 4);
+      return task_msg(ctx, a);
+    });
+    const bool ended = dead(seen);
+    in_t([&] { return ipc::port_mod_refs(at, 1, -1); });
+    ipc::port_deallocate(seen);
+    return ended;
+  };
+  check(!nest(200) && nest(300), "circle: no look further than 256 queues out");
+
+  // The deaths are told in XNU's order: a port that a message carried before the one that had the
+  // message, and what is in the inner queues after the rest of the outer one.
+  const uint32_t told = ipc::port_allocate(1);
+  uint32_t order[4], names[4], prev = 0;  // 0 in 1's queue; 1, then 2, in 3's
+  for (int i = 0; i < 4; ++i) {
+    order[i] = port();
+    names[i] = watch(order[i]);
+    ipc::port_request_notification(names[i], 72 /*DEAD_NAME*/, 0, told, 21, &prev);
+  }
+  in_t([&] {
+    send_right(order[1], order[0], 16);
+    send_right(order[3], order[1], 16);
+    send_right(order[3], order[2], 16);
+    return ipc::port_mod_refs(order[3], 1, -1);
+  });
+  bool in_order = true;
+  for (const int i : {1, 2, 0, 3}) {
+    uint8_t b[128] = {};
+    uint32_t size = 0, name = 0;
+    if (ipc::receive_into(told, 2, reinterpret_cast<uint64_t>(b), sizeof b, &size) == 0) memcpy(&name, b + 32, 4);
+    in_order &= name == names[i];
+  }
+  check(in_order, "circle: nested ports' deaths are told in XNU's order");
+  for (const uint32_t n : names) ipc::port_deallocate(n), ipc::port_deallocate(n);
+  ipc::port_destroy(me, told);
+
+  // As many ports nested as one task may have, ended on a stack as small as a helper thread's.
+  uint32_t inner = port();
+  const uint32_t wi = watch(inner);
+  bool nested = true;
+  for (uint32_t i = 1; i < ipc::kMaxTaskRecvPorts && nested; ++i) {
+    const uint32_t outer = port();
+    nested = outer && in_t([&] { return send_right(outer, inner, 16); });
+    inner = outer;
+  }
+  check(nested && !dead(wi), "circle: ports nested one in the next");
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 256 * 1024);
+  pthread_t th;
+  int arg = t;
+  if (pthread_create(&th, &attr, destroy_task, &arg) != 0) fatal("msgtest: no thread");
+  pthread_join(th, nullptr);
+  check(dead(wi) && dead(wr) && dead(ws) && dead(wh), "circle: the task's end reaches the innermost");
+  check(dead(wp) && dead(wq), "circle: two ports, each the other's port-destroyed port, end with their task");
+  for (uint32_t n : {wp, wq, wr, ws, wh, wi}) ipc::port_deallocate(n);
+}
+
 int main(int argc, char** argv) {
   if (argc == 2 && !strcmp(argv[1], "--bootstrap-lifecycle-only")) {
     shm::init();
@@ -2138,6 +2343,8 @@ int main(int argc, char** argv) {
   uint32_t port = ipc::port_allocate(1);  // MACH_PORT_RIGHT_RECEIVE
   descriptor_validation(port);
   receive_copyout_failure();
+  mod_refs_bounds();
+  receive_rights_in_circles();
 
   sender_test(port);
   Received virt = roundtrip(port, 1, 64);  // MACH_MSG_VIRTUAL_COPY
@@ -4551,6 +4758,115 @@ int main(int argc, char** argv) {
     ipc::port_deallocate(v1);
   }
   inspection_helpers();
+
+  // Per-thread Mach voucher adoption (bsdthread_ctl SET_SELF, thread_{get,set}_mach_voucher,
+  // persona lookup, and release when the kThread port dies).
+  {
+    uint32_t thp = ipc::kobject_port(mig::Kobj::kThread, 0);
+    uint64_t thk = ipc::kobject_key(thp, mig::Kobj::kThread);
+    uint32_t va = ipc::kobject_port(mig::Kobj::kVoucher, 1001);
+    uint32_t vb = ipc::kobject_port(mig::Kobj::kVoucher, 1002);
+    uint32_t np = ipc::port_allocate(1);
+    uint32_t persona = 0, got = 0, refs = 0;
+    uint64_t kdata = 0;
+    check(thp != 0 && thk != 0 && va != 0 && vb != 0 && np != 0 &&
+              ipc::port_insert_right(np, np, 20 /*MAKE_SEND*/) == 0 &&
+              !ipc::thread_voucher_persona_by_key(thk, &persona) &&
+              ipc::thread_get_voucher(thp, &got) == 0 && got == 0,
+          "thread voucher: starts empty");
+
+    // Adopting va keeps the voucher alive even after userspace deallocates its own send right.
+    check(ipc::thread_set_voucher_by_key(thk, va) == 0 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1001 &&
+              ipc::port_deallocate(va) == 0 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1001,
+          "thread voucher: adoption retains kVoucher across user port_deallocate");
+
+    // thread_get_voucher copies out a new send right with the same persona; re-adopting it is safe.
+    check(ipc::thread_get_voucher(thp, &got) == 0 && got != 0 &&
+              ipc::kobject_of(got, &kdata) == mig::Kobj::kVoucher && kdata == 1001 &&
+              ipc::thread_set_voucher_by_key(thk, got) == 0 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1001,
+          "thread voucher: thread_get_voucher copies out retained voucher and re-adopt is safe");
+
+    // Invalid voucher names fail with XNU's codes without disturbing the adopted voucher.
+    check(ipc::thread_set_voucher_by_key(thk, 0xffffffffu) == 17 /*KERN_INVALID_RIGHT*/ &&
+              ipc::thread_set_voucher_by_key(thk, np) == 4 /*KERN_INVALID_ARGUMENT*/ &&
+              ipc::thread_set_voucher_by_key(thk, 0xdead03u) == 4 &&
+              ipc::thread_set_voucher_by_key(0, got) == 4 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1001,
+          "thread voucher: dead/non-voucher/bogus names fail without clearing current voucher");
+    check(ipc::port_deallocate(got) == 0, "thread voucher: deallocate copied-out voucher");
+
+    // thread_set_voucher MOVE_SEND consumes caller's name and switches adopted voucher to vb (1002).
+    check(ipc::thread_set_voucher(thk, vb, 17 /*MOVE_SEND*/, true) == 0 &&
+              ipc::port_get_refs(ipc::current_task(), vb, 0, &refs) != 0 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1002,
+          "thread voucher: thread_set_voucher MOVE_SEND consumes sender name and binds 1002");
+
+    // Disallowed peer target rejects both COPY_SEND and MOVE_SEND without altering 1002.
+    uint32_t vpeer = ipc::kobject_port(mig::Kobj::kVoucher, 1005);
+    check(vpeer != 0 &&
+              ipc::thread_set_voucher(thk, vpeer, 19 /*COPY_SEND*/, false) == 4 &&
+              ipc::port_get_refs(ipc::current_task(), vpeer, 0, &refs) == 0 && refs == 1 &&
+              ipc::thread_set_voucher(thk, vpeer, 17 /*MOVE_SEND*/, false) == 4 &&
+              ipc::port_get_refs(ipc::current_task(), vpeer, 0, &refs) != 0 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1002,
+          "thread voucher: disallowed peer target returns KERN_INVALID_ARGUMENT cleanly");
+
+    // Invalid port name returns KERN_INVALID_RIGHT without clearing; non-voucher port converts to
+    // IV_NULL (clearing adopted voucher) and leaves caller's send right intact.
+    check(ipc::thread_set_voucher(thk, 0xdead03u, 19, true) == 17 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1002 &&
+              ipc::thread_set_voucher(thk, np, 19, true) == 0 &&
+              ipc::port_get_refs(ipc::current_task(), np, 0, &refs) == 0 && refs == 1 &&
+              !ipc::thread_voucher_persona_by_key(thk, &persona) &&
+              ipc::thread_get_voucher(thp, &got) == 0 && got == 0,
+          "thread voucher: non-voucher port clears voucher like XNU convert_port_to_voucher");
+
+    // Destroying the kThread port releases its adopted voucher reference cleanly.
+    uint32_t vc = ipc::kobject_port(mig::Kobj::kVoucher, 1003);
+    check(vc != 0 && ipc::thread_set_voucher_by_key(thk, vc) == 0 &&
+              ipc::port_deallocate(vc) == 0 &&
+              ipc::thread_voucher_persona_by_key(thk, &persona) && persona == 1003,
+          "thread voucher: bind vc before kThread destruction");
+    ipc::kobject_destroy(thp);
+    check(!ipc::thread_voucher_persona_by_key(thk, &persona) &&
+              ipc::thread_get_voucher(thp, &got) == 4 &&
+              ipc::thread_set_voucher(thk, np, 19, true) == 4 &&
+              ipc::port_deallocate(thp) == 0,
+          "thread voucher: kobject_destroy on kThread drops adopted voucher cleanly");
+
+    // Dropping the thread's original send-right name still allows adoption via its stable key,
+    // and kobject_destroy_key (used by exec and bsdthread_terminate) destroys the port and
+    // releases its retained voucher without needing the original name.
+    uint32_t tasks_before = 0, threads_before = 0, tasks_after = 0, threads_after = 0;
+    ipc::processor_set_counts(tasks_before, threads_before);
+    uint32_t thp2 = ipc::kobject_port(mig::Kobj::kThread, 0);
+    uint64_t thk2 = ipc::kobject_key(thp2, mig::Kobj::kThread);
+    uint32_t vd = ipc::kobject_port(mig::Kobj::kVoucher, 1004);
+    check(thp2 != 0 && thk2 != 0 && vd != 0 &&
+              ipc::port_deallocate(thp2) == 0 &&
+              ipc::port_get_refs(ipc::current_task(), thp2, 0, &refs) != 0 &&
+              ipc::thread_set_voucher_by_key(thk2, vd) == 0 &&
+              ipc::port_deallocate(vd) == 0 &&
+              ipc::thread_voucher_persona_by_key(thk2, &persona) && persona == 1004,
+          "thread voucher: unnamed kThread retains voucher via stable key");
+    uint32_t tmp_th = ipc::kobject_copyout_send(thk2, mig::Kobj::kThread);
+    uint32_t vd_got = 0;
+    uint64_t vd_data = 0;
+    check(tmp_th != 0 && ipc::thread_get_voucher(tmp_th, &vd_got) == 0 && vd_got != 0 &&
+              ipc::kobject_of(vd_got, &vd_data) == mig::Kobj::kVoucher && vd_data == 1004 &&
+              ipc::port_deallocate(vd_got) == 0 && ipc::port_deallocate(tmp_th) == 0,
+          "thread voucher: retained voucher stays alive while held by unnamed kThread");
+    ipc::kobject_destroy_key(thk2);
+    ipc::processor_set_counts(tasks_after, threads_after);
+    check(!ipc::thread_voucher_persona_by_key(thk2, &persona) &&
+              ipc::kobject_copyout_send(thk2, mig::Kobj::kThread) == 0 &&
+              threads_after == threads_before &&
+              ipc::port_destruct(np, -1, 0) == 0,
+          "thread voucher: kobject_destroy_key releases retained voucher after original name was dropped");
+  }
 
   // A full name space or a full port table is an error for the caller, not the end of the process.
   {

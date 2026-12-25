@@ -23,7 +23,8 @@ if [ "${IDROID_TARGET:-shell}" = app ]; then
   dkill
   dsh "cd $D && { [ ! -e ikernel.args ] || mv ikernel.args ikernel.args.kept; } && printf '%s\n' --log frames --panel-port 27042 $* > ikernel.args && rm -f ikernel.log"
 else
-  timeout 170 bash "$S/boot-gpu.sh" --log frames "$@" 2>&1 | tail -1
+  # A failed boot can leave frame records from the previous run behind.
+  (set -o pipefail; timeout 170 bash "$S/boot-gpu.sh" --log frames "$@" 2>&1 | tail -1) || exit $?
 fi
 adb shell 'am start -n dev.idroid.panel/.MainActivity >/dev/null 2>&1'
 dsh "

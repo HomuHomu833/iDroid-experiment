@@ -171,7 +171,7 @@
     <string name="share_failed">Kan iDroid Assistant niet laden</string>
     <string name="ipa_no_picker">Geen bestandskiezer beschikbaar.</string>
     <string name="ipa_invalid_selection">Kan selectie niet lezen. Kies een lokaal IPA-bestand.</string>
-    <string name="ipa_target">Installeren in iOS</string>
+    <string name="ipa_target">IPA installeren met iDroid</string>
     <string name="ipa_not_ipa">Selecteer een IPA- of TIPA-bestand: %1$s</string>
     <string name="ipa_not_zip">%1$s is geen IPA-bestand (geen ZIP-archief).</string>
     <string name="ipa_no_payload">%1$s bevat geen app (geen Payload-map).</string>
@@ -425,4 +425,10 @@
     <string name="settings_priv_status_shizuku_root">Actief (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Actief (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · Tik om te verbinden of van modus te wisselen</string>
+    <string name="media_next">Volgende</string>
+    <string name="media_pause">Pauzeren</string>
+    <string name="media_play">Afspelen</string>
+    <string name="media_previous">Vorige</string>
+    <string name="settings_background_audio">Afspelen op achtergrond</string>
+    <string name="settings_background_audio_detail">iOS blijft afspelen nadat je iDroid verlaat of het scherm vergrendelt, met bediening in de melding en op je headset.</string>
 </resources>

@@ -70,8 +70,8 @@ public final class InstallActivity extends Activity {
             Toast.makeText(this, R.string.ipa_no_ios, Toast.LENGTH_LONG).show();
             return;
         }
-        // Apps are the iPhone's and the iPad's: their installer daemon takes them, and a watch has none.
-        if (!Device.current(this).ios()) {
+        // Apps are installed on iPhone, iPad, and Apple TV through idroid-installd.
+        if (!Device.current(this).supportsIpa()) {
             Toast.makeText(this, R.string.ipa_phone_only, Toast.LENGTH_LONG).show();
             return;
         }

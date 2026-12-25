@@ -166,7 +166,7 @@
     <string name="share_failed">Impossible de charger iDroid Assistant</string>
     <string name="ipa_no_picker">Aucun sélecteur de fichiers disponible.</string>
     <string name="ipa_invalid_selection">Impossible de lire la sélection. Choisis un fichier IPA local.</string>
-    <string name="ipa_target">Installer dans iOS</string>
+    <string name="ipa_target">Installer un IPA avec iDroid</string>
     <string name="ipa_not_ipa">Sélectionne un fichier IPA ou TIPA : %1$s</string>
     <string name="ipa_not_zip">%1$s n’est pas un fichier IPA (pas une archive ZIP).</string>
     <string name="ipa_no_payload">%1$s ne contient aucune app (pas de dossier Payload).</string>

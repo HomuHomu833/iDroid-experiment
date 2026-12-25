@@ -1009,7 +1009,11 @@ bool parse(Request& rq) {
       if (end - p < 12) return false;
       uint8_t type = p[11];
       if (type == 0 /*port*/) {
-        if (rq.nports < 8) memcpy(&rq.ports[rq.nports++], p, 4);
+        if (rq.nports < 8) {
+          memcpy(&rq.ports[rq.nports], p, 4);
+          rq.port_disps[rq.nports] = p[10];
+          ++rq.nports;
+        }
         p += 12;
       } else {
         if (end - p < 16) return false;
@@ -1877,29 +1881,6 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.ports(ep.ports, disp, ipc::kMaxExceptionPorts, payload, 4 * (1 + 3 * ep.count));
       return 0;
     }
-    case gen::MIG_thread_get_mach_voucher: {  // (thread, which) -> voucher (null when none)
-      if (kind != Kobj::kThread) {
-        n = r.simple(KERN_INVALID_ARGUMENT);
-        return 0;
-      }
-      uint32_t name = 0, disp = MACH_MSG_TYPE_MOVE_SEND;
-      if (int kr = ipc::thread_voucher_get(rq.remote, &name)) {
-        n = r.simple(kr);
-        return 0;
-      }
-      n = r.ports(&name, &disp, 1);
-      return 0;
-    }
-    case gen::MIG_thread_set_mach_voucher:
-      if (kind != Kobj::kThread || rq.nports != 1 || !c.th) {
-        n = r.simple(KERN_INVALID_ARGUMENT);
-        return 0;
-      }
-      n = r.simple(ipc::thread_voucher_set(rq.remote, c.th->thread_port_key, rq.ports[0]));
-      return 0;
-    case gen::MIG_thread_swap_mach_voucher:  // XNU: "no longer supported"
-      n = r.simple(46 /*KERN_NOT_SUPPORTED*/);
-      return 0;
     case gen::MIG_task_generate_corpse:
     case gen::MIG_task_map_corpse_info:
     case gen::MIG_task_map_corpse_info_64:
@@ -3662,6 +3643,78 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       int kr = thread_info_port(rq.remote, flavor, reply + 1, &count);
       reply[0] = count;
       n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, reply, 4 * (1 + count));
+      return 0;
+    }
+    case gen::MIG_thread_get_mach_voucher: {
+      // (thr_act, which) -> voucher (MOVE_SEND); `which` is unused on XNU as well.
+      if ((rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.size != 36 || rq.data_size != 4) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      if (kind != Kobj::kThread) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint32_t name = 0;
+      int kr = ipc::thread_get_voucher(rq.remote, &name);
+      if (kr) {
+        n = r.simple(kr);
+        return 0;
+      }
+      uint32_t disp = MACH_MSG_TYPE_MOVE_SEND;
+      n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_thread_set_mach_voucher: {
+      // (thr_act, voucher[port]) -> RetCode: allowed on self or an unstarted peer thread.
+      uint32_t dcnt = 0;
+      if (rq.size >= 28) memcpy(&dcnt, rq.body, 4);
+      if (!(rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.size != 40 || dcnt != 1 || rq.nports != 1 ||
+          rq.data_size != 0) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      if (kind != Kobj::kThread) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      struct SetCtx {
+        ThreadHost* caller;
+        uint32_t voucher;
+        uint8_t disp;
+        int kr;
+        bool ran;
+      } sctx{c.th ? c.th : self_thread(), rq.ports[0], rq.port_disps[0], KERN_INVALID_ARGUMENT, false};
+      thread_with_port_key(
+          rq.remote,
+          [](ThreadHost* th, uint64_t key, void* ctx) {
+            auto* s = static_cast<SetCtx*>(ctx);
+            if (th == s->caller) {
+              s->kr = ipc::thread_set_voucher(key, s->voucher, s->disp, true);
+              s->ran = true;
+              return;
+            }
+            while (__atomic_exchange_n(&th->startup_lock, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
+            const bool eligible = __atomic_load_n(&th->unstarted, __ATOMIC_ACQUIRE) != 0;
+            s->kr = ipc::thread_set_voucher(key, s->voucher, s->disp, eligible);
+            __atomic_store_n(&th->startup_lock, 0, __ATOMIC_RELEASE);
+            s->ran = true;
+          },
+          &sctx);
+      if (!sctx.ran) sctx.kr = ipc::thread_set_voucher(0, rq.ports[0], rq.port_disps[0], false);
+      n = r.simple(sctx.kr);
+      return 0;
+    }
+    case gen::MIG_thread_swap_mach_voucher: {
+      // (thr_act, new_voucher[port], old_voucher[port]) -> RetCode (KERN_NOT_SUPPORTED on XNU).
+      uint32_t dcnt = 0;
+      if (rq.size >= 28) memcpy(&dcnt, rq.body, 4);
+      if (!(rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.size != 52 || dcnt != 2 || rq.nports != 2 ||
+          rq.data_size != 0) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      n = r.simple(kind == Kobj::kThread ? KERN_NOT_SUPPORTED : KERN_INVALID_ARGUMENT);
       return 0;
     }
     case gen::MIG_thread_policy: {

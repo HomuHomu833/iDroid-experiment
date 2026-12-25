@@ -44,4 +44,7 @@
     <string name="companion_pip_failed">無法使用子母畫面，請檢查 Android 的 iDroid 子母畫面權限。</string>
     <string name="companion_alarms">同步 Apple Watch 新鬧鐘</string>
     <string name="companion_alarms_detail">重新啟動兩個系統後，開啟兩邊的鬧鐘列表。連線期間同步新增單次鬧鐘的時間、開關和刪除操作。響鈴後一分鐘內停止一邊可同時停止兩邊。稍後提醒僅在本機生效，中斷連線後兩邊仍可能響鈴。</string>
+    <string name="nav_pin">釘選畫面（封鎖 Android 手勢）</string>
+    <string name="nav_pin_unavailable">請先在 Android 安全性設定中啟用應用程式釘選</string>
+    <string name="nav_unpin">取消釘選畫面</string>
 </resources>

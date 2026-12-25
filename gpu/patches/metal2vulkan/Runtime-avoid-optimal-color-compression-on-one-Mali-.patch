@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TeslaZY <TeslaZY@outlook.com>
+Date: Wed, 23 Dec 2026 21:32:26 +0800
+Subject: [PATCH] Runtime: avoid optimal color compression on one Mali r56p0
+ build
+
+Overlapping macOS windows on the XRing O3 showed black strips with
+default compression. Disabling image compression on the same driver
+removed them in two paired captures. Record the workload and counts.
+
+Match the complete driverInfo in the existing driver-bug table so that
+other r56p0 builds keep their current compression policy. Test the
+version bounds, different builds and NUL termination.
+
+Advance RUNTIME_VERSION to 2713 for the changed image creation policy.
+
+Upstream-Status: Pending
+Signed-off-by: TeslaZY <TeslaZY@outlook.com>
+---
+ .../metal2vulkan-runtime/src/driver_bugs.rs   | 27 +++++++++++-
+ .../src/tests/driver_bugs.rs                  | 43 ++++++++++++++++++-
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ docs/MALI-R56P0-COMPRESSION.md                | 39 +++++++++++++++++
+ 4 files changed, 107 insertions(+), 4 deletions(-)
+ create mode 100644 docs/MALI-R56P0-COMPRESSION.md
+
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index a95988813347770ee3deb8118086972726afdb07..a479be21f23bb2fd3e977bd8a262b41bc1ef6142 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -12,17 +12,19 @@ use crate::floor::DriverBug;
+ 
+ /// One row of [`ROWS`]: `bug` on the drivers of `driver` from version `first` (Vulkan's
+ /// `driverVersion`, in the driver's own encoding) up to and not at `fixed`, or every later version
+-/// where no fixed driver exists, optionally excluding exact `driverInfo` byte strings.
++/// where no fixed driver exists, with optional exact `driverInfo` inclusion or exclusion.
+ struct Row {
+     bug: DriverBug,
+     driver: vk::DriverId,
+     first: u32,
+     fixed: Option<u32>,
++    driver_info_exact: Option<&'static str>,
+     driver_info_exclude: &'static [&'static str],
+ }
+ 
+ /// The rows, each written `DriverBug { ... }` with one field a line: `bug`; `driver`; `versions`,
+ /// `first..fixed` or, while no fixed driver exists, `first..`; optionally
++/// `driver_info_exact` to match a verified Vulkan DDK build and
+ /// `driver_info_exclude`, skipping drivers whose Vulkan `driverInfo` matches any of those exact
+ /// byte strings; `repro`, the minimal repro's path in this repository or its https reference;
+ /// `report`, where the repro was filed, its https reference; and `dies`, where the range is closed,
+@@ -36,6 +38,12 @@ macro_rules! rows {
+     (@fixed $fixed:literal) => {
+         Some($fixed)
+     };
++    (@exact) => {
++        None
++    };
++    (@exact $info:literal) => {
++        Some($info)
++    };
+     (@exclude) => {
+         &[]
+     };
+@@ -46,6 +54,7 @@ macro_rules! rows {
+         bug: $bug:expr,
+         driver: $driver:expr,
+         versions: $first:literal..$($fixed:literal)?,
++        $(driver_info_exact: $exact:literal,)?
+         $(driver_info_exclude: &[$($exclude:literal),* $(,)?],)?
+         repro: $repro:literal,
+         $(report: $report:literal,)?
+@@ -56,6 +65,7 @@ macro_rules! rows {
+             driver: $driver,
+             first: $first,
+             fixed: rows!(@fixed $($fixed)?),
++            driver_info_exact: rows!(@exact $($exact)?),
+             driver_info_exclude: rows!(@exclude $([$($exclude),*])?),
+         },)*]
+     };
+@@ -299,6 +309,17 @@ const ROWS: &[Row] = rows! {
+         repro: "https://github.com/tiann/iDroid/pull/2258",
+         dies: "mali_optimal_color_afbc_bug_range",
+     },
++    // XRING O3's r56p0 build shows black strips on overlapping macOS windows
++    // with default compression. Both repeats with the same executable and explicit
++    // compression disable returned clean in those areas. Keep other builds' policy.
++    DriverBug {
++        bug: DriverBug::OptimalColorAfbc,
++        driver: vk::DriverId::ARM_PROPRIETARY,
++        versions: 0x0e00_0000..0x0e00_0001,
++        driver_info_exact: "v1.r56p0-15bet0.62068c9e2b6dab93feff4ddf773d9a12",
++        repro: "docs/MALI-R56P0-COMPRESSION.md",
++        dies: "mali_r56p0_compression_matches_the_tested_build",
++    },
+     // ARM Mali proprietary driver (reproduced on Xiaomi Pad 7S Pro / XRing O1 / Immortalis-G925,
+     // driverVersion 0x0c401000, Android 17): skipping cache maintenance on runtime-allocated Shared
+     // MTLHeaps declared via use_heap produces flashing black tiles during rapid System Settings
+@@ -326,6 +347,10 @@ pub(crate) fn applying_to(driver: vk::DriverId, version: u32, info: &[u8]) -> Ve
+     (ROWS.iter())
+         .filter(|row| row.driver == driver && row.first <= version)
+         .filter(|row| row.fixed.is_none_or(|fixed| version < fixed))
++        .filter(|row| {
++            row.driver_info_exact
++                .is_none_or(|exact| info == exact.as_bytes())
++        })
+         .filter(|row| {
+             !row.driver_info_exclude
+                 .iter()
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index 8c3123da0288bb68b91c161e6a31f84cf21dfa1d..c47f866f58f7c754ab3eea0af15228b5e7a7700a 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -248,6 +248,27 @@ fn the_linear_plane_pitch_row_misreads_a_slice_off_its_alignment() {
+     assert!(misread_pitch(u64::MAX, 2, 4), "a pitch times rows past u64");
+ }
+ 
++const MALI_R56P0_XRING_O3: &[u8] = b"v1.r56p0-15bet0.62068c9e2b6dab93feff4ddf773d9a12";
++
++#[test]
++fn mali_r56p0_compression_matches_the_tested_build() {
++    let driver = vk::DriverId::ARM_PROPRIETARY;
++    let version = 0x0e00_0000;
++    let afbc = |driver, version, info| {
++        applying_to(driver, version, info).contains(&DriverBug::OptimalColorAfbc)
++    };
++    assert!(afbc(driver, version, MALI_R56P0_XRING_O3));
++    assert!(!afbc(driver, version - 1, MALI_R56P0_XRING_O3));
++    assert!(!afbc(driver, version + 1, MALI_R56P0_XRING_O3));
++    assert!(!afbc(driver, version, b"v1.r56p0-15bet0"));
++    assert!(!afbc(driver, version, b""));
++    assert!(!afbc(
++        vk::DriverId::QUALCOMM_PROPRIETARY,
++        version,
++        MALI_R56P0_XRING_O3
++    ));
++}
++
+ /// The ARM Mali AFBC row applies to ARM's proprietary driver at `0x0c40_1000` except on the
+ /// exact verified-clean `v1.r49p1-03bet0` `driverInfo` builds, dies at `0x0c40_1001`, and leaves
+ /// other Mali versions and other drivers untouched.
+@@ -367,7 +388,20 @@ fn applying_reads_vulkan12_driver_info_exact() {
+     assert_eq!(check(b"\xff\xfe"), mali_r49p1_bugs);
+     assert_eq!(check(b"v1.r49p1-03bet0.\xff"), mali_r49p1_bugs);
+ 
+-    // Rows with empty `driver_info_exclude` still apply regardless of `driver_info`.
++    // The r56p0 opt-out requires the entire build name, up to the first NUL.
++    let r56 = |raw| check_driver(vk::DriverId::ARM_PROPRIETARY, 0x0e00_0000, raw);
++    let mut build = [b'x'; 256];
++    let len = MALI_R56P0_XRING_O3.len();
++    build[..len].copy_from_slice(MALI_R56P0_XRING_O3);
++    assert!(r56(build).is_empty());
++    build[len + 1] = 0;
++    assert!(r56(build).is_empty());
++    build[len] = 0;
++    assert_eq!(r56(build), [DriverBug::OptimalColorAfbc]);
++    build[len - 1] = b'3';
++    assert!(r56(build).is_empty());
++
++    // Rows without driverInfo constraints apply regardless of driver_info.
+     let mut raw = [0u8; 256];
+     let sample = MALI_R49P1_03BET0_VERIFIED[0];
+     raw[..sample.len()].copy_from_slice(sample);
+@@ -416,7 +450,12 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
+         let mali_r49p1 = driver.driver_id == vk::DriverId::ARM_PROPRIETARY
+             && version == 0x0c40_1000
+             && !MALI_R49P1_03BET0_VERIFIED.contains(&info);
+-        let want: &[DriverBug] = if mali_r49p1 {
++        let mali_r56p0 = driver.driver_id == vk::DriverId::ARM_PROPRIETARY
++            && version == 0x0e00_0000
++            && info == MALI_R56P0_XRING_O3;
++        let want: &[DriverBug] = if mali_r56p0 {
++            &[DriverBug::OptimalColorAfbc]
++        } else if mali_r49p1 {
+             &[
+                 DriverBug::OptimalColorAfbc,
+                 DriverBug::DeclaredSharedHeapCoherence,
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index b6d4a6ea81ac222f4d0e4bc7b668cbdb583e16cb..2d190608585d18f66f56aff633f9fc2f244cd827 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2712;
++pub const RUNTIME_VERSION: u32 = 2713;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/docs/MALI-R56P0-COMPRESSION.md b/docs/MALI-R56P0-COMPRESSION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..b8f0563e1a29687d955a48014abf6f73b3e27adf
+--- /dev/null
++++ b/docs/MALI-R56P0-COMPRESSION.md
+@@ -0,0 +1,39 @@
++<!-- SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later -->
++# Black strips behind moving windows on one Mali r56p0 build
++
++Xiaomi Pad 9 Pro Max (M367FC, XRing O3), Android 17, HyperOS
++OS4.0.21.0.XBMCNXM, Mali-G2-Ultra-NX MC16 (13b5:f0f08001), system Vulkan
++driver ID 9, version 0x0e000000, driverInfo
++`v1.r56p0-15bet0.62068c9e2b6dab93feff4ddf773d9a12`.
++
++## Reproduce
++
++1. Use the same macOS 27.2.1 guest at 2560×1706 with the system driver.
++   First leave optimal colour image compression at the driver default.
++2. Overlap Safari, Finder, Terminal and Photos. Bring them forward and
++   drag Finder and Terminal across Safari and the wallpaper. Look for
++   opaque black strips extending beyond the window edges.
++3. Repeat with the r56p0 row active. On this device the existing
++   `OptimalColorAfbc` path requests `VK_IMAGE_COMPRESSION_DISABLED_EXT`
++   through `VK_EXT_image_compression_control` for pooled and heap-backed
++   single-sample 2D optimal colour images.
++
++## Device observations
++
++The paired runs used one downstream executable with a diagnostic toggle
++for the compression request. Image allocation and reclamation were held
++constant. Decode each 1440×960 recording to 8-bit grayscale. In the region
++x=[300,1320), y=[50,650), count a frame once if any row has at least 140
++consecutive pixels below 12.
++
++| Pair | Default, frames flagged | Compression disabled, frames flagged |
++| --- | ---: | ---: |
++| 1 | 100/304 | 0/130 |
++| 2 | 49/1290 | 0/485 |
++
++Raising the run length to 200 pixels gave the same counts. Frame cadence
++and window restoration varied between boots. This screen-level check
++does not identify the driver's internal compression scheme. Screen-sized
++BGRA8Unorm and BGR10A2Unorm render/readback tests and the icon-layer test
++returned the expected pixels in both modes. Retest other builds before
++extending the match, as disabling compression can increase bandwidth.

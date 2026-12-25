@@ -124,6 +124,7 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
 #endif
 }
 }  // namespace trap
+namespace proc { int32_t self_pid() { return getpid(); } }
 namespace ipc {
 uint32_t g_next_port = 0;
 mig::Kobj kobject_of(uint32_t, uint64_t*) { return mig::Kobj::kNone; }
@@ -1137,6 +1138,25 @@ int main() {
     if (made.size() >= 0x1c) {
       memcpy(&state, made.data() + 0x08, 8);
       memcpy(&id, made.data() + 0x18, 4);
+    }
+    // IOSurfaceClientQueryTransactionList on an idle surface (#4555).
+    {
+      constexpr int32_t bad = static_cast<int32_t>(0xe00002c2);
+      uint64_t records[32] = {0x5a5a};
+      std::vector<uint64_t> args{id, reinterpret_cast<uint64_t>(records), 8, 0, 0};
+      std::vector<uint64_t> result(3, ~0ull);
+      std::vector<uint8_t> bytes;
+      auto query = [&] { return iosurface::method(58, args, "", nullptr, result, bytes); };
+      check(query() == 0 && result == std::vector<uint64_t>(3, 0) && bytes.empty() && records[0] == 0x5a5a,
+            "idle surface has no transactions and leaves the record buffer alone");
+      args[0] = 0;
+      check(query() == bad, "transaction query rejects an unknown surface");
+      args[0] = id;
+      result.resize(2);
+      check(query() == bad, "transaction query needs three scalar outputs");
+      result.resize(3);
+      args.pop_back();
+      check(query() == bad, "transaction query needs five scalar inputs");
     }
     auto set = [&](uint8_t value, uint64_t changed) {
       std::string arg(0xa0, '\0');

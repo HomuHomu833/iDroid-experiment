@@ -460,6 +460,27 @@ int main() {
     cpu_topo::fill_cpu_to_cluster(het, small_buf, 5);
     check(small_buf[0] == 0 && small_buf[3] == 0 && small_buf[4] == 1 && small_buf[5] == 0xAA,
           "fill_cpu_to_cluster respects buffer length");
+
+    // What the guest reads as TPIDR_EL0: the CPU's number, its cluster from bit 12.
+    check(cpu_topo::cpu_register(het, 0) == 0 && cpu_topo::cpu_register(het, 3) == 3 &&
+              cpu_topo::cpu_register(het, 4) == 0x1004 && cpu_topo::cpu_register(het, 7) == 0x1007 &&
+              cpu_topo::cpu_register(rev, 1) == 0x1001 && cpu_topo::cpu_register(hom, 7) == 7,
+          "cpu_register packs the CPU and its cluster");
+    // Threads started one after the other alternate between the clusters, whichever is the
+    // larger, and in each go through all its CPUs.
+    auto alternates = [](const cpu_topo::Info& t) {
+      uint32_t cpus = 0;
+      for (uint32_t n = 0; n < 16; ++n) {
+        const uint32_t cpu = cpu_topo::thread_cpu(t, n);
+        if (cpu >= 8 || !CPU_ISSET(cpu, n % 2 == 0 ? &t.p_mask : &t.e_mask)) return false;
+        cpus |= 1u << cpu;
+      }
+      return cpus == 0xFF;
+    };
+    check(alternates(het) && alternates(rev), "consecutive threads alternate between the clusters");
+    uint32_t cpus = 0;
+    for (uint32_t n = 13; n < 21; ++n) cpus |= 1u << cpu_topo::thread_cpu(hom, n);
+    check(cpus == 0xFF && cpu_topo::thread_cpu(het, UINT32_MAX) < 8, "one cluster: every CPU in turn");
   }
 
   printf("cputopotest: %s\n", failures == 0 ? "PASS" : "FAIL");

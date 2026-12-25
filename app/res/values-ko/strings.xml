@@ -116,7 +116,7 @@
     <string name="notification_channel">펌웨어 내려받기</string>
     <string name="notification_title">iOS 펌웨어를 내려받는 중</string>
     <!-- Installing an IPA file shared to iDroid or opened with it (InstallActivity, Installer). -->
-    <string name="ipa_target">iOS에 설치</string>
+    <string name="ipa_target">iDroid로 IPA 설치</string>
     <string name="ipa_not_ipa">IPA 또는 TIPA 파일을 선택하세요: %1$s</string>
     <string name="ipa_not_zip">%1$s은(는) IPA 파일이 아닙니다(ZIP 압축 파일이 아님).</string>
     <string name="ipa_no_payload">%1$s에 앱이 없습니다(Payload 폴더 없음).</string>
@@ -434,4 +434,17 @@
     <string name="settings_mac_resolution">디스플레이 해상도</string>
     <string name="settings_mac_resolution_auto_detail">자동(%1$s)</string>
     <string name="settings_mac_resolution_desktop_override">컴퓨터에서 데스크톱 사용 설정이 우선 적용됩니다</string>
+    <string name="homeview_zoom_guest">두 손가락 제스처를 HomeView로 전송</string>
+    <string name="homeview_zoom_panel">두 손가락으로 HomeView 화면 확대/축소</string>
+    <string name="media_next">다음</string>
+    <string name="media_pause">일시 정지</string>
+    <string name="media_play">재생</string>
+    <string name="media_previous">이전</string>
+    <string name="settings_background_audio">백그라운드에서 재생</string>
+    <string name="settings_background_audio_detail">iDroid를 벗어나거나 화면을 잠가도 iOS가 계속 재생하며 알림과 헤드셋에서 제어할 수 있습니다.</string>
+    <string name="settings_color_style">동적 색상</string>
+    <string name="settings_color_style_detail">기본 녹색 대신 배경화면 색상(Monet) 사용</string>
+    <string name="settings_mac_orientation">화면 방향</string>
+    <string name="settings_mac_orientation_landscape">가로</string>
+    <string name="settings_mac_orientation_portrait">세로</string>
 </resources>

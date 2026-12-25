@@ -53,6 +53,13 @@ void logf(const char* fmt, ...) {
   fputc(10, stderr);
   abort();
 }
+namespace identity {
+bool mac() { return false; }
+}  // namespace identity
+namespace gpu::gl {
+bool takes(uint32_t) { return false; }
+void reset() {}
+}  // namespace gpu::gl
 namespace path {
 const char* root() { return ""; }
 const char* shm_dir() { return "/tmp"; }

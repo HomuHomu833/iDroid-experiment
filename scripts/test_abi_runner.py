@@ -95,6 +95,21 @@ case "$lines" in 'name: p'*) exit 1 ;; esac
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("ok ", result.stdout)
 
+    def test_record_duplicate_key_leaves_baseline_unchanged(self):
+        kept = self.expected / "p.txt"
+        original = kept.read_bytes()
+        for first, second, key in (("name", "name", "name"), (r"\376", r"\377", "\ufffd")):
+            with self.subTest(key=key):
+                self.stub("build/abi/xnu/p",
+                          rf"printf '@ {first}: first\n@ other: value\n@ {second}: second\n@ end: reached\n'")
+                result = self.invoke("record", "p")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("recorded", result.stdout)
+                self.assertIn(key, result.stderr)
+                self.assertRegex(result.stderr, r"\bp\b")
+                self.assertEqual(kept.read_bytes(), original)
+                self.assertFalse((self.expected / "p.txt.records").exists())
+
     def test_record_replaces_only_on_success(self):
         kept = self.expected / "p.txt"
         kept.write_text("original\n")

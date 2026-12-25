@@ -1,0 +1,33 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="ipa_history">Histórico de instalações de IPA</string>
+    <string name="ipa_history_detail">Progresso, registro e resultados de reversão</string>
+    <string name="ipa_status_error">Não foi possível salvar o status da instalação.</string>
+    <string name="ipa_none">Nenhuma instalação neste ambiente ainda.</string>
+    <string name="ipa_note">O registro não verifica a primeira inicialização. Você pode fechar este painel enquanto a instalação continua.</string>
+    <string name="ipa_queued_job">Na fila</string>
+    <string name="ipa_unpacking">Descompactando</string>
+    <string name="ipa_waiting">Aguardando o iOS</string>
+    <string name="ipa_checking">Verificando o app</string>
+    <string name="ipa_moving">Substituindo o bundle do app</string>
+    <string name="ipa_registering">Registrando no iOS</string>
+    <string name="ipa_installed">Registrado no iOS</string>
+    <string name="ipa_restoring">Restaurando a versão anterior</string>
+    <string name="ipa_restored">Falha na atualização · Versão anterior restaurada</string>
+    <string name="ipa_recovery">Recuperação pendente · Reinicie o iOS para tentar novamente</string>
+    <string name="ipa_invalid">Falha na validação do app</string>
+    <string name="ipa_failed">Falha na instalação</string>
+    <string name="ipa_unpack_failed">Falha ao descompactar</string>
+    <string name="ipa_interrupted">Descompactação interrompida · Selecione o IPA novamente</string>
+    <string name="ipa_unpacked">%1$s descompactado</string>
+    <string name="ipa_result_unknown">Aguardando o resultado da instalação</string>
+    <string name="ipa_move_reason">Falha ao mover o bundle do app.</string>
+    <string name="ipa_register_reason">O LaunchServices não conseguiu registrar o app.</string>
+    <string name="ipa_interrupted_reason">A instalação foi interrompida.</string>
+    <string name="ipa_bad_executable">O executável do app está ausente ou incompleto.</string>
+    <string name="ipa_no_arm64">Este app não tem suporte a ARM64. Selecione uma versão ARM64.</string>
+    <string name="ipa_store_encrypted">A App Store criptografou este app. Selecione uma versão não criptografada do desenvolvedor.</string>
+    <string name="ipa_bad_info">Os metadados do app no Info.plist estão ausentes ou inválidos.</string>
+    <string name="ipa_bad_payload">Payload deve conter exatamente um app.</string>
+    <string name="ipa_no_receipt">Resultado da instalação indisponível. Verifique a Tela de Início.</string>
+</resources>

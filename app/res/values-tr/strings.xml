@@ -171,7 +171,7 @@
     <string name="share_failed">iDroid Yardımcısı yüklenemedi</string>
     <string name="ipa_no_picker">Dosya seçici yok.</string>
     <string name="ipa_invalid_selection">Seçim okunamadı. Yerel bir IPA dosyası seçin.</string>
-    <string name="ipa_target">iOS\'a yükle</string>
+    <string name="ipa_target">iDroid ile IPA yükle</string>
     <string name="ipa_not_ipa">Bir IPA veya TIPA dosyası seçin: %1$s</string>
     <string name="ipa_not_zip">%1$s bir IPA dosyası değil (ZIP arşivi değil).</string>
     <string name="ipa_no_payload">%1$s içinde uygulama yok (Payload klasörü yok).</string>

@@ -136,7 +136,24 @@ extern "C" int __wrap_waitid(idtype_t type, id_t id, siginfo_t* si, int options)
 
 // These resource kinds are not used here. Fail if a teardown unexpectedly reaches one.
 
-namespace idroid::iosurface { void port_gone(uint32_t) { fatal("unexpected IOSurface"); } }
+#ifndef IDROID_REAL_IOSURFACE  // surfaceexittest.cpp has the kernel's own
+namespace idroid::iosurface {
+void port_gone(uint32_t) { fatal("unexpected IOSurface"); }
+// Another surface can have the process's from here on: it must have ended on the host.
+void process_gone(int32_t pid) {
+  for (const auto& p : proc::g->procs) {
+    if (p.pid != pid || p.host_pid <= 0) continue;
+    char path[32], stat[256] = {};
+    snprintf(path, sizeof path, "/proc/%d/stat", p.host_pid);
+    FILE* f = fopen(path, "re");
+    if (!f) continue;
+    const char* state = fgets(stat, sizeof stat, f) ? strrchr(stat, ')') : nullptr;
+    if (state && state[2] != 'Z' && state[2] != 'X') fatal("surfaces taken from pid %d, which still runs", pid);
+    fclose(f);
+  }
+}
+}
+#endif
 namespace idroid::memobj { void port_gone(uint64_t) { fatal("unexpected memory entry"); } }
 namespace idroid::sysv_ipc {  // as without its table: an iPhone's
 void fork(int32_t, int32_t) {}
@@ -1482,4 +1499,5 @@ int main(int argc, char** argv) {
   if (!strcmp(group, "all") || !strcmp(group, "reap")) background_and_orphan_cleanup();
   if (!strcmp(group, "all") || !strcmp(group, "q1")) q1_late_child(true);
   puts("done");
+  return 0;
 }

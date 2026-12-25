@@ -1413,3 +1413,30 @@ func TestRefreshSoftPacgaMacOS(t *testing.T) {
 		t.Fatalf("stamp %q, %v", sb, err)
 	}
 }
+
+func TestCloneCachePreservesSource(t *testing.T) {
+	src := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(src, alias); err != nil {
+		t.Fatal(err)
+	}
+	const name = "dyld_shared_cache_arm64e"
+	for _, dir := range []string{src, alias} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := cloneCache(src, dir); err == nil {
+			t.Errorf("accepted source directory as destination: %s", dir)
+		}
+		if b, err := os.ReadFile(filepath.Join(src, name)); err != nil || string(b) != "original" {
+			t.Errorf("source after clone to %s: %q, %v", dir, b, err)
+		}
+	}
+	dst := t.TempDir()
+	if err := cloneCache(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(b) != "original" {
+		t.Fatalf("copied cache: %q, %v", b, err)
+	}
+}

@@ -113,7 +113,8 @@ resolve_island_fill() {
       --sileo)
         IDROID_ISLAND_SILEO=1
         ;;
-      --avc-decoder|--hevc-decoder|--vp9-decoder|--av1-decoder|--pacga-trap|--adaptive-phase|--no-frame-pace|--tweaks|--no-qos-nice)
+      --avc-decoder|--hevc-decoder|--vp9-decoder|--av1-decoder|--pacga-trap|\
+      --direct-lookup|--carplay|--carplay-bluetooth|--home-cores|--adaptive-phase|--no-frame-pace|--tweaks|--no-qos-nice)
         ;;
       --keyboard|--mouse|--gamepad)
         i=0

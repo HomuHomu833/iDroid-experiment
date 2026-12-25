@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="safe_start">Avvia in modalità provvisoria</string>
+    <string name="safe_detail">Salva prima il tuo lavoro. Questo avvio usa il rendering CPU, salta la configurazione della fotocamera e ignora argomenti del kernel e comandi di avvio personalizzati. Il prossimo riavvio usa le impostazioni normali.</string>
+    <string name="safe_failed">Impossibile avviare la modalità provvisoria.</string>
+    <string name="safe_setup">Completa la configurazione di iDroid prima di avviare in modalità provvisoria.</string>
+</resources>

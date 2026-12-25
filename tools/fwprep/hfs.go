@@ -187,18 +187,23 @@ func apfsUsed(img *image) (need, used int64, err error) {
 // used once.
 func apfsNeed(r volumeReader, top uint64) (need, used int64, err error) {
 	sizes := map[uint64]int64{} // each file opened once, however many names it has
+	walked := map[uint64]bool{}
 	var walk func(id uint64, depth int) error
 	walk = func(id uint64, depth int) error {
 		if depth > 256 {
 			return errors.New("APFS folders too deep")
 		}
+		if walked[id] { // as extract does (dirWalk)
+			return errors.New("an APFS folder in two places")
+		}
+		walked[id] = true
 		entries, err := r.ReadDirID(id)
 		if err != nil {
 			return err
 		}
 		for _, e := range entries {
-			need += 4096
-			used += 4096
+			need = addNeed(need, 4096)
+			used = addNeed(used, 4096)
 			switch e.Type {
 			case uint16(types.DT_DIR):
 				if err := walk(e.ID, depth+1); err != nil {
@@ -208,12 +213,12 @@ func apfsNeed(r volumeReader, top uint64) (need, used int64, err error) {
 				size, ok := sizes[e.ID]
 				if !ok {
 					if f, err := r.OpenFileID(e.ID); err == nil && f != nil {
-						size = (f.Size + 4095) &^ 4095
+						size = addNeed(f.Size, 4095) &^ 4095
 					}
 					sizes[e.ID] = size
-					used += size
+					used = addNeed(used, size)
 				}
-				need += size
+				need = addNeed(need, size)
 			}
 		}
 		return nil
@@ -553,6 +558,7 @@ const (
 	hfsRootID     = 2
 	hfsCompressed = 0x20 // UF_COMPRESSED in ownerFlags
 	hfsMaxAttr    = 64 << 20
+	hfsMaxEntries = 1 << 24
 
 	decmpfsName  = "com.apple.decmpfs"
 	resourceName = "com.apple.ResourceFork"
@@ -688,9 +694,12 @@ func addNeed(total, add int64) int64 {
 // need is about what the volume's files take on the host: their contents, rounded up to
 // 4 KiB blocks, and a block for each folder and link, walked as extract walks them: each
 // folder hard link's folder again, as it is copied there, and each file hard link's file, as
-// it may be (linkOrCopy, where the host refuses the link).
+// it may be (linkOrCopy, where the host refuses the link). Folder hard links in the folders of
+// others can double the entries at each level: past hfsMaxEntries, 64 GiB of blocks for the
+// entries alone, it gives up and says that nothing has the room.
 func (u *hfsUnpack) need(skip map[string]bool) int64 {
 	var total int64
+	entries := 0
 	onPath := map[uint32]bool{}
 	file := func(e *hfsEntry) {
 		sz := u.size(e)
@@ -717,6 +726,10 @@ func (u *hfsUnpack) need(skip map[string]bool) int64 {
 				continue
 			}
 			seen[e.name] = true
+			if entries++; entries > hfsMaxEntries {
+				total = math.MaxInt64
+				return
+			}
 			total = addNeed(total, 4096)
 			switch {
 			case e.folder:
@@ -822,7 +835,7 @@ func (v *hfsVolume) extract(dest string, q []byte) error {
 		switch {
 		case strings.HasPrefix(e.name, "\x00\x00\x00\x00HFS+ Private Data"):
 			for _, f := range u.children[e.id] {
-				if _, err := fmt.Sscanf(f.name, "iNode%d", &n); err == nil {
+				if _, err := fmt.Sscanf(f.name, "iNode%d", &n); err == nil && !f.folder {
 					u.inodes[n] = f
 				}
 			}

@@ -21,4 +21,9 @@
     <string name="settings_dynamic_island_activities">Z Wydarzeniami na żywo</string>
     <string name="settings_dynamic_island_always">Zawsze</string>
     <string name="settings_dynamic_island_detail">iOS wyświetla własny Dynamic Island w miejscu notcha iPhone\'a 14, dopasowany do rozmiaru interfejsu. Przy opcji Z Wydarzeniami na żywo wyspa pojawia się tylko podczas ich działania; opcja Zawsze pokazuje jej pigułkę również w stanie bezczynności, jak na iPhonie. Zastosuje się przy następnym uruchomieniu iPhone\'a.</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt dla aplikacji z nachodzącą klawiaturą</string>
+    <string name="phone_immersive">Pełny ekran</string>
+    <string name="phone_immersive_detail">Zapewnia układowi iPhone\'a więcej miejsca w pionie na telefonach dłuższych niż 21:9 (do 22.5:9), dzięki czemu obraz zachowuje proporcje i wypełnia ekran bez czarnych pasów. Ustawienie iPhone 14 pozostaje 390 × 844 pt, więc pasy mogą pozostać. Działa od następnego uruchomienia iPhone\'a. Tryb 1:1 nadal centruje obraz z możliwymi pasami.</string>
+    <string name="settings_lock_screen">Ekran blokady</string>
+    <string name="settings_lock_screen_detail">Blokuje iOS po opuszczeniu iDroida lub wyłączeniu ekranu Androida i wybudza go na własnym ekranie blokady po powrocie. Przesuń w górę, aby odblokować. Brak kodu gościa oznacza, że nie jest to zabezpieczenie; chroni blokada Androida. Uruchom ponownie iOS po zmianie.</string>
 </resources>

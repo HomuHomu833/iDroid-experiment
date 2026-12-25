@@ -69,12 +69,20 @@ The button in the corner brings the picture back, or sends it out again. Unplugg
 display brings it back too. Keep iDroid in front: leaving the app or locking the device
 ends the output. Android chooses the display's mode and scales the TV's picture to it. The
 guest takes its refresh rate at boot, so connect the display before starting the TV to
-use the display's rate. There is no sound, here as on the device itself.
+use the display's rate.
 
 Use the normal device switcher to return to another guest. Delete the TV from
 Settings like any installed system.
 
+## Installing apps
+
+Decrypted tvOS `.ipa` and `.tipa` files (including unsigned ones) can be installed from
+**Settings → Apps and files → Install IPA** or by sharing/opening an `.ipa` file with iDroid. At boot,
+`fwprep tv-binary` retargets `idroid-installd` to tvOS and registers it with `launchd`; the
+daemon ad-hoc signs unsigned Mach-O binaries in the bundle, creates its containers, and
+rebuilds LaunchServices so the app appears on the Apple TV Home Screen.
+
 ## Limits
 
-Use hardware rendering. Apple Account services, app installation, protected video,
-Siri, HDMI mode switching and guest audio are outside this experiment.
+Use hardware rendering. Apple Account services, protected video,
+Siri and HDMI mode switching are outside this experiment.

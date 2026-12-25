@@ -304,3 +304,38 @@ func TestSyncTweakDaemons(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncTweakDaemonsSafety(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "private/var/jb/usr/lib/TweakInject")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.plist")
+	if err := writePlist(outside, map[string]any{
+		"Filter": map[string]any{"Executables": []any{"secretdaemon"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "Outside.plist")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Outside.dylib"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(dir, "Ctrl.plist"), map[string]any{
+		"Filter": map[string]any{"Executables": []any{"bad\rname", "bad\x00name", "goodd"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Ctrl.dylib"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncTweakDaemons(root, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, tweakDaemonsPath))
+	if err != nil || string(raw) != "goodd\n" {
+		t.Fatalf("tweak-daemons = %q, %v (want %q)", raw, err, "goodd\n")
+	}
+}

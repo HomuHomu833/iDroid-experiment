@@ -22,21 +22,95 @@ STUBS.update({
         static void refresh() { announced = CarPlay.requestSession(); }
         static java.io.File socketPath(android.content.Context c) { return new java.io.File("unused"); }
     """,
+    "dev.idroid.panel.LocationLink": """
+        static int routeChanges;
+        static void onCarPlayRouteChanged() { ++routeChanges; }
+    """,
     "android.os.Looper": "public static Looper getMainLooper() { return new Looper(); }",
     "android.os.Handler": """
+        public static final java.util.List<Runnable> delayed = new java.util.ArrayList<>();
+        public static final java.util.List<Long> delays = new java.util.ArrayList<>();
         public Handler(Looper looper) {}
         public boolean post(Runnable r) { r.run(); return true; }
-        public boolean postDelayed(Runnable r, long delay) { return true; }
-        public void removeCallbacks(Runnable r) {}
+        public boolean postDelayed(Runnable r, long delay) {
+            delayed.add(r);
+            delays.add(delay);
+            return true;
+        }
+        public void removeCallbacks(Runnable r) {
+            int idx = delayed.indexOf(r);
+            if (idx >= 0) {
+                delayed.remove(idx);
+                delays.remove(idx);
+            }
+        }
+        public static void runLastDelayed() {
+            int idx = delayed.size() - 1;
+            if (idx < 0) throw new AssertionError("no delayed runnable");
+            Runnable r = delayed.remove(idx);
+            delays.remove(idx);
+            r.run();
+        }
     """,
     "android.net.wifi.WifiNetworkSpecifier": """
+        public static String lastSsid;
+        public static boolean lastHidden;
+        public static boolean lastWpa3;
+        public static int[] lastChannels;
+        public static WifiNetworkSpecifier lastBuilt;
+        public final String ssid;
+        public final boolean hidden;
+        public final boolean wpa3;
+        public WifiNetworkSpecifier(String ssid, boolean hidden, boolean wpa3) {
+            this.ssid = ssid;
+            this.hidden = hidden;
+            this.wpa3 = wpa3;
+        }
         public static class Builder {
-            public Builder setSsid(String s) { return this; }
-            public Builder setWpa2Passphrase(String s) { return this; }
-            public WifiNetworkSpecifier build() { return new WifiNetworkSpecifier(); }
+            private String ssid;
+            private boolean hidden;
+            private boolean wpa3;
+            private int[] channels;
+            public Builder setPreferredChannelsFrequenciesMhz(int[] mhz) { channels = mhz; return this; }
+            public Builder setSsid(String s) { ssid = s; return this; }
+            public Builder setWpa2Passphrase(String s) { wpa3 = false; return this; }
+            public Builder setWpa3Passphrase(String s) { wpa3 = true; return this; }
+            public Builder setIsHiddenSsid(boolean h) { hidden = h; return this; }
+            public WifiNetworkSpecifier build() {
+                lastSsid = ssid;
+                lastHidden = hidden;
+                lastWpa3 = wpa3;
+                lastChannels = channels;
+                lastBuilt = new WifiNetworkSpecifier(ssid, hidden, wpa3);
+                return lastBuilt;
+            }
+        }
+    """,
+    "android.net.wifi.WifiManager": """
+        public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_UNKNOWN = 0;
+        public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_ASSOCIATION = 1;
+        public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_AUTHENTICATION = 2;
+        public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_IP_PROVISIONING = 3;
+        public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND = 4;
+        public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NO_RESPONSE = 5;
+        public static final int STATUS_LOCAL_ONLY_CONNECTION_FAILURE_USER_REJECT = 6;
+        public interface LocalOnlyConnectionFailureListener {
+            void onConnectionFailed(WifiNetworkSpecifier spec, int failureReason);
+        }
+        public LocalOnlyConnectionFailureListener failureListener;
+        public void addLocalOnlyConnectionFailureListener(java.util.concurrent.Executor e,
+                LocalOnlyConnectionFailureListener l) { failureListener = l; }
+        public void removeLocalOnlyConnectionFailureListener(LocalOnlyConnectionFailureListener l) {
+            if (failureListener == l) failureListener = null;
+        }
+        public void fireFailure(WifiNetworkSpecifier spec, int reason) {
+            if (failureListener != null) failureListener.onConnectionFailed(spec, reason);
         }
     """,
     "android.net.Network": "public void bindSocket(java.io.FileDescriptor fd) { throw new AssertionError(); }",
+    "android.net.RouteInfo": """
+        public java.net.InetAddress getGateway() { return null; }
+    """,
     "android.net.LinkAddress": """
         public java.net.InetAddress getAddress() {
             try { return java.net.InetAddress.getByAddress(new byte[]{(byte)192,0,2,2}); }
@@ -47,6 +121,13 @@ STUBS.update({
     "android.net.LinkProperties": """
         public java.util.List<LinkAddress> getLinkAddresses() {
             return java.util.Collections.singletonList(new LinkAddress());
+        }
+        public java.net.Inet4Address getDhcpServerAddress() {
+            try { return (java.net.Inet4Address) java.net.InetAddress.getByAddress(new byte[]{(byte)192,0,2,1}); }
+            catch (Exception e) { throw new AssertionError(e); }
+        }
+        public java.util.List<RouteInfo> getRoutes() {
+            return java.util.Collections.emptyList();
         }
     """,
     "android.net.LocalServerSocket": """
@@ -63,7 +144,27 @@ STUBS.update({
         public static void close(java.io.FileDescriptor fd) throws ErrnoException { throw new AssertionError(); }
     """,
 })
+STUBS["android.content.Context"] = STUBS["android.content.Context"].replace(
+    "public final ConnectivityManager cm = new ConnectivityManager();",
+    """public final ConnectivityManager cm = new ConnectivityManager();
+    public final android.net.wifi.WifiManager wm = new android.net.wifi.WifiManager();"""
+).replace(
+    "if (type == ConnectivityManager.class) return type.cast(cm);",
+    """if (type == ConnectivityManager.class) return type.cast(cm);
+    if (type == android.net.wifi.WifiManager.class) return type.cast(wm);"""
+)
 STUBS["android.util.Log"] += "public static int i(String t, String s) { return 0; }"
+STUBS["android.net.wifi.WifiManager"] += """
+    public MulticastLock lastMulticastLock;
+    public static class MulticastLock {
+        private boolean held;
+        public void setReferenceCounted(boolean refCounted) {}
+        public void acquire() { held = true; }
+        public void release() { held = false; }
+        public boolean isHeld() { return held; }
+    }
+    public MulticastLock createMulticastLock(String tag) { return lastMulticastLock = new MulticastLock(); }
+"""
 STUBS["android.net.LocalSocket"] += """
     public static final int SOCKET_STREAM = 1;
     public LocalSocket(int type) {}
@@ -91,6 +192,7 @@ DRIVER = """package dev.idroid.panel;
 import android.content.Context;
 import android.net.*;
 import android.net.ConnectivityManager.NetworkCallback;
+import java.util.Arrays;
 
 public class RequestReplay {
     static Context app = new Context();
@@ -118,13 +220,15 @@ public class RequestReplay {
         CarPlay.configure(app, true);
         BluetoothHandoff.Target firstBoot = CarPlay.handoffTarget();
         firstBoot.handoff("test", "test-only", null, 0);
-        check(CarPlay.requestSession() == 0 && cm.requests == 0);
+        check(CarPlay.requestSession() == 0 && cm.requests == 0 && !firstBoot.joining() && !firstBoot.requested());
         BluetoothHandoff.Target first = CarPlay.handoffTarget();
+        check(!first.requested());
         int cancelled = select(first);
+        check(first.requested());
         CarPlay.leave(cancelled);
         CarPlay.approve(cancelled);
         first.handoff("test", "test-only", "192.0.2.1", 7000); // retransmission after cancellation
-        check(CarPlay.requestSession() == 0 && cm.requests == 0);
+        check(CarPlay.requestSession() == 0 && cm.requests == 0 && !first.joining());
 
         // The accessory's link may outlast the panel's focus from approval
         // until its own request ends, never before or after.
@@ -155,6 +259,10 @@ public class RequestReplay {
         check(CarPlay.route() == null);
         ready(current);
         check(CarPlay.route() != null && CarPlay.route().network == wifi && CarPlay.route().session == next);
+        android.net.wifi.WifiManager wm = app.getSystemService(android.net.wifi.WifiManager.class);
+        check(wm.lastMulticastLock != null && wm.lastMulticastLock.isHeld());
+        int changesBeforeStop = LocationLink.routeChanges;
+        check(changesBeforeStop > 0);
         CarPlay.leave(pending);
         CarPlay.approve(pending);
         old.onLost(wifi);
@@ -162,12 +270,13 @@ public class RequestReplay {
         check(cm.requests == 2 && cm.callback == current && CarPlay.route() != null);
         check(third.joining() && !second.joining());
         CarPlay.stop();
-        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty() && !third.joining());
+        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty() && !third.joining()
+                && LocationLink.routeChanges > changesBeforeStop);
+        check(!wm.lastMulticastLock.isHeld());
         CarPlay.configure(app, true);
         firstBoot.handoff("test", "test-only", "192.0.2.1", 7000);
         ready(current);
         check(CarPlay.requestSession() == 0 && CarPlay.route() == null && cm.requests == 2);
-
         BluetoothHandoff.Target declined = CarPlay.handoffTarget();
         CarPlay.approve(select(declined));
         check(declined.joining());
@@ -177,10 +286,305 @@ public class RequestReplay {
         BluetoothHandoff.Target lost = CarPlay.handoffTarget();
         CarPlay.approve(select(lost));
         ready(cm.callback);
-        check(lost.joining());
+        check(lost.joining() && wm.lastMulticastLock != null && wm.lastMulticastLock.isHeld());
         cm.callback.onLost(wifi);
-        check(!lost.joining());
+        check(!lost.joining() && CarPlay.route() == null && !wm.lastMulticastLock.isHeld());
+
+        // A request for another network ends the active link, and the lock with it.
+        BluetoothHandoff.Target replaced = CarPlay.handoffTarget();
+        CarPlay.approve(select(replaced));
+        ready(cm.callback);
+        check(CarPlay.route() != null && wm.lastMulticastLock.isHeld());
+        CarPlay.handoffTarget().handoff("DIRECT-OTHER", "pass1234", "192.0.2.9", 7000);
+        check(CarPlay.route() == null && !replaced.joining() && !wm.lastMulticastLock.isHeld());
+        CarPlay.leave(CarPlay.requestSession());
+
+        // The accessory's channel is where Android looks first; none or an unknown one adds no hint.
+        int[] named = {6, 0, 200};
+        for (int channel : named) {
+            CarPlay.handoffTarget().handoff("test", "test-only", "192.0.2.1", 7000, 2, false, channel);
+            check(Arrays.equals(android.net.wifi.WifiNetworkSpecifier.lastChannels,
+                    channel == 6 ? new int[]{2437} : null));
+            CarPlay.leave(CarPlay.requestSession());
+        }
+
+        // Factory mode: immediateFactory (0x1d01 without 0x4301) queues immediately with
+        // hidden=false; retryable AP failure backs off 1500 ms, then flips hidden=true, then
+        // WPA3->WPA2 fallback, auto-discovers peer via DHCP server, and remembers lastReadyHidden.
+        // Target.joining() must stay true across every retry step, including while a retry
+        // Request is waiting for the guest's approval again, and turn false when lost or ended.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target factory = CarPlay.handoffTarget();
+        factory.handoff("DIRECT-OEM", "pass1234", null, 0, 3, true, 36);
+        int fs1 = CarPlay.requestSession();
+        check(fs1 != 0 && !factory.joining()
+                && !android.net.wifi.WifiNetworkSpecifier.lastHidden
+                && android.net.wifi.WifiNetworkSpecifier.lastWpa3);
+        CarPlay.approve(fs1);
+        check(factory.joining());
+        NetworkCallback cb1 = cm.callback;
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        cb1.onUnavailable();
+        check(factory.joining());
+        check(android.os.Handler.delays.get(android.os.Handler.delays.size() - 1) == 1500L);
+        android.os.Handler.runLastDelayed();
+        int fs2 = CarPlay.requestSession();
+        check(fs2 != fs1 && factory.joining()
+                && !android.net.wifi.WifiNetworkSpecifier.lastHidden
+                && android.net.wifi.WifiNetworkSpecifier.lastWpa3);
+        CarPlay.approve(fs2);
+        check(factory.joining());
+        NetworkCallback cb2 = cm.callback;
+        // Reverse order: onUnavailable arrives before onConnectionFailed(ASSOCIATION).
+        cb2.onUnavailable();
+        check(CarPlay.requestSession() == fs2 && factory.joining());
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_ASSOCIATION);
+        int fs3 = CarPlay.requestSession();
+        check(fs3 != fs2 && factory.joining()
+                && android.net.wifi.WifiNetworkSpecifier.lastHidden
+                && android.net.wifi.WifiNetworkSpecifier.lastWpa3);
+        CarPlay.approve(fs3);
+        check(factory.joining());
+        NetworkCallback cb3 = cm.callback;
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_AUTHENTICATION);
+        cb3.onUnavailable();
+        int fs4 = CarPlay.requestSession();
+        check(fs4 != fs3 && factory.joining()
+                && Arrays.equals(android.net.wifi.WifiNetworkSpecifier.lastChannels, new int[]{5180})
+                && !android.net.wifi.WifiNetworkSpecifier.lastHidden
+                && !android.net.wifi.WifiNetworkSpecifier.lastWpa3);
+        CarPlay.approve(fs4);
+        check(factory.joining());
+        NetworkCallback cb4 = cm.callback;
+        ready(cb4);
+        check(CarPlay.route() != null && CarPlay.route().session == fs4 && factory.joining());
+        cb4.onLost(wifi);
+        check(CarPlay.route() == null && CarPlay.requestSession() == 0 && !factory.joining());
+
+        // Exhausting all factory retries must turn joining() false.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target exhausted = CarPlay.handoffTarget();
+        exhausted.handoff("DIRECT-OEM", "pass1234", null, 0, 2, true);
+        int ex1 = CarPlay.requestSession();
+        check(ex1 != 0 && !exhausted.joining());
+        CarPlay.approve(ex1);
+        check(exhausted.joining());
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        cm.callback.onUnavailable();
+        check(exhausted.joining());
+        android.os.Handler.runLastDelayed(); // retryStep=1
+        int ex2 = CarPlay.requestSession();
+        check(ex2 != ex1 && exhausted.joining());
+        CarPlay.approve(ex2);
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        cm.callback.onUnavailable(); // retryStep=2 immediately
+        int ex3 = CarPlay.requestSession();
+        check(ex3 != ex2 && exhausted.joining());
+        CarPlay.approve(ex3);
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        cm.callback.onUnavailable(); // WPA2 retries exhausted
+        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty() && !exhausted.joining());
+
+        // Guest leaving while a retry request is still awaiting approval must turn joining() false.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target leftOnRetry = CarPlay.handoffTarget();
+        leftOnRetry.handoff("DIRECT-OEM", "pass1234", null, 0, 2, true);
+        int lr1 = CarPlay.requestSession();
+        CarPlay.approve(lr1);
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        cm.callback.onUnavailable();
+        android.os.Handler.runLastDelayed();
+        int lr2 = CarPlay.requestSession();
+        check(lr2 != lr1 && leftOnRetry.joining());
+        CarPlay.leave(lr2);
+        check(CarPlay.requestSession() == 0 && !leftOnRetry.joining());
+
+        // User rejection must stop retries immediately and turn joining() false.
+        int requestsBeforeReject = cm.requests;
+        BluetoothHandoff.Target rejectedTarget = CarPlay.handoffTarget();
+        rejectedTarget.handoff("DIRECT-OEM", "pass1234", null, 0, 3, true);
+        int fsReject = CarPlay.requestSession();
+        check(fsReject != 0 && !rejectedTarget.joining());
+        CarPlay.approve(fsReject);
+        check(cm.requests == requestsBeforeReject + 1 && rejectedTarget.joining());
+        NetworkCallback cbReject = cm.callback;
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_USER_REJECT);
+        cbReject.onUnavailable();
+        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty()
+                && cm.requests == requestsBeforeReject + 1 && !rejectedTarget.joining());
+
+        // Unexplained onUnavailable (no retryable reason within 200 ms) releases and turns joining() false.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target unexplained = CarPlay.handoffTarget();
+        unexplained.handoff("DIRECT-OEM", "pass1234", null, 0, 2, true);
+        int fsUnexplained = CarPlay.requestSession();
+        CarPlay.approve(fsUnexplained);
+        check(unexplained.joining());
+        NetworkCallback cbUnexplained = cm.callback;
+        cbUnexplained.onUnavailable();
+        check(unexplained.joining() && android.os.Handler.delays.get(android.os.Handler.delays.size() - 1) == 200L);
+        android.os.Handler.runLastDelayed();
+        check(CarPlay.requestSession() == 0 && cm.registered.isEmpty() && !unexplained.joining());
+
+        // The target counts as used only once the deferred factory join has made its request.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target deferred = CarPlay.handoffTarget();
+        deferred.handoff("DIRECT-OEM", "pass1234", null, 0, 3, false);
+        check(CarPlay.requestSession() == 0 && !deferred.requested());
+        android.os.Handler.runLastDelayed();
+        int deferredSession = CarPlay.requestSession();
+        check(deferredSession != 0 && deferred.requested()
+                && android.net.wifi.WifiNetworkSpecifier.lastWpa3);
+        CarPlay.leave(deferredSession);
+        check(CarPlay.requestSession() == 0 && deferred.requested());
+
+        // Deferred 800 ms factory join is superseded by a direct 0x4301 announcement.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target mixed = CarPlay.handoffTarget();
+        mixed.handoff("DIRECT-OEM", "pass1234", null, 0, 2, false);
+        check(CarPlay.requestSession() == 0 && !mixed.joining()
+                && android.os.Handler.delays.size() == 1 && android.os.Handler.delays.get(0) == 800L);
+        mixed.handoff("DIRECT-OEM", "pass1234", "192.0.2.9", 7000, 2, false);
+        int directSession = CarPlay.requestSession();
+        check(directSession != 0 && !mixed.joining() && !android.os.Handler.delays.contains(800L));
+        CarPlay.leave(directSession);
+
+        // Cancelling the handoff target before the 800 ms timer fires prevents any join.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target cancelledFactory = CarPlay.handoffTarget();
+        cancelledFactory.handoff("DIRECT-OEM", "pass1234", null, 0, 2, false);
+        check(android.os.Handler.delayed.size() == 1);
+        cancelledFactory.cancel();
+        check(android.os.Handler.delayed.isEmpty() && CarPlay.requestSession() == 0 && !cancelledFactory.joining());
+        cancelledFactory.handoff("DIRECT-OEM", "pass1234", null, 0, 2, true);
+        check(CarPlay.requestSession() == 0 && !cancelledFactory.joining() && !cancelledFactory.requested());
+
+        // Reconnecting the same SSID after visible WPA2 fallback starts visible.
+        int visibleReconnect = 0;
+        CarPlay.handoffTarget().handoff("DIRECT-OEM", "pass1234", null, 0, 2, true);
+        visibleReconnect = CarPlay.requestSession();
+        check(visibleReconnect != 0 && !android.net.wifi.WifiNetworkSpecifier.lastHidden);
+        CarPlay.leave(visibleReconnect);
+
+        // Successful hidden-SSID association must be remembered on reconnection,
+        // and the credential-bearing specifier must be cleared once associated so
+        // late failure callbacks cannot tear down an active link.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target hiddenFirst = CarPlay.handoffTarget();
+        hiddenFirst.handoff("DIRECT-HIDDEN", "pass1234", null, 0, 2, true);
+        int hs1 = CarPlay.requestSession();
+        check(hs1 != 0 && !android.net.wifi.WifiNetworkSpecifier.lastHidden);
+        CarPlay.approve(hs1);
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        cm.callback.onUnavailable();
+        android.os.Handler.runLastDelayed(); // retryStep=1 (visible)
+        int hs2 = CarPlay.requestSession();
+        check(hs2 != hs1 && !android.net.wifi.WifiNetworkSpecifier.lastHidden);
+        CarPlay.approve(hs2);
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_ASSOCIATION);
+        cm.callback.onUnavailable(); // retryStep=2 (hidden=true)
+        int hs3 = CarPlay.requestSession();
+        check(hs3 != hs2 && android.net.wifi.WifiNetworkSpecifier.lastHidden);
+        android.net.wifi.WifiNetworkSpecifier hiddenSpec = android.net.wifi.WifiNetworkSpecifier.lastBuilt;
+        CarPlay.approve(hs3);
+        NetworkCallback hiddenCb = cm.callback;
+        ready(hiddenCb);
+        check(CarPlay.route() != null && CarPlay.route().session == hs3 && hiddenFirst.joining());
+        // Specifier was cleared on association; late failure notifications must be ignored.
+        app.wm.fireFailure(hiddenSpec,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_USER_REJECT);
+        check(CarPlay.route() != null && CarPlay.requestSession() == hs3 && hiddenFirst.joining());
+        hiddenCb.onLost(wifi);
+        check(CarPlay.route() == null && CarPlay.requestSession() == 0 && !hiddenFirst.joining());
+        // Reconnecting to the same hidden SSID must start with hidden=true immediately.
+        BluetoothHandoff.Target hiddenReconnect = CarPlay.handoffTarget();
+        hiddenReconnect.handoff("DIRECT-HIDDEN", "pass1234", null, 0, 2, true);
+        int hs4 = CarPlay.requestSession();
+        check(hs4 != 0 && android.net.wifi.WifiNetworkSpecifier.lastHidden);
+        CarPlay.leave(hs4);
+        // A different SSID resets the initial specifier back to visible.
+        CarPlay.handoffTarget().handoff("DIRECT-OTHER", "pass1234", null, 0, 2, true);
+        int otherSession = CarPlay.requestSession();
+        check(otherSession != 0 && !android.net.wifi.WifiNetworkSpecifier.lastHidden);
+        CarPlay.leave(otherSession);
+
+        // Reusing an active factory request from a replacement Bluetooth target transfers
+        // retry ownership so the new target stays joining() across automatic retries and
+        // renewed guest approval.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target reuseOwner1 = CarPlay.handoffTarget();
+        reuseOwner1.handoff("DIRECT-REUSE", "pass1234", null, 0, 2, true);
+        int rs1 = CarPlay.requestSession();
+        check(rs1 != 0 && !reuseOwner1.joining());
+        CarPlay.approve(rs1);
+        check(reuseOwner1.joining());
+        app.wm.fireFailure(android.net.wifi.WifiNetworkSpecifier.lastBuilt,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        cm.callback.onUnavailable();
+        check(reuseOwner1.joining());
+        BluetoothHandoff.Target reuseOwner2 = CarPlay.handoffTarget();
+        reuseOwner2.handoff("DIRECT-REUSE", "pass1234", null, 0, 2, true);
+        check(CarPlay.requestSession() == rs1 && !reuseOwner1.joining() && reuseOwner2.joining());
+        android.os.Handler.runLastDelayed(); // retryStep=1 awaiting renewed approval
+        int rs2 = CarPlay.requestSession();
+        check(rs2 != rs1 && !reuseOwner1.joining() && reuseOwner2.joining());
+        CarPlay.approve(rs2);
+        check(reuseOwner2.joining());
+        ready(cm.callback);
+        check(CarPlay.route() != null && CarPlay.route().session == rs2 && reuseOwner2.joining());
+        CarPlay.leave(rs2);
+        check(CarPlay.requestSession() == 0 && !reuseOwner2.joining());
+
+        // Direct session also clears its specifier upon association.
+        BluetoothHandoff.Target directClear = CarPlay.handoffTarget();
+        int ds = select(directClear);
+        android.net.wifi.WifiNetworkSpecifier directSpec = android.net.wifi.WifiNetworkSpecifier.lastBuilt;
+        CarPlay.approve(ds);
+        ready(cm.callback);
+        check(CarPlay.route() != null && CarPlay.route().session == ds);
+        app.wm.fireFailure(directSpec,
+                android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_USER_REJECT);
+        check(CarPlay.route() != null && CarPlay.requestSession() == ds && directClear.joining());
+        CarPlay.leave(ds);
+
+        // cancelDeferred() removes a pending 800 ms factory join (e.g. after an unusable IPv6 0x4301)
+        // without closing the target so a later usable direct IPv4 0x4301 still works.
+        android.os.Handler.delayed.clear();
+        android.os.Handler.delays.clear();
+        BluetoothHandoff.Target ipv6Cancel = CarPlay.handoffTarget();
+        ipv6Cancel.handoff("DIRECT-IPV6", "pass1234", null, 0, 2, false);
+        check(CarPlay.requestSession() == 0 && android.os.Handler.delayed.size() == 1);
+        ipv6Cancel.cancelDeferred();
+        check(CarPlay.requestSession() == 0 && android.os.Handler.delayed.isEmpty() && !ipv6Cancel.joining());
+        ipv6Cancel.handoff("DIRECT-IPV6", "pass1234", "192.0.2.20", 7000, 2, false);
+        int ds2 = CarPlay.requestSession();
+        check(ds2 != 0 && "DIRECT-IPV6".equals(android.net.wifi.WifiNetworkSpecifier.lastSsid));
+        CarPlay.approve(ds2);
+        ipv6Cancel.cancelDeferred();
+        check(CarPlay.requestSession() == ds2 && ipv6Cancel.joining());
+        CarPlay.leave(ds2);
+
         CarPlay.stop();
+        check(app.wm.failureListener == null);
     }
 }
 """

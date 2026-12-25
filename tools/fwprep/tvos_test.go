@@ -128,3 +128,128 @@ func TestHomeViewRegistry(t *testing.T) {
 		t.Errorf("panel = %v", p)
 	}
 }
+
+func TestTVInstallerJob(t *testing.T) {
+	root := t.TempDir()
+	svDir := filepath.Join(root, "System/Library/CoreServices")
+	xpcDir := filepath.Join(root, "System/Library/xpc")
+	if err := os.MkdirAll(svDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(xpcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sv := "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>ProductName</key><string>Apple TVOS</string></dict></plist>"
+	if err := os.WriteFile(filepath.Join(svDir, "SystemVersion.plist"), []byte(sv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lds := map[string]any{}
+	if ownJobs(root, lds) {
+		t.Fatal("tvOS root without idroid-installd should not add installer job")
+	}
+	if _, ok := lds[installerJobKey]; ok {
+		t.Fatal("unexpected installer job without binary")
+	}
+	bin := filepath.Join(root, "usr/libexec/idroid-installd")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !ownJobs(root, lds) {
+		t.Fatal("tvOS root with idroid-installd should add installer job")
+	}
+	if _, ok := lds[installerJobKey]; !ok {
+		t.Fatal("installer job missing when binary exists")
+	}
+	if ownJobs(root, lds) {
+		t.Fatal("second ownJobs call should be a no-op")
+	}
+}
+
+func TestDisableTVEnhanceDialogue(t *testing.T) {
+	writeSysVer := func(root, product string) {
+		t.Helper()
+		p := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProductName</key><string>` + product + `</string></dict></plist>`
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("removes board EnhanceDialogue on tvOS and keeps sibling tunings", func(t *testing.T) {
+		root := t.TempDir()
+		writeSysVer(root, "Apple TVOS")
+		edFile := filepath.Join(root, "Library/Audio/Tunings/J255/EnhanceDialogue/enhance_dialogue.dspg")
+		admFile := filepath.Join(root, "Library/Audio/Tunings/J255/ADM/config.plist")
+		for _, f := range []string{edFile, admFile} {
+			if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f, []byte("test"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := disableTVEnhanceDialogue(root); err != nil {
+			t.Fatalf("disableTVEnhanceDialogue: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Dir(edFile)); !os.IsNotExist(err) {
+			t.Fatalf("EnhanceDialogue still present: %v", err)
+		}
+		if _, err := os.Stat(admFile); err != nil {
+			t.Fatalf("sibling tuning removed: %v", err)
+		}
+		// Idempotent on subsequent boots.
+		if err := disableTVEnhanceDialogue(root); err != nil {
+			t.Fatalf("second disableTVEnhanceDialogue: %v", err)
+		}
+	})
+
+	t.Run("no-op on non-tvOS roots", func(t *testing.T) {
+		root := t.TempDir()
+		writeSysVer(root, "iPhone OS")
+		edFile := filepath.Join(root, "Library/Audio/Tunings/Generic/EnhanceDialogue/enhance_dialogue.dspg")
+		if err := os.MkdirAll(filepath.Dir(edFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(edFile, []byte("test"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := disableTVEnhanceDialogue(root); err != nil {
+			t.Fatalf("disableTVEnhanceDialogue: %v", err)
+		}
+		if _, err := os.Stat(edFile); err != nil {
+			t.Fatalf("iPhone EnhanceDialogue should not be removed: %v", err)
+		}
+	})
+
+	t.Run("rejects symlinked EnhanceDialogue directory", func(t *testing.T) {
+		root := t.TempDir()
+		outside := t.TempDir()
+		victim := filepath.Join(outside, "keep.txt")
+		if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeSysVer(root, "Apple TVOS")
+		boardDir := filepath.Join(root, "Library/Audio/Tunings/J255")
+		if err := os.MkdirAll(boardDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(boardDir, "EnhanceDialogue")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := disableTVEnhanceDialogue(root); err == nil {
+			t.Fatal("expected symlink error")
+		}
+		if _, err := os.Stat(victim); err != nil {
+			t.Fatalf("outside file was touched: %v", err)
+		}
+	})
+}

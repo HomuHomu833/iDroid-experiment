@@ -743,6 +743,84 @@ int main() {
     if (fd >= 0) close(fd);
   }
 
+  // SuperBlob declared length must bound parse_macho_signature and parse_cdhash_at.
+  {
+    auto cd = build_codedir(0x20400, 2, "com.example.slen", true, "TEAM", true);
+    auto sb_over = build_superblob({{0, cd}});
+    put_be32(sb_over, 4, static_cast<uint32_t>(sb_over.size() + 16));
+    int fd = make_memfd(build_thin_macho(sb_over));
+    cp::ParsedSig sig{};
+    check(fd >= 0 && !cp::parse_macho_signature(fd, &sig),
+          "parse_macho_signature rejects SuperBlob length past datasize");
+    if (fd >= 0) close(fd);
+    cp::free_parsed_sig(&sig);
+
+    fd = make_memfd(sb_over);
+    uint8_t cdhash[20] = {};
+    check(fd >= 0 && !cp::parse_cdhash_at(fd, 0, static_cast<uint32_t>(sb_over.size()), cdhash),
+          "parse_cdhash_at rejects SuperBlob length past sig_size");
+    if (fd >= 0) close(fd);
+
+    auto sb_short_hdr = build_superblob({{0, cd}});
+    put_be32(sb_short_hdr, 4, 8);
+    fd = make_memfd(build_thin_macho(sb_short_hdr));
+    check(fd >= 0 && !cp::parse_macho_signature(fd, &sig),
+          "parse_macho_signature rejects SuperBlob length below header size");
+    if (fd >= 0) close(fd);
+    cp::free_parsed_sig(&sig);
+
+    // Trailing bytes past slen must not be indexed or parsed as slots.
+    auto sb_trail = build_superblob({{0, cd}}, 0, static_cast<uint32_t>(cd.size()));
+    const uint32_t slen = cp::be32(sb_trail.data() + 4);
+    put_be32(sb_trail, 16, slen);
+    memcpy(sb_trail.data() + slen, cd.data(), cd.size());
+    fd = make_memfd(build_thin_macho(sb_trail));
+    check(fd >= 0 && !cp::parse_macho_signature(fd, &sig),
+          "parse_macho_signature rejects slot pointing into trailing bytes past slen");
+    if (fd >= 0) close(fd);
+    cp::free_parsed_sig(&sig);
+
+    fd = make_memfd(sb_trail);
+    check(fd >= 0 && !cp::parse_cdhash_at(fd, 0, static_cast<uint32_t>(sb_trail.size()), cdhash),
+          "parse_cdhash_at rejects slot pointing into trailing bytes past slen");
+    if (fd >= 0) close(fd);
+
+    // Replacing a SuperBlob with a later LC_CODE_SIGNATURE must clear stale CDHash state.
+    auto cd_sha1 = build_codedir(0x20400, 1, "com.example.second", true, "TEAM", true);
+    auto sb_first = build_superblob({{0, cd}});
+    auto sb_second = build_superblob({{0, cd_sha1}});
+    const size_t cmds_off = 32;
+    const size_t first_off = 256;
+    const size_t second_off = first_off + ((sb_first.size() + 15) & ~size_t{15});
+    std::vector<uint8_t> two_cmd_img(second_off + sb_second.size(), 0);
+    put_le32(two_cmd_img, 0, 0xFEEDFACF);
+    put_le32(two_cmd_img, 16, 2);
+    put_le32(two_cmd_img, 20, 32);
+    put_le32(two_cmd_img, cmds_off + 0, 0x1d);
+    put_le32(two_cmd_img, cmds_off + 4, 16);
+    put_le32(two_cmd_img, cmds_off + 8, static_cast<uint32_t>(first_off));
+    put_le32(two_cmd_img, cmds_off + 12, static_cast<uint32_t>(sb_first.size()));
+    put_le32(two_cmd_img, cmds_off + 16, 0x1d);
+    put_le32(two_cmd_img, cmds_off + 20, 16);
+    put_le32(two_cmd_img, cmds_off + 24, static_cast<uint32_t>(second_off));
+    put_le32(two_cmd_img, cmds_off + 28, static_cast<uint32_t>(sb_second.size()));
+    memcpy(two_cmd_img.data() + first_off, sb_first.data(), sb_first.size());
+    memcpy(two_cmd_img.data() + second_off, sb_second.data(), sb_second.size());
+    for (bool eager : {false, true}) {
+      cp::ParsedSig rep{};
+      fd = make_memfd(two_cmd_img);
+      check(fd >= 0 && cp::parse_macho_signature(fd, &rep, eager) &&
+                rep.superblob_len == sb_second.size() &&
+                rep.superblob_file_off == second_off &&
+                !rep.cd_pending && !rep.has_cdhash &&
+                rep.cd_off == 0 && rep.cd_len == 0 && rep.cd_file_off == 0,
+            eager ? "repeated LC_CODE_SIGNATURE clears eager CDHash state"
+                  : "repeated LC_CODE_SIGNATURE clears deferred CDHash state");
+      if (fd >= 0) close(fd);
+      cp::free_parsed_sig(&rep);
+    }
+  }
+
 
   printf("codesigntest: %s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;

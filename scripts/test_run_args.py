@@ -26,6 +26,7 @@ adb() {
   case "$1 $2" in
     "push "*|"shell sh stage/kill-guests.sh") return ;;
     "shell run-as dev.idroid.panel stage/dev/ikernel "*) sh -c "${2#run-as dev.idroid.panel }" ;;
+    "exec-in run-as") command tar xf - -C stage/root/usr/local/bin ;;
     "shell stage/ikernel "*) sh -c "$2" ;;
     *) exit 2 ;;
   esac
@@ -82,6 +83,23 @@ printf '%s\\0' "$@"
                 self.assertIn(int(port), range(40000, 60000))
                 self.assertEqual(actual, ["--root", "stage/root", "--scratch", scratch,
                                           "--panel-port", port, *args, port])
+
+    def test_app_staging_requires_complete_archive(self):
+        # Even if adb consumes the entire stream and succeeds, tar may have
+        # encountered a read error and omitted a test binary.
+        with (self.root / "scripts/device.sh").open("a") as script:
+            script.write('tar() { command tar "$@" && return 17; }\n')
+        result = subprocess.run(
+            ["sh", "scripts/run.sh", "/usr/local/bin/hello"], cwd=self.root, capture_output=True,
+            env={"PATH": "/usr/bin:/bin", "IDROID_TARGET": "app"},
+        )
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertFalse((self.root / "stage/root/usr/local/bin/hidmouse").exists())
+
+    def test_app_prepare_only(self):
+        self.assertEqual(self.invoke("app", [], prepare="only"), [])
+        self.assertTrue((self.root / "stage/root/usr/local/bin/hidmouse").is_file())
 
     def test_prepare_only(self):
         script = self.root / "scripts/prepare-data.sh"

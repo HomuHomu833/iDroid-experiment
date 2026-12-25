@@ -318,6 +318,7 @@ func TestMacAppsRejectsPartialCopies(t *testing.T) {
 		{"traversal", "../Outside.app", "MacOS/Test", nil},
 		{"outside link", "Test.app", "../../Test.dmg", nil},
 		{"absolute link", "Test.app", "/Applications", nil},
+		{"nul link", "Test.app", "MacOS/Te\x00st", nil},
 		{"loop", "Test.app", "Alias", nil},
 		{"missing target", "Test.app", "missing", nil},
 		{"bad offset", "Test.app", "MacOS/Test", func(b []byte) { be.PutUint16(b[3*4096-2:], 4095) }},
@@ -334,8 +335,12 @@ func TestMacAppsRejectsPartialCopies(t *testing.T) {
 			if err := os.WriteFile(dir+"/Test.dmg", img, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := unpackMacApps(home, "Test.dmg"); err == nil {
+			err := unpackMacApps(home, "Test.dmg")
+			if err == nil {
 				t.Fatal("image accepted")
+			}
+			if tc.name == "nul link" && !errors.Is(err, errDMGFormat) {
+				t.Fatalf("expected errDMGFormat for nul link, got %v", err)
 			}
 			for _, where := range []string{home, dir} {
 				if files, err := os.ReadDir(where); err != nil || len(files) != 1 {
@@ -343,6 +348,38 @@ func TestMacAppsRejectsPartialCopies(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMacAppsDuplicateEntryReportsFormatError(t *testing.T) {
+	be := binary.BigEndian
+	home, dir := appDownloads(t)
+	// Append a duplicate "Test" catalog record with a distinct CNID so the
+	// directory yields two entries with the same name.
+	image := appFixture(t, "Test.app", "MacOS/Test", func(b []byte) {
+		head := b[4096:]
+		be.PutUint32(head[20:], be.Uint32(head[20:])+1)
+		leaf := b[2*4096 : 3*4096]
+		count := int(be.Uint16(leaf[10:]))
+		testOff := int(be.Uint16(leaf[4096-2*4:]))
+		testEnd := int(be.Uint16(leaf[4096-2*5:]))
+		freeOff := int(be.Uint16(leaf[4096-2*(count+1):]))
+		rec := append([]byte(nil), leaf[testOff:testEnd]...)
+		keyLen := int(be.Uint16(rec)) + 2
+		be.PutUint32(rec[keyLen+8:], 24)
+		copy(leaf[freeOff:], rec)
+		be.PutUint16(leaf[10:], uint16(count+1))
+		be.PutUint16(leaf[4096-2*(count+2):], uint16(freeOff+len(rec)))
+	})
+	if err := os.WriteFile(dir+"/Test.dmg", image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := unpackMacApps(home, "Test.dmg")
+	if !errors.Is(err, errDMGFormat) {
+		t.Fatalf("duplicate entry returned %v, want errDMGFormat", err)
+	}
+	if errors.Is(err, os.ErrExist) {
+		t.Fatalf("duplicate entry must not look like destination os.ErrExist: %v", err)
 	}
 }
 

@@ -1,0 +1,33 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- iOS's files in Android's Files app (IosFiles), and files sent each way (SendActivity, SendToAndroid). -->
+<resources>
+    <string name="files_root_files">Sul mio iPhone</string>
+    <string name="files_mac_downloads">Download del Mac</string>
+    <string name="files_mac_downloads_summary">La cartella Download nel Finder</string>
+    <string name="mac_downloads_detail">Apri Download in File di Android per spostare file tra Android e il Finder</string>
+    <string name="mac_downloads_help">Dopo aver configurato macOS, apri l’elenco dei percorsi in File di Android e scegli Download del Mac.</string>
+    <string name="mac_dmg">Estrai app da un DMG</string>
+    <string name="mac_dmg_detail">Scegli un’immagine disco in Download del Mac. Le app vanno in una nuova cartella accanto all’immagine.</string>
+    <string name="mac_dmg_pick">Scegli un’immagine da estrarre. Le app restano in Download finché non le sposti o apri nel Finder.</string>
+    <string name="mac_dmg_none">Salva un file .dmg in Download sul Mac o copialo in Download del Mac in File di Android.</string>
+    <string name="mac_dmg_busy">Un’immagine disco è in fase di estrazione. Riprova quando è terminata.</string>
+    <string name="mac_dmg_working">Estrazione delle app da %1$s…</string>
+    <string name="mac_dmg_done">Apri Download › %1$s nel Finder e fai doppio clic su un’app per aprirla.</string>
+    <string name="mac_dmg_exists">Download contiene già «%1$s». Rinomina l’immagine disco o sposta l’elemento esistente e riprova.</string>
+    <string name="mac_dmg_no_apps">Nessuna cartella .app al primo livello di questa immagine disco. Gli installer di pacchetti non sono supportati.</string>
+    <string name="mac_dmg_unsupported">Questa immagine o uno dei suoi file non è supportata. Scegli un’immagine disco HFS+ o APFS non crittografata con bundle di app al primo livello.</string>
+    <string name="mac_dmg_space">Spazio insufficiente per estrarre le app. Libera spazio su Android e riprova.</string>
+    <string name="mac_dmg_failed">Impossibile estrarre le app. Verifica che il download sia terminato e che l’immagine disco sia integra.</string>
+    <string name="files_root_files_summary">Archivio dell’app File di iOS</string>
+    <string name="files_root_mobile">Cartella utente di iOS</string>
+    <string name="files_root_mobile_summary">Tutti i dati utente di iOS: modifica con cautela</string>
+    <string name="send_target">Invia a iOS</string>
+    <string name="send_no_files_app">Apri prima una volta l’app File in iOS, poi invia di nuovo.</string>
+    <string name="send_folder">Da Android</string>
+    <plurals name="send_files_done">
+        <item quantity="one">%1$d di %2$d file in Sul mio iPhone › Da Android</item>
+        <item quantity="other">%1$d di %2$d file in Sul mio iPhone › Da Android</item>
+    </plurals>
+    <string name="send_to_android_channel">File da iOS</string>
+    <string name="send_to_android_received">Ricevuti da iOS (Download/iOS)</string>
+</resources>

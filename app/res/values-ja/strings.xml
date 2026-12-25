@@ -172,7 +172,7 @@
     <string name="share_failed">iDroid アシスタントを読み込めません</string>
     <string name="ipa_no_picker">ファイル選択アプリが利用できません。</string>
     <string name="ipa_invalid_selection">選択したファイルを読み取れません。ローカルの IPA ファイルを選択してください。</string>
-    <string name="ipa_target">iOS にインストール</string>
+    <string name="ipa_target">iDroid で IPA をインストール</string>
     <string name="ipa_not_ipa">IPA または TIPA ファイルを選択してください：%1$s</string>
     <string name="ipa_not_zip">%1$s は IPA ファイルではありません（ZIP アーカイブではありません）。</string>
     <string name="ipa_no_payload">%1$s にアプリが含まれていません（Payload フォルダがありません）。</string>

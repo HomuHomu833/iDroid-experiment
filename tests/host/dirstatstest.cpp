@@ -9,6 +9,7 @@
 // - APFSIOC_GET_VOLUME_ROLE and ENOTSUP for unsupported APFS ioctls.
 //   scripts/test-host.sh
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -26,6 +27,7 @@
 #include "../../kernel/sandbox.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/trap.h"
+#include "../../kernel/vm.h"
 
 namespace idroid {
 uint32_t g_log_mask = 0;
@@ -95,10 +97,14 @@ static Sys call_ffsctl(int fd, uint32_t req, void* data, uint64_t opts = 0) {
   return out;
 }
 
+// getattrlist refuses a result buffer outside the guest's addresses, where the stack is.
+static uint8_t* guest_buf;
+
 static bool query_vol_spaceused(const char* guest_path, uint64_t* used_out) {
   uint32_t al[6] = {5 /*ATTR_BIT_MAP_COUNT*/, 0, 0x80000000u /*ATTR_VOL_INFO*/ | 0x800000u /*ATTR_VOL_SPACEUSED*/, 0, 0, 0};
-  uint8_t buf[32] = {};
-  Sys out = getattrlist_path(guest_path, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(buf), sizeof buf, 0);
+  uint8_t* buf = guest_buf;
+  memset(buf, 0, 32);
+  Sys out = getattrlist_path(guest_path, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(buf), 32, 0);
   if (out.err != 0) return false;
   memcpy(used_out, buf + 4, sizeof *used_out);
   return true;
@@ -106,8 +112,9 @@ static bool query_vol_spaceused(const char* guest_path, uint64_t* used_out) {
 
 static bool query_vol_caps(const char* guest_path, uint32_t* fmt_caps_out) {
   uint32_t al[6] = {5 /*ATTR_BIT_MAP_COUNT*/, 0, 0x80000000u /*ATTR_VOL_INFO*/ | 0x20000u /*ATTR_VOL_CAPABILITIES*/, 0, 0, 0};
-  uint8_t buf[64] = {};
-  Sys out = getattrlist_path(guest_path, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(buf), sizeof buf, 0);
+  uint8_t* buf = guest_buf;
+  memset(buf, 0, 64);
+  Sys out = getattrlist_path(guest_path, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(buf), 64, 0);
   if (out.err != 0) return false;
   memcpy(fmt_caps_out, buf + 4, sizeof *fmt_caps_out);
   return true;
@@ -132,6 +139,10 @@ static bool parse_dir_stats(const uint8_t resp[272], DirStatsResp* r) {
 int main() {
   shm::init();
   proc::init_first(getpid());
+  void* page = mmap(reinterpret_cast<void*>(vm::kGuestLo), vm::kPage, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (page != reinterpret_cast<void*>(vm::kGuestLo)) fatal("mmap guest memory: %s", strerror(errno));
+  guest_buf = static_cast<uint8_t*>(page);
 
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
@@ -176,9 +187,12 @@ int main() {
   std::string leaf = deep + "/payload.bin";
   std::string hlink = deep + "/payload_hardlink.bin";
   check(write_file(leaf, 512 * 1024), "create payload beyond depth 64");
-  // SELinux lets neither the shell user nor an app make one on Android.
+  // Android's SELinux policy refuses link(2); the rest of the scan is checked without it.
   const bool linked = link(leaf.c_str(), hlink.c_str()) == 0;
-  check(linked || errno == EACCES, "create hard link to payload");
+  if (!linked && (errno == EACCES || errno == EPERM))
+    printf("skip hard link deduplication (link: %s)\n", strerror(errno));
+  else
+    check(linked, "create hard link to payload");
 
   struct stat leaf_st{}, app_st{};
   check(stat(leaf.c_str(), &leaf_st) == 0 && stat(app.c_str(), &app_st) == 0, "stat test files");
@@ -192,7 +206,7 @@ int main() {
   parse_dir_stats(req_buf, &ds);
   check(r.err == 0 && ds.flags == 0x4ull && ds.attrs == 0xbu && ds.key == static_cast<uint64_t>(app_st.st_ino),
         "APFSIOC_DIR_STATS_OP succeeds with consistent SAF mode flags and inode key");
-  // Entries: 70 nested dirs + 1 symlink + 2 file links = 73 entries.
+  // Entries: 70 nested dirs + 1 symlink + 1 file, and its hard link where there is one.
   check(ds.count == static_cast<uint64_t>(kDepth + 2 + linked), "dir-stats counts all entries beyond depth 64");
   // Hard link is deduplicated and the 2 MiB outside file behind the symlink is not counted.
   check(leaf_alloc > 0 && ds.bytes >= leaf_alloc && ds.bytes < 2 * leaf_alloc,

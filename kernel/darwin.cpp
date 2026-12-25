@@ -809,7 +809,12 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       st.st_uid = own[0];
       st.st_gid = own[1];
     } else {
-      const Owner def = S_ISLNK(st.st_mode) ? link_owner(host_path, fd) : default_owner(host_path, fd);
+      // Linux forbids user.* xattrs on symlinks, sockets, and FIFOs (set_owner ignores
+      // EPERM for them), so inherit the parent directory's guest owner instead of defaulting
+      // to root outside the home directory.
+      const Owner def = (S_ISLNK(st.st_mode) || S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode))
+                            ? link_owner(host_path, fd)
+                            : default_owner(host_path, fd);
       st.st_uid = def.uid;
       st.st_gid = def.gid;
       if (st.st_uid == 0 && S_ISDIR(st.st_mode) && is_macos_admin_dir(host_path, fd)) st.st_gid = 80;

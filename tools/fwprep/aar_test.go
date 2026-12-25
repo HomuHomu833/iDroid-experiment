@@ -402,3 +402,122 @@ func TestExtractOTAWaitsAfterWriteOnEarlyError(t *testing.T) {
 		t.Fatal("extractOTA returned while afterWrite goroutine was still running")
 	}
 }
+
+type failAfterReader struct {
+	data []byte
+	pos  int
+	fail int
+	err  error
+}
+
+func (f *failAfterReader) Read(p []byte) (int, error) {
+	if f.pos >= f.fail && f.err != nil {
+		err := f.err
+		f.err = nil
+		return 0, err
+	}
+	lim := len(f.data)
+	if f.err != nil && f.fail < lim {
+		lim = f.fail
+	}
+	if f.pos >= lim {
+		return 0, io.EOF
+	}
+	n := copy(p, f.data[f.pos:lim])
+	f.pos += n
+	return n, nil
+}
+
+func TestArchiveHardening(t *testing.T) {
+	// Calling Blob before Next must fail with an error rather than panicking.
+	if _, _, err := newAAReader(bytes.NewReader(nil)).Blob("DAT"); err == nil {
+		t.Fatal("expected error calling Blob before Next")
+	}
+
+	// Out-of-range integer fields must be rejected instead of silently truncating.
+	for _, tc := range []struct {
+		name  string
+		field []byte
+	}{
+		{"TYP overflow", aaUint("TYP", 2, 0x146)},
+		{"YOP overflow", aaUint("YOP", 2, 0x145)},
+		{"MOD overflow", aaUint("MOD", 8, 1<<32)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := newAAReader(bytes.NewReader(aaHeader("AA01", tc.field))).Next(); err == nil {
+				t.Fatalf("%s was silently truncated", tc.name)
+			}
+		})
+	}
+
+	// A stale aaBlobReader must not read bytes belonging to a later entry.
+	var two []byte
+	two = append(two, aaFile("YAA1", "a", 0o644, []byte("1234"))...)
+	two = append(two, aaFile("YAA1", "b", 0o644, []byte("5678"))...)
+	a := newAAReader(bytes.NewReader(two))
+	if _, err := a.Next(); err != nil {
+		t.Fatal(err)
+	}
+	stale, _, err := a.Blob("DAT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var one [1]byte
+	if n, err := stale.Read(one[:]); err != nil || n != 1 || one[0] != '1' {
+		t.Fatalf("first read = %q (%d), %v", one[:n], n, err)
+	}
+	if _, err := a.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stale.Read(one[:]); err == nil {
+		t.Fatal("stale blob reader read from the next entry")
+	}
+	r, _, err := a.Blob("DAT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != "5678" {
+		t.Fatalf("second entry DAT = %q, %v", got, err)
+	}
+	// Calling Blob after Next hits EOF must also fail cleanly instead of panicking.
+	if _, err := a.Next(); err != io.EOF {
+		t.Fatalf("expected EOF, got %v", err)
+	}
+	if _, _, err := a.Blob("DAT"); err == nil {
+		t.Fatal("expected error calling Blob after EOF")
+	}
+
+	// Partial discard failure must preserve exact remaining blob byte count for retry.
+	entry := aaFile("YAA1", "retry", 0o644, []byte("ABCD"))
+	fr := &failAfterReader{data: entry, fail: len(entry) - 4 - 2, err: errors.New("transient")}
+	ra := newAAReader(fr)
+	if _, err := ra.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ra.Blob("DAT"); err == nil {
+		t.Fatal("expected transient error while skipping XAT")
+	}
+	if ra.left != 2 {
+		t.Fatalf("a.left after partial skip = %d, want 2", ra.left)
+	}
+	dr, n, err := ra.Blob("DAT")
+	if err != nil || n != 4 {
+		t.Fatalf("retry Blob(DAT) = n:%d, err:%v", n, err)
+	}
+	data, err := io.ReadAll(dr)
+	if err != nil || string(data) != "ABCD" {
+		t.Fatalf("retry DAT = %q, %v", data, err)
+	}
+
+	// newPBZReader must reject non-positive concurrency without panicking or hanging.
+	for _, atOnce := range []int{0, -1} {
+		src := bytes.NewReader(pbzStored('m', []byte("hello"), 16))
+		if _, err := newPBZReader(src, nil, atOnce); err == nil {
+			t.Fatalf("newPBZReader accepted atOnce=%d", atOnce)
+		}
+		if src.Len() != len(pbzStored('m', []byte("hello"), 16)) {
+			t.Fatalf("newPBZReader consumed input for invalid atOnce=%d", atOnce)
+		}
+	}
+}

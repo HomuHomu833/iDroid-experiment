@@ -5,6 +5,7 @@
 XNU (scripts/test-abi.sh runs the tests and calls this).
 
   scripts/abi-compare.py [--all] [--kernel NAME] [--deviations FILE] EXPECTED_DIR GOT_DIR TEST...
+  scripts/abi-compare.py --check-record FILE   (validate a candidate without comparing it)
 
 A record is a line "key: value". A test holds when it recorded the same keys in the same
 order with the same values, up to its last one ("end: reached"). FILE lists the records in
@@ -38,6 +39,19 @@ def records(path):
     return out
 
 
+def record_error(rows):
+    """Why a single file cannot serve as a kept record, if anything."""
+    if rows is None:
+        return "is missing"
+    seen = set()
+    for key, _ in rows:
+        if key in seen:
+            return f"has a duplicate record key: {key!r}"
+        seen.add(key)
+    if not rows or rows[-1] != ("end", "reached"):
+        return "does not end with 'end: reached'"
+
+
 def deviations(path):
     """{test: {key: (value, why)}} of FILE."""
     out = {}
@@ -67,10 +81,9 @@ def compare(test, expected, got, listed):
         diff = difflib.unified_diff([f"{k}: {v}" for k, v in expected], [f"{k}: {v}" for k, v in got],
                                     "XNU", "here", lineterm="", n=1)
         return ["it recorded other keys, or stopped early:"] + ["  " + d for d in diff], []
-    if len(set(k for k, _ in expected)) != len(expected):
-        return ["a key is recorded twice: keys have to be unique within a test"], []
-    if expected[-1] != ("end", "reached"):
-        return ["XNU's kept record does not end with 'end: reached'"], []
+    error = record_error(expected)
+    if error:
+        return [f"XNU's kept record {error}"], []
     for (key, want), (_, have) in zip(expected, got):
         dev = listed.get(key)
         if dev is None:
@@ -90,6 +103,16 @@ def compare(test, expected, got, listed):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    if sys.argv[1:2] == ["--check-record"]:
+        ap.add_argument("--check-record", metavar="FILE")
+        path = ap.parse_args().check_record
+        try:
+            error = record_error(records(path))
+        except OSError as e:
+            sys.exit(str(e))
+        if error:
+            sys.exit(f"{path} {error}")
+        return
     ap.add_argument("--kernel", default="here", help="what ran the tests, for the messages")
     ap.add_argument("--deviations", metavar="FILE")
     ap.add_argument("--all", action="store_true", help="TEST... are all the tests there are")

@@ -7,7 +7,7 @@ wanted=$1
 for p in /proc/[0-9]*; do
   for t in "$p"/task/*; do
     case "$(readlink "$t/exe" 2>/dev/null)" in
-      */ikernel*)
+      */ikernel*|*/libikernel.so|*/"libikernel.so (deleted)")
         name=$(cat "$p/comm" 2>/dev/null) || break
         [ -z "$wanted" ] || [ "$name" = "$wanted" ] || break
         stat=$(cat "$p/stat" 2>/dev/null) || break

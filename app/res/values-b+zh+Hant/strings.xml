@@ -162,7 +162,7 @@
     <string name="share_failed">無法載入 iDroid 助手</string>
     <string name="ipa_no_picker">無法開啟系統檔案選擇器</string>
     <string name="ipa_invalid_selection">無法讀取所選檔案，請重新選擇本地 IPA 檔案</string>
-    <string name="ipa_target">安裝到 iOS</string>
+    <string name="ipa_target">透過 iDroid 安裝 IPA</string>
     <string name="ipa_not_ipa">請選擇 IPA 或 TIPA 檔案：%1$s</string>
     <string name="ipa_not_zip">%1$s 不是 IPA 檔案（不是 ZIP 壓縮包）。</string>
     <string name="ipa_no_payload">%1$s 裡沒有 App（缺少 Payload 資料夾）。</string>
@@ -422,4 +422,21 @@
     <string name="staging_failed">仍有部分暫存檔案未刪除。請再試一次。</string>
     <string name="staging_title">要清除 %1$s 未完成的安裝嗎？</string>
     <string name="staging_working">正在清除暫存安裝檔案…</string>
+    <string name="homeview_zoom_guest">將雙指手勢傳送給 HomeView</string>
+    <string name="homeview_zoom_panel">使用雙指縮放 HomeView 畫面</string>
+    <string name="phantom_step_skip">若已顯示則略過</string>
+    <string name="settings_bottom_room">底部留白</string>
+    <string name="settings_bottom_room_off">iOS 畫面延伸至螢幕最底部；Android 的主畫面手勢可能會攔截該處的上滑操作</string>
+    <string name="settings_bottom_room_on">Android 導覽列保持隱藏，底部保留黑邊，避免從 iOS 底部上滑時觸發 Android 的主畫面手勢</string>
+    <string name="settings_color_style">動態色彩</string>
+    <string name="settings_color_style_detail">使用桌布色彩（Monet）取代預設綠色</string>
+    <string name="settings_mac_orientation">顯示方向</string>
+    <string name="settings_mac_orientation_landscape">橫向</string>
+    <string name="settings_mac_orientation_portrait">直向</string>
+    <string name="settings_pin_screen">鎖定在 iDroid 中</string>
+    <string name="settings_pin_screen_off">可用系統手勢離開 iDroid</string>
+    <string name="settings_pin_screen_on">開啟時要求 Android 釘選螢幕，阻止返回 Android 主畫面、開啟最近使用的應用程式及下拉通知欄的手勢</string>
+    <string name="settings_right_edge_home">右緣返回手勢回到主畫面</string>
+    <string name="settings_right_edge_home_off">右緣滑動會排除於 Android 返回之外，並轉傳給 iOS</string>
+    <string name="settings_right_edge_home_on">從 Android 右緣向內滑動會按下 iOS 主畫面，而非傳送給 iOS</string>
 </resources>

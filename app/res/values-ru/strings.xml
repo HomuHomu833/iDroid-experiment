@@ -159,7 +159,7 @@
     <string name="share_failed">Не удалось загрузить Помощник iDroid</string>
     <string name="ipa_no_picker">Выбор файлов недоступен.</string>
     <string name="ipa_invalid_selection">Не удалось прочитать выбор. Выберите локальный файл IPA.</string>
-    <string name="ipa_target">Установить в iOS</string>
+    <string name="ipa_target">Установить IPA через iDroid</string>
     <string name="ipa_not_ipa">Выберите файл IPA или TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s — не файл IPA (не ZIP-архив).</string>
     <string name="ipa_no_payload">В %1$s нет приложения (нет папки Payload).</string>

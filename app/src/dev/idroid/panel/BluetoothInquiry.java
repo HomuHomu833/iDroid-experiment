@@ -19,6 +19,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
+import android.util.Log;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
@@ -27,11 +28,25 @@ import java.util.Map;
 
 /** A single foreground BR/EDR inquiry, scoped to the guest's open socket. */
 final class BluetoothInquiry extends BroadcastReceiver {
+    // ACTION_FOUND carries the class, but Android may resolve the name later.
+    private static final class Sighting {
+        int cod = -1;  // absent, distinct from an all-zero 24-bit Class of Device
+        int rssi;  // zero, as for an active output, until Android supplies a measurement
+
+        void updateClass(BluetoothClass cls) {
+            if (cls == null) return;
+            int value = deviceClass(cls);
+            // A zero class can be resolved later. Never lose a known class to it.
+            if (cod < 0 || value != 0) cod = value;
+        }
+    }
+
     private final FileDescriptor fd;
     private final BluetoothDiscovery.AudioPeers<BluetoothDevice> audio;
-    private final Map<BluetoothDevice, Integer> found = new HashMap<>();
+    private final Map<BluetoothDevice, Sighting> found = new HashMap<>();
     private final boolean observeAccessory;
     private volatile boolean started, stopped, finished;
+    private volatile int broadcasts, classic, missingRssi, forwarded;
 
     private BluetoothInquiry(FileDescriptor fd, BluetoothDiscovery.AudioPeers<BluetoothDevice> audio,
                              boolean observeAccessory) {
@@ -107,10 +122,11 @@ final class BluetoothInquiry extends BroadcastReceiver {
     }
 
     private void cancelRadio(BluetoothAdapter adapter) {
-        if (started && !finished) {
-            started = false;
-            adapter.cancelDiscovery();
-        }
+        if (!started) return;
+        started = false;
+        if (!finished) adapter.cancelDiscovery();
+        Log.i("iDroidBluetooth", "Classic discovery: found=" + broadcasts + " classic=" + classic
+                + " missingRssi=" + missingRssi + " forwarded=" + forwarded);
     }
 
     private static boolean write(StructPollfd[] fds, byte[] record) throws ErrnoException {
@@ -163,31 +179,42 @@ final class BluetoothInquiry extends BroadcastReceiver {
             if (!started) return;
             BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
             if (device == null) return;
+            Sighting seen = found.get(device);
             if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+                ++broadcasts;
                 // API 36.1+ reports the transport of this sighting.
                 // Older versions only expose the remote's supported transports.
                 int type = intent.getIntExtra(BluetoothDevice.EXTRA_DISCOVERY_RESULT_TYPE,
                         BluetoothDevice.DEVICE_TYPE_UNKNOWN);
                 if (type == BluetoothDevice.DEVICE_TYPE_UNKNOWN) type = device.getType();
                 if (type != BluetoothDevice.DEVICE_TYPE_CLASSIC && type != BluetoothDevice.DEVICE_TYPE_DUAL) return;
-                // Unlike LE advertising, Classic Inquiry has no RSSI-unknown value.
-                int signal = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE);
+                ++classic;
+                // EXTRA_RSSI is optional. A malformed or out-of-range measurement
+                // is still invalid, and a later omission must not erase a real one.
+                boolean measured = intent.hasExtra(BluetoothDevice.EXTRA_RSSI);
+                int signal = measured ? intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE) : 0;
                 if (signal < -127 || signal > 20) return;
-                if (!found.containsKey(device) && found.size() < 255) found.put(device, signal);
+                if (!measured) ++missingRssi;
+                if (seen == null) {
+                    // A null entry marks a result already sent.
+                    if (found.containsKey(device) || found.size() >= 255) return;
+                    seen = new Sighting();
+                    found.put(device, seen);
+                }
+                if (measured) seen.rssi = signal;
             }
-            // Late name/class updates may complete a sighting in this session.
-            // A null value marks a result already sent.
-            Integer rssi = found.get(device);
-            if (rssi == null) return;
+            if (seen == null) return;
+            seen.updateClass(intent.getParcelableExtra(BluetoothDevice.EXTRA_CLASS));
+            if (seen.cod <= 0) seen.updateClass(device.getBluetoothClass());
+            if (seen.cod < 0) return;
             String name = intent.getStringExtra(BluetoothDevice.EXTRA_NAME);
             if (name == null) name = device.getName();
-            BluetoothClass cls = intent.getParcelableExtra(BluetoothDevice.EXTRA_CLASS);
-            if (cls == null) cls = device.getBluetoothClass();
-            if (cls == null || name == null) return;
+            if (name == null) return;
             byte[] packet = BluetoothDiscovery.accessory(MacAddress.fromString(device.getAddress()).toByteArray(),
-                    deviceClass(cls), rssi, name);
+                    seen.cod, seen.rssi, name);
             if (packet != null && !stopped && Os.write(fd, packet, 0, packet.length) == packet.length) {
                 found.put(device, null);
+                ++forwarded;
                 audio.report(packet, device, SystemClock.elapsedRealtime());
             }
         } catch (ErrnoException | IOException | RuntimeException ignored) {

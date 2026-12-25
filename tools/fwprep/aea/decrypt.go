@@ -13,12 +13,14 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/blacktop/lzfse-cgo"
 	"github.com/ulikunitz/xz"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -623,8 +625,33 @@ func readPrologue(r io.ReaderAt, size int64, symmetricKey []byte) (mainKey []byt
 	if err := binary.Read(bytes.NewReader(rootHdrData), binary.LittleEndian, &root); err != nil {
 		return nil, root, clusterMAC, 0, err
 	}
-	offset, _ = f.Seek(0, io.SeekCurrent)
+	offset, err = f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, root, clusterMAC, 0, fmt.Errorf("failed to determine cluster start offset: %w", err)
+	}
 	return mainKey, root, encRootHdr.ClusterHmac, offset, nil
+}
+
+func checkOutputWritable(out string) error {
+	existing, err := os.Lstat(out)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("decrypt: failed to inspect output path: %w", err)
+	}
+	if !existing.Mode().IsRegular() {
+		return fmt.Errorf("decrypt: output path is not a regular file")
+	}
+	// Preserve existing write-permission checks without truncating or following symlinks.
+	fd, err := unix.Open(out, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("decrypt: output path is not writable: %w", err)
+	}
+	return unix.Close(fd)
 }
 
 func decrypt(in, out string, symmetricKey []byte) (string, error) {
@@ -637,28 +664,60 @@ func decrypt(in, out string, symmetricKey []byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to get input file info: %w", err)
 	}
+	if !finfo.Mode().IsRegular() {
+		return "", fmt.Errorf("decrypt: input is not a regular file")
+	}
 	mainKey, rootHdr, clusterMAC, offset, err := readPrologue(f, finfo.Size(), symmetricKey)
 	if err != nil {
 		return "", err
 	}
+	if err := checkOutputWritable(out); err != nil {
+		return "", err
+	}
 
-	of, err := os.Create(out)
+	// Keep any symlink and parent-directory steps uncleaned so staging stays on the destination filesystem.
+	outDir, _ := filepath.Split(out)
+	if outDir == "" {
+		outDir = "."
+	}
+	of, err := os.CreateTemp(outDir, ".aea-decrypt-*")
 	if err != nil {
 		return "", fmt.Errorf("failed to create output file: %v", err)
 	}
-	defer of.Close()
+	tmpName := of.Name()
+	committed := false
+	defer func() {
+		if of != nil {
+			of.Close()
+		}
+		if !committed {
+			os.Remove(tmpName)
+		}
+	}()
 
 	if err := decryptClusters(context.Background(), f, finfo.Size(), offset, of, mainKey, clusterMAC, rootHdr); err != nil {
 		return "", fmt.Errorf("failed to decrypt clusters: %v", err)
 	}
 
-	finfo, err = of.Stat()
+	outInfo, err := of.Stat()
 	if err != nil {
 		return "", fmt.Errorf("failed to get output file info: %v", err)
 	}
-	if int(finfo.Size()) != int(rootHdr.FileSize) {
-		return "", fmt.Errorf("invalid file size: %d; expected %d", finfo.Size(), rootHdr.FileSize)
+	if outInfo.Size() < 0 || uint64(outInfo.Size()) != rootHdr.FileSize {
+		return "", fmt.Errorf("invalid file size: %d; expected %d", outInfo.Size(), rootHdr.FileSize)
 	}
+	if err := of.Close(); err != nil {
+		of = nil
+		return "", fmt.Errorf("failed to close output file: %w", err)
+	}
+	of = nil
+	if err := checkOutputWritable(out); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpName, out); err != nil {
+		return "", fmt.Errorf("failed to publish output file: %w", err)
+	}
+	committed = true
 
 	return out, nil
 }

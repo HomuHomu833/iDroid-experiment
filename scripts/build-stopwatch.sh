@@ -3,8 +3,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 out=build/guest-stopwatch
+# The APK includes both libraries as a pair. Keep the last pair until both sign.
+mkdir -p "$out/native-clock-phone" "$out/native-clock-watch"
+stage=$(mktemp -d "$out/.build.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
 build_adapter() {
-    dir="$out/native-clock-$1"
+    dir="$stage/native-clock-$1"
     mkdir -p "$dir"
     file="$dir/idroid-stopwatch.dylib"
     xcrun --sdk "$2" clang -target "arm64e-apple-${3}27.0" -Os -Wall -Wextra -Werror \
@@ -23,3 +27,7 @@ if xcrun --sdk watchos --show-sdk-path >/dev/null 2>&1; then
 else
     build_adapter watch iphoneos ios 1
 fi
+for side in phone watch; do
+    lib="native-clock-$side/idroid-stopwatch.dylib"
+    mv -f "$stage/$lib" "$out/$lib"
+done

@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="gpu_required">iOS ha bisogno di una GPU in grado di disegnare per sé, e quella di questo dispositivo non può. Ciò che è installato viene conservato.</string>
+    <string name="gpu_unsupported">La GPU non può disegnare per iOS: questo dispositivo non è supportato.</string>
+    <string name="gpu_required_before">Le versioni precedenti disegnavano iOS sul processore senza chiedere. Ora scegli tu, in fondo a questa pagina. Ciò che è installato viene conservato.</string>
+    <string name="gpu_required_android">Il rendering hardware richiede Android 11 o successivo: questo dispositivo non è supportato.</string>
+    <string name="gpu_required_build">Questa versione dell’app non ha il supporto GPU.</string>
+    <string name="gpu_required_report">Per segnalare la GPU di questo dispositivo, copia i dettagli qui sotto.</string>
+    <string name="gpu_cpu_anyway">Usa comunque il rendering CPU</string>
+    <string name="gpu_cpu_title">Usare il rendering CPU?</string>
+    <string name="gpu_cpu_detail">Disegnato sul processore invece che sulla GPU, iOS scatta e il frame rate è basso, e alcune schermate e app non vengono disegnate correttamente.\n\nÈ previsto e non è un bug: i problemi di velocità o disegno su questo dispositivo non verranno esaminati.</string>
+    <string name="gpu_cpu_confirm">Usa comunque</string>
+    <string name="gpu_cpu_wait">Usa comunque (%1$d)</string>
+    <string name="settings_cpu_rendering">Rendering CPU (non supportato)</string>
+    <string name="settings_cpu_rendering_detail">iOS si avvia anche se la GPU di questo dispositivo non può disegnare per sé. Lento; problemi di velocità o disegno sono previsti.</string>
+    <string name="settings_cpu_rendering_lighter">Per risparmiare il processore, l’iPhone viene disegnato a 2× e Riduci trasparenza di iOS viene attivato. Si applica al prossimo avvio dell’iPhone.</string>
+    <string name="gpu_start_failed">Il rendering GPU non è riuscito ad avviarsi per iOS. Le app e i dati installati vengono conservati.</string>
+    <string name="gpu_check_failed">Il controllo della GPU non è riuscito a terminare. Prova a controllare di nuovo.</string>
+</resources>

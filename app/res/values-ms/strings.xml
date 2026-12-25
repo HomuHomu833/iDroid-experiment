@@ -174,7 +174,7 @@
     <string name="share_failed">Tidak dapat memuatkan iDroid Assistant</string>
     <string name="ipa_no_picker">Tiada pemilih fail tersedia.</string>
     <string name="ipa_invalid_selection">Tidak dapat membaca pilihan. Pilih fail IPA tempatan.</string>
-    <string name="ipa_target">Pasang dalam iOS</string>
+    <string name="ipa_target">Pasang IPA dengan iDroid</string>
     <string name="ipa_not_ipa">Pilih fail IPA atau TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s bukan fail IPA (bukan arkib ZIP).</string>
     <string name="ipa_no_payload">%1$s tiada aplikasi di dalamnya (tiada folder Payload).</string>
@@ -430,4 +430,10 @@
     <string name="settings_priv_status_shizuku_root">Aktif (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Aktif (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · Ketik untuk menyambung atau menukar mod</string>
+    <string name="media_next">Seterusnya</string>
+    <string name="media_pause">Jeda</string>
+    <string name="media_play">Main</string>
+    <string name="media_previous">Sebelumnya</string>
+    <string name="settings_background_audio">Main di latar belakang</string>
+    <string name="settings_background_audio_detail">iOS terus bermain selepas anda meninggalkan iDroid atau mengunci skrin, dengan kawalan pada pemberitahuan dan set kepala anda.</string>
 </resources>

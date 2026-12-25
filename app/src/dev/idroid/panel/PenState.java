@@ -124,10 +124,16 @@ final class PenState {
         }
     }
 
-    /** Everything let go (the touches cancelled); true when a right click was held. */
-    boolean reset() {
+    /** Ends an orphaned right-click tip stroke without discarding an active button press. */
+    boolean cancelStroke() {
         boolean held = rightId >= 0;
         rightId = -1;
+        return held;
+    }
+
+    /** Everything let go (the touches cancelled); true when a right click was held. */
+    boolean reset() {
+        boolean held = cancelStroke();
         buttonDownAt = -1;
         return held;
     }

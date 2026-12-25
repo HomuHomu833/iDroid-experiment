@@ -32,6 +32,16 @@ inline constexpr uint64_t kHeapRangeHi = 0x780000000ull;
 inline constexpr uint64_t kAllocHint = 0x310000000ull;     // default range, above the cache
 bool is_heap_tag(uint32_t tag);
 
+// True if a region of page-aligned length `len` and power-of-two alignment `align`
+// can theoretically fit inside [kHeapRangeLo, kHeapRangeHi).
+inline bool heap_fits_range(uint64_t len, uint64_t align) {
+  if (len == 0 || align == 0 || (align & (align - 1)) != 0) return false;
+  if (align < kPage) align = kPage;
+  if (kHeapRangeLo > UINT64_MAX - (align - 1)) return false;
+  const uint64_t first = (kHeapRangeLo + align - 1) & ~(align - 1);
+  return first < kHeapRangeHi && len <= kHeapRangeHi - first;
+}
+
 inline uint64_t round_up(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
 inline uint64_t round_down(uint64_t v) { return v & ~(kPage - 1); }
 inline bool in_guest(uint64_t a) { return a >= kGuestLo && a < guest_hi(); }

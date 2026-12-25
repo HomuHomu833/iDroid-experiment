@@ -101,6 +101,8 @@ final class MacControls extends FrameLayout {
     private boolean blackedOut, phoneTouchActive, wakingFromBlackout;
     private int topInset;
     private final MacKeyMap.HeldKeys pressedKeys = new MacKeyMap.HeldKeys();
+    /** The device of KeyboardCapture's keys in pressedKeys: no InputDevice has this id. */
+    private static final int RAW_KEYBOARD = Integer.MIN_VALUE;
     private boolean hideOverlay, hardwareKeyboard;
     private Runnable onExternalToggle;
     private Runnable onBarChange;
@@ -705,6 +707,38 @@ final class MacControls extends FrameLayout {
         trackpadBtn.setTooltipText(desc);
     }
 
+    /** A key KeyboardCapture read below Android: a Linux key code, laid out by macOS alone. */
+    void handleRawKey(int linuxCode, boolean down) {
+        int key = Keyboard.usage(0, linuxCode);
+        int page = key >>> 16, usage = key & 0xFFFF;
+        if (usage == 0) {
+            page = PanelLink.PAGE_KEYBOARD;
+            usage = MacKeyMap.scanCodeToHid(linuxCode);
+            if (usage == 0) return;
+        }
+        if (page == PanelLink.PAGE_KEYBOARD) {
+            keyboardUsage(RAW_KEYBOARD, usage, down);
+        } else if (page == PanelLink.PAGE_CONSUMER) {
+            PanelLink link = linkSupplier.get();
+            if (link != null) link.hidKey(PanelLink.PAGE_CONSUMER, usage, down);
+        }
+    }
+
+    private void keyboardUsage(int deviceId, int usage, boolean down) {
+        if (swapAltCmd) usage = MacKeyMap.swapAltCmdUsage(usage);
+        boolean mod = MacKeyMap.isModifier(usage);
+        if (down) {
+            boolean repeat = pressedKeys.pressedBy(deviceId, usage);
+            if (mod && repeat) return;
+            if (!pressedKeys.press(deviceId, usage) && !repeat) return;
+        } else if (!pressedKeys.release(deviceId, usage)) {
+            return;
+        }
+        if (latched.get(usage) == null) sendHid(usage, down);
+        if (mod) updateShortcuts();
+        if (!down && !mod) releaseLatchedModifiers();
+    }
+
     /** Handles physical USB/Bluetooth keyboard KeyEvents. Returns true if consumed. */
     boolean handleKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
@@ -727,8 +761,6 @@ final class MacControls extends FrameLayout {
                 || e.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
         int usage = Keyboard.macUsage(code, soft ? 0 : e.getScanCode());
         if (usage != 0) {
-            if (swapAltCmd) usage = MacKeyMap.swapAltCmdUsage(usage);
-            boolean mod = MacKeyMap.isModifier(usage);
             // A soft keyboard's Shift is in each key's meta state; its own Shift key events
             // may come down without ever coming up, which left Shift held in macOS
             // ("darwin" typed as "DARWIN"). Shift is held only around the key it changes.
@@ -736,21 +768,11 @@ final class MacControls extends FrameLayout {
             // A soft key is a whole tap at once: held between its down and up (the finger's
             // time on the glass), macOS's own key repeat typed "dddddd" into password
             // fields. The soft keyboard repeats a held key itself (repeat count > 0).
-            if (soft && !mod) {
+            if (soft && !MacKeyMap.isModifier(usage)) {
                 if (down) tapHid(usage, e.isShiftPressed());
                 return true;
             }
-            int deviceId = e.getDeviceId();
-            if (down) {
-                boolean repeat = pressedKeys.pressedBy(deviceId, usage);
-                if (mod && repeat) return true;
-                if (!pressedKeys.press(deviceId, usage) && !repeat) return true;
-            } else if (!pressedKeys.release(deviceId, usage)) {
-                return true;
-            }
-            if (latched.get(usage) == null) sendHid(usage, down);
-            if (mod) updateShortcuts();
-            if (!down && !mod) releaseLatchedModifiers();
+            keyboardUsage(e.getDeviceId(), usage, down);
             return true;
         }
         if (down) {
@@ -924,9 +946,10 @@ final class MacControls extends FrameLayout {
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
             if (!keyboardOpen) return null;
             boolean composing = unicode;
-            outAttrs.inputType = composing ? InputType.TYPE_CLASS_TEXT :
-                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            // TYPE_NULL requests direct key/commit input without password variations:
+            // TYPE_TEXT_VARIATION_VISIBLE_PASSWORD triggers OEM secure/safe keyboards
+            // (e.g. ColorOS) and blocks third-party IMEs such as Gboard.
+            outAttrs.inputType = composing ? InputType.TYPE_CLASS_TEXT : InputType.TYPE_NULL;
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                     | EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
             // Only the connection the IME is served by gets its calls: typing is not tied to the

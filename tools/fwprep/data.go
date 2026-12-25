@@ -102,6 +102,9 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 				return err
 			}
 		}
+		if err := disableTVEnhanceDialogue(root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot disable TV EnhanceDialogue DSP: %v\n", err)
+		}
 	} else if !isWatch(root) {
 		seedScreenRecording(root)
 	}
@@ -283,25 +286,34 @@ func existingBundleContainers(bundlesDir string) map[string]string {
 	return existing
 }
 
-func hasAppBundle(dir string) bool {
+func hasMatchingAppBundle(dir, bundleID string) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
+	// Only a matching installed bundle makes the legacy copy redundant.
+	// Keep both paths intact if all we found was an incomplete or unrelated app.
+	var invalid error
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".app") && e.IsDir() {
-			return true
+		if !e.IsDir() || !strings.HasSuffix(e.Name(), ".app") {
+			continue
+		}
+		app := filepath.Join(dir, e.Name())
+		id, err := appBundleID(app)
+		if err != nil {
+			invalid = fmt.Errorf("read installed bundle %s: %w", app, err)
+		} else if id != bundleID {
+			invalid = fmt.Errorf("installed bundle %s has identifier %q, want %q", app, id, bundleID)
+		} else {
+			return true, nil
 		}
 	}
-	return false
+	return false, invalid
 }
 
-func stageIntoBundleContainer(src, bundlesDir, bundleID string, existing map[string]string, replace bool) error {
+func stageIntoBundleContainer(src, bundlesDir, bundleID string, existing map[string]string) error {
 	name := filepath.Base(src)
 	if dir, ok := existing[bundleID]; ok {
-		if !replace && hasAppBundle(dir) {
-			return os.RemoveAll(src)
-		}
 		if err := moveReplace(src, filepath.Join(dir, name)); err != nil {
 			return err
 		}
@@ -421,6 +433,18 @@ func stageSystemApps(root string) error {
 		if err != nil {
 			return fmt.Errorf("read %s Info.plist: %w", filepath.Base(src), err)
 		}
+		if existing == nil {
+			existing = existingBundleContainers(bundles)
+		}
+		var installed bool
+		if dir, ok := existing[bundleID]; !replace && ok {
+			installed, err = hasMatchingAppBundle(dir, bundleID)
+			if err != nil {
+				// Retry this app later without invalidating the index on every boot.
+				fmt.Fprintf(os.Stderr, "fwprep: keeping %s: %v\n", src, err)
+				return nil
+			}
+		}
 		// Invalidate once before the first legacy path disappears. If blocked,
 		// still check each remaining Info.plist but move no legacy bundles.
 		if !replace && !indexChecked {
@@ -432,10 +456,10 @@ func stageSystemApps(root string) error {
 		if indexErr != nil {
 			return nil
 		}
-		if existing == nil {
-			existing = existingBundleContainers(bundles)
+		if installed {
+			return os.RemoveAll(src)
 		}
-		return stageIntoBundleContainer(src, bundles, bundleID, existing, replace)
+		return stageIntoBundleContainer(src, bundles, bundleID, existing)
 	}
 
 	if entries, err := os.ReadDir(staged); err == nil {
@@ -723,15 +747,15 @@ func syncSpringBoardIslandFill(root string, fill bool) error {
 	return syncSpringBoardManagedPrefs(root, false, false, &fill)
 }
 
-// syncSpringBoardManagedPrefs updates SpringBoard's managed preferences in place,
-// preserving unrelated keys, plist format, host mode, and guest xattrs (user.idroid.mode,
-// user.idroid.owner). When setLockscreen is true (fwprep data), SBDontLockEver tracks
-// !lockscreen and an empty resulting plist is removed. When setLockscreen is false
-// (fwprep job), missing, empty, or 1-key files left by an earlier build that overwrote
-// this plist recover SBDontLockEver so existing app roots do not stay on the Lock Screen.
-// Corrupt, symlinked, or non-dictionary files are left untouched and reported.
 func boolPtr(b bool) *bool { return &b }
 
+// syncSpringBoardManagedPrefs updates SpringBoard's managed preferences in place,
+// preserving unrelated keys, plist format, host mode, and guest xattrs (user.idroid.mode,
+// user.idroid.owner). With an explicit Lock Screen setting (data or job -lockscreen),
+// SBDontLockEver tracks !lockscreen and we retire the legacy plain clock override.
+// Island-only jobs recover SBDontLockEver for missing, empty or fill-only files left
+// by an earlier build so existing app roots do not stay on the Lock Screen.
+// Corrupt, symlinked, or non-dictionary files are left untouched and reported.
 // A nil fill leaves the Dynamic Island key as it is, so changing only the
 // lock-screen preference does not clear it.
 func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fill *bool) error {
@@ -794,6 +818,12 @@ func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fi
 	_, hasFill := doc[islandFillKey]
 	changed := false
 	if setLockscreen {
+		// Older roots forced plain digits even after the user chose a glass
+		// clock. Retire that override when syncing the Lock Screen on upgrade.
+		if plain, _ := doc["SBDisallowGlassTime"].(bool); plain {
+			delete(doc, "SBDisallowGlassTime")
+			changed = true
+		}
 		if lockscreen {
 			if _, ok := doc["SBDontLockEver"]; ok {
 				delete(doc, "SBDontLockEver")
@@ -985,4 +1015,64 @@ func seedWatchRestore(root string) error {
 		return err
 	}
 	return writeFileAtomic(path, b)
+}
+
+const tvAudioTuningsDir = "Library/Audio/Tunings"
+
+// disableTVEnhanceDialogue removes board EnhanceDialogue DSP graphs on tvOS.
+// On AppleTV14,1 (J255), VirtualAudio loads J255/EnhanceDialogue/enhance_dialogue.dspg
+// (SoundIsolation -> vi-nnet-high-quality-voice.mil via BNNS) onto the real-time HDMI
+// IO thread at playback start even when Enhance Dialogue is off. Without Apple's AMX
+// coprocessor, BNNS CPU fallback takes ~18-27 ms per 21.3 ms IO cycle, causing ~20
+// consecutive CoreAudio IO overloads and audible popping for the first ~2.3 s until
+// AudioDSP auto-bypasses the graph. Without the graph directory, VirtualAudio skips
+// the EnhanceDialogue chain cleanly.
+func disableTVEnhanceDialogue(root string) error {
+	if !isTV(root) {
+		return nil
+	}
+	guest, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer guest.Close()
+	info, err := guest.Lstat(tvAudioTuningsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	dir, err := guest.Open(tvAudioTuningsDir)
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		target := filepath.Join(tvAudioTuningsDir, entry.Name(), "EnhanceDialogue")
+		ti, err := guest.Lstat(target)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if ti.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("unexpected symlink at %s", target)
+		}
+		if err := guest.RemoveAll(target); err != nil {
+			return err
+		}
+	}
+	return nil
 }

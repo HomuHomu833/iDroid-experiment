@@ -38,12 +38,13 @@ final class BluetoothPairing extends BroadcastReceiver {
     private final Runnable timeout = this::stop;
     private final Runnable start = this::startBond;
     private final Runnable route = this::offer;
+    private final Runnable recheckCar = this::recheckCarInquiry;
     final BluetoothDiscovery.AudioPeers<BluetoothDevice> audio = new BluetoothDiscovery.AudioPeers<>();
     private LocalSocket peer;
     private BluetoothDiscovery.BondWindow<BluetoothDevice> window;
     private BluetoothDevice selected, bonded;
     private long startBy;
-    private boolean focused, offered, resume;
+    private boolean focused, offered, resume, carRecheckPending;
     private BluetoothOutput output;
     private volatile BluetoothCarPlay carInquiry;
     private BluetoothCarPlay.Session car;
@@ -61,13 +62,33 @@ final class BluetoothPairing extends BroadcastReceiver {
             return;
         }
         stopCarInquiry();
-        carInquiry = new BluetoothCarPlay(activity, controller);
+        carInquiry = new BluetoothCarPlay(activity, controller, this::canAcceptCar);
         carInquiry.listen();
     }
 
     void stopCarInquiry() {
+        carRecheckPending = false;
+        handler.removeCallbacks(recheckCar);
         if (carInquiry != null) carInquiry.close();
         carInquiry = null;
+    }
+
+    // Keep the Wireless iAP listener across Android's own visibility and Classic
+    // pairing dialogs for this guest Settings session. onStop() still closes it,
+    // and select() still requires foreground focus plus a fresh local tap.
+    private boolean keepCarInquiry() {
+        return peer != null && !offered && current()
+                && (pending == PERMISSION || pending == DISCOVERABLE
+                    || pending == WAIT_FOCUS || window != null);
+    }
+
+    private boolean canAcceptCar() {
+        return (focused && activity.hasWindowFocus()) || keepCarInquiry();
+    }
+
+    private void recheckCarInquiry() {
+        carRecheckPending = false;
+        if (!focused && !keepCarInquiry()) stopCarInquiry();
     }
 
     BluetoothCarPlay.Candidate carCandidate() {
@@ -273,15 +294,20 @@ final class BluetoothPairing extends BroadcastReceiver {
 
     void focus(boolean foreground) {
         focused = foreground;
-        if (!foreground) {
-            stopCarInquiry();
+        if (foreground) {
+            carRecheckPending = false;
+            handler.removeCallbacks(recheckCar);
+        } else {
+            if (!keepCarInquiry() && !(carRecheckPending && current())) stopCarInquiry();
             audio.input(0);
             handler.removeCallbacks(route);
         }
         if (output != null && !output.focus(foreground)) stopOutput();
         if (peer == null) return;
-        if (!current() || (offered && !foreground)) stop();
-        else if (foreground && pending == WAIT_FOCUS) prompt(false);
+        if (!current() || (offered && !foreground)) {
+            stop();
+            stopCarInquiry();
+        } else if (foreground && pending == WAIT_FOCUS) prompt(false);
         else if (foreground && bonded != null) offer();
     }
 
@@ -425,6 +451,14 @@ final class BluetoothPairing extends BroadcastReceiver {
         LocalSocket socket = peer;
         detach();
         close(socket);
+        if (!focused && carInquiry != null && !keepCarInquiry()) {
+            if (!current()) stopCarInquiry();
+            else {
+                carRecheckPending = true;
+                handler.removeCallbacks(recheckCar);
+                handler.postDelayed(recheckCar, 500);
+            }
+        }
     }
 
     private void detach() {

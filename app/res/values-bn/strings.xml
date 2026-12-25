@@ -170,7 +170,7 @@
     <string name="share_failed">iDroid Assistant লোড করা যাচ্ছে না</string>
     <string name="ipa_no_picker">কোনো ফাইল পিকার উপলব্ধ নেই।</string>
     <string name="ipa_invalid_selection">নির্বাচনটি পড়া যাচ্ছে না। একটি স্থানীয় IPA ফাইল বেছে নিন।</string>
-    <string name="ipa_target">iOS-এ ইনস্টল করুন</string>
+    <string name="ipa_target">iDroid দিয়ে IPA ইনস্টল করুন</string>
     <string name="ipa_not_ipa">একটি IPA বা TIPA ফাইল বেছে নিন: %1$s</string>
     <string name="ipa_not_zip">%1$s কোনো IPA ফাইল নয় (ZIP আর্কাইভ নয়)।</string>
     <string name="ipa_no_payload">%1$s-এ কোনো অ্যাপ নেই (Payload ফোল্ডার নেই)।</string>
@@ -423,4 +423,10 @@
     <string name="settings_priv_status_shizuku_root">সক্রিয় (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">সক্রিয় (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · সংযোগ করতে বা মোড পরিবর্তন করতে ট্যাপ করুন</string>
+    <string name="media_next">পরবর্তী</string>
+    <string name="media_pause">বিরতি</string>
+    <string name="media_play">চালান</string>
+    <string name="media_previous">পূর্ববর্তী</string>
+    <string name="settings_background_audio">ব্যাকগ্রাউন্ডে চালান</string>
+    <string name="settings_background_audio_detail">আপনি iDroid ছেড়ে গেলেও বা স্ক্রিন লক করলেও iOS চলতে থাকে, এবং নোটিফিকেশন ও হেডসেটে নিয়ন্ত্রণ থাকে।</string>
 </resources>

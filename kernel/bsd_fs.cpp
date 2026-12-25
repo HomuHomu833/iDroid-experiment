@@ -34,6 +34,7 @@
 #include "darwin.h"
 #include "diskimage.h"
 #include "download.h"
+#include "fsevents.h"
 #include "kevent.h"
 #include "leases.h"
 #include "loader.h"
@@ -47,6 +48,7 @@
 #include "sysctl_reply.h"
 #include "shm.h"
 #include "signals.h"
+#include "sysctl_reply.h"
 #include "threads.h"
 #include "vm.h"
 #include "gen/trap_names.inc"
@@ -86,6 +88,10 @@ struct Mount {
   uint32_t flags;
   int32_t fsid;
 };
+constexpr int32_t kApfsType = 0x1a, kDevfsType = 0x13;
+int32_t mount_type(const Mount& m) {
+  return !strcmp(m.type, "apfs") ? kApfsType : kDevfsType;
+}
 // MNT_RDONLY 0x1, NOSUID 0x8, NODEV 0x10, LOCAL 0x1000, ROOTFS 0x4000, DOVOLFS 0x8000,
 // DONTBROWSE 0x100000, JOURNALED 0x800000, SNAPSHOT 0x40000000
 const Mount kMounts[] = {
@@ -259,8 +265,6 @@ TypeName type_name(const Mount& m) {
   return t;
 }
 
-int32_t fs_type(const Mount& m) { return strcmp(m.type, "apfs") == 0 ? 26 : 19; }
-
 // The attached volume mounted at m, or null for a fixed mount: from this thread's copy as
 // active_mounts last took it (when m was looked up), not taken again in the middle of a call.
 const VolumeCopy* attached_volume(const Mount& m) {
@@ -388,7 +392,7 @@ void fill_statfs(const Mount& m, const char* host_path, uint8_t* out) {
   memcpy(out + 24, &bavail, 8);
   memcpy(out + 32, &files, 8);
   memcpy(out + 40, &ffree, 8);
-  int32_t fsid[2] = {m.fsid, fs_type(m)};
+  int32_t fsid[2] = {m.fsid, mount_type(m)};
   memcpy(out + 48, fsid, 8);
   uint32_t type = static_cast<uint32_t>(fsid[1]), flags = m.flags;
   memcpy(out + 60, &type, 4);
@@ -1237,7 +1241,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
   }
   if (ext & kCmnExtRealDev) o.put32(mnt.fsid);
   if (ext & kCmnExtRealFsid) {
-    int32_t fs[2] = {mnt.fsid, !strcmp(mnt.type, "apfs") ? 0x1a : 0x13};
+    int32_t fs[2] = {mnt.fsid, mount_type(mnt)};
     o.put(fs, sizeof fs);
   }
   uint32_t total = o.var;
@@ -1496,6 +1500,52 @@ bool crosses_fold_mount(const char* from, const char* to) {
   if (!g_fold_len) return false;
   const int32_t dev = kMacMounts[std::size(kMacMounts) - 1].fsid;
   return (volume_dev(from) == dev) != (volume_dev(to) == dev);
+}
+
+EventFile::EventFile(int32_t event, const char* host) : type(event) {
+  // A new file is looked at to tell which of the two types it is.
+  if (!fsevents::wanted(type) && (type != fsevents::kCreateFile || !fsevents::wanted(fsevents::kCreateDir))) return;
+  char guest[path::kMax], full[path::kMax + sizeof "/System/Volumes/Data"];
+  if (!path::strip_root(host, guest)) return;  // in /dev, of which XNU tells nothing either
+  // The volume the file is on, and its name there, as XNU gives both without firmlinks.
+  const char* mount = firmlink_mount(guest);
+  snprintf(full, sizeof full, "%s%s", mount ? mount : "", guest);
+  file.cut = strlen(full) >= sizeof file.path;
+  if (file.cut) {
+    full[sizeof file.path] = 0;
+    *strrchr(full, '/') = 0;
+  }
+  strcpy(file.path, full);
+  known = true;
+
+  // Where Android has a hard link refused, the second name leads to the file (path.cpp).
+  char body[path::kMax];
+  const bool second = path::link_body(host, body);
+  if (second) host = body;
+  struct stat st;
+  if (lstat(host, &st) != 0) return;
+  d::apply_guest_mode(st, host, -1, false);
+  file.info = true;
+  file.ino = st.st_ino;
+  file.dev = mount_of(guest).fsid;
+  file.mode = st.st_mode;
+  if (!S_ISDIR(st.st_mode) && (second || st.st_nlink > 1 || path::has_second_name(host, -1)))
+    file.mode |= fsevents::kModeHardLink;
+  file.uid = st.st_uid;
+  if (type == fsevents::kCreateFile && !(file.mode & fsevents::kModeHardLink)) return;  // new: none yet
+  uint32_t flags, document;
+  if (d::g_macos_ssv && d::read_guest_flags(host, -1, false, &flags, &document) == 0) file.document = document;
+}
+
+void EventFile::post(const EventFile* to) const {
+  if (known && file.info && (!to || to->known))
+    fsevents::post(type, proc::self_pid(), commpage::absolute_time(), file, to ? &to->file : nullptr);
+}
+
+void event_created(const char* host) {
+  EventFile made(fsevents::kCreateFile, host);
+  if (S_ISDIR(made.file.mode)) made.type = fsevents::kCreateDir;
+  made.post();  // nothing if it is gone again already, which its own event tells
 }
 
 // A document ID follows an ordinary move. A safe save instead replaces
@@ -2707,7 +2757,7 @@ constexpr FsType kFsTypes[] = {
       if (newp) return Sys::fail(d::EPERM_);
       const Mount* ms = active_mounts(&n_mounts);
       int32_t ids[kMaxMounts][2];
-      for (int i = 0; i < n_mounts; ++i) ids[i][0] = ms[i].fsid, ids[i][1] = fs_type(ms[i]);
+      for (int i = 0; i < n_mounts; ++i) ids[i][0] = ms[i].fsid, ids[i][1] = mount_type(ms[i]);
       return reply(ids, static_cast<size_t>(n_mounts) * sizeof ids[0]);
     }
     case VfsNode::kNoRemoteHang: {  // sysctl_vfs_noremotehang: of pid, or off for -pid
@@ -2734,7 +2784,7 @@ constexpr FsType kFsTypes[] = {
   if (ctl.version != 1 || n < 1) return Sys::fail(d::EINVAL_);
   const Mount* ms = active_mounts(&n_mounts);
   const Mount* m = std::find_if(ms, ms + n_mounts, [&](const Mount& x) {
-    return x.fsid == ctl.fsid[0] && fs_type(x) == ctl.fsid[1];
+    return x.fsid == ctl.fsid[0] && mount_type(x) == ctl.fsid[1];
   });
   // The root volume covers no directory, and XNU asks for that one: ENOENT too.
   if (m == ms + n_mounts || !strcmp(m->on, "/")) return Sys::fail(d::ENOENT_);
@@ -3613,6 +3663,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (mkdir(hp, want | 0700) != 0) { *out = Sys::fail(d::err(errno)); return true; }
       if ((want & 0700) != 0700) d::set_guest_mode(hp, -1, want);
       d::set_owner(hp, -1, proc::cred().euid, proc::cred().egid, true, true);
+      event_created(hp);
       *out = Sys::ok();
       return true;
     }
@@ -3641,6 +3692,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // Only root keeps the source's owners; anyone else owns the copy.
       e = clone_tree(hp, hp2, (fl & 2) || proc::cred().euid != 0);
       ILOG(kLoad, "clonefile %s -> %s flags %#x: %d", hp, hp2, fl, e);
+      if (!e) event_created(hp2);
       *out = e ? Sys::fail(e) : Sys::ok();
       return true;
     }
@@ -3650,7 +3702,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       if ((e = d::app_bundle_denies(hp, proc::cred().euid, proc::cred().egid, true))) { *out = Sys::fail(e); return true; }
       ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
-      *out = holds_fold_mount(hp) ? Sys::fail(d::EBUSY_) : remove_dir(hp);
+      {
+        const EventFile gone(fsevents::kDelete, hp);
+        *out = holds_fold_mount(hp) ? Sys::fail(d::EBUSY_) : remove_dir(hp);
+        if (!out->err) gone.post();
+      }
       return true;
     // delete: XNU's unlink with VNODE_REMOVE_NODELETEBUSY (Carbon semantics).
     // shortcut: a file open elsewhere is removed, where XNU's EBUSY keeps it; refuse it when
@@ -3668,7 +3724,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       bool rmd = isat && (a[2] & (d::AT_REMOVEDIR_ | d::AT_REMOVEDIR_DATALESS_));
       if (rmd) ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       if (holds_fold_mount(hp)) { *out = Sys::fail(d::EBUSY_); return true; }
+      const EventFile gone(fsevents::kDelete, hp);
       *out = rmd ? remove_dir(hp) : unlink_file(hp);
+      if (!out->err) gone.post();
       // A directory is not unlinked: XNU says EPERM of it, where Linux says EISDIR.
       if (!rmd && out->err == d::EISDIR_) *out = Sys::fail(d::EPERM_);
       return true;
@@ -3697,7 +3755,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // RENAME_SWAP 0x2 / RENAME_EXCL 0x4 -> Linux RENAME_EXCHANGE / RENAME_NOREPLACE
       unsigned lf = (fl & 0x2 ? 2u : 0u) | (fl & 0x4 ? 1u : 0u);
       if (fl & ~(0x6u | 0x10u)) ILOG(kMissing, "renameatx_np flags %#x", fl);
+      const EventFile from(fsevents::kRename, hp), to(fsevents::kRename, hp2);  // to: what it replaces
       *out = rename_files(hp, hp2, lf);
+      if (!out->err) {
+        from.post(&to);
+        if (lf & 2u) to.post(&from);  // XNU tells of a swap as two renames
+      }
       return true;
     }
     case B_symlink: case B_symlinkat: {
@@ -3708,6 +3771,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       VolumePlaces places(hp);
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       *out = host(symlink(gpath, hp));
+      if (!out->err) event_created(hp);
       return true;
     }
     case B_link: case B_linkat: {
@@ -3740,6 +3804,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         e = path::link_fallback(hp, hp2, errno);
         *out = e ? Sys::fail(d::err(e)) : Sys::ok();
       }
+      if (!out->err) event_created(hp2);
       return true;
     }
     case B_chmod_extended: {
@@ -4192,6 +4257,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       const size_t bytes = static_cast<size_t>(nfds) * sizeof(struct pollfd);
       if (nfds > 0 && !copy_in(fds, a[0], bytes)) { *out = Sys::fail(d::EFAULT_); return true; }
       for (uint32_t i = 0; i < nfds; ++i) {
+        kevent::prepare_poll_fd(fds[i].fd);
         orig_events[i] = fds[i].events;
         fds[i].events = static_cast<short>((fds[i].events & 0x3f) | ((fds[i].events & 0xc0) ? POLLIN : 0));
       }
@@ -4269,7 +4335,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         short ev = 0;
         for (int k = 0; k < 3; ++k)
           if (sets[k] && (sets[k][fd / 8] >> (fd % 8) & 1)) ev |= kEv[k];
-        if (ev) push_fd(fd, ev);
+        if (ev) {
+          kevent::prepare_poll_fd(fd);
+          push_fd(fd, ev);
+        }
       }
       struct pollfd* fds = heap_fds.empty() ? stack_fds : heap_fds.data();
       int r;
@@ -4330,6 +4399,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     // umask_extended(newmask, xsecurity): XNU sets the mask and does not look at xsecurity, so
     // not even a filesec of another magic fails it. mkfifo_extended(path, uid, gid, mode,
     // xsecurity): as mkdir_extended, the ACL is checked and not kept, uid and gid only audited.
+    // mkfifoat(fd, path, mode): mkfifo with the name looked up from a directory's descriptor,
+    // as mkdirat is to mkdir.
     case B_umask: case B_umask_extended:
       *out = Sys::ok(umask(static_cast<mode_t>(a[0])));
       return true;
@@ -4370,6 +4441,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       VolumePlaces places(hp);
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       *out = host(mkfifo(hp, mode & 07777));
+      if (!out->err) event_created(hp);
       return true;
     }
     case B_searchfs:

@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wkbin <wangkebin1997@gmail.com>
+Date: Fri, 25 Dec 2026 15:38:48 +0800
+Subject: [PATCH] Disable bufferDeviceAddressCaptureReplay on Qualcomm
+ proprietary drivers
+
+Pool allocations made with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT
+(in metal2vulkan-runtime's make_allocation) fail with
+VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS after sustained texture/buffer churn on
+Qualcomm's proprietary driver (suspected capture-replay address-space
+exhaustion, even when no opaque address is requested), while the same
+allocations without the capture-replay flags succeed. Cascading refusals cause
+failed command buffers and corrupted rendering (seen on Adreno 830 / SM8750 in
+iDroid #4826, and independently reproduced on Adreno 750 / driver 512.762.44
+`0x802fa02c`).
+
+Add DriverBug::CaptureReplay for vk::DriverId::QUALCOMM_PROPRIETARY (open
+version range, no known fixed driver version yet), matching the existing
+mitigation used on NVIDIA_PROPRIETARY and INTEL_PROPRIETARY_WINDOWS, update the
+driver_bugs unit tests, and advance RUNTIME_VERSION from 2713 to 2714.
+
+Upstream-Status: Pending
+Signed-off-by: wkbin <wangkebin1997@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/driver_bugs.rs     | 14 ++++++++++++++
+ .../metal2vulkan-runtime/src/tests/driver_bugs.rs  | 11 +++++++----
+ crates/metal2vulkan/src/cache/mod.rs               |  2 +-
+ 3 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index a479be21f23bb2fd3e977bd8a262b41bc1ef6142..097eb1dfe8efef539b33df7924cf73e31085618f 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -278,6 +278,20 @@ const ROWS: &[Row] = rows! {
+         versions: 0x8034_a003..,
+         repro: "crates/metal2vulkan-devtools/examples/drawless_resolve_repro.rs",
+     },
++    // Qualcomm's proprietary driver: pool allocations made with
++    // `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT` fail with
++    // `VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS` after sustained texture/buffer churn (suspected
++    // capture-replay address-space exhaustion, even when no opaque address is requested), while
++    // the same allocations without the capture-replay flags succeed. Cascading failures cause
++    // refused textures/buffers and corrupted rendering (seen on Adreno 830 / SM8750 in iDroid
++    // #4826, and independently reproduced on Adreno 750 / driver 512.762.44 `0x802fa02c`). No
++    // fixed driver version is known, so the range is open.
++    DriverBug {
++        bug: DriverBug::CaptureReplay,
++        driver: vk::DriverId::QUALCOMM_PROPRIETARY,
++        versions: 0..,
++        repro: "https://github.com/tiann/iDroid/issues/4826",
++    },
+     // ARM Mali proprietary driver (reproduced on Xiaomi Pad 7S Pro / XRing O1 / Immortalis-G925,
+     // driverVersion 0x0c401000, Android 17): single-sample 2D colour OPTIMAL images with AFBC
+     // enabled produce persistent 16x16 black tiles on translucent/composited windows. Probing
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index c47f866f58f7c754ab3eea0af15228b5e7a7700a..7ac4cc1effb095d66d0b3fe1852fe8baf4c23c91 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -78,9 +78,9 @@ const MESA_KOSMICKRISP: vk::DriverId = vk::DriverId::from_raw(28);
+ /// open-source (AMDVLK) and proprietary drivers, the linear plane pitch row on RADV and the
+ /// capture-replay rows on NVIDIA's proprietary driver and Intel's for Windows, each at every
+ /// version; the multisample stencil copy row on Intel's for Windows from [`INTEL_101_2140`] on; the
+-/// raster-order writes and input attachment reads rows on Qualcomm's and the indirect patch
+-/// instances row on KosmicKrisp, each at every version, and the drawless resolve row on
+-/// Qualcomm's from [`QUALCOMM_512_842_3`].
++/// raster-order writes, input attachment reads, and capture-replay rows on Qualcomm's and the
++/// indirect patch instances row on KosmicKrisp, each at every version, and the drawless resolve
++/// row on Qualcomm's from [`QUALCOMM_512_842_3`].
+ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+     match driver {
+         vk::DriverId::NVIDIA_PROPRIETARY => &[DriverBug::CaptureReplay],
+@@ -99,10 +99,12 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+             DriverBug::RasterOrderWrites,
+             DriverBug::InputAttachmentReads,
+             DriverBug::DrawlessResolve,
++            DriverBug::CaptureReplay,
+         ],
+         vk::DriverId::QUALCOMM_PROPRIETARY => &[
+             DriverBug::RasterOrderWrites,
+             DriverBug::InputAttachmentReads,
++            DriverBug::CaptureReplay,
+         ],
+         MESA_KOSMICKRISP => &[DriverBug::IndirectPatchInstances],
+         vk::DriverId::MESA_PANVK => &[DriverBug::OptimalColorAfbc],
+@@ -296,7 +298,8 @@ fn mali_optimal_color_afbc_bug_range() {
+         applying_to(vk::DriverId::QUALCOMM_PROPRIETARY, 0x0c40_1000, b""),
+         vec![
+             DriverBug::RasterOrderWrites,
+-            DriverBug::InputAttachmentReads
++            DriverBug::InputAttachmentReads,
++            DriverBug::CaptureReplay,
+         ]
+     );
+ }
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 361fd834a2979ed9b5b246f4876381ff7a59f36f..d3d1f723ec936d64182b29c07af26ac0e53003be 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2713;
++pub const RUNTIME_VERSION: u32 = 2714;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

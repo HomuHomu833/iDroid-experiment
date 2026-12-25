@@ -14,6 +14,11 @@ class ParseTest(unittest.TestCase):
     def test_each_command_becomes_the_action_it_names(self):
         self.assertEqual(panel.parse(["shot", "out.png"]), [("shot", "out.png")])
         self.assertEqual(panel.parse(["tap", "0.5", "0.25"]), [("tap", 0.5, 0.25)])
+        self.assertEqual(panel.parse(["hold", "0.5", "0.25"]), [("hold", 0.5, 0.25, 0.6)])
+        self.assertEqual(panel.parse(["hold", "0.5", "0.25", "1.2"]),
+                         [("hold", 0.5, 0.25, 1.2)])
+        self.assertEqual(panel.parse(["hold", "0.5", "0.25", "shot", "menu.png"]),
+                         [("hold", 0.5, 0.25, 0.6), ("shot", "menu.png")])
         self.assertEqual(panel.parse(["swipe", "0.5", "0.98", "0.5", "0.4"]),
                          [("swipe", 0.5, 0.98, 0.5, 0.4, 0.3)])
         self.assertEqual(panel.parse(["swipe", "0.5", "0.98", "0.5", "0.4", "0.2"]),
@@ -30,6 +35,7 @@ class ParseTest(unittest.TestCase):
 
     def test_a_position_off_the_panel_is_refused(self):
         for argv in (["tap", "2", "0.5"], ["tap", "-0.1", "0.5"],
+                     ["hold", "2", "0.5"], ["hold", "0.5", "-0.1"],
                      ["swipe", "0", "0", "1.2", "1"], ["tap", "nan", "0.5"]):
             with self.subTest(argv=argv):
                 with self.assertRaises(SystemExit) as caught:
@@ -37,7 +43,10 @@ class ParseTest(unittest.TestCase):
                 self.assertEqual(caught.exception.code, panel.__doc__)
 
     def test_a_duration_that_cannot_run_is_refused(self):
-        for argv in (["swipe", "0", "0", "1", "1", "0"],
+        for argv in (["hold", "0.5", "0.5", "0"],
+                     ["hold", "0.5", "0.5", "-1"],
+                     ["hold", "0.5", "0.5", "1.2.3"],
+                     ["swipe", "0", "0", "1", "1", "0"],
                      ["swipe", "0", "0", "1", "1", "-1"],
                      ["sleep", "-1"], ["sleep", "nan"],
                      ["watch", "/tmp", "1.2.3"], ["watch", "/nonexistent-idroid-dir", "1.2.3"]):
@@ -57,6 +66,8 @@ class ParseTest(unittest.TestCase):
 
     def test_a_command_line_that_cannot_run_never_opens_the_link(self):
         for argv in (["tap"], ["tap", "0.5"], ["tap", "x", "0.5"], ["tap", "2", "0.5"],
+                     ["hold"], ["hold", "0.5"], ["hold", "0.5", "0.5", "abc"],
+                     ["hold", "0.5", "0.5", "0"], ["hold", "0.5", "0.5", "-1"],
                      ["swipe", "0", "0", "1"], ["swipe", "0", "0", "1", "1", "abc"],
                      ["swipe", "0", "0", "1", "1", "0"], ["key", "nope"], ["key"],
                      ["crown"], ["watch"], ["watch", "/nonexistent-idroid-dir"],

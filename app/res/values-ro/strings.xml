@@ -174,7 +174,7 @@
     <string name="share_failed">Nu se poate încărca iDroid Assistant</string>
     <string name="ipa_no_picker">Nu este disponibil niciun selector de fișiere.</string>
     <string name="ipa_invalid_selection">Nu se poate citi selecția. Alege un fișier IPA local.</string>
-    <string name="ipa_target">Instalează în iOS</string>
+    <string name="ipa_target">Instalează IPA cu iDroid</string>
     <string name="ipa_not_ipa">Selectează un fișier IPA sau TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s nu este un fișier IPA (nu este o arhivă ZIP).</string>
     <string name="ipa_no_payload">%1$s nu conține nicio aplicație (lipsește folderul Payload).</string>

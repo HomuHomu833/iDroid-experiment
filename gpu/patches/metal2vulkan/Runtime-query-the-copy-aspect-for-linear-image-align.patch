@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TeslaZY <TeslaZY@outlook.com>
+Date: Tue, 22 Dec 2026 10:27:11 +0800
+Subject: [PATCH] Runtime: query the copy aspect for linear image alignment
+
+The alignment probe visits depth and stencil formats too. Use the same single aspect as the row-size calculation, before making any image. The all-format alignment test hits VUIDs 04462 and 04463 on Android without this change.
+
+Upstream-Status: Pending
+Signed-off-by: TeslaZY <TeslaZY@outlook.com>
+---
+ crates/metal2vulkan-runtime/src/texture.rs | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index e24901956e87c93626c95bff478f965795ce5121..1e0f799dc3b799ab7c7b94e31e38b9bd534b2534 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -5008,6 +5008,9 @@ fn linear_layout(
+     shape: &Shape,
+     plan: &Plan,
+ ) -> Option<(vk::SubresourceLayout, vk::MemoryRequirements)> {
++    // The alignment probe also visits depth and stencil formats. Query the one
++    // aspect whose texel size is used for the row (VUIDs 04462 and 04463).
++    let aspect_mask = plan.unit?.aspect;
+     let max = linear_extent(core, shape, plan, None)?;
+     if d.width > max.width || d.height > max.height {
+         return None;
+@@ -5020,15 +5023,15 @@ fn linear_layout(
+     let device = &core.device;
+     // SAFETY: the device is live, and makes a linear image of the format, usage and extent.
+     let image = unsafe { device.create_image(&info, None) }.ok()?;
+-    let color = vk::ImageSubresource {
+-        aspect_mask: vk::ImageAspectFlags::COLOR,
++    let sub = vk::ImageSubresource {
++        aspect_mask,
+         mip_level: 0,
+         array_layer: 0,
+     };
+-    // SAFETY: the image is the device's, linear, of one level and layer of a color format; it is
+-    // destroyed once read, never bound.
++    // SAFETY: the image is linear, of one level and layer. The copy unit selects
++    // one aspect of its format. Destroy the image once read, never bound.
+     let (layout, requirements) = unsafe {
+-        let layout = device.get_image_subresource_layout(image, color);
++        let layout = device.get_image_subresource_layout(image, sub);
+         let requirements = device.get_image_memory_requirements(image);
+         device.destroy_image(image, None);
+         (layout, requirements)

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <!-- Android 12's splash screen: black with no icon. The boot animation that follows
          begins on black (PanelView), so the two read as one. -->

@@ -539,9 +539,11 @@ final class WifiLink {
         byte[] ssidBytes = FALLBACK_SSID;
         byte[] bssidBytes = FALLBACK_BSSID;
 
-        // A system-wide query could return an unrelated default network.
-        WifiInfo info = display == null ? currentWifiInfo(caps)
-                : caps.getTransportInfo() instanceof WifiInfo ? (WifiInfo) caps.getTransportInfo() : null;
+        // A system-wide query could return an unrelated default network or stale
+        // scanning/disconnected WifiInfo (e.g. 00:00:00:00:00:00) when unassociated.
+        WifiInfo info = !associated ? null
+                : (display == null ? currentWifiInfo(caps)
+                : (caps.getTransportInfo() instanceof WifiInfo ? (WifiInfo) caps.getTransportInfo() : null));
         if (info != null) {
             int r = info.getRssi();
             if (r > -120 && r < 0) rssi = r;
@@ -612,7 +614,7 @@ final class WifiLink {
         byte[] ssidField = new byte[32];
         if (slen > 0) System.arraycopy(ssidBytes, 0, ssidField, 0, slen);
         b.put(ssidField);
-        b.put(bssidBytes, 0, 6);
+        b.put(associated ? bssidBytes : new byte[6], 0, 6);
         b.put(associated ? security : SEC_UNKNOWN);
         b.put((byte) 0);  // reserved0
         if (display != null) {

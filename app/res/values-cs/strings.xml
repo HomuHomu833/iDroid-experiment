@@ -174,7 +174,7 @@
     <string name="share_failed">Nelze načíst iDroid Assistant</string>
     <string name="ipa_no_picker">Není k dispozici žádný výběr souborů.</string>
     <string name="ipa_invalid_selection">Výběr nelze přečíst. Vyberte místní soubor IPA.</string>
-    <string name="ipa_target">Instalovat v iOS</string>
+    <string name="ipa_target">Instalovat IPA přes iDroid</string>
     <string name="ipa_not_ipa">Vyberte soubor IPA nebo TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s není soubor IPA (není to archiv ZIP).</string>
     <string name="ipa_no_payload">%1$s neobsahuje žádnou aplikaci (chybí složka Payload).</string>
@@ -430,4 +430,10 @@
     <string name="settings_priv_status_shizuku_root">Aktivní (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Aktivní (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · Klepnutím připojíte nebo změníte režim</string>
+    <string name="media_next">Další</string>
+    <string name="media_pause">Pozastavit</string>
+    <string name="media_play">Přehrát</string>
+    <string name="media_previous">Předchozí</string>
+    <string name="settings_background_audio">Přehrávat na pozadí</string>
+    <string name="settings_background_audio_detail">iOS pokračuje v přehrávání po opuštění iDroidu nebo zamčení obrazovky s ovládáním v oznámení a na sluchátkách.</string>
 </resources>

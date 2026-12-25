@@ -56,6 +56,8 @@ var (
 	fcsRetryDelay = 500 * time.Millisecond
 )
 
+const maxFCSKeyBytes = 1 << 20
+
 func fetchFCSKey(keyURL string) ([]byte, error) {
 	// Try the system default (dual-stack) first, then fall back to IPv4 when a broken
 	// IPv6 path resets the connection after TCP connect (which Go's Happy Eyeballs does
@@ -90,15 +92,20 @@ func fetchFCSKey(keyURL string) ([]byte, error) {
 			lastErr = fmt.Errorf("failed to connect to fcs-key URL: %w", err)
 			continue
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		tr.CloseIdleConnections()
 		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			tr.CloseIdleConnections()
 			lastErr = fmt.Errorf("failed to connect to fcs-key URL: %s", resp.Status)
 			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 				continue
 			}
 			return nil, lastErr
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxFCSKeyBytes+1))
+		resp.Body.Close()
+		tr.CloseIdleConnections()
+		if len(body) > maxFCSKeyBytes {
+			return nil, fmt.Errorf("fcs-key response exceeds %d bytes", maxFCSKeyBytes)
 		}
 		if readErr != nil {
 			lastErr = fmt.Errorf("failed to read fcs-key URL: %w", readErr)
@@ -226,7 +233,7 @@ func ReadMetadata(source io.ReaderAt, size int64) (Metadata, error) {
 	}
 
 	if string(hdr.Magic[:]) != "AEA1" {
-		return nil, fmt.Errorf("invalid AEA header: found '%s' expected 'AEA1'", string(hdr.Magic[:]))
+		return nil, fmt.Errorf("invalid AEA header: found %q expected 'AEA1'", string(hdr.Magic[:]))
 	}
 
 	if hdr.AuthDataLength > maxMetadataSize {
@@ -260,7 +267,18 @@ func ReadMetadata(source io.ReaderAt, size int64) (Metadata, error) {
 		if !found {
 			return nil, fmt.Errorf("invalid AEA metadata entry: missing key separator")
 		}
-		metadata[string(k)] = v
+		if len(k) == 0 {
+			return nil, fmt.Errorf("invalid AEA metadata entry: empty key")
+		}
+		key := string(k)
+		if _, exists := metadata[key]; exists {
+			const maxKeyPreview = 64
+			if len(key) > maxKeyPreview {
+				return nil, fmt.Errorf("invalid AEA metadata entry: duplicate key %q... (%d bytes)", key[:maxKeyPreview], len(key))
+			}
+			return nil, fmt.Errorf("invalid AEA metadata entry: duplicate key %q", key)
+		}
+		metadata[key] = v
 	}
 
 	return metadata, nil

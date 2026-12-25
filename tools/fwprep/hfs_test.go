@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	apfs "github.com/blacktop/go-apfs"
@@ -177,6 +178,30 @@ func TestHFSNeedCountsLinks(t *testing.T) {
 	}
 }
 
+// 40 folders, each with two hard links to the next: no walk of 2^40 entries, and no extraction.
+func TestHFSNeedBoundsNestedLinks(t *testing.T) {
+	u := &hfsUnpack{children: map[uint32][]*hfsEntry{}, dirs: map[uint32]*hfsEntry{}}
+	for i := uint32(0); i < 40; i++ {
+		id := 100 + i
+		if i == 0 {
+			id = hfsRootID
+		}
+		u.dirs[i] = &hfsEntry{id: id, folder: true}
+		u.children[id] = []*hfsEntry{{name: "a", kind: "fdrpMACS", special: i + 1}, {name: "b", kind: "fdrpMACS", special: i + 1}}
+	}
+	need := make(chan int64, 1)
+	go func() { need <- u.need(nil) }()
+	select {
+	case n := <-need:
+		// Refused even where the host does not tell its free space.
+		if err := checkSpace(filepath.Join(t.TempDir(), "none", "out"), n); err == nil {
+			t.Errorf("%d bytes accepted", n)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("still walking after a minute")
+	}
+}
+
 // An APFS file's every name counts its contents on the host (extract's linkOrCopy copies the
 // file where Android refuses the hard link), but only once in the volume's own space.
 func TestAPFSNeedCountsLinks(t *testing.T) {
@@ -194,6 +219,22 @@ func TestAPFSNeedCountsLinks(t *testing.T) {
 	wantNeed, wantUsed := int64(5*4096+3*(1<<20)+4096), int64(5*4096+(1<<20)+4096)
 	if need, used, err := apfsNeed(v, 2); err != nil || need != wantNeed || used != wantUsed {
 		t.Errorf("need %d, used %d, %v; want %d, %d", need, used, err, wantNeed, wantUsed)
+	}
+}
+
+// Sizes whose sum is over 2^63 do not wrap into one that fits.
+func TestAPFSNeedDoesNotWrap(t *testing.T) {
+	v := testVolume{dirs: map[uint64][]apfs.Entry{}, files: map[uint64]*apfs.File{}}
+	for id := uint64(3); id < 7; id++ {
+		v.dirs[2] = append(v.dirs[2], apfs.Entry{Name: string(rune('a' + id)), ID: id, Type: uint16(types.DT_REG)})
+		v.files[id] = &apfs.File{Size: 1 << 62}
+	}
+	need, _, err := apfsNeed(v, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSpace(filepath.Join(t.TempDir(), "out"), need); err == nil {
+		t.Errorf("4 files of 2^62 bytes: %d bytes accepted", need)
 	}
 }
 
@@ -676,5 +717,63 @@ func TestHFSExtractPreventsCyclesAndSymlinkEscapes(t *testing.T) {
 	u.children[21] = []*hfsEntry{{id: 20, parent: 21, name: "dirA", folder: true}}
 	if got := u.need(map[string]bool{}); got != 12288 {
 		t.Fatalf("cyclic need() = %d; want 12288", got)
+	}
+}
+
+// A file hard link whose inode is a folder is left out, as one to nothing is.
+func TestHFSFileLinkToFolder(t *testing.T) {
+	be := binary.BigEndian
+	const block, node = 512, 4096
+	disk := make([]byte, 4*block+2*node)
+	hdr := disk[1024:]
+	copy(hdr, "H+")
+	be.PutUint32(hdr[40:], block)
+	be.PutUint32(hdr[44:], uint32(len(disk)/block))
+	be.PutUint64(hdr[272:], 2*node) // the catalog: a header node and a leaf
+	be.PutUint32(hdr[272+16:], 4)
+	be.PutUint32(hdr[272+20:], 2*node/block)
+	head, leaf := disk[4*block:], disk[4*block+node:]
+	be.PutUint32(head[24:], 1)
+	be.PutUint16(head[32:], node)
+	be.PutUint32(head[36:], 2)
+	leaf[8] = 0xff
+	at := 14
+	for i, r := range []struct {
+		parent, id uint32
+		name, kind string
+	}{
+		{hfsRootID, 16, "\x00\x00\x00\x00HFS+ Private Data", ""},
+		{16, 17, "iNode5", ""},
+		{hfsRootID, 18, "link", "hlnkhfs+"},
+	} {
+		units := utf16BE(r.name)
+		be.PutUint16(leaf[10:], uint16(i+1))
+		be.PutUint16(leaf[node-2*(i+1):], uint16(at))
+		be.PutUint16(leaf[at:], uint16(6+len(units)))
+		be.PutUint32(leaf[at+2:], r.parent)
+		be.PutUint16(leaf[at+6:], uint16(len(units)/2))
+		copy(leaf[at+8:], units)
+		data := leaf[at+8+len(units):]
+		data[1] = 1 // a folder
+		at += 8 + len(units) + 88
+		if r.kind != "" {
+			data[1] = 2
+			be.PutUint32(data[44:], 5) // the link's inode number
+			at += 248 - 88
+		}
+		be.PutUint32(data[8:], r.id)
+		copy(data[48:], r.kind)
+		be.PutUint16(leaf[node-2*(i+2):], uint16(at))
+	}
+	v, err := openHFS(bytes.NewReader(disk), int64(len(disk)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "out")
+	if err := v.extract(dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
+		t.Errorf("unpacked %v, %v", entries, err)
 	}
 }

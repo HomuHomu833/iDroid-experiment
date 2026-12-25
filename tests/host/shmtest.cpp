@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host test of shm::alloc, shm::alloc_raw, and punched-hole large-block reuse.
+// Host test of shm::alloc, shm::alloc_raw, and punched-hole large-block reuse, and of a fork while
+// another thread waits for an shm::Lock.
 //   scripts/test-host.sh
+#include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
@@ -86,8 +91,50 @@ static void check_tail_non_resident(const void* p, size_t n, const char* what) {
   check(count_resident_pages(reinterpret_cast<void*>(page1), tail_len, page) == 0, what);
 }
 
+// The first thread of a process that waits for a lock must not leave the lock unusable in a child
+// forked meanwhile: it once measured the counter's rate there, for 20 ms, under the guard of a
+// function-local static, and the child's own first wait never ended. Runs before any other lock use.
+struct ForkWait {
+  shm::Lock lock;
+  std::atomic<int> child_runs{0};
+};
+
+static void* wait_for_lock(void* arg) {
+  shm::Hold hold(static_cast<ForkWait*>(arg)->lock);
+  return nullptr;
+}
+
+static void test_fork_beside_waiter() {
+  auto* s = shm::make<ForkWait>();
+  s->lock.lock();
+  pthread_t waiter;
+  check(pthread_create(&waiter, nullptr, wait_for_lock, s) == 0, "start a thread that waits");
+  usleep(5000);  // into its first wait, and into the 20 ms a measurement would take
+  const pid_t child = fork();
+  if (child == 0) {
+    shm::reset_after_fork();
+    s->child_runs.store(1);
+    shm::Hold hold(s->lock);  // the parent still has it: this waits too
+    _exit(0);
+  }
+  while (!s->child_runs.load()) usleep(1000);
+  usleep(50000);
+  s->lock.unlock();
+  pthread_join(waiter, nullptr);
+  int st = 0;
+  pid_t done = 0;
+  for (int i = 0; i < 300 && (done = waitpid(child, &st, WNOHANG)) == 0; ++i) usleep(10000);
+  if (done == 0) {
+    kill(child, SIGKILL);
+    waitpid(child, &st, 0);
+  }
+  check(done == child && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+        "a child forked beside a waiting thread gets the lock");
+}
+
 int main() {
   shm::init();
+  test_fork_beside_waiter();
 
   // 1. Small/medium reused blocks zero all requested bytes after dirty free (via alloc & alloc_raw).
   for (size_t n : {size_t{1}, size_t{17}, size_t{4096}, size_t{65536}, size_t{524288}}) {

@@ -328,17 +328,18 @@ func (e *extractor) dir(r volumeReader, id uint64, dest, rel string, stop <-chan
 	return e.dirWalk(r, id, dest, rel, stop, map[uint64]bool{}, 0)
 }
 
-func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}, onPath map[uint64]bool, depth int) error {
+func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}, walked map[uint64]bool, depth int) error {
 	select {
 	case <-stop:
 		return nil // a worker failed: extract reports its error
 	default:
 	}
-	if depth > 256 || onPath[id] {
-		return fmt.Errorf("%s: APFS directory cycle or excessive depth", rel)
+	// APFS has no hard links to directories. One met again is in itself, or in two places,
+	// which a few dozen of them can make into more than any host has room for.
+	if depth > 256 || walked[id] {
+		return fmt.Errorf("%s: APFS directory in a cycle or in two places, or too deep", rel)
 	}
-	onPath[id] = true
-	defer delete(onPath, id)
+	walked[id] = true
 	entries, err := r.ReadDirID(id)
 	if err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
@@ -374,7 +375,7 @@ func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-
 		path := filepath.Join(dest, ent.Name)
 		switch ent.Type {
 		case uint16(types.DT_DIR):
-			if err := e.dirWalk(r, ent.ID, path, childRel, stop, onPath, depth+1); err != nil {
+			if err := e.dirWalk(r, ent.ID, path, childRel, stop, walked, depth+1); err != nil {
 				return err
 			}
 		case uint16(types.DT_LNK):

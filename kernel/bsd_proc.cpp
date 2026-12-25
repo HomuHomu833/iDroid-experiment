@@ -37,6 +37,7 @@
 #include "path.h"
 #include "pidfd.h"
 #include "systm.h"
+#include "proc_stat_parse.h"
 #include "trap.h"
 #include "tcp_endpoints.h"
 #include "signals.h"
@@ -60,39 +61,6 @@ const char* exe_name(const char* path) {
 }
 
 time_t g_start = time(nullptr);
-
-bool next_stat_tok(const char*& p, const char* e, const char** s_out, const char** e_out) {
-  while (p < e && (*p == ' ' || *p == '\t')) ++p;
-  if (p >= e || *p == '\n' || *p == '\r') return false;
-  *s_out = p;
-  while (p < e && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') ++p;
-  *e_out = p;
-  return true;
-}
-
-bool parse_u64_tok(const char* s, const char* e, uint64_t* out) {
-  if (s >= e) return false;
-  uint64_t v = 0;
-  for (; s < e; ++s) {
-    if (*s < '0' || *s > '9') return false;
-    v = v * 10 + static_cast<uint64_t>(*s - '0');
-  }
-  *out = v;
-  return true;
-}
-
-bool parse_i64_tok(const char* s, const char* e, int64_t* out) {
-  if (s >= e) return false;
-  bool neg = false;
-  if (*s == '-') {
-    neg = true;
-    ++s;
-  }
-  uint64_t v = 0;
-  if (!parse_u64_tok(s, e, &v)) return false;
-  *out = neg ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
-  return true;
-}
 
 }  // namespace
 
@@ -121,30 +89,30 @@ void task_counters(int hp, uint8_t (&b)[96], bool want_vsize) {
   const char* lim = line + nr;
   for (int field = 3; field <= 24; ++field) {
     const char *ts = nullptr, *te = nullptr;
-    if (!next_stat_tok(p, lim, &ts, &te)) return;
+    if (!proc_stat::next_stat_tok(p, lim, &ts, &te)) return;
     switch (field) {
-      case 10: if (!parse_u64_tok(ts, te, &minor)) return; break;
-      case 12: if (!parse_u64_tok(ts, te, &major)) return; break;
-      case 14: if (!parse_u64_tok(ts, te, &user)) return; break;
-      case 15: if (!parse_u64_tok(ts, te, &system)) return; break;
+      case 10: if (!proc_stat::parse_u64_tok(ts, te, &minor)) return; break;
+      case 12: if (!proc_stat::parse_u64_tok(ts, te, &major)) return; break;
+      case 14: if (!proc_stat::parse_u64_tok(ts, te, &user)) return; break;
+      case 15: if (!proc_stat::parse_u64_tok(ts, te, &system)) return; break;
       case 20: {
         int64_t t = 0;
-        if (!parse_i64_tok(ts, te, &t)) return;
-        threads = static_cast<int>(t);
+        if (!proc_stat::parse_i64_tok(ts, te, &t)) return;
+        threads = proc_stat::clamp_thread_count(t);
         break;
       }
-      case 23: if (!parse_u64_tok(ts, te, &size)) return; break;
-      case 24: if (!parse_i64_tok(ts, te, &pages)) return; break;
+      case 23: if (!proc_stat::parse_u64_tok(ts, te, &size)) return; break;
+      case 24: if (!proc_stat::parse_i64_tok(ts, te, &pages)) return; break;
       default: break;
     }
   }
-  if (pages < 0) pages = 0;
-  if (threads < 0) threads = 0;
   const uint64_t hz = static_cast<uint64_t>(clk_tck);
   const uint64_t freq = commpage::frequency();
-  uint64_t rsz = static_cast<uint64_t>(pages) * static_cast<uint64_t>(page_size);
+  uint64_t rsz = proc_stat::pages_to_bytes(pages, static_cast<uint64_t>(page_size));
   uint64_t gv = want_vsize ? proc::guest_vsize(hp) : 0;
-  uint64_t values[] = {gv ? gv : rsz, rsz, user * freq / hz, system * freq / hz};
+  uint64_t values[] = {gv ? gv : rsz, rsz,
+                       proc_stat::ticks_to_counter(user, freq, hz),
+                       proc_stat::ticks_to_counter(system, freq, hz)};
   memcpy(b, values, sizeof values);
   uint32_t faults[] = {static_cast<uint32_t>(minor + major), static_cast<uint32_t>(major)};
   memcpy(b + 52, faults, sizeof faults);
