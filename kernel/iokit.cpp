@@ -853,6 +853,8 @@ void add_virtual_services() {
                   {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")},
                   {"IOGLESDefaultUseMetal", flag(true)},
                   {"model", str("GPU")}};
+  // A Mac's AGX names its OpenGL renderer too; without it CGL has no accelerated pixel format.
+  if (identity::mac()) n.props.dict.emplace_back("IOGLBundleName", str("AppleMetalOpenGLRenderer"));
   n.id = ++top;
   n.planes = 1;
   n.props.t = Value::kDict;
