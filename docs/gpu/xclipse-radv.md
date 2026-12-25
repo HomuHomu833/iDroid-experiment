@@ -22,9 +22,11 @@ runs on the phone's GPU with no Metal between. It opens `/dev/dri/renderD*` itse
 passes to the host (`drm_ioctl` in `kernel/bsd.cpp`: Darwin's request numbers to Linux's, and a
 wait's end from the guest's clock to the host's). A finished frame is copied through memory into the
 window's `CAMetalLayer`. `scripts/build-native-mac.sh` (the "Native macOS drivers" workflow) builds
-`libvulkan_radeon.dylib` and its ICD file; the app does not install them yet.
+`libvulkan_radeon.dylib` and its ICD file, and the APK carries them. With RADV chosen in Settings, GPU
+Driver, the app puts them in macOS's `/usr/local/lib/idroid` and names them to every program there
+(`VK_DRIVER_FILES`, which the Vulkan loader reads); with any other choice programs find MoltenVK as before.
 
-Checked on a Galaxy S25 FE, outside a booted macOS: a buffer filled, an image cleared and read back,
+Checked on a Galaxy S25 FE: `vulkaninfo` and `vkcube` of Homebrew's vulkan-tools in a booted macOS; a buffer filled, an image cleared and read back,
 and 30 frames of a 256 by 192 swapchain found in the layer's textures, about 8 ms each. A program that
 carries MoltenVK does not use the Vulkan loader and stays on Metal.
 

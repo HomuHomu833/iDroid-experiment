@@ -2,9 +2,10 @@
 
 # Vulkan straight to the phone's GPU for programs in iDroid's macOS: Mesa's RADV for Samsung's
 # Xclipse, built for macOS (scripts/build-native-mac.sh). It opens the phone's DRM node itself
-# (kernel/bsd.cpp, drm_ioctl), with no Metal between. Not in the app yet.
+# (kernel/bsd.cpp, drm_ioctl), with no Metal between. By hand to try a change, and from apk.yml.
 name: Native macOS drivers
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       patch:
@@ -41,3 +42,4 @@ jobs:
           name: native-mac
           path: build/native-mac/dist
           retention-days: 7
+          if-no-files-found: error

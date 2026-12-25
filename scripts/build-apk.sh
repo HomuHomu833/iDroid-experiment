@@ -227,6 +227,14 @@ if [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; t
 else
   echo "build-apk.sh: no build/guest-audio-mac: macOS will have no sound device"
 fi
+# RADV built for macOS (scripts/build-native-mac.sh), its notices those of Android's (above).
+if [ -f build/native-mac/dist/libvulkan_radeon.dylib ]; then
+  mkdir -p "$O/assets/vulkan-mac"
+  cp build/native-mac/dist/libvulkan_radeon.dylib build/native-mac/dist/radeon_icd.json "$O/assets/vulkan-mac/"
+  (cd "$O" && zip -q -r base.apk assets/vulkan-mac)
+else
+  echo "build-apk.sh: no build/native-mac: macOS will have Vulkan through Metal alone"
+fi
 # GuestFiles installs the bundled daemons in /usr/libexec and registers their jobs.
 mkdir -p "$O/assets/daemons"
 for daemon in build/guest-installer/idroid-installd build/guest-installer/idroid-pkgclient \

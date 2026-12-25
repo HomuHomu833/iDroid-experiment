@@ -52,6 +52,8 @@ final class GuestFiles {
         if (device == Device.MAC) {
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
+            if (Gpu.DriverMode.current(c) == Gpu.DriverMode.RADV)
+                copyCached(c, "assets/vulkan-mac/", new File(root, Gpu.MAC_VULKAN));
             daemonJobs(c, root, false, null, null);
             timeZone(root, device);
             registry(c, root);
