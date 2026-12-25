@@ -16,6 +16,7 @@ if [ ! -f "$OUT/gl/build.ninja" ]; then
         -Dllvm=disabled -Damd-use-llvm=false -Dzstd=disabled -Dlmsensors=disabled -Dperfetto=false \
         -Dvalgrind=disabled -Dlibunwind=disabled -Dvideo-codecs= -Dbuild-tests=false -Dunversion-libgallium=true \
         -Dallow-fallback-for=libdrm,perfetto --force-fallback-for=expat,libdrm,zlib \
+        -Dlibdrm:tests=false -Dlibdrm:nouveau=disabled \
         -Dlibdrm:default_library=static -Dexpat:default_library=static -Dzlib:default_library=static \
         "-Dc_args=[$ARGS]" "-Dcpp_args=[$ARGS]" "-Dobjc_args=[$ARGS]"
 fi
