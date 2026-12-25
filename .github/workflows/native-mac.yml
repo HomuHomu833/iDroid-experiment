@@ -12,17 +12,14 @@ on:
         default: ""
 permissions:
   contents: read
-env:
-  XCODE_VERSION: "27.2"
 jobs:
   radv:
-    runs-on: xcode-27
+    runs-on: macos-26  # any Xcode does: nothing of the newest SDK is used
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - name: Tools
         run: |
-          echo "DEVELOPER_DIR=/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer" >> "$GITHUB_ENV"
           brew install -q glslang bison ninja 2>&1 | tail -3
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" -q install meson mako packaging pyyaml
