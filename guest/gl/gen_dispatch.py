@@ -26,7 +26,6 @@ for name, entry in re.findall(r"#define\s+(gl\w+)\s*\([^)]*\)[\s\\]*[^#]*?disp\.
     names.setdefault(entry, []).append(name)
 
 
-
 def derived(entry):
     """The function of an entry CGLMacro.h leaves out (most since OpenGL 3): get_floati_v, glGetFloati_v."""
     entry = re.sub(r"_i$", "i", entry.replace("attribl", "attrib_l").replace("_lpointer", "_l_pointer"))
