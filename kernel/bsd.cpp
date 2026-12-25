@@ -633,7 +633,7 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
       // PTY master/slave: opening is what allocates or attaches the pair,
       // so it must not go through the O_PATH pin + /proc/self/fd reopen.
       !strcmp(name, "/dev/ptmx") || !strncmp(name, "/dev/pts/", 9) ||
-      !strncmp(name, "/dev/ttys", 9)) {
+      !strncmp(name, "/dev/ttys", 9) || !strncmp(name, "/dev/dri/", 9)) {
     bool may_block_fifo = false;
     if (__builtin_expect(threads::t_constrained_worker, 0) &&
         !(flags & (O_NONBLOCK | O_PATH | O_DIRECTORY)) &&
@@ -1357,6 +1357,21 @@ void* map_file(void* addr, size_t len, int prot, int flags, int fd, off_t off,
   return MAP_FAILED;
 }
 
+// The host's GPU, as its own drivers use it: a Linux DRM node (/dev/dri/renderD128 and on), which
+// an app may open on Android where the GPU's kernel driver is a DRM one. No Darwin has these; they
+// are for a Vulkan or OpenGL driver built for the guest, whose memory the host's kernel reads and
+// writes where the guest has it.
+bool is_drm(const struct stat& st) { return S_ISCHR(st.st_mode) && major(st.st_rdev) == 226; }
+
+// A request in Darwin's form (sys/ioccom.h: IOC_IN is the top bit, IOC_OUT the next, IOC_VOID
+// 1 << 29) is the same number in Linux's (asm-generic/ioctl.h), whose two top bits are the other
+// way round and which has no bit for "void".
+Sys drm_ioctl(int fd, uint32_t req, uint64_t arg) {
+  const uint32_t host_req = (req & 0x1fffffffu) | (req >> 31) << 30 | (req >> 30 & 1) << 31;
+  threads::BlockingGuard bg(true);  // a wait for the GPU, or a submission behind others
+  return host(ioctl(fd, host_req, arg));
+}
+
 Sys do_mmap(const uint64_t* a) {
   uint64_t addr = a[0], len = vm::round_up(a[1]);
   int prot = linux_prot(a[2]);
@@ -1401,7 +1416,12 @@ Sys do_mmap(const uint64_t* a) {
   const bool code = !anon && !(flags & d::MAP_SHARED_) && (prot & PROT_EXEC);
   const bool need_meta = !anon && !shared && off >= 0 && (code || host_page < vm::kPage);
   MapFileMeta meta{};
-  void* r = map_file(reinterpret_cast<void*>(addr), len, code ? prot | PROT_WRITE : prot, lflags,
+  // A GPU buffer is of the host's pages and is mapped at its own length or not at all; the rest of
+  // the guest's last page stays what was there (nothing, in a place just allocated).
+  uint64_t map_len = len;
+  if (struct stat st; !anon && host_page < vm::kPage && !fstat(fd, &st) && is_drm(st))
+    map_len = (a[1] + host_page - 1) & ~(host_page - 1);
+  void* r = map_file(reinterpret_cast<void*>(addr), map_len, code ? prot | PROT_WRITE : prot, lflags,
                      anon ? -1 : fd, anon ? 0 : off, need_meta ? &meta : nullptr);
   if (r == MAP_FAILED) {
     int e = errno;
@@ -5472,6 +5492,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       struct stat fd_stat{};
       const bool is_socket = fstat(fd, &fd_stat) == 0 && S_ISSOCK(fd_stat.st_mode);
+      if (((req >> 8) & 0xff) == 'd' && is_drm(fd_stat)) return drm_ioctl(fd, req, a[2]);
       // XNU's fseventsf_ioctl knows its own requests, beside FIOCLEX, FIONCLEX, FIONBIO and FIOASYNC.
       if (is_socket && ((req >> 8) & 0xff) != 'f' && fsevents::watcher(fd)) {
         const bool own = req == fsevents::kWantCompact || req == fsevents::kWantExtended ||
