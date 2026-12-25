@@ -30,6 +30,18 @@ Checked on a Galaxy S25 FE: `vulkaninfo` and `vkcube` of Homebrew's vulkan-tools
 and 30 frames of a 256 by 192 swapchain found in the layer's textures, about 8 ms each. A program that
 carries MoltenVK does not use the Vulkan loader and stays on Metal.
 
+OpenGL goes the same way through Mesa's radeonsi (`gpu/patches/radeonsi-xclipse/`, the
+[radeonsi-xclipse](https://github.com/JimVulkan/radeonsi-xclipse) fork with the Xclipse 940 added).
+macOS's `OpenGL.framework` loads the engine of every `GLEngine*.bundle` in its `Resources`, and an
+engine fills the table every OpenGL call goes through; `guest/gl` is one that fills it with Mesa's
+functions, so programs need not know. With RADV chosen the app puts it there in the place of Apple's,
+to which it hands every call where Mesa has no GPU, and in Apple's own programs (arm64e). With any
+other choice Apple's is put back. `IDROID_GL_LOG=1` says what becomes of windows.
+
+Checked on a Galaxy S25 FE in a booted macOS: OpenGL 4.6 through CGL, legacy and core, from two
+threads, and `glxgears` of XQuartz in its window. Not supported yet: drawing into pbuffers and a
+program's own memory; a texture made of an IOSurface is a copy; every frame is copied through memory.
+
 ## Building the Android driver
 
 Build the package with the prebuilt driver (its `vulkan.radeon.so`, renamed) and its notices:

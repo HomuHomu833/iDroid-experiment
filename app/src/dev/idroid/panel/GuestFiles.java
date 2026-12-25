@@ -52,8 +52,12 @@ final class GuestFiles {
         if (device == Device.MAC) {
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
-            if (Gpu.DriverMode.current(c) == Gpu.DriverMode.RADV)
-                copyCached(c, "assets/vulkan-mac/", new File(root, Gpu.MAC_VULKAN));
+            boolean radv = Gpu.DriverMode.current(c) == Gpu.DriverMode.RADV;
+            if (radv) copyCached(c, "assets/vulkan-mac/", new File(root, Gpu.MAC_DRIVERS));
+            File engine = new File(root, Gpu.MAC_GL_ENGINE);
+            engines(new File(root, Gpu.MAC_GL_ENGINES), radv
+                    && copyCached(c, "assets/opengl-mac/gl/", new File(root, Gpu.MAC_DRIVERS + "/gl")) > 0
+                    && copyCached(c, "assets/opengl-mac/engine/", engine) > 0);
             daemonJobs(c, root, false, null, null);
             timeZone(root, device);
             registry(c, root);
@@ -678,6 +682,25 @@ final class GuestFiles {
             Log.w(TAG, "cannot install tvOS idroid-installd", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * OpenGL.framework loads the engine of each GLEngine*.bundle in `dir`, and one alone may stand for
+     * Apple's: iDroid's, which hands on to it, or its own. That one's directory is empty (the engine is
+     * in the shared cache, which its path alone names), so it is only taken away and made again.
+     */
+    static void engines(File dir, boolean ours) {
+        File apples = new File(dir, "GLEngine.bundle"), idroids = new File(dir, "GLEngineIDroid.bundle");
+        if (ours) {
+            apples.delete();
+            return;
+        }
+        new File(idroids, "GLEngineIDroid").delete();
+        idroids.delete();
+        if (dir.isDirectory() && apples.mkdir()) {
+            apples.setReadable(true, false);
+            apples.setExecutable(true, false);
         }
     }
 

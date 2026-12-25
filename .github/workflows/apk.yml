@@ -63,6 +63,8 @@ jobs:
       hit: ${{ steps.kept.outputs.cache-hit }}
       vulkan-key: ${{ steps.key.outputs.vulkan }}
       vulkan-hit: ${{ steps.vulkan.outputs.cache-hit }}
+      opengl-key: ${{ steps.key.outputs.opengl }}
+      opengl-hit: ${{ steps.opengl.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v7
       # git's own list of those files (path, mode, content), so that a renamed source is another
@@ -79,6 +81,8 @@ jobs:
           VULKAN=$(git ls-files -s -- gpu/patches/radv-xclipse scripts/build-native-mac.sh .github/workflows/native-mac.yml
             grep '^radv-xclipse ' gpu/sources.lock)
           echo "vulkan=vulkan-mac-$(printf '%s\n' "$VULKAN" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          OPENGL=$(git ls-files -s -- gpu/patches/radeonsi-xclipse guest/gl scripts/build-native-mac-gl.sh .github/workflows/native-mac-gl.yml)
+          echo "opengl=opengl-mac-$(printf '%s\n' "$OPENGL" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: kept
         with:
@@ -91,12 +95,23 @@ jobs:
           path: build/native-mac/dist
           key: ${{ steps.key.outputs.vulkan }}
           lookup-only: true
+      - uses: actions/cache/restore@v6
+        id: opengl
+        with:
+          path: build/native-mac/dist-gl
+          key: ${{ steps.key.outputs.opengl }}
+          lookup-only: true
 
-  # macOS's own RADV, kept as what `ios` makes is, but by itself: its sources are others.
+  # macOS's own RADV and radeonsi, kept as what `ios` makes is, but each by itself: their sources
+  # are others.
   vulkan-mac:
     needs: ios-kept
     if: needs.ios-kept.outputs.vulkan-hit != 'true'
     uses: ./.github/workflows/native-mac.yml
+  opengl-mac:
+    needs: ios-kept
+    if: needs.ios-kept.outputs.opengl-hit != 'true'
+    uses: ./.github/workflows/native-mac-gl.yml
 
   ios:
     needs: ios-kept
@@ -157,12 +172,13 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: [ios-kept, ios, vulkan-mac]
+    needs: [ios-kept, ios, vulkan-mac, opengl-mac]
     # ios skipped is the kept parts found; without this a skipped need skips this.
     if: >-
       !cancelled() && needs.ios-kept.result == 'success'
       && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
       && (needs.vulkan-mac.result == 'success' || needs.vulkan-mac.result == 'skipped')
+      && (needs.opengl-mac.result == 'success' || needs.opengl-mac.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -218,6 +234,21 @@ jobs:
         with:
           path: build/native-mac/dist
           key: ${{ needs.ios-kept.outputs.vulkan-key }}
+      - uses: actions/cache/restore@v6
+        id: opengl
+        with:
+          path: build/native-mac/dist-gl
+          key: ${{ needs.ios-kept.outputs.opengl-key }}
+      - uses: actions/download-artifact@v8
+        if: steps.opengl.outputs.cache-hit != 'true'
+        with:
+          name: native-mac-gl
+          path: build/native-mac/dist-gl
+      - uses: actions/cache/save@v6
+        if: steps.opengl.outputs.cache-hit != 'true'
+        with:
+          path: build/native-mac/dist-gl
+          key: ${{ needs.ios-kept.outputs.opengl-key }}
 
       - name: Toolchains
         run: |
@@ -397,6 +428,8 @@ jobs:
           done
           unzip -p build/apk/idroid.apk assets/vulkan-mac/libvulkan_radeon.dylib |
             cmp - build/native-mac/dist/libvulkan_radeon.dylib
+          unzip -p build/apk/idroid.apk assets/opengl-mac/engine/GLEngineIDroid |
+            cmp - build/native-mac/dist-gl/GLEngineIDroid.bundle/GLEngineIDroid
           unzip -l build/apk/idroid.apk > build/apk-contents.txt
           for lib in libidroid_vulkan.so libvulkan_freedreno.so libvulkan_panfrost.so libvulkan_radeon.so; do
             grep -q "lib/arm64-v8a/$lib\$" build/apk-contents.txt ||

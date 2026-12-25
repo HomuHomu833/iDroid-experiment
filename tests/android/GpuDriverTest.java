@@ -466,23 +466,40 @@ public class GpuDriverTest {
             throw new AssertionError("vibrancy clamp for " + device + "/" + attempt.probe);
     }
 
-    /** macOS's own Vulkan driver is named only with RADV running, in macOS, where it is installed. */
-    private static void checkNativeVulkan(File home) throws Exception {
-        File root = new File(home, "mac-root"), dir = new File(root, Gpu.MAC_VULKAN);
+    /** macOS's own drivers are named only with RADV running, in macOS, where they are installed. */
+    private static void checkNativeDrivers(File home) throws Exception {
+        File root = new File(home, "mac-root"), dir = new File(root, Gpu.MAC_DRIVERS);
         Gpu.Attempt radv = new Gpu.Attempt(Gpu.Driver.RADV, false, false, Gpu.Probe.YES);
         Gpu.Attempt system = new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
         List<String> options = new java.util.ArrayList<>();
-        Gpu.addNativeVulkan(options, Device.MAC, radv, root);
+        Gpu.addNativeDrivers(options, Device.MAC, radv, root);
         if (!options.isEmpty()) throw new AssertionError("a driver that is not there: " + options);
         if (!dir.mkdirs() || !new File(dir, "radeon_icd.json").createNewFile()) throw new AssertionError(dir);
-        Gpu.addNativeVulkan(options, Device.MAC, system, root);
-        Gpu.addNativeVulkan(options, Device.PHONE, radv, root);
+        Gpu.addNativeDrivers(options, Device.MAC, system, root);
+        Gpu.addNativeDrivers(options, Device.PHONE, radv, root);
         if (!options.isEmpty()) throw new AssertionError("native Vulkan without RADV in macOS: " + options);
-        Gpu.addNativeVulkan(options, Device.MAC, radv, root);
+        Gpu.addNativeDrivers(options, Device.MAC, radv, root);
         if (!options.equals(Arrays.asList("--system-env", "VK_DRIVER_FILES=/usr/local/lib/idroid/radeon_icd.json")))
             throw new AssertionError("native Vulkan: " + options);
-        new File(dir, "radeon_icd.json").delete();
-        for (File f = dir; !f.equals(home); f = f.getParentFile()) f.delete();
+
+        File egl = new File(dir, "gl/libEGL.1.dylib"), engine = new File(root, Gpu.MAC_GL_ENGINE);
+        File engines = new File(root, Gpu.MAC_GL_ENGINES), apples = new File(engines, "GLEngine.bundle");
+        if (!egl.getParentFile().mkdirs() || !egl.createNewFile() || !apples.mkdirs()) throw new AssertionError(egl);
+        options.clear();
+        Gpu.addNativeDrivers(options, Device.MAC, radv, root);
+        if (options.size() != 2) throw new AssertionError("OpenGL without its engine: " + options);
+        if (!engine.mkdir() || !new File(engine, "GLEngineIDroid").createNewFile()) throw new AssertionError(engine);
+        GuestFiles.engines(engines, true);
+        options.clear();
+        Gpu.addNativeDrivers(options, Device.MAC, radv, root);
+        if (apples.exists() || !options.subList(2, 4).equals(Arrays.asList("--system-env",
+                "IDROID_GL_DRIVER=/usr/local/lib/idroid/gl/libEGL.1.dylib")))
+            throw new AssertionError("native OpenGL: " + options);
+        GuestFiles.engines(engines, false);
+        if (engine.exists() || !apples.isDirectory()) throw new AssertionError("Apple's engine is not back");
+        File[] made = {egl, new File(dir, "radeon_icd.json"), apples};
+        for (File m : made)
+            for (File f = m; !f.equals(home); f = f.getParentFile()) f.delete();
     }
 
     private static void checkHostIsolation(File log) throws Exception {
@@ -552,7 +569,7 @@ public class GpuDriverTest {
             checkDriverCache(home);
             checkAdapterCompositor(home, log);
             checkHostIsolation(log);
-            checkNativeVulkan(home);
+            checkNativeDrivers(home);
             checkDriverModeStamp(home, driver, log);
             String socket = Gpu.newSocket(false);
             List<String> expected = new java.util.ArrayList<>(Arrays.asList(

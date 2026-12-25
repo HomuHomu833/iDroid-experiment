@@ -286,7 +286,7 @@
     <string name="settings_gpu_driver_auto">Авто</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
-    <string name="settings_gpu_driver_radv">RADV</string>
+    <string name="settings_gpu_driver_radv">RADV + RadeonSI</string>
     <string name="settings_gpu_driver_system">Системный</string>
     <string name="settings_turnip_mode">Режим GPU Turnip</string>
     <string name="settings_turnip_detail">%1$s</string>

@@ -85,6 +85,10 @@ static long none(void) { return 0; }
 #include "dispatch.inc"
 
 static bool native(void) {
+#ifdef __arm64e__
+  // Apple's own programs, for which Mesa is not built: theirs is Apple's engine.
+  return false;
+#endif
   static bool ok;
   static dispatch_once_t once;
   dispatch_once(&once, ^{

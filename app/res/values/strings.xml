@@ -334,7 +334,7 @@
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
-    <string name="settings_gpu_driver_radv">RADV</string>
+    <string name="settings_gpu_driver_radv">RADV and RadeonSI</string>
     <string name="settings_gpu_driver_system">System</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_detail">%1$s</string>

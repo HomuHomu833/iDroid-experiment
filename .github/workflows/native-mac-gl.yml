@@ -2,10 +2,13 @@
 
 # OpenGL straight to the phone's GPU for programs in iDroid's macOS: Mesa's radeonsi for Samsung's
 # Xclipse, built for macOS, and the engine by which OpenGL.framework takes it (guest/gl). Both by
-# scripts/build-native-mac-gl.sh. In the making: by hand only. gpu/sources.lock names the fork when the
-# app carries this; until then its commit is here.
+# scripts/build-native-mac-gl.sh, for apk.yml and by hand to try a change.
+#
+# shortcut: the fork's commit is here and not in gpu/sources.lock, a change to which builds every kept
+# part of apk.yml anew, on Macs too; move it there with the next pin that changes that file.
 name: Native macOS OpenGL
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       patch:
@@ -18,7 +21,7 @@ permissions:
   contents: read
 jobs:
   radeonsi:
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -51,3 +54,4 @@ jobs:
           name: native-mac-gl
           path: build/native-mac/dist-gl
           retention-days: 7
+          if-no-files-found: error

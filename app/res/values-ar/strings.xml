@@ -303,7 +303,7 @@
     <string name="settings_gpu_driver">برنامج تشغيل معالج الرسوميات</string>
     <string name="settings_gpu_driver_auto">تلقائي</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
-    <string name="settings_gpu_driver_radv">RADV</string>
+    <string name="settings_gpu_driver_radv">RADV + RadeonSI</string>
     <string name="settings_gpu_driver_system">النظام</string>
     <string name="settings_turnip_mode">وضع Turnip لمعالج الرسوميات</string>
     <string name="settings_turnip_detail">%1$s</string>

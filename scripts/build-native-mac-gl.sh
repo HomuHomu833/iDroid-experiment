@@ -29,7 +29,7 @@ H=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/OpenGL.framewo
 python3 guest/gl/gen_dispatch.py "$H" "$OUT/dispatch.inc"
 E=$OUT/dist-gl/GLEngineIDroid.bundle
 mkdir -p "$E"
-xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 -O2 -Wall -Wno-deprecated-declarations -DGL_SILENCE_DEPRECATION \
+xcrun --sdk macosx clang -arch arm64 -arch arm64e -mmacosx-version-min=14.0 -O2 -Wall -Wno-deprecated-declarations -DGL_SILENCE_DEPRECATION \
     -fvisibility=hidden -bundle -I "$OUT" guest/gl/glengine.c -o "$E/GLEngineIDroid" \
     -framework CoreFoundation -framework IOKit -framework IOSurface
 [ $MESA = 0 ] || exit $MESA
@@ -40,4 +40,6 @@ otool -L "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib"
 install_name_tool -id @loader_path/libgallium_dri.dylib "$OUT/dist-gl/libgallium_dri.dylib"
 was=$(otool -L "$OUT/dist-gl/libEGL.1.dylib" | sed -n 's/^[[:space:]]*\([^ ]*libgallium_dri.dylib\) .*/\1/p')
 [ -z "$was" ] || install_name_tool -change "$was" @loader_path/libgallium_dri.dylib "$OUT/dist-gl/libEGL.1.dylib"
-codesign -f -s - "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib"
+codesign -f -s - "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib" "$E/GLEngineIDroid"
+lipo -info "$E/GLEngineIDroid"
+cat "$SRC/LICENSE" "$SRC/THIRD_PARTY_NOTICES.md" > "$OUT/dist-gl/NOTICE.txt"

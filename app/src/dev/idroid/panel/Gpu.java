@@ -824,20 +824,30 @@ final class Gpu {
                 "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
     }
 
-    /** Where macOS has RADV of its own (GuestFiles), which opens the GPU itself: no Metal between. */
-    static final String MAC_VULKAN = "usr/local/lib/idroid";
+    /**
+     * Where macOS has RADV and radeonsi of its own (GuestFiles), which open the GPU themselves: no Metal
+     * between. OpenGL.framework takes radeonsi through an engine beside Apple's (guest/gl).
+     */
+    static final String MAC_DRIVERS = "usr/local/lib/idroid";
+    static final String MAC_GL_ENGINES = "System/Library/Frameworks/OpenGL.framework/Versions/A/Resources/";
+    static final String MAC_GL_ENGINE = MAC_GL_ENGINES + "GLEngineIDroid.bundle";
 
-    /** macOS's Vulkan loader to that driver, where Settings names RADV and it runs here. Else to what is there, MoltenVK. */
-    static void addNativeVulkan(List<String> o, Device device, Attempt a, File root) {
-        String icd = MAC_VULKAN + "/radeon_icd.json";
-        if (device == Device.MAC && a.driver == Driver.RADV && new File(root, icd).isFile())
-            Collections.addAll(o, "--system-env", "VK_DRIVER_FILES=/" + icd);
+    /**
+     * macOS's programs to those drivers, where Settings names RADV and it runs here. Else they have what
+     * is there: MoltenVK and Apple's OpenGL.
+     */
+    static void addNativeDrivers(List<String> o, Device device, Attempt a, File root) {
+        if (device != Device.MAC || a.driver != Driver.RADV) return;
+        String icd = MAC_DRIVERS + "/radeon_icd.json", egl = MAC_DRIVERS + "/gl/libEGL.1.dylib";
+        if (new File(root, icd).isFile()) Collections.addAll(o, "--system-env", "VK_DRIVER_FILES=/" + icd);
+        if (new File(root, egl).isFile() && new File(root, MAC_GL_ENGINE).isDirectory())
+            Collections.addAll(o, "--system-env", "IDROID_GL_DRIVER=/" + egl);
     }
 
     private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {
         List<String> o = serviceOptions(home, socket, false, enableCamera);
         addRenderingEnvironment(o, device, a);
-        if (DriverMode.current(c) == DriverMode.RADV) addNativeVulkan(o, device, a, new File(home, "root"));
+        if (DriverMode.current(c) == DriverMode.RADV) addNativeDrivers(o, device, a, new File(home, "root"));
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
