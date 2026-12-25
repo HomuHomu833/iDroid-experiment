@@ -13,6 +13,49 @@ static void check(const char* what, int ok) {
   if (!ok) failures++;
 }
 
+typedef struct { double x, y, w, h; } Rect;
+
+// A window of its own, shown for 5 seconds: magenta where the drawing reaches the screen.
+static void in_a_window(void* gl, void* context) {
+  void* cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW);
+#define FROM(lib, name, ...) int (*name)(__VA_ARGS__) = (int (*)(__VA_ARGS__))dlsym(lib, #name)
+  FROM(cg, CGSMainConnectionID, void);
+  FROM(cg, CGSNewRegionWithRect, const Rect*, void**);
+  FROM(cg, CGSNewWindow, int, int, float, float, void*, int*);
+  FROM(cg, CGSOrderWindow, int, int, int, int);
+  FROM(cg, CGSAddSurface, int, int, int*);
+  FROM(cg, CGSSetSurfaceBounds, int, int, int, Rect);
+  FROM(cg, CGSOrderSurface, int, int, int, int, int);
+  FROM(gl, CGLSetSurface, void*, int, int, int);
+  FROM(gl, CGLFlushDrawable, void*);
+  FROM(gl, glBindFramebufferEXT, unsigned, unsigned);
+  FROM(gl, glClearColor, float, float, float, float);
+  FROM(gl, glClear, unsigned);
+  FROM(gl, glReadPixels, int, int, int, int, unsigned, unsigned, void*);
+  FROM(gl, sleep, unsigned);
+  const Rect r = {0, 0, 300, 200};
+  const int cid = CGSMainConnectionID();
+  int window = 0, surface = 0;
+  void* region = 0;
+  CGSNewRegionWithRect(&r, &region);
+  check("a window", CGSNewWindow(cid, 2, 100, 100, region, &window) == 0 && CGSAddSurface(cid, window, &surface) == 0 &&
+                        CGSSetSurfaceBounds(cid, window, surface, r) == 0 &&
+                        CGSOrderSurface(cid, window, surface, 1, 0) == 0 && CGSOrderWindow(cid, window, 1, 0) == 0);
+  const int e = CGLSetSurface(context, cid, window, surface);
+  printf("CGLSetSurface: %d\n", e);
+  check("the context takes the window's surface", e == 0);
+  glBindFramebufferEXT(0x8D40, 0);
+  uint8_t px[4] = {0};
+  for (int i = 0; i < 5; i++) {
+    glClearColor(1, 0, 1, 1);
+    glClear(0x4000);
+    glReadPixels(8, 8, 1, 1, 0x1908, 0x1401, px);
+    if (CGLFlushDrawable(context)) check("a frame is shown", 0);
+    sleep(1);
+  }
+  check("the window's pixels are drawn", px[0] == 255 && px[1] == 0 && px[2] == 255);
+}
+
 int main(void) {
   void* gl = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_NOW);
   if (!gl) return printf("no OpenGL.framework: not macOS\ndone\n"), 0;
@@ -78,6 +121,7 @@ int main(void) {
   glReadPixels(8, 8, 1, 1, 0x1908, 0x1401, px);
   printf("pixel %u %u %u %u, error %#x\n", px[0], px[1], px[2], px[3], glGetError());
   check("a clear reaches the pixels", px[0] == 255 && px[1] == 0 && px[2] == 255 && px[3] == 255);
+  in_a_window(gl, context);
   if (!failures) printf("done\n");
   return failures != 0;
 }

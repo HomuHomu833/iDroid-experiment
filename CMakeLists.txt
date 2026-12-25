@@ -60,6 +60,7 @@ add_executable(ikernel
   kernel/iosurface.cpp
   kernel/scaler.cpp
   kernel/gpu.cpp
+  kernel/gl_surface.cpp
   kernel/shm.cpp
   kernel/sandbox.cpp
   kernel/sem.cpp

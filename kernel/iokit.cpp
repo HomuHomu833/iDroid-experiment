@@ -43,6 +43,7 @@
 #include "frame_pace.h"
 #include "frame_phase.h"
 #include "gen/island_phones.inc"
+#include "gl_surface.h"
 #include "gpu.h"
 #include "home_cores.h"
 #include "hostlink.h"
@@ -6239,7 +6240,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           if (cn.report_queue) vm::deallocate(cn.report_queue, kHidQueueBytes);
           cn.report_queue = 0;
         }
-        if (conforms(g_nodes[conn->node], gpu::kServiceClass)) gpu::close(conn->type);
+        if (conforms(g_nodes[conn->node], gpu::kServiceClass)) {
+          gpu::close(conn->type);
+          if (gpu::gl::takes(conn->type)) gpu::gl::closed(rq.kobj_data);
+        }
         release_fast_path(*conn);
         if (!g_nodes[conn->node].socket.empty()) {
           std::lock_guard<std::mutex> hold(package_lock(rq.kobj_data));
@@ -6492,8 +6496,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         uint64_t result[gpulink::kScalars] = {};
         std::span<uint64_t> oscal(result, scalar_out);
         std::vector<uint8_t> so;
-        int32_t r = gpu::method(cn.type, selector, inputs, inband, ool_addr && ool_out ? ool_out : inband_out,
-                                oscal, so);
+        const uint64_t so_max = ool_addr && ool_out ? ool_out : inband_out;
+        int32_t r = gpu::gl::takes(cn.type)
+                        ? gpu::gl::method(rq.kobj_data, cn.type, selector, inputs, inband, so_max, oscal, so)
+                        : gpu::method(cn.type, selector, inputs, inband, so_max, oscal, so);
         if (r) {
           ILOG(kMissing, "GPU client %#x method %u -> %#x", cn.type, selector, r);
           out.ret = r;

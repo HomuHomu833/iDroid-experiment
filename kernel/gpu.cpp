@@ -25,7 +25,9 @@
 #include <string_view>
 
 #include "fileport.h"
+#include "gl_surface.h"
 #include "gpu_link.h"
+#include "identity.h"
 #include "iosurface.h"
 #include "log.h"
 #include "memobj.h"
@@ -919,6 +921,7 @@ int32_t open(uint32_t type) {
     return 0;
   }
   if ((type & 0xffff) == kIOGPUDeviceClient || (type & 0xffff) == 5) return 0;
+  if (gl::takes(type) && identity::mac()) return 0;
   return kIOReturnUnsupported;
 }
 
@@ -943,6 +946,7 @@ void close(uint32_t type) {
 }
 
 void reset() {
+  gl::reset();
   {
     std::lock_guard<std::mutex> hold(g_calls_lock);
     g_calls = {};
@@ -970,6 +974,7 @@ void after_fork(bool child) {
 }
 
 void reset_after_fork() {
+  gl::reset();
   // The parent's client is the parent's: its connections are only closed here, which ends
   // nothing while the parent holds them, and its window's range is free again.
   new (&g_lock) std::mutex();
