@@ -181,6 +181,11 @@ static void clofork(int fd) {
   uint32_t info[44] = {0};  // struct vnode_fdinfo; its second word is fi_status, PROC_FP_CLFORK 4
   check("a process listing says so", proc_pidfdinfo(getpid(), f, 1, info, sizeof info) > 0 && (info[1] & 4));
   int both[2];
+  check("F_SETFD takes FD_CLOEXEC and FD_CLOFORK together",
+        fcntl(fd, F_SETFD, 3) == 0 && fcntl(fd, F_GETFD) == 3);
+  check("F_SETFD takes FD_CLOFORK alone", fcntl(fd, F_SETFD, 2) == 0 && fcntl(fd, F_GETFD) == 2);
+  check("F_SETFD ignores flags it does not know", fcntl(fd, F_SETFD, 0x101) == 0 && fcntl(fd, F_GETFD) == 1);
+  check("F_SETFD clears both", fcntl(fd, F_SETFD, 0) == 0 && fcntl(fd, F_GETFD) == 0);
   check("pipe2 with O_CLOFORK marks both ends",
         pipe2(both, CLOFORK) == 0 && fcntl(both[0], F_GETFD) == 2 && fcntl(both[1], F_GETFD) == 2);
   close(both[0]), close(both[1]);

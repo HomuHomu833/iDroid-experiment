@@ -1428,7 +1428,8 @@ void note_exec_pipe(int fd) {
 }
 
 int set_fd_flags(int fd, int flags) {
-  if (!(flags & FD_CLOEXEC)) return fcntl(fd, F_SETFD, flags);
+  flags &= FD_CLOEXEC;  // bionic aborts on any other flag, and Darwin's FD_CLOFORK is fd_clofork's
+  if (!flags) return fcntl(fd, F_SETFD, flags);
   Hold hold(g_pipe_exec_lock);
   int result = fcntl(fd, F_SETFD, flags);
   if (!result) note_exec_pipe(fd);
