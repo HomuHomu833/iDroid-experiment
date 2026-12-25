@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # OpenGL straight to the phone's GPU for programs in iDroid's macOS: Mesa's radeonsi for Samsung's
-# Xclipse, built for macOS (scripts/build-native-mac-gl.sh). In the making: by hand only, from the
-# fork's commit and the change given.
+# Xclipse, built for macOS, and the engine by which OpenGL.framework takes it (guest/gl). Both by
+# scripts/build-native-mac-gl.sh. In the making: by hand only. gpu/sources.lock names the fork when the
+# app carries this; until then its commit is here.
 name: Native macOS OpenGL
 on:
   workflow_dispatch:
     inputs:
       patch:
-        description: The change on top of the commit (git diff | gzip | base64)
+        description: A change to try on top of gpu/patches/radeonsi-xclipse (git diff | gzip | base64)
         default: ""
       runner:
         description: The Mac (any Xcode does)
@@ -37,6 +38,10 @@ jobs:
           git init -q $S
           git -C $S fetch -q --depth 1 https://github.com/JimVulkan/radeonsi-xclipse de14709fcdbb948d0fd302f075e1dc919122e4ac
           git -C $S checkout -q FETCH_HEAD
+          git config --global user.name iDroid
+          git config --global user.email idroid@localhost
+          sed "s|^|$PWD/gpu/patches/radeonsi-xclipse/|" gpu/patches/radeonsi-xclipse/series |
+            xargs git -C $S am -q --keep-cr --whitespace=nowarn
           [ -z "$PATCH" ] || echo "$PATCH" | base64 --decode | gunzip | git -C $S apply --index -
       - name: radeonsi
         run: scripts/build-native-mac-gl.sh

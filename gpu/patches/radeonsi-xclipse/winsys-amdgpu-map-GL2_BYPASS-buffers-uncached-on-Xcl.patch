@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Homura <egzozu.be.bas@gmail.com>
+Date: Sat, 26 Dec 2026 01:42:13 +0300
+Subject: [PATCH] winsys/amdgpu: map GL2_BYPASS buffers uncached on Xclipse too
+
+What radv-xclipse's pull request 48 found for RADV: the vendor driver's maps have no MTYPE, and under
+them the command processor may poll a stale line of the GPU's L2 for a value the CPU has written.
+GL2_BYPASS buffers, which both share, are mapped UC as everywhere else.
+
+Upstream-Status: Pending
+---
+ src/gallium/winsys/amdgpu/drm/amdgpu_bo.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
+index 095049ee404b134509113c59bc60f83a1b82c918..9b191e91943a794952dfba524df2c16222b9d4f0 100644
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
+@@ -713,8 +713,9 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,
+                           AMDGPU_VM_PAGE_WRITEABLE |
+                           AMDGPU_VM_PAGE_EXECUTABLE;
+ 
+-      /* Samsung sgpu (0x73a0): map everything like the vendor driver, R|W|X and no MTYPE. */
+-      if (flags & RADEON_FLAG_GL2_BYPASS && aws->info.pci_id != 0x73a0)
++      /* UC on Samsung's sgpu (0x73a0) too, whose other maps have no MTYPE like the vendor driver's: the
++       * CPU and the GPU share these buffers, and its command processor went on reading a stale L2 line. */
++      if (flags & RADEON_FLAG_GL2_BYPASS)
+          vm_flags |= AMDGPU_VM_MTYPE_UC;
+ 
+       r = amdgpu_bo_va_op_common(aws, NULL, kms_handle, false, &bo->vm_timeline_point, 0,
+@@ -1988,7 +1989,7 @@ static bool amdgpu_buffer_assign_vma(struct radeon_winsys *rws, struct pb_buffer
+    unsigned vm_flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE;
+ 
+    assert(buf->usage & RADEON_FLAG_NO_VMA);
+-   if (buf->usage & RADEON_FLAG_GL2_BYPASS && aws->info.pci_id != 0x73a0)
++   if (buf->usage & RADEON_FLAG_GL2_BYPASS)
+       vm_flags |= AMDGPU_VM_MTYPE_UC;
+ 
+    int r;

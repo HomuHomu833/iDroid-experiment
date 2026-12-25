@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Writes glengine.c's dispatch.inc: a function for each entry of OpenGL.framework's dispatch table.
+
+    gen_dispatch.py <OpenGL.framework/Headers> <out>
+
+The SDK's gliDispatch.h has the table (an entry's place, type and arguments) and its CGLMacro.h which
+OpenGL function each entry is. Each function written makes its context Mesa's current one and calls
+Mesa's function of that name. Neither header nor what is made of them is kept in the repository.
+"""
+import re
+import sys
+
+headers, out = sys.argv[1:]
+
+
+def read(name):
+    text = open(f"{headers}/{name}", encoding="utf-8", errors="replace").read()
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+# "#define glAccum(op, value) (*CGL_MACRO_CONTEXT->disp.accum)(CGL_MACRO_CONTEXT->rend, op, value)"
+names = {}
+for name, entry in re.findall(r"#define\s+(gl\w+)\s*\([^)]*\)[\s\\]*[^#]*?disp\.(\w+)", read("CGLMacro.h")):
+    names.setdefault(entry, []).append(name)
+
+table = re.search(r"struct\s+__GLIFunctionDispatchRec\s*\{(.*?)\n\s*\}", read("gliDispatch.h"), re.S).group(1)
+entries = re.findall(r"([\w\s*]+?)\(\s*\*\s*(\w+)\s*\)\s*\((.*?)\)\s*;", table, re.S)
+SUFFIX = re.compile(r"(ARB|EXT|APPLE|NV|ATI|SGIS|SGI|IBM|OES)$")
+
+body, fill, unknown = [], [], []
+for place, (kind, entry, args) in enumerate(entries):
+    kind = " ".join(kind.split())
+    if entry in ("swap_APPLE",):
+        fill.append(f"  table[{place}] = (void*)swap;")
+        continue
+    if entry not in names:
+        unknown.append(entry)
+        continue
+    args = [" ".join(a.split()) for a in args.split(",")][1:]  # but the context
+    types, pass_on = [], []
+    for i, arg in enumerate(args):
+        m = re.match(r"(.*?)(\w+)?\s*((?:\[\w*\])*)$", arg)
+        kind_of, last = m.group(1).strip(), m.group(2)
+        # "GLenum" alone has no name, "const GLvoid *" neither
+        if not kind_of or kind_of in ("const", "unsigned", "signed"):
+            kind_of, last = f"{kind_of} {last}".strip(), None
+        kind_of += "*" * len(re.findall(r"\[", m.group(3)))
+        types.append(kind_of)
+        pass_on.append(f"a{i}")
+    # Apple's GLhandleARB is a pointer, Mesa's a name.
+    mesa = ["uint32_t" if t == "GLhandleARB" else t for t in types]
+    given = [f"(uint32_t)(uintptr_t){a}" if t == "GLhandleARB" else a for t, a in zip(types, pass_on)]
+    params = "".join(f", {t} {a}" for t, a in zip(types, pass_on))
+    call = f"(({'uint32_t' if kind == 'GLhandleARB' else kind}(*)({', '.join(mesa) or 'void'}))g_mesa[{place}])({', '.join(given)})"
+    value = "return " if kind != "void" else ""
+    if kind == "GLhandleARB":
+        call = f"(GLhandleARB)(uintptr_t){call}"
+    body.append(f"static {kind} call_{place}(struct gl* c{params}) {{ use(c); {value}{call}; }}")
+    tries = []
+    for name in names[entry]:
+        for n in (name, SUFFIX.sub("", name), SUFFIX.sub("", name) + "ARB", SUFFIX.sub("", name) + "EXT"):
+            if n not in tries:
+                tries.append(n)
+    listed = ", ".join(f'"{n}"' for n in tries)
+    fill.append(f"  if ((g_mesa[{place}] = find((const char*[]){{{listed}, NULL}}))) table[{place}] = (void*)call_{place};")
+
+assert len(entries) > 500 and len(body) > 500, f"{len(entries)} entries, {len(body)} known: the headers changed"
+with open(out, "w", encoding="utf-8") as f:
+    f.write("// Made by gen_dispatch.py.\n")
+    f.write(f"_Static_assert({len(entries)} <= kSlots, \"the table grew\");\n")
+    f.write(f"static void* g_mesa[{len(entries)}];\n")
+    f.write("static void* find(const char** names) {\n  for (; *names; names++) {\n"
+            "    void* f = egl.proc(*names);\n    if (f) return f;\n  }\n  return NULL;\n}\n")
+    f.write("\n".join(body) + "\n")
+    f.write("static void fill(void** table) {\n" + "\n".join(fill) + "\n}\n")
+print(f"gen_dispatch.py: {len(entries)} entries, {len(body)} of Mesa's; not named in CGLMacro.h: {' '.join(unknown) or 'none'}")

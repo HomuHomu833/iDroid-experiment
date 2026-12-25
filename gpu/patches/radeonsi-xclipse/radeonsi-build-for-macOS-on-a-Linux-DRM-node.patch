@@ -1,0 +1,381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Homura <egzozu.be.bas@gmail.com>
+Date: Sat, 26 Dec 2026 02:25:28 +0300
+Subject: [PATCH] radeonsi: build for macOS on a Linux DRM node
+
+iDroid runs macOS programs as processes of an Android phone and lets them open the phone's
+/dev/dri/renderD*, so radeonsi can be the OpenGL there with no Metal under it. libdrm finds the GPU by
+asking each node (its patch is among the wrap's and radv-xclipse's too), and the Xclipse code logs
+through the stand-ins radv-xclipse has for Android's headers.
+
+A surface without a window has a back buffer, as the frames of iDroid's engine for OpenGL.framework
+are drawn in one, and a context may go from thread to thread, which CGL allows and says nothing of.
+
+Upstream-Status: Inappropriate [needs iDroid's kernel, which gives macOS programs a DRM node]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ include/xclipse_linux_compat/android/log.h    |  52 ++++++++
+ .../sys/system_properties.h                   |  40 +++++++
+ meson.build                                   |  13 +-
+ src/egl/drivers/dri2/egl_dri2.h               |   3 +
+ src/egl/drivers/dri2/platform_surfaceless.c   |  27 +++++
+ src/egl/main/eglcontext.c                     |   2 +
+ subprojects/libdrm.wrap                       |   2 +-
+ subprojects/packagefiles/libdrm-darwin.patch  | 112 ++++++++++++++++++
+ 8 files changed, 248 insertions(+), 3 deletions(-)
+ create mode 100644 include/xclipse_linux_compat/android/log.h
+ create mode 100644 include/xclipse_linux_compat/sys/system_properties.h
+ create mode 100644 subprojects/packagefiles/libdrm-darwin.patch
+
+diff --git a/include/xclipse_linux_compat/android/log.h b/include/xclipse_linux_compat/android/log.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..05ecec63dc80cfbfebb0423668788cbeb5ec10ba
+--- /dev/null
++++ b/include/xclipse_linux_compat/android/log.h
+@@ -0,0 +1,52 @@
++/*
++ * Copyright 2026 JimVulkan
++ * SPDX-License-Identifier: MIT
++ *
++ * Linux (glibc, e.g. PRoot) builds only: the Xclipse code logs through Android's liblog. Here the
++ * same calls go to stderr, so one source tree builds for both.
++ */
++#ifndef XCLIPSE_LINUX_COMPAT_ANDROID_LOG_H
++#define XCLIPSE_LINUX_COMPAT_ANDROID_LOG_H
++
++#include <stdarg.h>
++#include <stdio.h>
++
++typedef enum android_LogPriority {
++   ANDROID_LOG_UNKNOWN = 0,
++   ANDROID_LOG_DEFAULT,
++   ANDROID_LOG_VERBOSE,
++   ANDROID_LOG_DEBUG,
++   ANDROID_LOG_INFO,
++   ANDROID_LOG_WARN,
++   ANDROID_LOG_ERROR,
++   ANDROID_LOG_FATAL,
++   ANDROID_LOG_SILENT,
++} android_LogPriority;
++
++static inline int
++__android_log_vprint(int prio, const char *tag, const char *fmt, va_list ap)
++{
++   static const char lv[] = "??VDIWEF";
++   fprintf(stderr, "%c/%s: ", prio >= 0 && prio < 8 ? lv[prio] : '?', tag ? tag : "");
++   int n = vfprintf(stderr, fmt, ap);
++   fputc('\n', stderr);
++   return n;
++}
++
++static inline int __attribute__((format(printf, 3, 4)))
++__android_log_print(int prio, const char *tag, const char *fmt, ...)
++{
++   va_list ap;
++   va_start(ap, fmt);
++   int n = __android_log_vprint(prio, tag, fmt, ap);
++   va_end(ap);
++   return n;
++}
++
++static inline int
++__android_log_write(int prio, const char *tag, const char *text)
++{
++   return __android_log_print(prio, tag, "%s", text);
++}
++
++#endif
+diff --git a/include/xclipse_linux_compat/sys/system_properties.h b/include/xclipse_linux_compat/sys/system_properties.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..72a34b7f7ed17d077e5a485a15c83c2d4f126d21
+--- /dev/null
++++ b/include/xclipse_linux_compat/sys/system_properties.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright 2026 JimVulkan
++ * SPDX-License-Identifier: MIT
++ *
++ * Linux (glibc, e.g. PRoot) builds only: there are no Android system properties, so every Xclipse
++ * property knob reads an environment variable instead, named after the property without its
++ * "debug." / "persist." prefix, upper-cased, dots as underscores:
++ *   debug.radv_xclipse_log 1  ->  RADV_XCLIPSE_LOG=1
++ *   debug.mesa_xclipse_dcc 0  ->  MESA_XCLIPSE_DCC=0
++ */
++#ifndef XCLIPSE_LINUX_COMPAT_SYS_SYSTEM_PROPERTIES_H
++#define XCLIPSE_LINUX_COMPAT_SYS_SYSTEM_PROPERTIES_H
++
++#include <stdlib.h>
++#include <string.h>
++
++#define PROP_VALUE_MAX 92
++
++static inline int
++__system_property_get(const char *name, char *value)
++{
++   char env[128];
++   size_t n = 0;
++   if (!strncmp(name, "debug.", 6))
++      name += 6;
++   else if (!strncmp(name, "persist.", 8))
++      name += 8;
++   for (; *name && n < sizeof(env) - 1; name++)
++      env[n++] = *name == '.' ? '_' : (*name >= 'a' && *name <= 'z' ? *name - 32 : *name);
++   env[n] = 0;
++   const char *v = getenv(env);
++   value[0] = 0;
++   if (!v)
++      return 0;
++   strncpy(value, v, PROP_VALUE_MAX - 1);
++   value[PROP_VALUE_MAX - 1] = 0;
++   return (int)strlen(value);
++}
++
++#endif
+diff --git a/meson.build b/meson.build
+index 3415121557f6c09071c510d003e870b60e630d9b..be3a737658d214b4a000f1d220af9783dfee6dcf 100644
+--- a/meson.build
++++ b/meson.build
+@@ -158,7 +158,8 @@ pre_args += '-DHAVE_OPENGL_ES_2=@0@'.format(with_gles2.to_int())
+ 
+ with_any_opengl = with_opengl or with_gles1 or with_gles2
+ 
+-system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm'].contains(host_machine.system())
++# darwin: iDroid's macOS, whose programs may open the DRM nodes of the phone they run on.
++system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm', 'darwin'].contains(host_machine.system())
+ 
+ gallium_drivers = get_option('gallium-drivers')
+ if gallium_drivers.contains('auto')
+@@ -422,7 +423,15 @@ endif
+ with_microsoft_clc = get_option('microsoft-clc').enabled()
+ with_spirv_to_dxil = get_option('spirv-to-dxil')
+ 
+-if host_machine.system() == 'darwin'
++if host_machine.system() == 'darwin' and with_gallium_radeonsi
++  with_dri_platform = 'drm'
++  # AMD's addrlib wants a header of AMD's own macOS driver without it.
++  pre_args += '-DHAVE_TSERVER'
++  # GLhandleARB is a pointer in Apple's own OpenGL and a name in Mesa.
++  pre_args += '-DBUILDING_MESA'
++  # The Xclipse code logs through liblog and reads Android's properties: stand-ins, as radv-xclipse has.
++  pre_args += ['-isystem', join_paths(meson.current_source_dir(), 'include', 'xclipse_linux_compat')]
++elif host_machine.system() == 'darwin'
+   with_dri_platform = 'apple'
+   pre_args += '-DBUILDING_MESA'
+ elif ['windows', 'cygwin'].contains(host_machine.system())
+diff --git a/src/egl/drivers/dri2/egl_dri2.h b/src/egl/drivers/dri2/egl_dri2.h
+index 8f4d9dcf38cb35ebaaaa8b3713bf383105217303..b0450f21f3839bff619588826df1988ca8e64e0d 100644
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -408,6 +408,9 @@ struct dri2_egl_surface {
+ 
+    /* surfaceless and device */
+    struct dri_image *front;
++#ifdef __APPLE__
++   struct dri_image *surfaceless_back;
++#endif
+    enum pipe_format visual;
+ 
+    int out_fence_fd;
+diff --git a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
+index 88109f2af111fefb1ac3cdf0e8e6293065b0f2ab..5e92e0fb3e57c2fd742cd7a3ebe4d7445495d37d 100644
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
+@@ -58,6 +58,12 @@ surfaceless_free_images(struct dri2_egl_surface *dri2_surf)
+       dri2_destroy_image(dri2_surf->front);
+       dri2_surf->front = NULL;
+    }
++#ifdef __APPLE__
++   if (dri2_surf->surfaceless_back) {
++      dri2_destroy_image(dri2_surf->surfaceless_back);
++      dri2_surf->surfaceless_back = NULL;
++   }
++#endif
+ 
+    free(dri2_surf->swrast_device_buffer);
+    dri2_surf->swrast_device_buffer = NULL;
+@@ -103,6 +109,22 @@ surfaceless_image_get_buffers(struct dri_drawable *driDrawable, unsigned int for
+       buffers->front = dri2_surf->front;
+    }
+ 
++#ifdef __APPLE__
++   /* iDroid's OpenGL engine for macOS draws a window's frames in one of these, and its programs draw to
++    * the back buffer.
++    */
++   if (buffer_mask & __DRI_IMAGE_BUFFER_BACK) {
++      if (!dri2_surf->surfaceless_back) {
++         dri2_surf->surfaceless_back = surfaceless_alloc_image(dri2_dpy, dri2_surf);
++         if (!dri2_surf->surfaceless_back)
++            return 0;
++      }
++
++      buffers->image_mask |= __DRI_IMAGE_BUFFER_BACK;
++      buffers->back = dri2_surf->surfaceless_back;
++   }
++#endif
++
+    return 1;
+ }
+ 
+@@ -130,6 +152,11 @@ dri2_surfaceless_create_surface(_EGLDisplay *disp, EGLint type,
+       goto cleanup_surface;
+ 
+    config = dri2_get_dri_config(dri2_conf, type, dri2_surf->base.GLColorspace);
++#ifdef __APPLE__
++   /* The one with a back buffer, where there is one. */
++   if (dri2_get_dri_config(dri2_conf, EGL_WINDOW_BIT, dri2_surf->base.GLColorspace))
++      config = dri2_get_dri_config(dri2_conf, EGL_WINDOW_BIT, dri2_surf->base.GLColorspace);
++#endif
+ 
+    if (!config) {
+       _eglError(EGL_BAD_MATCH,
+diff --git a/src/egl/main/eglcontext.c b/src/egl/main/eglcontext.c
+index cbe01771888f9339f7da6df689b1f3b2a1541c38..13b5fefeaeaddcf16704c98d77454afff653736d 100644
+--- a/src/egl/main/eglcontext.c
++++ b/src/egl/main/eglcontext.c
+@@ -873,6 +873,7 @@ _eglCheckMakeCurrent(_EGLContext *ctx, _EGLSurface *draw, _EGLSurface *read)
+     * "at most one context may be bound to a particular surface at a given
+     * time"
+     */
++#ifndef __APPLE__ /* CGL lets a context go from thread to thread, one at a time, and says nothing of it */
+    if (ctx->Binding && ctx->Binding != t)
+       return _eglError(EGL_BAD_ACCESS, "eglMakeCurrent");
+    if (draw && draw->CurrentContext && draw->CurrentContext != ctx) {
+@@ -883,6 +884,7 @@ _eglCheckMakeCurrent(_EGLContext *ctx, _EGLSurface *draw, _EGLSurface *read)
+       if (read->CurrentContext->Binding != t)
+          return _eglError(EGL_BAD_ACCESS, "eglMakeCurrent");
+    }
++#endif
+ 
+    /* If the context has a config then it must match that of the two
+     * surfaces */
+diff --git a/subprojects/libdrm.wrap b/subprojects/libdrm.wrap
+index 8e7850e4d983e22a0af50251333381422928c366..bb17bd5131bb4f8486bb932291dcbed99989d90a 100644
+--- a/subprojects/libdrm.wrap
++++ b/subprojects/libdrm.wrap
+@@ -5,7 +5,7 @@ source_filename = libdrm-2.4.133.tar.xz
+ source_hash = fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5
+ source_fallback_url = https://wrapdb.mesonbuild.com/v2/libdrm_2.4.133-1/get_source/libdrm-2.4.133.tar.xz
+ wrapdb_version = 2.4.133-1
+-diff_files = libdrm-xclipse-mmr-cache.patch, libdrm-xclipse-handle-table.patch
++diff_files = libdrm-xclipse-mmr-cache.patch, libdrm-xclipse-handle-table.patch, libdrm-darwin.patch
+ 
+ [provide]
+ dependency_names = libdrm, libdrm_amdgpu, libdrm_etnaviv, libdrm_exynos, libdrm_freedreno, libdrm_intel, libdrm_nouveau, libdrm_omap, libdrm_radeon, libdrm_tegra
+diff --git a/subprojects/packagefiles/libdrm-darwin.patch b/subprojects/packagefiles/libdrm-darwin.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d3b2ae5438bb264dfbaa0fd44995351bbf8e261
+--- /dev/null
++++ b/subprojects/packagefiles/libdrm-darwin.patch
+@@ -0,0 +1,112 @@
++macOS (iDroid): build there, and find the GPU's node.
++
++iDroid runs macOS programs as processes of an Android phone and lets them open the phone's DRM
++nodes, /dev/dri/renderD*. There is no sysfs to describe a device by and no listing of /dev/dri, so
++ask each node.
++
++diff --git a/meson.build b/meson.build
++--- a/meson.build
+++++ b/meson.build
++@@ -34,7 +34,7 @@
++ 
++ patch_ver = meson.project_version().split('.')[2]
++ 
++-if ['windows', 'darwin'].contains(host_machine.system())
+++if ['windows'].contains(host_machine.system())
++   error('unsupported OS: @0@'.format(host_machine.system()))
++ endif
++ 
++diff --git a/amdgpu/amdgpu_asic_id.c b/amdgpu/amdgpu_asic_id.c
++--- a/amdgpu/amdgpu_asic_id.c
+++++ b/amdgpu/amdgpu_asic_id.c
++@@ -292,8 +292,10 @@ void amdgpu_parse_asic_ids(struct amdgpu_device *dev)
++ 
++ 	fp = fopen(amdgpu_asic_id_table_path, "r");
++ 	if (!fp) {
+++#ifndef __APPLE__ /* no package brings the table there */
++ 		fprintf(stderr, "%s: %s\n", amdgpu_asic_id_table_path,
++ 			strerror(errno));
+++#endif
++ 		goto get_cpu;
++ 	}
++ 
++diff --git a/xf86drm.c b/xf86drm.c
++--- a/xf86drm.c
+++++ b/xf86drm.c
++@@ -4644,7 +4644,30 @@ drm_device_has_rdev(drmDevicePtr device, dev_t find_rdev)
++  */
++ drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDevicePtr *device)
++ {
++-#ifdef __OpenBSD__
+++#ifdef __APPLE__
+++    drmDevicePtr all[16], found = NULL;
+++    struct stat sbuf;
+++    int i, count;
+++
+++    if (device == NULL)
+++        return -EINVAL;
+++
+++    count = drmGetDevices2(flags, all, 16);
+++    if (count < 0)
+++        return count;
+++    for (i = 0; i < count; i++) {
+++        if (!found && !stat(all[i]->nodes[DRM_NODE_RENDER], &sbuf) && sbuf.st_rdev == find_rdev)
+++            found = all[i];
+++        else
+++            drmFreeDevice(&all[i]);
+++    }
+++    if (!found)
+++        return -ENODEV;
+++
+++    *device = found;
+++
+++    return 0;
+++#elif defined(__OpenBSD__)
++     /*
++      * DRI device nodes on OpenBSD are not in their own directory, they reside
++      * in /dev along with a large number of statically generated /dev nodes.
++@@ -4852,6 +4875,44 @@ drm_public int drmGetDevices2(uint32_t flags, drmDevicePtr devices[],
++     if (drm_device_validate_flags(flags))
++         return -EINVAL;
++ 
+++#ifdef __APPLE__
+++    device_count = 0;
+++    for (i = 128; i < 144; i++) {
+++        char node[PATH_MAX + 1] = {0};
+++        char *ptr;
+++        struct stat sbuf;
+++        drmVersionPtr version;
+++        int fd, radeon;
+++
+++        snprintf(node, sizeof(node), DRM_RENDER_DEV_NAME, DRM_DIR_NAME, i);
+++        if (stat(node, &sbuf))
+++            continue;
+++        /* The display controller has a node too, and drivers warn of one they do not know. */
+++        fd = open(node, O_RDWR | O_CLOEXEC);
+++        version = fd < 0 ? NULL : drmGetVersion(fd);
+++        radeon = version && !strcmp(version->name, "amdgpu");
+++        drmFreeVersion(version);
+++        if (fd >= 0)
+++            close(fd);
+++        if (!radeon)
+++            continue;
+++        if (devices != NULL && device_count < max_devices) {
+++            device = drmDeviceAlloc(DRM_NODE_RENDER, node, sizeof(drmPlatformBusInfo),
+++                                    sizeof(drmPlatformDeviceInfo), &ptr);
+++            if (!device)
+++                return -ENOMEM;
+++            device->bustype = DRM_BUS_PLATFORM;
+++            device->businfo.platform = (drmPlatformBusInfoPtr)ptr;
+++            snprintf(device->businfo.platform->fullname, DRM_PLATFORM_DEVICE_NAME_LEN, "%s", node);
+++            ptr += sizeof(drmPlatformBusInfo);
+++            device->deviceinfo.platform = (drmPlatformDeviceInfoPtr)ptr;
+++            devices[device_count] = device;
+++        }
+++        device_count++;
+++    }
+++    return devices != NULL ? MIN2(device_count, max_devices) : device_count;
+++#endif
+++
++     sysdir = opendir(DRM_DIR_NAME);
++     if (!sysdir)
++         return -errno;

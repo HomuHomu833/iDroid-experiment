@@ -21,6 +21,23 @@ if [ ! -f "$OUT/gl/build.ninja" ]; then
         "-Dc_args=[$ARGS]" "-Dcpp_args=[$ARGS]" "-Dobjc_args=[$ARGS]"
 fi
 # -k 0: every file that does not compile, in one go.
-ninja -C "$OUT/gl" -k 0
-find "$OUT/gl/src" -name '*.dylib' -type f -exec cp {} "$OUT/dist-gl/" \;
-for f in "$OUT"/dist-gl/*.dylib; do otool -L "$f"; done
+MESA=0
+ninja -C "$OUT/gl" -k 0 || MESA=$?
+
+# The engine OpenGL.framework loads beside its own, from the SDK's headers of its dispatch table.
+H=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/OpenGL.framework/Headers
+python3 guest/gl/gen_dispatch.py "$H" "$OUT/dispatch.inc"
+E=$OUT/dist-gl/GLEngineIDroid.bundle
+mkdir -p "$E"
+xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 -O2 -Wall -Wno-deprecated-declarations -DGL_SILENCE_DEPRECATION \
+    -fvisibility=hidden -bundle -I "$OUT" guest/gl/glengine.c -o "$E/GLEngineIDroid" \
+    -framework CoreFoundation -framework IOKit -framework IOSurface
+[ $MESA = 0 ] || exit $MESA
+
+# One directory with both libraries, each found beside the other.
+cp "$OUT/gl/src/egl/libEGL.1.dylib" "$OUT/gl/src/gallium/targets/dri/libgallium_dri.dylib" "$OUT/dist-gl/"
+otool -L "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib"
+install_name_tool -id @loader_path/libgallium_dri.dylib "$OUT/dist-gl/libgallium_dri.dylib"
+was=$(otool -L "$OUT/dist-gl/libEGL.1.dylib" | sed -n 's/^[[:space:]]*\([^ ]*libgallium_dri.dylib\) .*/\1/p')
+[ -z "$was" ] || install_name_tool -change "$was" @loader_path/libgallium_dri.dylib "$OUT/dist-gl/libEGL.1.dylib"
+codesign -f -s - "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib"

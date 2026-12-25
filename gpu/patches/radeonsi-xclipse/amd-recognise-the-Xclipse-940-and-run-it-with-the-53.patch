@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoro1836 <ijaeyong46@outlook.kr>
+Date: Sat, 26 Dec 2026 01:42:12 +0300
+Subject: [PATCH] amd: recognise the Xclipse 940 and run it with the 530's
+ register map
+
+The shared part of radv-xclipse's pull request 6 (313870e..d3f2c12, src/amd/common): the model from
+the chip revision, the CHIP_TITAN register map, no CP DMA prefetch.
+
+Upstream-Status: Submitted https://github.com/JimVulkan/radv-xclipse/pull/6
+---
+ src/amd/common/ac_gpu_info.c     | 43 +++++++++++++++++++++++++++-----
+ src/amd/common/ac_gpu_info.h     |  5 ++++
+ src/amd/common/ac_titan_regmap.h |  4 +++
+ src/amd/common/amd_family.h      |  3 ++-
+ 4 files changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/src/amd/common/ac_gpu_info.c b/src/amd/common/ac_gpu_info.c
+index 33bb76f4b34be43109dd0a0e9b5e9e76bfc3b894..4842070276c6269baa64c49afee1d602650c8445 100644
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -191,6 +191,7 @@ ac_titan_regmap_set_level(uint32_t level)
+  *
+  *     s5e9925 (S22U, Xclipse 920)  chip_rev 0x00600201  gen 0 mod 0x60  kernel family 144 VGH
+  *     s5e8845 (A55,  Xclipse 530)  chip_rev 0x01300100  gen 1 mod 0x30  kernel family 147 MGFX
++ *     s5e9945 (S24,  Xclipse 940)  chip_rev 0x02600200  gen 2 mod 0x60  kernel family 147 MGFX
+  *
+  * On disagreement chip_rev wins and it is logged. Reports the decision and its source. */
+ #define AC_MGFX_GEN(rev) (((rev) >> 24) & 0xff)
+@@ -259,6 +260,8 @@ ac_model_from_chip_rev(uint32_t chip_rev)
+       return AC_XCLIPSE_920;
+    if (AC_MGFX_GEN(chip_rev) == 1 && AC_MGFX_MOD(chip_rev) == 0x30)
+       return AC_XCLIPSE_530;
++   if (AC_MGFX_GEN(chip_rev) == 2 && AC_MGFX_MOD(chip_rev) == 0x60)
++      return AC_XCLIPSE_940;
+    return AC_XCLIPSE_UNKNOWN;
+ }
+ 
+@@ -286,6 +289,8 @@ ac_detect_xclipse_model(uint32_t device_id, uint32_t chip_rev)
+          from_soc = AC_XCLIPSE_920;
+       else if (!strcmp(soc, "s5e8845"))
+          from_soc = AC_XCLIPSE_530;
++      else if (!strcmp(soc, "s5e9945"))
++         from_soc = AC_XCLIPSE_940;
+ 
+       if (from_soc != AC_XCLIPSE_UNKNOWN && from_rev != AC_XCLIPSE_UNKNOWN &&
+           from_soc != from_rev) {
+@@ -297,7 +302,8 @@ ac_detect_xclipse_model(uint32_t device_id, uint32_t chip_rev)
+    }
+ 
+    RADV_LOGI("[XCLIPSE] model=%s soc='%s' (from %s) chip_rev=0x%08x gen=%u mod=0x%02x",
+-             model == AC_XCLIPSE_920 ? "920" : model == AC_XCLIPSE_530 ? "530" : "UNKNOWN",
++             model == AC_XCLIPSE_920 ? "920" : model == AC_XCLIPSE_530 ? "530" :
++             model == AC_XCLIPSE_940 ? "940" : "UNKNOWN",
+              soc[0] ? soc : "?", src, chip_rev,
+              AC_MGFX_GEN(chip_rev), AC_MGFX_MOD(chip_rev));
+    return model;
+@@ -1089,8 +1095,11 @@ ac_identify_chip(struct radeon_info *info, const struct drm_amdgpu_info_device *
+       case FAMILY_MGFX:
+          /* Samsung Xclipse 530 and up: same shader core as the 920 (fewer CUs and L2 slices, both
+           * read from the kernel). external_rev is 0x0A (0x80 on the 920); AMDGPU_VANGOGH_RANGE
+-          * (0x01..0xFF) matches both. */
++          * (0x01..0xFF) matches both. The 940 reports its chip_rev there (0x02600200), outside
++          * any range: FAMILY_MGFX is only ever an Xclipse, so take it as Van Gogh regardless. */
+          identify_chip(VANGOGH);
++         if (info->family == CHIP_UNKNOWN)
++            info->family = CHIP_VANGOGH;
+          break;
+       case FAMILY_RMB:
+          identify_chip(REMBRANDT);
+@@ -1167,17 +1176,19 @@ ac_identify_chip(struct radeon_info *info, const struct drm_amdgpu_info_device *
+       return false;
+    }
+ 
+-   /* CHIP_TITAN: the 530 as its own family (RADV_XCLIPSE_TITAN).
++   /* CHIP_TITAN: the 530 and the 940 as their own family (RADV_XCLIPSE_TITAN).
+     * TITAN is its AMD codename (MGFX_MOD 0x30 = AMDGPU_IS_MGFX1_MID; the 920 is MOD 0x60 GEN 0,
+     * VOYAGER). Its context register map differs per block (ac_titan_regmap.h). gfx_level stays
+     * GFX10_3; the GFX11 shader core is carried by gfx11_shader_core. */
+-   if (info->xclipse_model == AC_XCLIPSE_530) {
++   if (info->xclipse_model == AC_XCLIPSE_530 || info->xclipse_model == AC_XCLIPSE_940) {
+       const char *tsrc = "default";
+       int twant = xclipse_knob_int("RADV_XCLIPSE_TITAN", "debug.radv_xclipse_titan", &tsrc);
+ 
+       /* Default on at level 10: level 0 wedges the GPU on the first draw. Level 10 (DB table) is
+-       * needed for stencil. Depth writes are still broken at both 9 and 10. Only reached on the
+-       * 530. 0 = off; lower levels bisect a regression to a block. */
++       * needed for stencil. Depth writes are still broken at both 9 and 10. 0 = off; lower levels
++       * bisect a regression to a block.
++       * The 940 (MGFX2) takes it too: gc_10_4_0_offset_m2.h places every context, SH and UCONFIG
++       * register exactly where gc_10_4_0_offset_m1.h does. */
+       if (twant < 0)
+          twant = 10;
+ 
+@@ -1230,6 +1241,22 @@ ac_identify_chip(struct radeon_info *info, const struct drm_amdgpu_info_device *
+ 
+    info->desc_gfx_level = info->gfx11_shader_core ? GFX11 : info->gfx_level;
+ 
++   /* CP DMA L2 prefetches (radv_cp_dma.c): RADV_XCLIPSE_PREFETCH / debug.radv_xclipse_prefetch,
++    * 0 none (default on the 940), 1 on the PFP, 2 on the ME (upstream, default elsewhere).
++    * The 940 hangs on them: a hang report put the CP's stop on the first CP DMA after them that waits
++    * for earlier ones (RAW_WAIT, or a CP_SYNC in its place), with the DMA engine idle and no read
++    * outstanding. On the PFP they still hung once in 100 s. With none, Eden ran without a GPU reset
++    * through repeated resource loads. The vendor driver does not prefetch shaders on the graphics
++    * queue either: Feature::Performance::PipelineShaderPrefetch.methodGfx is a constant Disable (its
++    * methods: Disable, CpDma, PrimeUtcL2; methodCompute is PrimeUtcL2). */
++   info->cp_dma_prefetch = 2;
++   if (info->xclipse_model != AC_XCLIPSE_NONE) {
++      const char *src = "default";
++      int want = xclipse_knob_int("RADV_XCLIPSE_PREFETCH", "debug.radv_xclipse_prefetch", &src);
++      info->cp_dma_prefetch = want >= 0 ? MIN2(want, 2) : info->xclipse_model == AC_XCLIPSE_940 ? 0 : 2;
++      RADV_LOGI("[XCLIPSE] cp_dma_prefetch=%u (from %s)", info->cp_dma_prefetch, src);
++   }
++
+    /* Descriptor format (RADV_XCLIPSE_DESCGFX / debug.radv_xclipse_descgfx):
+     *      unset -> inherited behaviour
+     *      10    -> build descriptors at gfx_level (GFX10_3)
+@@ -1379,6 +1406,10 @@ ac_identify_chip(struct radeon_info *info, const struct drm_amdgpu_info_device *
+    if (info->family_id == FAMILY_MGFX)
+       info->family_id = FAMILY_VGH;
+    info->chip_external_rev = device_info->external_rev;
++   /* addrlib checks the revision against AMDGPU_VANGOGH_RANGE too (and sets RB+ from it): give the
++    * 940's out-of-range value (its chip_rev) the 920's. */
++   if (device_info->family == FAMILY_MGFX && !ASICREV_IS(info->chip_external_rev, VANGOGH))
++      info->chip_external_rev = 0x80;
+    info->chip_rev = device_info->chip_rev;
+ 
+    return true;
+diff --git a/src/amd/common/ac_gpu_info.h b/src/amd/common/ac_gpu_info.h
+index ef8b244eaff5600a1f0f7034115200aa16089911..7a2cec91038a0f045c5cea2df1221499a6d5e9c2 100644
+--- a/src/amd/common/ac_gpu_info.h
++++ b/src/amd/common/ac_gpu_info.h
+@@ -219,6 +219,8 @@ enum ac_xclipse_model {
+    AC_XCLIPSE_920,       /* s5e9925/s5e9935, MGFX0, kernel family VGH(144), 6 CU, 4 L2 */
+    AC_XCLIPSE_530,       /* s5e8845, MGFX1_MID, kernel family MGFX(147), 2 CU, 1 L2 */
+    AC_XCLIPSE_UNKNOWN,   /* a 0x73A0 whose SoC we do not recognise -- treat conservatively */
++   AC_XCLIPSE_940,       /* s5e9945 (Exynos 2400), MGFX2 (gen 2 mod 0x60), kernel family MGFX(147),
++                          * 12 CU, 4 L2. Runs as CHIP_TITAN (the 530's register map). */
+ };
+ 
+ struct radeon_info {
+@@ -271,6 +273,9 @@ struct radeon_info {
+    enum amd_gfx_level desc_gfx_level;
+    /* Which Xclipse. pci_id is 0x73A0 on all of them: key model-specific tuning on this. */
+    enum ac_xclipse_model xclipse_model;
++   /* L2 prefetches by CP DMA (radv_cp_dma.c): 0 none (the Xclipse vendor driver's choice for
++    * graphics), 1 on the PFP, 2 on the ME (upstream). */
++   uint8_t cp_dma_prefetch;
+    uint32_t family_id;
+    uint32_t chip_external_rev;
+    uint32_t chip_rev; /* 0 = A0, 1 = A1, etc. */
+diff --git a/src/amd/common/ac_titan_regmap.h b/src/amd/common/ac_titan_regmap.h
+index 47898b7caba8b65e2a447ec0c7dfba590227dc24..4e800b8977e7a8be6a5a07b1f57f2c66ff994ebb 100644
+--- a/src/amd/common/ac_titan_regmap.h
++++ b/src/amd/common/ac_titan_regmap.h
+@@ -19,6 +19,10 @@
+  *
+  * VGT_GS_OUT_PRIM_TYPE moves from CONTEXT 0x29b to UCONFIG 0x241 (a space change, not a dword
+  * remap); it is handled at its emission site.
++ *
++ * The Xclipse 940 (MGFX2) shares the map: diffing the S24 kernel's gc_10_4_0_offset_m2.h against
++ * gc_10_4_0_offset_m1.h by register name moves no context, SH or UCONFIG register; M2 only adds
++ * GL2C_YUVWRAP_CONTROL/STATUS and fields in bits M1 reserved (PA_RATE_CNTL, CP_DMA_*_CONTROL).
+  */
+ #ifndef AC_TITAN_REGMAP_H
+ #define AC_TITAN_REGMAP_H
+diff --git a/src/amd/common/amd_family.h b/src/amd/common/amd_family.h
+index 473fbaa26468788b74ff4c64f2aff5dd33ef6568..4411d09c44e15d588bd48ccfa7e3cf4cd95c84c6 100644
+--- a/src/amd/common/amd_family.h
++++ b/src/amd/common/amd_family.h
+@@ -120,7 +120,8 @@ enum radeon_family
+     * grbm_chip_rev is a tier: MOD 0x60 GEN 1 is VIKING, MOD 0x30 GEN 1 is TITAN. Only TITAN is
+     * listed: the 920 (MGFX0) is served by CHIP_VANGOGH, and there is no VIKING device to test.
+     * TITAN's context register map differs per block (ac_titan_regmap.h). */
+-   CHIP_TITAN,          /* Xclipse 530, Exynos 1480  (MGFX1 MID) */
++   CHIP_TITAN,          /* Xclipse 530, Exynos 1480  (MGFX1 MID), and Xclipse 940, Exynos 2400
++                         * (MGFX2): the same register map */
+    /* GFX11 (RDNA 3) */
+    CHIP_NAVI31,         /* Radeon 7900 */
+    CHIP_NAVI32,         /* Radeon 7800, 7700 */
