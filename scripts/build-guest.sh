@@ -12,6 +12,7 @@ xcrun -sdk iphoneos metal -mios-version-min=27.0 -c tests/guest/metaltri.metal -
 xcrun -sdk iphoneos metallib build/guest-shaders/metaltri.air -o build/guest-shaders/metaltri.metallib
 metal_flags="-framework Metal -framework IOSurface -Wl,-sectcreate,__DATA,__metallib,build/guest-shaders/metaltri.metallib"
 
+failed=  # every program that does not build is said, not the first alone
 for src in tests/guest/*.c tests/guest/*.m; do
   [ -f "$src" ] || continue
   name=$(basename "${src%.*}")
@@ -34,13 +35,15 @@ for src in tests/guest/*.c tests/guest/*.m; do
       extra="$metal_flags" ;;
   esac
   xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g \
-    -fobjc-arc -framework Foundation -framework IOKit $extra -lsqlite3 "$src" -o "build/guest/$name"
+    -fobjc-arc -framework Foundation -framework IOKit $extra -lsqlite3 "$src" -o "build/guest/$name" ||
+    { failed="$failed $name"; continue; }
   # csreplace reads its own signature (csops), so it needs one: the iOS link leaves none.
   if [ "$name" = csreplace ]; then codesign -f -s - "build/guest/$name"; fi
   if [ "$name" = fcntlentitled ]; then
     codesign -f -s - --entitlements tests/guest/fcntlentitled.entitlements "build/guest/$name"
   fi
 done
+if [ -n "$failed" ]; then echo "build-guest.sh: these do not build:$failed" >&2; exit 1; fi
 # location's reader: the same program, entitled to the host's fix (tests/guest/location.c).
 cp build/guest/location build/guest/location-reader
 codesign -f -s - --entitlements tests/guest/location-reader.entitlements build/guest/location-reader

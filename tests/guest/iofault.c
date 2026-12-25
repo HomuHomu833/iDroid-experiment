@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach/mach_traps.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
