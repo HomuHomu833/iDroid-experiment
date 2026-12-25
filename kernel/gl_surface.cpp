@@ -2,7 +2,7 @@
 
 // The rules here (the modes taken, the slots a mode asks for, when a slot is made again) are those
 // of reims-vgpu's guest kext, guest/kext/src/RgfxGLSurfaces.hpp and RgfxGLUserClients.cpp at
-// 3b899cbd (https://github.com/steelbrain/reims-vgpu, GPL-2.0-or-later OR LGPL-3.0-or-later), which
+// 3bb272c3 (https://github.com/steelbrain/reims-vgpu, GPL-2.0-or-later OR LGPL-3.0-or-later), which
 // wrote them from what IOGPU answers on macOS 26. Its kext holds every task's surfaces.
 // shortcut: a drawable finds only its own process's surfaces, which is where CGLSetSurface binds
 // them; share the table when a program sets another's.
@@ -28,6 +28,7 @@ constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xE00002C2);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xE00002C7);
 
 constexpr uint32_t kSlots = 11, kNoId = 0xffffffe0;
+constexpr int kMaxSize = 16384;
 constexpr uint64_t kModeBuffers = 0xc00, kModeWindowed = 0x20, kModeKept = 0x7f8c3f;
 
 struct Surface {
@@ -36,12 +37,17 @@ struct Surface {
   uint64_t mode = 0;
   bool shaped = false;
   uint16_t width = 0, height = 0;
+  // The size its drawable draws at where that is not the shape's (a fixed source), or 0.
+  uint16_t source_width = 0, source_height = 0;
   // The slots its drawables ask for, the colour slots kept since the last reset, and those made
   // at the last reshape, with the mode and size they were made for.
   uint32_t requested = 0, kept = 0, made = 0;
   uint64_t made_mode = 0;
   uint16_t made_width = 0, made_height = 0;
   uint32_t slots[kSlots] = {};  // IOSurface ids, 0 for none
+
+  uint16_t buffer_width() const { return source_width ? source_width : width; }
+  uint16_t buffer_height() const { return source_height ? source_height : height; }
 };
 
 struct Drawable {
@@ -103,7 +109,7 @@ void release(Surface& s, uint32_t mask) {
 void make(Surface& s, uint32_t slot) {
   if (slot >= 10) return;
   iosurface::Props p{};
-  p.width = s.width, p.height = s.height;
+  p.width = s.buffer_width(), p.height = s.buffer_height();
   p.element_width = p.element_height = 1;
   if (slot >= 4) {
     p.width = std::bit_ceil(p.width), p.height = std::bit_ceil(p.height);
@@ -144,16 +150,38 @@ void prune(Surface& s) {
 // Makes the slots asked for that are missing, or of another size or colour depth.
 void reshape(Surface& s) {
   if (!s.shaped) return;
+  const uint16_t width = s.buffer_width(), height = s.buffer_height();
   const uint64_t diff = s.mode ^ s.made_mode;
   uint32_t remake = s.requested & ~s.made;
   if (diff & 0x7f000f) remake |= 3;
-  if (s.width != s.made_width || s.height != s.made_height || (diff & 0x7f0000)) remake |= s.requested;
+  if (width != s.made_width || height != s.made_height || (diff & 0x7f0000)) remake |= s.requested;
   remake &= s.requested;
   s.made_mode = s.mode, s.made = s.requested;
-  s.made_width = s.width, s.made_height = s.height;
+  s.made_width = width, s.made_height = height;
   release(s, remake);
   for (uint32_t i = 0; i < kSlots; ++i)
     if (remake >> i & 1) make(s, i);
+}
+
+// The picture of an index, handed over as the IOSurface's port.
+int32_t look_up(const Surface* s, uint64_t index, uint64_t* name) {
+  int slot = -1;
+  switch (index) {
+    case 0: slot = 1; break;
+    case 1: case 0x7fffffff: slot = 0; break;
+    case 3: slot = 2; break;
+    case 4: slot = 3; break;
+    case 6: slot = 5; break;
+    case 7: slot = 6; break;
+    case 13: slot = 4; break;
+    case 14: slot = 7; break;
+  }
+  if (!s || slot < 0 || !s->slots[slot]) return kIOReturnBadArgument;
+  std::vector<uint64_t> out(1);
+  std::vector<uint8_t> none;
+  if (int32_t r = iosurface::method(35, {s->slots[slot], 0}, std::string(), nullptr, out, none)) return r;
+  *name = out[0];
+  return 0;
 }
 
 // ---- the surface's methods -----------------------------------------------------------------------
@@ -186,8 +214,8 @@ int32_t set_shape(Surface& s, uint32_t options, uint32_t framebuffer, const std:
   memcpy(&rects, region.data(), 4);
   memcpy(bounds, region.data() + 4, 8);
   const int16_t w = bounds[2], h = bounds[3];
-  constexpr int16_t kMax = 16384;
-  if (framebuffer || region.size() != 12 + 8 * uint64_t{rects} || w < 0 || h < 0 || w > kMax || h > kMax)
+  if (framebuffer || region.size() != 12 + 8 * uint64_t{rects} || w < 0 || h < 0 || w > kMaxSize ||
+      h > kMaxSize)
     return kIOReturnError;
   s.shaped = true;
   s.width = static_cast<uint16_t>(w && h ? w : 1);
@@ -219,8 +247,11 @@ int32_t set_surface(Drawable& d, const SetSurface& in) {
   if (in.mode & 0x7f803f) return kIOReturnBadArgument;
   Surface* s = in.surface ? find(in.surface) : nullptr;
   if (in.surface && (!s || in.face || in.level)) return kIOReturnBadArgument;
+  const uint32_t w = in.fixed_source ? in.scaled_width : 0, h = in.fixed_source ? in.scaled_height : 0;
+  if (s && (w > kMaxSize || h > kMaxSize || (in.fixed_source && (!w || !h)))) return kIOReturnBadArgument;
   detach(d, d.on != s);
   if (!s) return 0;
+  s->source_width = static_cast<uint16_t>(w), s->source_height = static_cast<uint16_t>(h);
   uint64_t mode = in.mode;  // on a surface with buffering bits, those win
   if (s->mode & kModeBuffers) mode = (mode & ~kModeKept) | ((s->mode & 0x800) ? 0x800 : 0x400);
   reset_requests(*s);
@@ -237,30 +268,8 @@ int32_t set_surface_get_config(Drawable& d, const SetSurface& in, Config* out) {
   const Surface* s = in.surface ? find(in.surface) : nullptr;
   if (s && in.colour_depth != 0xffffffff && (s->mode & 0xf) != (in.colour_depth & 0xf)) return kIOReturnError;
   if (int32_t r = set_surface(d, in)) return r;
-  if (in.fixed_source) return kIOReturnUnsupported;  // a scaled source
   if (!d.on) return kIOReturnError;
-  *out = {d.on->mode, d.on->width, d.on->height, d.on->width, d.on->height, {}};
-  return 0;
-}
-
-// The slot of a lookup's index, handed over as the IOSurface's port.
-int32_t look_up(const Drawable& d, uint64_t index, uint64_t* name) {
-  int slot = -1;
-  switch (index) {
-    case 0: slot = 1; break;
-    case 1: case 0x7fffffff: slot = 0; break;
-    case 3: slot = 2; break;
-    case 4: slot = 3; break;
-    case 6: slot = 5; break;
-    case 7: slot = 6; break;
-    case 13: slot = 4; break;
-    case 14: slot = 7; break;
-  }
-  if (!d.on || slot < 0 || !d.on->slots[slot]) return kIOReturnBadArgument;
-  std::vector<uint64_t> out(1);
-  std::vector<uint8_t> none;
-  if (int32_t r = iosurface::method(35, {d.on->slots[slot], 0}, std::string(), nullptr, out, none)) return r;
-  *name = out[0];
+  *out = {d.on->mode, d.on->buffer_width(), d.on->buffer_height(), d.on->width, d.on->height, {}};
   return 0;
 }
 
@@ -274,11 +283,15 @@ int32_t method(uint64_t conn, uint32_t type, uint32_t selector, std::span<const 
   struct_out.clear();
   std::lock_guard<std::mutex> hold(g_lock);
   if (type == kSurface) {
-    // The rest (locks, scale, flush) WindowServer's own surfaces of a GL window would use.
-    if (selector != 7 && selector != 9) return kIOReturnUnsupported;
-    if (in.size() != 2 || !out.empty() || struct_out_max) return kIOReturnBadArgument;
+    // IOKit's IOAccelSurfaceControl (16) is of many commands. By 0x14 SkyLight, which since macOS 27
+    // shows a frame from the app itself (SLSFlushSurfaceWithOptionsAndIndex), asks for the picture
+    // that was just drawn, by the drawable's own index.
+    const bool control = selector == 16;
+    if (selector != 7 && selector != 9 && !(control && !in.empty() && in[0] == 0x14)) return kIOReturnUnsupported;
+    if (in.size() != 2 || out.size() != control || struct_out_max) return kIOReturnBadArgument;
     Surface& s = of(g_surfaces, conn);
     const uint32_t a = static_cast<uint32_t>(in[0]), b = static_cast<uint32_t>(in[1]);
+    if (control) return look_up(&s, b, &out[0]);
     if (selector == 9) return set_shape(s, a, b, struct_in);
     return struct_in.empty() ? set_id_mode(s, a, b) : kIOReturnBadArgument;
   }
@@ -292,7 +305,7 @@ int32_t method(uint64_t conn, uint32_t type, uint32_t selector, std::span<const 
       struct_out_max != want.struct_out)
     return kIOReturnBadArgument;
   Drawable& d = of(g_drawables, conn);
-  if (selector == 5) return look_up(d, in[0], &out[0]);
+  if (selector == 5) return look_up(d.on, in[0], &out[0]);
   if (selector > 1) return 0;  // the swap rectangle and interval, which WindowServer's compositing needs not
   SetSurface asked;
   memcpy(&asked, struct_in.data(), sizeof asked);

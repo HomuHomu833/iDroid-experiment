@@ -19,10 +19,11 @@ static int scalars(unsigned c, uint32_t selector, uint64_t a, uint64_t b, const 
   uint64_t v[2] = {a, b};
   return call(c, selector, v, 2, in, size, 0, 0, 0, 0);
 }
-struct set { uint64_t mode; uint32_t id, depth, rest[8]; };
+struct set { uint64_t mode; uint32_t id, depth, face, level, is_volatile, fixed, options, width, height, rest; };
 struct config { uint64_t mode; uint32_t width, height, surface_width, surface_height, rest[4]; };
+static uint32_t source;  // the width a drawable draws at of its own, half as high, or 0
 static int attach(unsigned c, uint64_t mode, uint32_t id, uint32_t depth, struct config* out) {
-  struct set in = {mode, id, depth, {0}};
+  struct set in = {.mode = mode, .id = id, .depth = depth, .fixed = source != 0, .width = source, .height = source / 2};
   size_t size = sizeof *out;
   return call(c, 1, 0, 0, &in, sizeof in, 0, 0, out, &size);
 }
@@ -78,12 +79,24 @@ int main(void) {
     check("a picture to draw into", p && width(p) == 300 && height(p) == 200 && format(p) == 0x42475241);
   }
   check("two of them", ids[0] && ids[1] && ids[0] != ids[1]);
+  for (uint64_t i = 0; i < 3; i++) {  // the command by which SkyLight shows the one just drawn
+    uint64_t control[2] = {0x14, i};
+    int r = call(s, 16, control, 2, 0, 0, &name, &one, 0, 0);
+    void* q = r ? 0 : from_port((unsigned)name);
+    if (i < 2) check("the surface hands the same picture over", q && ident(q) == ids[i]);
+    else check("and none of another index", r == bad);
+  }
   region[4] = 640, region[5] = 480;
   check("a new size", scalars(s, 9, 2, 0, region, sizeof region) == 0 && attach(d, 0xc00, 0x100b, 4, &c) == 0 &&
                           c.width == 640);
   index = 0;
   void* p = call(d, 5, &index, 1, 0, 0, &name, &one, 0, 0) ? 0 : from_port((unsigned)name);
   check("has new pictures", p && width(p) == 640 && height(p) == 480 && ident(p) != ids[0]);
+  source = 320;
+  check("a picture of a size of its own", attach(d, 0xc00, 0x100b, 4, &c) == 0 && c.width == 320 && c.height == 160 &&
+                                              c.surface_width == 640 && c.surface_height == 480);
+  p = call(d, 5, &index, 1, 0, 0, &name, &one, 0, 0) ? 0 : from_port((unsigned)name);
+  check("is made at that size", p && width(p) == 320 && height(p) == 160);
   check("the surface closes", close_(s) == 0);
   check("and the drawable has none", call(d, 5, &index, 1, 0, 0, &name, &one, 0, 0) == bad);
   check("the drawable closes", close_(d) == 0);
