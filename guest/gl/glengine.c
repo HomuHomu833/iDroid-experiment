@@ -139,8 +139,18 @@ struct gl {
 };
 static _Thread_local struct gl* t_current;
 
-// OpenGL.framework's own flush (connection, window, surface, rectangle, height, options, picture).
+// OpenGL.framework's own: a frame shown (connection, window, surface, rectangle, height, options,
+// picture), and a window's surface opened for a GPU, which may change its number (connection, window,
+// surface, mode, the GPU's service). The GPUs' services, of which this uses the first.
 static int (*g_flush)(uint32_t, uint32_t, uint32_t, const void*, uint32_t, uint32_t, uint32_t);
+static int (*g_bind)(uint32_t, uint32_t, uint32_t*, uint32_t, io_service_t);
+static io_service_t g_service;
+
+// IDROID_GL_LOG=1 says what becomes of windows.
+#define LOG(...)                                                  \
+  do {                                                            \
+    if (getenv("IDROID_GL_LOG")) fprintf(stderr, "iDroid GL: " __VA_ARGS__); \
+  } while (0)
 
 static void use(struct gl* c) {
   if (t_current == c) return;
@@ -209,7 +219,7 @@ struct config {
   uint32_t width, height, surface_width, surface_height, rest[4];
 };
 
-static int attach(struct gl* c, const uint32_t* window) {
+static int attach(struct gl* c, uint32_t* window) {
   if (!window) {
     if (c->drawable) IOServiceClose(c->drawable);
     c->drawable = 0;
@@ -217,15 +227,22 @@ static int attach(struct gl* c, const uint32_t* window) {
     return resize(c, 1, 1) ? 0 : kBadAlloc;
   }
   if (!c->drawable) {
-    io_service_t gpu = IOServiceGetMatchingService(0, IOServiceMatching("IOAccelerator"));
-    if (!gpu || IOServiceOpen(gpu, mach_task_self(), 7, &c->drawable)) c->drawable = 0;
-    if (gpu) IOObjectRelease(gpu);
-    if (!c->drawable) return kBadDrawable;
+    if (!g_service) g_service = IOServiceGetMatchingService(0, IOServiceMatching("IOAccelerator"));
+    const int r = g_service ? IOServiceOpen(g_service, mach_task_self(), 7, &c->drawable) : kIOReturnNoDevice;
+    if (r) {
+      LOG("no drawable of service %#x: %#x\n", g_service, r);
+      return c->drawable = 0, kBadDrawable;
+    }
   }
+  // Windowed (0x20), 32 bits a pixel (4), opened by a drawable (0x4000).
+  int r = g_bind ? g_bind(window[0], window[1], &window[2], 0x4024, g_service) : 0;
   const struct set_surface set = {.mode = 0xc00, .surface = window[2], .colour_depth = 0xffffffff};
-  struct config is;
+  struct config is = {0};
   size_t size = sizeof is;
-  if (IOConnectCallStructMethod(c->drawable, 1, &set, sizeof set, &is, &size)) return kBadDrawable;
+  const int bound = r;
+  if (!r) r = IOConnectCallStructMethod(c->drawable, 1, &set, sizeof set, &is, &size);
+  LOG("window %u, surface %#x: bind %#x, attach %#x, %ux%u\n", window[1], window[2], bound, r, is.width, is.height);
+  if (r) return kBadDrawable;
   memcpy(c->window, window, sizeof c->window);
   return resize(c, (int)is.width, (int)is.height) ? 0 : kBadAlloc;
 }
@@ -288,23 +305,31 @@ static void swap(struct gl* c) {
   if (!c->drawable) return;
   uint64_t index = c->next, port = 0;
   uint32_t one = 1;
-  if (IOConnectCallScalarMethod(c->drawable, 5, &index, 1, &port, &one)) return;
+  const int r = IOConnectCallScalarMethod(c->drawable, 5, &index, 1, &port, &one);
+  if (r) {
+    LOG("no picture %u to draw into: %#x\n", c->next, r);
+    return;
+  }
   IOSurfaceRef to = IOSurfaceLookupFromMachPort((mach_port_t)port);
   mach_port_deallocate(mach_task_self(), (mach_port_t)port);
   if (!to) return;
   copy(c, to);
   CFRelease(to);
   pace(c);
-  if (g_flush) g_flush(c->window[0], c->window[1], c->window[2], NULL, 0, 0, c->next);
+  const int shown = g_flush ? g_flush(c->window[0], c->window[1], c->window[2], NULL, 0, 0, c->next) : 0;
+  if (shown) LOG("picture %u is not shown: %#x\n", c->next, shown);
   c->next ^= 1;
 }
 
 // ---- what OpenGL.framework calls -------------------------------------------------------------------
 
-OUT void gliInitializeLibrary(const void* a, const void* b, uint32_t n, void* flush, void* d, void* e, uint32_t flags) {
+OUT void gliInitializeLibrary(const io_service_t* gpus, const void* b, uint32_t n, void* flush, void* bind, void* e,
+                              uint32_t flags) {
   g_flush = (int (*)(uint32_t, uint32_t, uint32_t, const void*, uint32_t, uint32_t, uint32_t))flush;
+  g_bind = (int (*)(uint32_t, uint32_t, uint32_t*, uint32_t, io_service_t))bind;
+  if (gpus && n) g_service = gpus[0];
   void (*f)(const void*, const void*, uint32_t, void*, void*, void*, uint32_t) = apple("gliInitializeLibrary");
-  if (f) f(a, b, n, flush, d, e, flags);
+  if (f) f(gpus, b, n, flush, bind, e, flags);
 }
 OUT void gliTerminateLibrary(void) {
   void (*f)(void) = apple("gliTerminateLibrary");
@@ -349,15 +374,18 @@ OUT int gliDestroyContext(struct gl* c) {
   return 0;
 }
 
-OUT int gliAttachDrawableWithOptions(struct gl* c, int type, const void* what, int screen, uint32_t options) {
+OUT int gliAttachDrawableWithOptions(struct gl* c, int type, void* what, int screen, uint32_t options) {
   if (!native()) APPLE(int, gliAttachDrawableWithOptions, (void*, int, const void*, int, uint32_t), c, type, what, screen, options);
   if (!c) return kBadContext;
   // shortcut: windows alone (0x50, kCGLPFAWindow); draw into a program's memory (0x35) and pbuffers
   // (0x5a) when one asks.
-  if (type && type != 0x50) return kBadDrawable;
+  if (type && type != 0x50) {
+    LOG("a drawable of kind %#x is not supported\n", type);
+    return kBadDrawable;
+  }
   return attach(c, type ? what : NULL);
 }
-OUT int gliAttachDrawable(struct gl* c, int type, const void* what, int screen) {
+OUT int gliAttachDrawable(struct gl* c, int type, void* what, int screen) {
   return gliAttachDrawableWithOptions(c, type, what, screen, 0);
 }
 
