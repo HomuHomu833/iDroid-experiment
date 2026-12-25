@@ -20,7 +20,10 @@ static void check(const char* what, int ok) {
 
 enum { GET_FILE = 382, SET_FILE = 383, GET_LINK = 384, SET_PROC = 387, GET_PROC = 386,
        GET_FD = 388, SET_FD = 389, GET_PID = 390, MAC_EXECVE = 380, GET_MOUNT = 425,
-       GETFSSTAT = 426, ENOPOLICY = 103 };
+       GETFSSTAT = 426 };
+#ifndef ENOPOLICY
+#define ENOPOLICY 103
+#endif
 struct mac { unsigned long buflen; char* string; };
 
 static long fail_errno(long r) { return r == -1 ? errno : 0; }

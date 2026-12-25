@@ -9,6 +9,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "private.h"
+
 static int bad;
 static void check(const char* what, int ok) {
   printf("%-64s %s\n", what, ok ? "ok" : "FAIL");

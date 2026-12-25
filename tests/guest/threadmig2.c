@@ -5,13 +5,14 @@
 // handler of a task (ipc_tt.c), dyld's process-info notification ports (task.c),
 // mach_port_space_info (ipc/mach_debug.c) and task_map_kcdata_object_64 (corpses/corpse.c).
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "private.h"
 #if __has_feature(ptrauth_calls)
 #include <ptrauth.h>
 #endif

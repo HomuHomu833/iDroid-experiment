@@ -22,7 +22,9 @@ enum { SYS_acct = 51, SYS_revoke = 56, SYS_chroot = 61, SYS_getdirentries = 196,
 struct alist { unsigned short count, reserved; unsigned common, vol, dir, file, fork; };
 // Through libc's wrapper: syscall() passes seven arguments, and this call has eight.
 // *basep takes 8 bytes (XNU copies out an off_t).
-int getdirentriesattr(int, struct alist*, void*, unsigned long, unsigned*, unsigned long*, unsigned*, unsigned);
+// (The SDK's prototype has its own types.)
+int old_getdirentriesattr(int, struct alist*, void*, unsigned long, unsigned*, unsigned long*, unsigned*,
+                          unsigned) __asm__("_getdirentriesattr");
 
 static char dir[96] = "-", a_path[128] = "-", b_path[128] = "-", sub[128] = "-";
 
@@ -69,7 +71,7 @@ int main(void) {
   struct alist al = {5, 0, 0x1 /*NAME*/ | 0x8 /*OBJTYPE*/, 0, 0, 0, 0};
   unsigned count = 2, state = 0;
   unsigned long attr_base = 7;
-  long r = getdirentriesattr(fd, &al, buf, sizeof buf, &count, &attr_base, &state, 0);
+  long r = old_getdirentriesattr(fd, &al, buf, sizeof buf, &count, &attr_base, &state, 0);
   int first = (int)count;
   check("getdirentriesattr: two asked, two given, not the end", r == 0 && count == 2 && attr_base == 0);
   int found = 0;
@@ -89,7 +91,7 @@ int main(void) {
     total += count;
     if (pass == 0) {
       count = 10;
-      r = getdirentriesattr(fd, &al, buf, sizeof buf, &count, &attr_base, &state, 0);
+      r = old_getdirentriesattr(fd, &al, buf, sizeof buf, &count, &attr_base, &state, 0);
     }
   }
   check("getdirentriesattr: the rest, and the end (1)", r == 1 && first + (int)count == 3);
@@ -98,10 +100,10 @@ int main(void) {
   count = 10;
   errno = 0;
   check("getdirentriesattr: volume attributes EINVAL",
-        getdirentriesattr(fd, &vol, buf, sizeof buf, &count, &attr_base, &state, 0) == -1 && errno == EINVAL);
+        old_getdirentriesattr(fd, &vol, buf, sizeof buf, &count, &attr_base, &state, 0) == -1 && errno == EINVAL);
   errno = 0;
   check("getdirentriesattr: a file EINVAL",
-        getdirentriesattr(file, &al, buf, sizeof buf, &count, &attr_base, &state, 0) == -1 && errno == EINVAL);
+        old_getdirentriesattr(file, &al, buf, sizeof buf, &count, &attr_base, &state, 0) == -1 && errno == EINVAL);
   close(file);
   close(fd);
 

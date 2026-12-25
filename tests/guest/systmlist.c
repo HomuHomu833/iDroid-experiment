@@ -11,14 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/kern_control.h>
-#include <sys/kern_event.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/sys_domain.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "private.h"
 
 static int bad;
 static void check(const char* what, int ok) {

@@ -6,10 +6,11 @@
 // purgeable control, access tracking and page counts, reallocate and exec lockdown.
 #include <errno.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+
+#include "private.h"
 
 static int bad;
 static void check(const char* what, int ok) {
