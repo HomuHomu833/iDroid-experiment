@@ -25,6 +25,16 @@ names = {}
 for name, entry in re.findall(r"#define\s+(gl\w+)\s*\([^)]*\)[\s\\]*[^#]*?disp\.(\w+)", read("CGLMacro.h")):
     names.setdefault(entry, []).append(name)
 
+
+
+def derived(entry):
+    """The function of an entry CGLMacro.h leaves out (most since OpenGL 3): get_floati_v, glGetFloati_v."""
+    entry = re.sub(r"_i$", "i", entry.replace("attribl", "attrib_l").replace("_lpointer", "_l_pointer"))
+    entry = entry.replace("internal_format", "internalformat")
+    parts = re.sub(r"i_v(?=_|$)", "i%v", entry).split("_")
+    return "gl" + "".join(p[:1].upper() + p[1:] for p in parts).replace("%", "_")
+
+
 table = re.search(r"struct\s+__GLIFunctionDispatchRec\s*\{(.*?)\n\s*\}", read("gliDispatch.h"), re.S).group(1)
 entries = re.findall(r"([\w\s*]+?)\(\s*\*\s*(\w+)\s*\)\s*\((.*?)\)\s*;", table, re.S)
 SUFFIX = re.compile(r"(ARB|EXT|APPLE|NV|ATI|SGIS|SGI|IBM|OES)$")
@@ -36,8 +46,8 @@ for place, (kind, entry, args) in enumerate(entries):
         fill.append(f"  table[{place}] = (void*)swap;")
         continue
     if entry not in names:
-        unknown.append(entry)
-        continue
+        names[entry] = [derived(entry)]
+        unknown.append(names[entry][0])
     args = [" ".join(a.split()) for a in args.split(",")][1:]  # but the context
     types, pass_on = [], []
     for i, arg in enumerate(args):
@@ -75,4 +85,4 @@ with open(out, "w", encoding="utf-8") as f:
             "    void* f = egl.proc(*names);\n    if (f) return f;\n  }\n  return NULL;\n}\n")
     f.write("\n".join(body) + "\n")
     f.write("static void fill(void** table) {\n" + "\n".join(fill) + "\n}\n")
-print(f"gen_dispatch.py: {len(entries)} entries, {len(body)} of Mesa's; not named in CGLMacro.h: {' '.join(unknown) or 'none'}")
+print(f"gen_dispatch.py: {len(entries)} entries, {len(body)} of Mesa's; by their entry alone: {' '.join(unknown) or 'none'}")
