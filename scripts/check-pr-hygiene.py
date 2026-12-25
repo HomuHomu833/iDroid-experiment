@@ -118,7 +118,7 @@ def is_inner_patch_source(rel_path: str) -> bool:
 
 
 def expected_licenses(rel_path: str) -> tuple[str, ...]:
-    if rel_path.startswith("gpu/patches/mesa/"):
+    if rel_path.startswith(("gpu/patches/mesa/", "gpu/patches/radv-xclipse/")):  # both are Mesa
         return ("MIT",)
     if rel_path.startswith("gpu/patches/") or rel_path.startswith("gpu/bundle/compat/"):
         return ("GPL-2.0-or-later OR LGPL-3.0-or-later",)

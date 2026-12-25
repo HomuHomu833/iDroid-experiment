@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Homura <egzozu.be.bas@gmail.com>
+Date: Sat, 26 Dec 2026 01:21:06 +0300
+Subject: [PATCH] radv: build for macOS and draw into its windows, on a Linux
+ DRM node
+
+iDroid runs macOS programs as processes of an Android phone and lets them open the phone's
+/dev/dri/renderD*, so RADV can be a macOS driver there with no Metal under it. The amdgpu winsys and
+the syncobj code are built for Darwin, libdrm (its patch is among the wrap's) finds the GPU by asking
+each node, there being no sysfs, and windows are Mesa's CAMetalLayer code in its software form, which
+copies a finished frame through memory.
+
+The size of a GPU mapping was rounded to the program's page, 16 KiB on macOS, which is more than a
+buffer of the phone's 4 KiB pages has: EINVAL for the first buffer. The kernel driver says its page.
+
+Tested on a Galaxy S25 FE (Xclipse 940): a buffer filled and an image cleared and read back, and
+frames cleared through a swapchain found in the layer's texture.
+
+Upstream-Status: Inappropriate [needs iDroid's kernel, which gives macOS programs a DRM node]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ meson.build                                   |  7 +-
+ src/amd/addrlib/inc/addrtypes.h               |  2 +-
+ src/amd/common/ac_xclipse_log.h               |  2 +-
+ src/amd/vulkan/meson.build                    |  2 +
+ src/amd/vulkan/radv_instance.c                |  3 +
+ src/amd/vulkan/radv_wsi.c                     |  7 +-
+ src/amd/vulkan/radv_wsi.h                     |  2 +-
+ src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c |  3 +-
+ src/vulkan/meson.build                        |  4 +-
+ src/vulkan/wsi/meson.build                    |  2 +-
+ subprojects/libdrm.wrap                       |  2 +-
+ subprojects/packagefiles/libdrm-darwin.patch  | 87 +++++++++++++++++++
+ 12 files changed, 112 insertions(+), 11 deletions(-)
+ create mode 100644 subprojects/packagefiles/libdrm-darwin.patch
+
+diff --git a/meson.build b/meson.build
+index 25b34df91eb874d0b2565f815dd8350bba6d6e65..52e036c4cec3141df7d757fa82a088cae4319f2f 100644
+--- a/meson.build
++++ b/meson.build
+@@ -157,7 +157,8 @@ pre_args += '-DHAVE_OPENGL_ES_2=@0@'.format(with_gles2.to_int())
+ 
+ with_any_opengl = with_opengl or with_gles1 or with_gles2
+ 
+-system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm'].contains(host_machine.system())
++# darwin: iDroid's macOS, whose programs may open the DRM nodes of the phone they run on.
++system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm', 'darwin'].contains(host_machine.system())
+ 
+ gallium_drivers = get_option('gallium-drivers')
+ if gallium_drivers.contains('auto')
+@@ -431,6 +432,8 @@ with_spirv_to_dxil = get_option('spirv-to-dxil')
+ if host_machine.system() == 'darwin'
+   with_dri_platform = 'apple'
+   pre_args += '-DBUILDING_MESA'
++  # AMD's addrlib wants a header of AMD's own macOS driver without it.
++  pre_args += '-DHAVE_TSERVER'
+ elif ['windows', 'cygwin'].contains(host_machine.system())
+   with_dri_platform = 'windows'
+ elif system_has_kms_drm
+@@ -1109,7 +1112,7 @@ with_libbacktrace = get_option('android-libbacktrace') \
+ # Xclipse fork: the Xclipse code logs through liblog and reads Android properties. A glibc Linux
+ # build (PRoot) gets stand-ins for those two headers: logs to stderr, properties as environment
+ # variables (include/xclipse_linux_compat).
+-if not with_platform_android and host_machine.system() == 'linux'
++if not with_platform_android and ['linux', 'darwin'].contains(host_machine.system())
+   pre_args += ['-isystem', join_paths(meson.current_source_dir(), 'include', 'xclipse_linux_compat')]
+ endif
+ 
+diff --git a/src/amd/addrlib/inc/addrtypes.h b/src/amd/addrlib/inc/addrtypes.h
+index edd1c52d7c2c706c1b4e6d569e5b369d1682613e..9d3e9f91e8bfd6143cc5e07a8a02360589f58b34 100644
+--- a/src/amd/addrlib/inc/addrtypes.h
++++ b/src/amd/addrlib/inc/addrtypes.h
+@@ -15,7 +15,7 @@
+ #ifndef __ADDR_TYPES_H__
+ #define __ADDR_TYPES_H__
+ 
+-#if defined(__APPLE__) && !defined(HAVE_TSERVER)
++#if 0 // defined(__APPLE__): Mesa has no such header
+ // External definitions header maintained by Apple driver team, but not for diag team under Mac.
+ // Helps address compilation issues & reduces code covered by NDA
+ #include "addrExtDef.h"
+diff --git a/src/amd/common/ac_xclipse_log.h b/src/amd/common/ac_xclipse_log.h
+index c12f0cdeccdf0ce587fdcea893d3000d9c559517..64a56cf7467a98e2721d3c9e893f54b2179ff2b1 100644
+--- a/src/amd/common/ac_xclipse_log.h
++++ b/src/amd/common/ac_xclipse_log.h
+@@ -27,7 +27,7 @@ int ac_xclipse_log_level(void);
+ #endif
+ 
+ /* On glibc Linux (PRoot) <android/log.h> is include/xclipse_linux_compat's, logging to stderr. */
+-#if defined(__ANDROID__) || defined(__linux__)
++#if defined(__ANDROID__) || defined(__linux__) || defined(__APPLE__)
+ #include <android/log.h>
+ 
+ /* __android_log_print, but free while the level is 0: the arguments are not even evaluated. */
+diff --git a/src/amd/vulkan/meson.build b/src/amd/vulkan/meson.build
+index 87aaf027178e8a0c3440646dd6e9f2a8ca4750eb..e76f551bc3621abea5d623b26106dfc12b023051 100644
+--- a/src/amd/vulkan/meson.build
++++ b/src/amd/vulkan/meson.build
+@@ -342,6 +342,8 @@ libvulkan_radeon = shared_library(
+   cpp_args : [radv_flags, cpp_msvc_compat_args],
+   link_args : [
+     ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections, vulkan_icd_link_args,
++    # The entry points RADV has not are weak and null.
++    host_machine.system() == 'darwin' ? ['-Wl,-undefined,dynamic_lookup'] : [],
+   ],
+   link_depends : vulkan_icd_link_depends,
+   gnu_symbol_visibility : 'hidden',
+diff --git a/src/amd/vulkan/radv_instance.c b/src/amd/vulkan/radv_instance.c
+index a30959b30ec8dadf1a5b649527b64f1a888eab34..1aa0bf6b7f9784d3c9b59ea29c7a99d66a1f1d1a 100644
+--- a/src/amd/vulkan/radv_instance.c
++++ b/src/amd/vulkan/radv_instance.c
+@@ -255,6 +255,9 @@ static const struct vk_instance_extension_table radv_instance_extensions_support
+ #ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+    .EXT_acquire_xlib_display = true,
+ #endif
++#ifdef VK_USE_PLATFORM_METAL_EXT
++   .EXT_metal_surface = true,
++#endif
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+    .KHR_display = true,
+    .KHR_get_display_properties2 = true,
+diff --git a/src/amd/vulkan/radv_wsi.c b/src/amd/vulkan/radv_wsi.c
+index e359c8a4f454589ac67367ef0692685db1945e3f..3435d25bb3d98a4cd7a95d1b2466c94bcbaa79d8 100644
+--- a/src/amd/vulkan/radv_wsi.c
++++ b/src/amd/vulkan/radv_wsi.c
+@@ -102,7 +102,12 @@ radv_init_wsi(struct radv_physical_device *pdev)
+ 
+    VkResult result =
+       wsi_device_init(&pdev->wsi_device, radv_physical_device_to_handle(pdev), radv_wsi_proc_addr, &instance->vk.alloc,
+-                      pdev->wsi_master_fd, &pdev->drirc.options, &(struct wsi_device_options){.sw_device = false});
++                      pdev->wsi_master_fd, &pdev->drirc.options, &(struct wsi_device_options){
++#ifdef __APPLE__
++                         /* A CAMetalLayer's picture is no image of ours: copied to it through memory. */
++                         .sw_device = true,
++#endif
++                      });
+    if (result != VK_SUCCESS)
+       return result;
+ 
+diff --git a/src/amd/vulkan/radv_wsi.h b/src/amd/vulkan/radv_wsi.h
+index 2ab31071d96d718c410301368c917c81f6dcd98b..a1eab085163ee3a88a4456d7ec38141f7d3e647a 100644
+--- a/src/amd/vulkan/radv_wsi.h
++++ b/src/amd/vulkan/radv_wsi.h
+@@ -14,7 +14,7 @@
+ #include "radv_physical_device.h"
+ 
+ #if defined(VK_USE_PLATFORM_WAYLAND_KHR) || defined(VK_USE_PLATFORM_XCB_KHR) || defined(VK_USE_PLATFORM_XLIB_KHR) ||   \
+-   defined(VK_USE_PLATFORM_DISPLAY_KHR)
++   defined(VK_USE_PLATFORM_DISPLAY_KHR) || defined(VK_USE_PLATFORM_METAL_EXT)
+ #define RADV_USE_WSI_PLATFORM
+ #endif
+ 
+diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+index 85d50117e0f475d7fbc22c26e385376a700893c6..48be72dfd1586f98d6727c436e34d4de982a06ea 100644
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+@@ -262,7 +262,8 @@ radv_amdgpu_bo_va_op(struct radv_amdgpu_winsys *ws, uint32_t bo_handle, uint64_t
+          flags |= AMDGPU_VM_PAGE_WRITEABLE;
+    }
+ 
+-   size = align64(size, getpagesize());
++   /* The kernel's pages, which a guest program's own are larger than (macOS in iDroid: 16 KiB on 4). */
++   size = align64(size, ws->info.gart_page_size);
+ 
+    if (bo_flags & RADEON_FLAG_VM_UPDATE_WAIT) {
+       /* Wait for VM MAP updates when requested instead of delaying the updates at submit time.
+diff --git a/src/vulkan/meson.build b/src/vulkan/meson.build
+index a24d9d3aad77e5f256e90a8771e2cdfc801697d8..fc195b02ec650ab39912538ba6f055d9e1505fb6 100644
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -54,7 +54,7 @@ if with_platform_wayland
+   vulkan_wsi_deps += dep_wayland_client
+   vulkan_wsi_list += '-DVK_USE_PLATFORM_WAYLAND_KHR'
+ endif
+-if system_has_kms_drm and not with_platform_android
++if system_has_kms_drm and not with_platform_android and host_machine.system() != 'darwin'
+   vulkan_wsi_deps += [dep_libdrm, dep_display_info]
+   vulkan_wsi_list += '-DVK_USE_PLATFORM_DISPLAY_KHR'
+ endif
+@@ -73,7 +73,7 @@ if with_platform_macos
+   vulkan_wsi_list += '-DVK_USE_PLATFORM_METAL_EXT'
+   vulkan_wsi_deps += dependency(
+     'appleframeworks',
+-    modules : ['QuartzCore', 'Metal']
++    modules : ['QuartzCore', 'Metal', 'Foundation', 'CoreGraphics']
+   )
+ endif
+ 
+diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
+index 80925d1419dc21c1ef5ec5f194374354ac7d6621..5bf33e6019cf8c7fe636d6ca37cd7cbd233bf389 100644
+--- a/src/vulkan/wsi/meson.build
++++ b/src/vulkan/wsi/meson.build
+@@ -38,7 +38,7 @@ if with_platform_macos
+   files_vulkan_wsi += files('wsi_common_metal.c', 'wsi_common_metal_layer.m')
+ endif
+ 
+-if system_has_kms_drm and not with_platform_android
++if system_has_kms_drm and not with_platform_android and host_machine.system() != 'darwin'
+   files_vulkan_wsi += files('wsi_common_display.c')
+ endif
+ 
+diff --git a/subprojects/libdrm.wrap b/subprojects/libdrm.wrap
+index 8e7850e4d983e22a0af50251333381422928c366..bb17bd5131bb4f8486bb932291dcbed99989d90a 100644
+--- a/subprojects/libdrm.wrap
++++ b/subprojects/libdrm.wrap
+@@ -5,7 +5,7 @@ source_filename = libdrm-2.4.133.tar.xz
+ source_hash = fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5
+ source_fallback_url = https://wrapdb.mesonbuild.com/v2/libdrm_2.4.133-1/get_source/libdrm-2.4.133.tar.xz
+ wrapdb_version = 2.4.133-1
+-diff_files = libdrm-xclipse-mmr-cache.patch, libdrm-xclipse-handle-table.patch
++diff_files = libdrm-xclipse-mmr-cache.patch, libdrm-xclipse-handle-table.patch, libdrm-darwin.patch
+ 
+ [provide]
+ dependency_names = libdrm, libdrm_amdgpu, libdrm_etnaviv, libdrm_exynos, libdrm_freedreno, libdrm_intel, libdrm_nouveau, libdrm_omap, libdrm_radeon, libdrm_tegra
+diff --git a/subprojects/packagefiles/libdrm-darwin.patch b/subprojects/packagefiles/libdrm-darwin.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..934b5d0ac8e9171f31b3791e9b854418199f6f9c
+--- /dev/null
++++ b/subprojects/packagefiles/libdrm-darwin.patch
+@@ -0,0 +1,87 @@
++macOS (iDroid): build there, and find the GPU's node.
++
++iDroid runs macOS programs as processes of an Android phone and lets them open the phone's DRM
++nodes, /dev/dri/renderD*. There is no sysfs to describe a device by and no listing of /dev/dri, so
++ask each node.
++
++diff --git a/meson.build b/meson.build
++--- a/meson.build
+++++ b/meson.build
++@@ -34,7 +34,7 @@
++ 
++ patch_ver = meson.project_version().split('.')[2]
++ 
++-if ['windows', 'darwin'].contains(host_machine.system())
+++if ['windows'].contains(host_machine.system())
++   error('unsupported OS: @0@'.format(host_machine.system()))
++ endif
++ 
++diff --git a/xf86drm.c b/xf86drm.c
++--- a/xf86drm.c
+++++ b/xf86drm.c
++@@ -4644,7 +4644,30 @@
++  */
++ drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDevicePtr *device)
++ {
++-#ifdef __OpenBSD__
+++#ifdef __APPLE__
+++    drmDevicePtr all[16], found = NULL;
+++    struct stat sbuf;
+++    int i, count;
+++
+++    if (device == NULL)
+++        return -EINVAL;
+++
+++    count = drmGetDevices2(flags, all, 16);
+++    if (count < 0)
+++        return count;
+++    for (i = 0; i < count; i++) {
+++        if (!found && !stat(all[i]->nodes[DRM_NODE_RENDER], &sbuf) && sbuf.st_rdev == find_rdev)
+++            found = all[i];
+++        else
+++            drmFreeDevice(&all[i]);
+++    }
+++    if (!found)
+++        return -ENODEV;
+++
+++    *device = found;
+++
+++    return 0;
+++#elif defined(__OpenBSD__)
++     /*
++      * DRI device nodes on OpenBSD are not in their own directory, they reside
++      * in /dev along with a large number of statically generated /dev nodes.
++@@ -4852,6 +4875,33 @@
++     if (drm_device_validate_flags(flags))
++         return -EINVAL;
++ 
+++#ifdef __APPLE__
+++    device_count = 0;
+++    for (i = 128; i < 144; i++) {
+++        char node[PATH_MAX + 1] = {0};
+++        char *ptr;
+++        struct stat sbuf;
+++
+++        snprintf(node, sizeof(node), DRM_RENDER_DEV_NAME, DRM_DIR_NAME, i);
+++        if (stat(node, &sbuf))
+++            continue;
+++        if (devices != NULL && device_count < max_devices) {
+++            device = drmDeviceAlloc(DRM_NODE_RENDER, node, sizeof(drmPlatformBusInfo),
+++                                    sizeof(drmPlatformDeviceInfo), &ptr);
+++            if (!device)
+++                return -ENOMEM;
+++            device->bustype = DRM_BUS_PLATFORM;
+++            device->businfo.platform = (drmPlatformBusInfoPtr)ptr;
+++            snprintf(device->businfo.platform->fullname, DRM_PLATFORM_DEVICE_NAME_LEN, "%s", node);
+++            ptr += sizeof(drmPlatformBusInfo);
+++            device->deviceinfo.platform = (drmPlatformDeviceInfoPtr)ptr;
+++            devices[device_count] = device;
+++        }
+++        device_count++;
+++    }
+++    return devices != NULL ? MIN2(device_count, max_devices) : device_count;
+++#endif
+++
++     sysdir = opendir(DRM_DIR_NAME);
++     if (!sysdir)
++         return -errno;

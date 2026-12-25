@@ -1,2 +1,3 @@
 radv-xclipse-map-GL2_BYPASS-buffers-UC-under-the-def.patch
 radv-xclipse-size-scratch-rings-for-the-Xclipse-940-.patch
+radv-build-for-macOS-and-draw-into-its-windows-on-a-.patch

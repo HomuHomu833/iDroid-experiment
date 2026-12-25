@@ -11,6 +11,8 @@ is already upstream there: radv_xclipse_emit_task_state now calls
 radv_emit_descriptors_per_stage_mask(..., descriptors_state->valid), and the
 normal flush passes dirty & valid, so this commit carries only the scratch
 stride change.
+
+Upstream-Status: Submitted https://github.com/JimVulkan/radv-xclipse/pull/38
 ---
  src/amd/vulkan/meson.build             |  8 ++++
  src/amd/vulkan/radv_queue.c            | 50 ++++++++++++++++++------

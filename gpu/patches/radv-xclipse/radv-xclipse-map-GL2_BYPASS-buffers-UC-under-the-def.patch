@@ -20,6 +20,8 @@ MTYPE bits" everywhere else. An explicit RADV_XCLIPSE_MTYPE (env or
 debug.radv_xclipse_mtype) still forces one MTYPE for every BO, so the
 P0 arms stay reproducible; imported BOs stay at PAL parity as upstream
 leaves them.
+
+Upstream-Status: Submitted https://github.com/JimVulkan/radv-xclipse/pull/48
 ---
  src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c | 39 +++++++++++++++----
  1 file changed, 32 insertions(+), 7 deletions(-)

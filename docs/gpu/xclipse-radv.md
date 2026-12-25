@@ -15,6 +15,21 @@ GPU Driver, **RADV**. Auto never picks it first.
   GPU's cache) and [#38](https://github.com/JimVulkan/radv-xclipse/pull/38) (scratch memory too
   small for a shader that spills). Drop each when the pinned commit has it.
 
+## In macOS
+
+`gpu/patches/radv-xclipse/` also builds RADV as a macOS driver, so a Vulkan program in iDroid's macOS
+runs on the phone's GPU with no Metal between. It opens `/dev/dri/renderD*` itself, which `ikernel`
+passes to the host (`drm_ioctl` in `kernel/bsd.cpp`: Darwin's request numbers to Linux's, and a
+wait's end from the guest's clock to the host's). A finished frame is copied through memory into the
+window's `CAMetalLayer`. `scripts/build-native-mac.sh` (the "Native macOS drivers" workflow) builds
+`libvulkan_radeon.dylib` and its ICD file; the app does not install them yet.
+
+Checked on a Galaxy S25 FE, outside a booted macOS: a buffer filled, an image cleared and read back,
+and 30 frames of a 256 by 192 swapchain found in the layer's textures, about 8 ms each. A program that
+carries MoltenVK does not use the Vulkan loader and stays on Metal.
+
+## Building the Android driver
+
 Build the package with the prebuilt driver (its `vulkan.radeon.so`, renamed) and its notices:
 
 ```sh
