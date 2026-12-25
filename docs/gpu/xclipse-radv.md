@@ -10,6 +10,10 @@ GPU Driver, **RADV**. Auto never picks it first.
 - `vulkan_shim.c` requires `VK_DRIVER_ID_MESA_RADV`, so a silent fallback to Samsung's driver
   is refused rather than reported as RADV.
 - RADV has no ASTC: Mesa decodes it on the CPU.
+- `gpu/patches/radv-xclipse/` has two fixes for the Xclipse 940 from the fork's open pull requests:
+  [#48](https://github.com/JimVulkan/radv-xclipse/pull/48) (events and fences read stale from the
+  GPU's cache) and [#38](https://github.com/JimVulkan/radv-xclipse/pull/38) (scratch memory too
+  small for a shader that spills). Drop each when the pinned commit has it.
 
 Build the package with the prebuilt driver (its `vulkan.radeon.so`, renamed) and its notices:
 

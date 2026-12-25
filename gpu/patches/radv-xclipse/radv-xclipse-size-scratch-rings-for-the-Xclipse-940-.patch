@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VictorCunha <victorscunha@outlook.com>
+Date: Thu, 10 Dec 2026 01:56:02 +0000
+Subject: [PATCH] radv/xclipse: size scratch rings for the Xclipse 940 spill
+ stride
+
+The GFX11 shader core reports scratch requirements in 256-byte units, but GFX10.3 queue encoding shifts by 10. Use the 256-byte unit count for WAVESIZE and reserve 1 KiB per unit, covering either possible hardware interpretation. Apply this once to incoming graphics and compute requirements on the tested single-SE Xclipse 940 configuration. Retain odd-stride padding and reject counts or products that cannot fit before building preambles.
+
+Rebased onto 1fb017b. The descriptor re-emission fix from the same series
+is already upstream there: radv_xclipse_emit_task_state now calls
+radv_emit_descriptors_per_stage_mask(..., descriptors_state->valid), and the
+normal flush passes dirty & valid, so this commit carries only the scratch
+stride change.
+---
+ src/amd/vulkan/meson.build             |  8 ++++
+ src/amd/vulkan/radv_queue.c            | 50 ++++++++++++++++++------
+ src/amd/vulkan/radv_xclipse_scratch.h  | 32 ++++++++++++++++
+ src/amd/vulkan/tests/xclipse_scratch.c | 53 ++++++++++++++++++++++++++
+ 4 files changed, 132 insertions(+), 11 deletions(-)
+ create mode 100644 src/amd/vulkan/radv_xclipse_scratch.h
+ create mode 100644 src/amd/vulkan/tests/xclipse_scratch.c
+
+diff --git a/src/amd/vulkan/meson.build b/src/amd/vulkan/meson.build
+index 355e4282e383df97fb1e234a09c27ed8e10a35a3..87aaf027178e8a0c3440646dd6e9f2a8ca4750eb 100644
+--- a/src/amd/vulkan/meson.build
++++ b/src/amd/vulkan/meson.build
+@@ -406,6 +406,14 @@ _dev_icd = custom_target(
+ 
+ devenv.append('VK_DRIVER_FILES', _dev_icd.full_path())
+ 
++if with_tests
++  test(
++    'radv_xclipse_scratch',
++    executable('radv_xclipse_scratch', 'tests/xclipse_scratch.c', include_directories : include_directories('.')),
++    suite : ['amd'],
++  )
++endif
++
+ if with_radv_tests
+   test(
+     'radv_tests',
+diff --git a/src/amd/vulkan/radv_queue.c b/src/amd/vulkan/radv_queue.c
+index 261b48ec8a9e224d9bfaa09a85d38a3632703b1a..9aca433ad33beb26fde664c5c8d6e063894b9629 100644
+--- a/src/amd/vulkan/radv_queue.c
++++ b/src/amd/vulkan/radv_queue.c
+@@ -19,6 +19,7 @@
+ #include "radv_device_memory.h"
+ #include "radv_formats.h"
+ #include "radv_image.h"
++#include "radv_xclipse_scratch.h"
+ #include "vk_common_entrypoints.h"
+ #include "vk_semaphore.h"
+ #include "vk_sync.h"
+@@ -1462,14 +1463,26 @@ radv_update_preambles(struct radv_queue_state *queue, struct radv_device *device
+    *use_perf_counters = false;
+    *has_follower = false;
+ 
++   /* Use the covering stride only for the validated Xclipse 940 mode: ACO targets the GFX11
++    * shader core, but RADV still encodes scratch in GFX10.3 units. With one shader engine,
++    * total and per-SE wave counts also agree. */
++   const bool xclipse_scratch = pdev->info.xclipse_model == AC_XCLIPSE_940 &&
++                                device->compiler_info.hw.hw_scratch_base && pdev->info.gfx11_shader_core &&
++                                pdev->info.gfx_level == GFX10_3 && pdev->info.max_se == 1;
++
+    for (uint32_t j = 0; j < cmd_buffer_count; j++) {
+       struct radv_cmd_buffer *cmd_buffer = container_of(cmd_buffers[j], struct radv_cmd_buffer, vk);
+ 
+-      needs.scratch_size_per_wave =
+-         MAX2(needs.scratch_size_per_wave, cmd_buffer->queue_state.scratch_size_per_wave_needed);
++      uint32_t gfx_bytes = cmd_buffer->queue_state.scratch_size_per_wave_needed;
++      uint32_t cs_bytes = cmd_buffer->queue_state.compute_scratch_size_per_wave_needed;
++      /* Convert new requirements only: the queue already stores converted sizes. */
++      if (xclipse_scratch &&
++          (!radv_xclipse_scratch_bytes(gfx_bytes, &gfx_bytes) || !radv_xclipse_scratch_bytes(cs_bytes, &cs_bytes)))
++         return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
++      needs.scratch_size_per_wave = MAX2(needs.scratch_size_per_wave, gfx_bytes);
+       needs.scratch_waves = MAX2(needs.scratch_waves, cmd_buffer->queue_state.scratch_waves_wanted);
+-      needs.compute_scratch_size_per_wave =
+-         MAX2(needs.compute_scratch_size_per_wave, cmd_buffer->queue_state.compute_scratch_size_per_wave_needed);
++      needs.compute_scratch_size_per_wave = MAX2(needs.compute_scratch_size_per_wave, cs_bytes);
+       needs.compute_scratch_waves =
+          MAX2(needs.compute_scratch_waves, cmd_buffer->queue_state.compute_scratch_waves_wanted);
+       needs.esgs_ring_size = MAX2(needs.esgs_ring_size, cmd_buffer->queue_state.esgs_ring_size_needed);
+@@ -1484,18 +1497,33 @@ radv_update_preambles(struct radv_queue_state *queue, struct radv_device *device
+       *has_follower |= !!cmd_buffer->gang.cs;
+    }
+ 
+-   /* Sanitize scratch size information. */
+-   needs.scratch_waves =
+-      needs.scratch_size_per_wave ? MIN2(needs.scratch_waves, UINT32_MAX / needs.scratch_size_per_wave) : 0;
+-   needs.compute_scratch_waves =
+-      needs.compute_scratch_size_per_wave
+-         ? MIN2(needs.compute_scratch_waves, UINT32_MAX / needs.compute_scratch_size_per_wave)
+-         : 0;
++   /* Sanitize scratch size information. Keep the existing path for other GPUs. */
++   if (!xclipse_scratch) {
++      needs.scratch_waves =
++         needs.scratch_size_per_wave ? MIN2(needs.scratch_waves, UINT32_MAX / needs.scratch_size_per_wave) : 0;
++      needs.compute_scratch_waves =
++         needs.compute_scratch_size_per_wave
++            ? MIN2(needs.compute_scratch_waves, UINT32_MAX / needs.compute_scratch_size_per_wave)
++            : 0;
++   } else {
++      if (!needs.scratch_size_per_wave)
++         needs.scratch_waves = 0;
++      if (!needs.compute_scratch_size_per_wave)
++         needs.compute_scratch_waves = 0;
++   }
+ 
+    /* Compute the optimal scratch wavesize. */
+    needs.scratch_size_per_wave = ac_compute_scratch_wavesize(&pdev->info, needs.scratch_size_per_wave);
+    needs.compute_scratch_size_per_wave = ac_compute_scratch_wavesize(&pdev->info, needs.compute_scratch_size_per_wave);
+ 
++   /* Include the odd-stride padding in the size check. Do not truncate the
++    * allocation or lower the retained wave count on a stride increase. */
++   if (xclipse_scratch &&
++       (needs.scratch_waves > G_0286E8_WAVES(UINT32_MAX) || needs.compute_scratch_waves > G_00B860_WAVES(UINT32_MAX) ||
++        !radv_xclipse_scratch_allocation_fits(needs.scratch_size_per_wave, needs.scratch_waves) ||
++        !radv_xclipse_scratch_allocation_fits(needs.compute_scratch_size_per_wave, needs.compute_scratch_waves)))
++      return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
+    if (pdev->info.gfx_level >= GFX11 && queue->qf == RADV_QUEUE_GENERAL) {
+       needs.ge_rings = true;
+    }
+diff --git a/src/amd/vulkan/radv_xclipse_scratch.h b/src/amd/vulkan/radv_xclipse_scratch.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b52cf4ed2a936c5fabea93d6ed00ddbf9e5b8533
+--- /dev/null
++++ b/src/amd/vulkan/radv_xclipse_scratch.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: MIT */
++
++#ifndef RADV_XCLIPSE_SCRATCH_H
++#define RADV_XCLIPSE_SCRATCH_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* Express a 256-byte compiler requirement in the queue's 1 KiB units. The
++ * queue then programs that many units of WAVESIZE and allocates at the larger
++ * unit, so the ring covers both possible hardware strides. */
++static inline bool
++radv_xclipse_scratch_bytes(uint32_t bytes_per_wave, uint32_t *queue_bytes)
++{
++   const uint64_t wavesize = ((uint64_t)bytes_per_wave + 255) / 256;
++
++   /* GFX10.3 TMPRING_SIZE.WAVESIZE is bits 24:12. The shared register macros
++    * also cover generations with wider fields, so use this generation's limit. */
++   if (wavesize > 0x1fff)
++      return false;
++
++   *queue_bytes = (uint32_t)wavesize * 1024;
++   return true;
++}
++
++static inline bool
++radv_xclipse_scratch_allocation_fits(uint32_t queue_bytes, uint32_t waves)
++{
++   return (uint64_t)queue_bytes * waves <= UINT32_MAX;
++}
++
++#endif
+diff --git a/src/amd/vulkan/tests/xclipse_scratch.c b/src/amd/vulkan/tests/xclipse_scratch.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b5f1dc6f31973ccab86ec4e14a7a99411c91447
+--- /dev/null
++++ b/src/amd/vulkan/tests/xclipse_scratch.c
+@@ -0,0 +1,53 @@
++/* SPDX-License-Identifier: MIT */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <stdint.h>
++
++#include "radv_xclipse_scratch.h"
++
++#define CHECK(expr)                                                                                                   \
++   do {                                                                                                               \
++      if (!(expr)) {                                                                                                  \
++         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr);                                                     \
++         exit(EXIT_FAILURE);                                                                                          \
++      }                                                                                                               \
++   } while (0)
++
++static void
++check_scratch(void)
++{
++   uint32_t queue_bytes;
++
++   CHECK(radv_xclipse_scratch_bytes(0, &queue_bytes) && queue_bytes == 0);
++   CHECK(radv_xclipse_scratch_bytes(1, &queue_bytes) && queue_bytes == 1024);
++   CHECK(radv_xclipse_scratch_bytes(256, &queue_bytes) && queue_bytes == 1024);
++   CHECK(radv_xclipse_scratch_bytes(257, &queue_bytes) && queue_bytes == 2048);
++   CHECK(radv_xclipse_scratch_bytes(1280, &queue_bytes) && queue_bytes == 5120);
++
++   /* The device A/B used 384 waves. The existing odd-stride optimization is a
++    * no-op for WAVESIZE 5; both unit interpretations cover the 1280 B footprint. */
++   queue_bytes |= 1024;
++   const uint32_t wavesize = queue_bytes >> 10;
++   CHECK(wavesize == 5);
++   CHECK(wavesize * 256 >= 1280 && wavesize * 1024 >= 1280);
++   CHECK(radv_xclipse_scratch_allocation_fits(queue_bytes, 384));
++   CHECK(queue_bytes * 384 == 1966080);
++
++   CHECK(radv_xclipse_scratch_bytes(8191 * 256, &queue_bytes) && (queue_bytes >> 10) == 8191);
++   CHECK(!radv_xclipse_scratch_bytes(8191 * 256 + 1, &queue_bytes));
++   CHECK(!radv_xclipse_scratch_bytes(UINT32_MAX, &queue_bytes));
++   CHECK(radv_xclipse_scratch_allocation_fits(8191 * 1024, 512));
++   CHECK(!radv_xclipse_scratch_allocation_fits(8191 * 1024, 513));
++   /* Allocation must be checked after odd-stride padding, not before. */
++   CHECK(radv_xclipse_scratch_bytes(1024 * 256, &queue_bytes));
++   CHECK(radv_xclipse_scratch_allocation_fits(queue_bytes, 4095));
++   CHECK(!radv_xclipse_scratch_allocation_fits(queue_bytes | 1024, 4095));
++}
++
++int
++main(void)
++{
++   check_scratch();
++   return 0;
++}
