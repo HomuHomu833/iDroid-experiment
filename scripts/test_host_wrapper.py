@@ -208,7 +208,8 @@ class HostWrapperTest(unittest.TestCase):
                     passed = output == "done" and status == 0
                     self.assertEqual(res.returncode, 0 if passed else 1, res.stdout)
                     self.assertEqual(res.stdout.strip(),
-                                     "ok      foundation" if passed else "FAILED  foundation")
+                                     "ok      foundation" if passed else
+                                     f"FAILED  foundation\n        {output}")
 
     def test_host_execution_order_and_success(self):
         root, log_path = self.make_workspace()
@@ -342,7 +343,7 @@ class HostWrapperTest(unittest.TestCase):
         write_executable(tools / "adb", '#!/bin/sh\n'
                          '[ "$1" = push ] && exit 0\n'
                          '[ "$1" = shell ] || exit 2\n'
-                         'case "$2" in *chmod*) exit 0;; esac\n'
+                         'case "$2" in "cd "*) exit 0;; esac\n'
                          'exec "build/host/${2##*/}"\n')
         env = {**os.environ, "IDROID_TARGET": "shell", "ANDROID_NDK": str(ndk),
                "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "JOBS": "2"}
