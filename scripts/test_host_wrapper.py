@@ -342,6 +342,7 @@ class HostWrapperTest(unittest.TestCase):
         write_executable(tools / "adb", '#!/bin/sh\n'
                          '[ "$1" = push ] && exit 0\n'
                          '[ "$1" = shell ] || exit 2\n'
+                         'case "$2" in *chmod*) exit 0;; esac\n'
                          'exec "build/host/${2##*/}"\n')
         env = {**os.environ, "IDROID_TARGET": "shell", "ANDROID_NDK": str(ndk),
                "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "JOBS": "2"}
