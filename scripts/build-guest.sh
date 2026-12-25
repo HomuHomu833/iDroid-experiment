@@ -38,7 +38,8 @@ for src in tests/guest/*.c tests/guest/*.m; do
     -fobjc-arc -framework Foundation -framework IOKit $extra -lsqlite3 "$src" -o "build/guest/$name" ||
     { failed="$failed $name"; continue; }
   # csreplace reads its own signature (csops), so it needs one: the iOS link leaves none.
-  if [ "$name" = csreplace ]; then codesign -f -s - "build/guest/$name"; fi
+  # Those that ask for a signature or its hash: their own, which ld gives no iOS program.
+  case "$name" in csreplace | fcntlcmds | memstat) codesign -f -s - "build/guest/$name" ;; esac
   if [ "$name" = fcntlentitled ]; then
     codesign -f -s - --entitlements tests/guest/fcntlentitled.entitlements "build/guest/$name"
   fi

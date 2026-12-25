@@ -597,6 +597,8 @@ jobs:
           df -h "$IDROID_LOCAL_DIR"
       - name: Guest tests
         run: |
+          # Echo sockets without root, as every Android gives them (icmp6, bpf).
+          sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
           IDROID_PREPARE=only scripts/run.sh
           IDROID_PREPARE=skip scripts/run.sh /usr/local/bin/hello 2>&1 | tail -20 || true
           # Host tests already ran in the `local` job.
