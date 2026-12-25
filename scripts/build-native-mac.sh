@@ -27,7 +27,7 @@ if [ ! -f "$OUT/radv/build.ninja" ]; then
     # As the fork's own build.sh for Android; no profile, which is of that build.
     meson setup "$OUT/radv" "$SRC" -Dbuildtype=release -Db_ndebug=true \
         -Dplatforms=macos -Dvulkan-drivers=amd -Dgallium-drivers= -Dvulkan-layers= -Dtools= \
-        -Dllvm=disabled -Dzstd=disabled -Dlmsensors=disabled -Dperfetto=false -Dvalgrind=disabled -Dlibunwind=disabled \
+        -Dllvm=disabled -Dzstd=disabled -Dlmsensors=disabled -Dperfetto=false -Dvalgrind=disabled -Dlibunwind=disabled -Dspirv-tools=disabled \
         -Dglx=disabled -Dgbm=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
         -Dallow-fallback-for=libdrm,perfetto --force-fallback-for=expat,libdrm,zlib \
         -Dlibdrm:default_library=static -Dexpat:default_library=static -Dzlib:default_library=static \
