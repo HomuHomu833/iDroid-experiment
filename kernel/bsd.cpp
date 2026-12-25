@@ -1366,10 +1366,43 @@ bool is_drm(const struct stat& st) { return S_ISCHR(st.st_mode) && major(st.st_r
 // A request in Darwin's form (sys/ioccom.h: IOC_IN is the top bit, IOC_OUT the next, IOC_VOID
 // 1 << 29) is the same number in Linux's (asm-generic/ioctl.h), whose two top bits are the other
 // way round and which has no bit for "void".
+//
+// A wait's end is a time of CLOCK_MONOTONIC. The guest's counts from its own boot (libc has it as
+// the time of day less kern.boottime), the host's from the phone's, so the end is moved over.
 Sys drm_ioctl(int fd, uint32_t req, uint64_t arg) {
   const uint32_t host_req = (req & 0x1fffffffu) | (req >> 31) << 30 | (req >> 30 & 1) << 31;
+  const uint32_t nr = req & 0xff, size = req >> 16 & 0x1fff;
+  uint32_t at = 0;  // where the end is
+  if (nr == 0xc3) at = 8;  // DRM_IOCTL_SYNCOBJ_WAIT
+  if (nr == 0xca) at = 16;  // DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT
+  if (nr == 0x47 || nr == 0x49 || nr == 0x52) {  // of amdgpu GEM_WAIT_IDLE, WAIT_CS, WAIT_FENCES
+    struct { int32_t v[3]; uint64_t name_len; char* name; uint64_t rest[4]; } version{};
+    char name[16] = {};
+    version.name_len = sizeof name - 1;
+    version.name = name;
+    if (ioctl(fd, 0xc0406400u, &version) == 0 && !strcmp(name, "amdgpu")) at = nr == 0x52 ? 16 : 8;
+  }
   threads::BlockingGuard bg(true);  // a wait for the GPU, or a submission behind others
-  return host(ioctl(fd, host_req, arg));
+  alignas(8) char wait[64];
+  if (!at || size < at + 8 || size > sizeof wait) return host(ioctl(fd, host_req, arg));
+
+  if (!copy_in(wait, arg, size)) return Sys::fail(d::EFAULT_);
+  struct timespec mono;
+  clock_gettime(CLOCK_MONOTONIC, &mono);
+  const int64_t ahead = mono.tv_sec * 1000000000ll + mono.tv_nsec -
+                        (commpage::calendar_us() - commpage::boot_us()) * 1000;
+  int64_t end, moved;
+  memcpy(&end, wait + at, 8);
+  if (end > 0) {  // 0 asks without waiting, and what is negative never ends or is long past
+    if (__builtin_add_overflow(end, ahead, &moved)) moved = INT64_MAX;
+    if (moved < 1) moved = 1;
+    memcpy(wait + at, &moved, 8);
+  }
+  // shortcut: a syncobj wait's deadline_nsec (a hint for the GPU's clock speed) stays the guest's;
+  // move it too when a driver sets DRM_SYNCOBJ_WAIT_FLAGS_WAIT_DEADLINE.
+  const Sys r = host(ioctl(fd, host_req, wait));
+  memcpy(wait + at, &end, 8);  // a caller that was interrupted asks again with the same end
+  return copy_out(arg, wait, size) ? r : Sys::fail(d::EFAULT_);
 }
 
 Sys do_mmap(const uint64_t* a) {

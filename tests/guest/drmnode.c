@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures;
@@ -37,6 +38,14 @@ union create { struct { uint64_t size, alignment, domains, flags; } in; struct {
 union map { struct { uint32_t handle, pad; } in; struct { uint64_t offset; } out; };
 struct info { uint64_t to; uint32_t size, query, rest[4]; };
 struct gem_close { uint32_t handle, pad; };
+struct syncobj { uint32_t handle, flags; };
+struct syncobj_wait { uint64_t handles; int64_t end; uint32_t count, flags, first, pad; uint64_t deadline; };
+
+static int64_t now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000000ll + t.tv_nsec;
+}
 
 int main(void) {
   int fd = -1;
@@ -83,6 +92,18 @@ int main(void) {
     struct gem_close end = {handle, 0};
     check("the buffer goes", ioctl(fd, IOW(0x09, struct gem_close), &end) == 0);
   }
+  // A wait ends at a time of the guest's own clock: 200 ms from now is neither past nor hours away.
+  struct syncobj s = {0};
+  check("a syncobj", ioctl(fd, IOWR(0xbf, struct syncobj), &s) == 0 && s.handle);
+  const int64_t start = now(), end = start + 200000000;
+  struct syncobj_wait w = {(uint64_t)&s.handle, end, 1, 2 /*DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT*/, 0, 0, 0};
+  const int r = ioctl(fd, IOWR(0xc3, struct syncobj_wait), &w), e = errno;
+  const int64_t ms = (now() - start) / 1000000;
+  printf("waited %lld ms: %d (%d)\n", (long long)ms, r, e);
+  check("a wait for what never comes ends when it was asked to", r == -1 && e == ETIME && ms >= 190 && ms < 2000);
+  check("and leaves that time as it was", w.end == end);
+  check("the syncobj goes", ioctl(fd, IOWR(0xc0, struct syncobj), &s) == 0);
+
   union ctx f = {.in = {.op = 2 /*AMDGPU_CTX_OP_FREE_CTX*/, .id = c.out.id}};
   check("the context goes", ioctl(fd, IOWR(0x42, union ctx), &f) == 0);
   close(fd);
