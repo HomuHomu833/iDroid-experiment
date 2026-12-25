@@ -19,19 +19,20 @@ frames cleared through a swapchain found in the layer's texture.
 Upstream-Status: Inappropriate [needs iDroid's kernel, which gives macOS programs a DRM node]
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- meson.build                                   |  7 +-
- src/amd/addrlib/inc/addrtypes.h               |  2 +-
- src/amd/common/ac_xclipse_log.h               |  2 +-
- src/amd/vulkan/meson.build                    |  2 +
- src/amd/vulkan/radv_instance.c                |  3 +
- src/amd/vulkan/radv_wsi.c                     |  7 +-
- src/amd/vulkan/radv_wsi.h                     |  2 +-
- src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c |  3 +-
- src/vulkan/meson.build                        |  4 +-
- src/vulkan/wsi/meson.build                    |  2 +-
- subprojects/libdrm.wrap                       |  2 +-
- subprojects/packagefiles/libdrm-darwin.patch  | 87 +++++++++++++++++++
- 12 files changed, 112 insertions(+), 11 deletions(-)
+ meson.build                                   |   7 +-
+ src/amd/addrlib/inc/addrtypes.h               |   2 +-
+ src/amd/common/ac_gpu_info.c                  |   2 +
+ src/amd/common/ac_xclipse_log.h               |   2 +-
+ src/amd/vulkan/meson.build                    |   2 +
+ src/amd/vulkan/radv_instance.c                |   3 +
+ src/amd/vulkan/radv_wsi.c                     |   7 +-
+ src/amd/vulkan/radv_wsi.h                     |   2 +-
+ src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c |   3 +-
+ src/vulkan/meson.build                        |   4 +-
+ src/vulkan/wsi/meson.build                    |   2 +-
+ subprojects/libdrm.wrap                       |   2 +-
+ subprojects/packagefiles/libdrm-darwin.patch  | 112 ++++++++++++++++++
+ 13 files changed, 139 insertions(+), 11 deletions(-)
  create mode 100644 subprojects/packagefiles/libdrm-darwin.patch
 
 diff --git a/meson.build b/meson.build
@@ -79,6 +80,24 @@ index edd1c52d7c2c706c1b4e6d569e5b369d1682613e..9d3e9f91e8bfd6143cc5e07a8a023605
  // External definitions header maintained by Apple driver team, but not for diag team under Mac.
  // Helps address compilation issues & reduces code covered by NDA
  #include "addrExtDef.h"
+diff --git a/src/amd/common/ac_gpu_info.c b/src/amd/common/ac_gpu_info.c
+index 303c882b7a00a19bc1995688d5bba5c2569e522c..f9fc9d5a5b54575c8647f50127309cd35d4dcf31 100644
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -2363,11 +2363,13 @@ ac_query_gpu_info(int fd, void *dev_p, struct radeon_info *info,
+    assert(info->drm_major == AC_AMDGPU_DRM_MAJOR);
+    info->is_amdgpu = true;
+ 
++#ifndef __APPLE__ /* every program's terminal there would have it: always so on an Xclipse */
+    if (info->drm_minor < AC_AMDGPU_DRM_MINOR) {
+       fprintf(stderr, "amdgpu: DRM version is %u.%u.%u (< %u.%u); continuing.\n",
+               info->drm_major, info->drm_minor, info->drm_patchlevel,
+               AC_AMDGPU_DRM_MAJOR, AC_AMDGPU_DRM_MINOR);
+    }
++#endif
+ 
+    if (ac_drm_device_get_sync_provider(dev)->wait == NULL) {
+       fprintf(stderr, "amdgpu: syncobj support is missing but is required.\n");
 diff --git a/src/amd/common/ac_xclipse_log.h b/src/amd/common/ac_xclipse_log.h
 index c12f0cdeccdf0ce587fdcea893d3000d9c559517..64a56cf7467a98e2721d3c9e893f54b2179ff2b1 100644
 --- a/src/amd/common/ac_xclipse_log.h
@@ -214,10 +233,10 @@ index 8e7850e4d983e22a0af50251333381422928c366..bb17bd5131bb4f8486bb932291dcbed9
  dependency_names = libdrm, libdrm_amdgpu, libdrm_etnaviv, libdrm_exynos, libdrm_freedreno, libdrm_intel, libdrm_nouveau, libdrm_omap, libdrm_radeon, libdrm_tegra
 diff --git a/subprojects/packagefiles/libdrm-darwin.patch b/subprojects/packagefiles/libdrm-darwin.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..934b5d0ac8e9171f31b3791e9b854418199f6f9c
+index 0000000000000000000000000000000000000000..8d3b2ae5438bb264dfbaa0fd44995351bbf8e261
 --- /dev/null
 +++ b/subprojects/packagefiles/libdrm-darwin.patch
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,112 @@
 +macOS (iDroid): build there, and find the GPU's node.
 +
 +iDroid runs macOS programs as processes of an Android phone and lets them open the phone's DRM
@@ -236,10 +255,24 @@ index 0000000000000000000000000000000000000000..934b5d0ac8e9171f31b3791e9b854418
 +   error('unsupported OS: @0@'.format(host_machine.system()))
 + endif
 + 
++diff --git a/amdgpu/amdgpu_asic_id.c b/amdgpu/amdgpu_asic_id.c
++--- a/amdgpu/amdgpu_asic_id.c
+++++ b/amdgpu/amdgpu_asic_id.c
++@@ -292,8 +292,10 @@ void amdgpu_parse_asic_ids(struct amdgpu_device *dev)
++ 
++ 	fp = fopen(amdgpu_asic_id_table_path, "r");
++ 	if (!fp) {
+++#ifndef __APPLE__ /* no package brings the table there */
++ 		fprintf(stderr, "%s: %s\n", amdgpu_asic_id_table_path,
++ 			strerror(errno));
+++#endif
++ 		goto get_cpu;
++ 	}
++ 
 +diff --git a/xf86drm.c b/xf86drm.c
 +--- a/xf86drm.c
 ++++ b/xf86drm.c
-+@@ -4644,7 +4644,30 @@
++@@ -4644,7 +4644,30 @@ drm_device_has_rdev(drmDevicePtr device, dev_t find_rdev)
 +  */
 + drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDevicePtr *device)
 + {
@@ -271,7 +304,7 @@ index 0000000000000000000000000000000000000000..934b5d0ac8e9171f31b3791e9b854418
 +     /*
 +      * DRI device nodes on OpenBSD are not in their own directory, they reside
 +      * in /dev along with a large number of statically generated /dev nodes.
-+@@ -4852,6 +4875,33 @@
++@@ -4852,6 +4875,44 @@ drm_public int drmGetDevices2(uint32_t flags, drmDevicePtr devices[],
 +     if (drm_device_validate_flags(flags))
 +         return -EINVAL;
 + 
@@ -281,9 +314,20 @@ index 0000000000000000000000000000000000000000..934b5d0ac8e9171f31b3791e9b854418
 ++        char node[PATH_MAX + 1] = {0};
 ++        char *ptr;
 ++        struct stat sbuf;
+++        drmVersionPtr version;
+++        int fd, radeon;
 ++
 ++        snprintf(node, sizeof(node), DRM_RENDER_DEV_NAME, DRM_DIR_NAME, i);
 ++        if (stat(node, &sbuf))
+++            continue;
+++        /* The display controller has a node too, and drivers warn of one they do not know. */
+++        fd = open(node, O_RDWR | O_CLOEXEC);
+++        version = fd < 0 ? NULL : drmGetVersion(fd);
+++        radeon = version && !strcmp(version->name, "amdgpu");
+++        drmFreeVersion(version);
+++        if (fd >= 0)
+++            close(fd);
+++        if (!radeon)
 ++            continue;
 ++        if (devices != NULL && device_count < max_devices) {
 ++            device = drmDeviceAlloc(DRM_NODE_RENDER, node, sizeof(drmPlatformBusInfo),
