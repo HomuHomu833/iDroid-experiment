@@ -12,6 +12,12 @@ public final class KeyboardUsageTest {
                 + Integer.toHexString(usage) + ", got " + Integer.toHexString(got));
     }
 
+    private static void expectMac(int code, int scan, int usage) {
+        int got = Keyboard.macUsage(code, scan);
+        if (got != usage) throw new AssertionError("Mac: code " + code + ", scan " + scan + ": expected "
+                + Integer.toHexString(usage) + ", got " + Integer.toHexString(got));
+    }
+
     public static void main(String[] args) {
         expect(KeyEvent.KEYCODE_A, 16, 0x070014);  // AZERTY position Q
         expect(KeyEvent.KEYCODE_A, 0, 0x070004);
@@ -85,6 +91,17 @@ public final class KeyboardUsageTest {
         expect(Integer.MAX_VALUE, Integer.MAX_VALUE, 0);
         expect(KeyEvent.KEYCODE_COPY, Integer.MAX_VALUE, 0x07007c);
         expect(Integer.MAX_VALUE, 133, 0x07007c);
+        // Android's Turkish layout renames these keys. macOS must get where they sit.
+        expectMac(KeyEvent.KEYCODE_SLASH, 12, 0x2d);
+        expectMac(KeyEvent.KEYCODE_MINUS, 13, 0x2e);
+        expectMac(KeyEvent.KEYCODE_COMMA, 43, 0x31);
+        expectMac(KeyEvent.KEYCODE_EQUALS, 51, 0x36);
+        expectMac(KeyEvent.KEYCODE_BACKSLASH, 52, 0x37);
+        expectMac(KeyEvent.KEYCODE_PERIOD, 53, 0x38);
+        expectMac(KeyEvent.KEYCODE_PLUS, 86, 0x64);
+        expectMac(KeyEvent.KEYCODE_PERIOD, 0, 0x37);  // no position: a soft or injected key
+        expectMac(KeyEvent.KEYCODE_VOLUME_MUTE, 113, 0);  // not on the keyboard page
+
         System.out.println("KeyboardUsageTest: ok");
     }
 }

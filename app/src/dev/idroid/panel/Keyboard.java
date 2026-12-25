@@ -237,6 +237,14 @@ final class Keyboard {
         return code >= 0 && code < USAGES.length ? USAGES[code] : 0;
     }
 
+    /** The keyboard page usage macOS gets for a key, by position for the same reason. */
+    static int macUsage(int code, int scan) {
+        int key = usage(0, scan);
+        if (key >>> 16 == PanelLink.PAGE_KEYBOARD) return key & 0xFFFF;
+        int usage = MacKeyMap.androidKeyCodeToHid(code);
+        return usage != 0 ? usage : MacKeyMap.scanCodeToHid(scan);
+    }
+
     private static final int[] CAPABILITIES = {
         KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_META_LEFT,
         KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_ALT_RIGHT, KeyEvent.KEYCODE_META_RIGHT,
