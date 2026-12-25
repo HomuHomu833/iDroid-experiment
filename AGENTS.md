@@ -159,6 +159,7 @@ Load only the document that matches your current task:
 | Android settings, user-facing text or translations | [docs/settings-and-translations.md](docs/settings-and-translations.md) |
 | `kernel/` internals, file-by-file breakdown, app internals, panel/audio links, `fwprep` pipeline | [docs/architecture.md](docs/architecture.md) |
 | Toolchains, building components, `demo.sh` staging, host-side `work/` firmware layout, `fwprep` CLI | [docs/building.md](docs/building.md) |
+| Running in Docker on arm64 Linux, macOS on a Raspberry Pi | [docs/raspberry-pi.md](docs/raspberry-pi.md) |
 | `ikernel` CLI flags (`--log`, `--probe`, `--poke`, `--scratch`, etc.), `files/ikernel.args`/`.run`, `IDROID_TARGET`, `panel.py`, `prepare-data.sh`, `fwprep cache -patch-only` | [docs/development.md](docs/development.md) |
 | Hardware rendering (`reims-vgpu`, `metal2vulkan`, `gpu-host`, Metal bundle), GPU build/tests/FPS benchmarks, GPU debugging | [gpu/README.md](gpu/README.md) |
 | GPU root-cause analyses & driver workarounds (e.g. Adreno in-place attachment reads) | [docs/gpu/README.md](docs/gpu/README.md) |

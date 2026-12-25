@@ -224,7 +224,8 @@ firmware (~11 GB) from Apple's servers into the `idroid-data` volume and prepare
 rootfs; subsequent runs reuse that volume. Once booted, open http://127.0.0.1:8080 for the
 interactive web viewer. See [Dockerfile](Dockerfile) and
 [docker-compose.yml](docker-compose.yml) to build locally or mount optional guest
-components.
+components. macOS starts the same way with `-e IDROID_DEVICE=MacBookAir10,1`
+([Raspberry Pi 5](docs/raspberry-pi.md)).
 
 ### Troubleshooting & bug reports
 

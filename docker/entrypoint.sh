@@ -4,6 +4,11 @@ set -euo pipefail
 
 DATA="${IDROID_DATA:-/data}"
 DEVICE="${IDROID_DEVICE:-iPhone14,7}"
+MAC=0
+if [ "$DEVICE" = "MacBookAir10,1" ]; then
+  MAC=1
+  DATA="$DATA/mac"  # beside an iPhone's system in the same volume, as the app keeps it
+fi
 FW_DIR="$DATA/firmware"
 ROOT_DIR="$DATA/root"
 PANEL_PORT="${IDROID_PANEL_PORT:-27042}"
@@ -24,13 +29,31 @@ if [ ! -f "$ROOT_DIR/.system-volume" ] || [ ! -f "$ROOT_DIR/private/var/.data-vo
     fwprep install -local-ipsw -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}" < "$LOCAL_IPSW"
   else
     python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR"
-    echo "[idroid] preparing iOS rootfs with fwprep install..."
+    echo "[idroid] preparing the $DEVICE rootfs with fwprep install..."
     fwprep install -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}"
   fi
 fi
 
-# Install optional guest components if mounted under /opt/idroid/guest
+# Install optional guest components if mounted under /opt/idroid/guest (a Mac's are built for macOS)
 REFRESH_JOBS=0
+DEVICE_ARGS=()
+WEB_ARGS=()
+if [ "$MAC" = "1" ]; then
+  # Fewer pixels for the CPU to draw than the MacBook's own 2560x1600. fwprep job writes the
+  # display's modes from mac-panel, and does the rest of what the app does before each boot.
+  PANEL="${IDROID_PANEL:-1280x800@144}"
+  if [[ ! "$PANEL" =~ ^[0-9]{3,4}x[0-9]{3,4}@[0-9]{3,4}$ ]]; then
+    echo "[idroid] IDROID_PANEL must be WIDTHxHEIGHT@PPI, such as 1280x800@144, not '$PANEL'" >&2
+    exit 2
+  fi
+  echo "$PANEL" > "$DATA/mac-panel"
+  DEVICE_ARGS=(--panel "$PANEL" --touch-rotate 0)
+  WEB_ARGS=(--mac)
+  if [ -f /opt/idroid/guest/idroid-mac-input ]; then
+    cp -f /opt/idroid/guest/idroid-mac-input "$ROOT_DIR/usr/libexec/idroid-mac-input"
+    chmod 755 "$ROOT_DIR/usr/libexec/idroid-mac-input"
+  fi
+fi
 if [ -f /opt/idroid/guest/idroid-dns ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-dns "$ROOT_DIR/usr/libexec/idroid-dns"
@@ -38,7 +61,7 @@ if [ -f /opt/idroid/guest/idroid-dns ]; then
   REFRESH_JOBS=1
 fi
 
-if [ -f /opt/idroid/guest/idroid-installd ]; then
+if [ "$MAC" = "0" ] && [ -f /opt/idroid/guest/idroid-installd ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-installd "$ROOT_DIR/usr/libexec/idroid-installd"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
@@ -54,7 +77,9 @@ if [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/g
   chmod 644 "$HAL_DIR/Info.plist"
 fi
 
-if [ "$REFRESH_JOBS" = "1" ]; then
+if [ "$MAC" = "1" ]; then
+  fwprep job -root "$ROOT_DIR" >/dev/null
+elif [ "$REFRESH_JOBS" = "1" ]; then
   fwprep job -root "$ROOT_DIR" >/dev/null || true
 fi
 
@@ -63,12 +88,12 @@ if [ "$WEB_PORT" != "0" ]; then
     --panel-host 127.0.0.1 \
     --panel-port "$PANEL_PORT" \
     --listen-host 0.0.0.0 \
-    --listen-port "$WEB_PORT" &
+    --listen-port "$WEB_PORT" "${WEB_ARGS[@]}" &
 fi
 
 if [ "$#" -gt 0 ]; then
-  exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" "$@"
+  exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" "${DEVICE_ARGS[@]}" "$@"
 fi
 
 # shellcheck disable=SC2086
-exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" ${IDROID_ARGS:-} /sbin/launchd
+exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" "${DEVICE_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd

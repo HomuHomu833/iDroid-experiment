@@ -62,6 +62,15 @@ class ControlBody(unittest.TestCase):
         def swipe(self, x0, y0, x1, y1, duration=0.25):
             self.calls.append(("swipe", x0, y0, x1, y1, duration))
 
+        def pointer(self, buttons, x, y):
+            self.calls.append(("pointer", buttons, x, y))
+
+        def wheel(self, dx, dy):
+            self.calls.append(("wheel", dx, dy))
+
+        def hid(self, usage, down):
+            self.calls.append(("hid", usage, down))
+
     def post(self, path, body):
         import email.message
         import io
@@ -110,6 +119,32 @@ class ControlBody(unittest.TestCase):
         seen, calls = self.post("/api/key", b'{"name": "power"}')
         self.assertEqual(seen.get("response"), 204)
         self.assertEqual(calls, [("key", "power")])
+
+    def test_a_macs_mouse_and_keyboard(self):
+        for path, body, call in (
+                ("/api/pointer", b'{"buttons": 2, "x": 0.25, "y": 0.5}', ("pointer", 2, 0.25, 0.5)),
+                ("/api/wheel", b'{"dx": 0, "dy": -3}', ("wheel", 0, -3)),
+                ("/api/hid", b'{"usage": 4, "down": true}', ("hid", 4, True))):
+            with self.subTest(path=path):
+                seen, calls = self.post(path, body)
+                self.assertEqual(seen.get("response"), 204)
+                self.assertEqual(calls, [call])
+        for path, body in (("/api/pointer", b'{"buttons": 32}'), ("/api/wheel", b'{"dy": 1e9}'),
+                           ("/api/hid", b'{"usage": 4}'), ("/api/hid", b'{"down": true}')):
+            with self.subTest(path=path, body=body):
+                seen, calls = self.post(path, body)
+                self.assertEqual(seen.get("error", (None,))[0], 400)
+                self.assertEqual(calls, [])
+
+    def test_the_packets_are_the_panel_links(self):
+        # kernel/hostlink.h: 20 bytes, the four letters first.
+        bridge, sent = web_panel.PanelBridge("", 0), []
+        bridge.send_raw = lambda data: sent.append(data) or True
+        bridge.pointer(1, 0.0, 1.0)
+        bridge.wheel(0.0, 3.0)
+        bridge.hid(0x04, True)
+        self.assertEqual([p[:4] for p in sent], [b"IDPT", b"IDCR", b"IDKY"])
+        self.assertEqual([len(p) for p in sent], [20, 20, 20])
 
 if __name__ == "__main__":
     unittest.main()

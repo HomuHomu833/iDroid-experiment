@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from PIL import Image
 
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
+POINTER, WHEEL = 0x54504449, 0x52434449  # kernel/hostlink.h
 
 HTML_PAGE = """<!doctype html>
 <html lang="en">
@@ -57,7 +58,7 @@ HTML_PAGE = """<!doctype html>
     <img id="screen" src="/stream.mjpg" alt="iOS screen" draggable="false">
     <div id="status">Booting iOS... waiting for backboardd framebuffer</div>
   </div>
-  <div class="bar">
+  <div class="bar" id="phone">
     <button onclick="homeSwipe()">Home Swipe</button>
     <button onclick="sendKey('power')">Wake / Power</button>
     <button onclick="sendKey('volup')">Vol +</button>
@@ -70,6 +71,8 @@ const img = document.getElementById('screen');
 const statusEl = document.getElementById('status');
 const metaEl = document.getElementById('meta');
 
+const MAC = /*MAC*/false;
+const SYSTEM = MAC ? 'macOS' : 'iOS';
 let down = false;
 const sendQueue = [];
 let flushing = false;
@@ -103,21 +106,83 @@ async function flushQueue() {
 
 function post(path, body) {
   // Coalesce consecutive move events already queued while keeping down/up/cancel strictly ordered.
-  if (
-    path === '/api/touch' &&
-    body.phase === 1 &&
-    sendQueue.length > 0 &&
-    sendQueue[sendQueue.length - 1].path === '/api/touch' &&
-    sendQueue[sendQueue.length - 1].body.phase === 1
-  ) {
-    sendQueue[sendQueue.length - 1].body = body;
+  const last = sendQueue[sendQueue.length - 1];
+  if (last && last.path === path && (
+    (path === '/api/touch' && body.phase === 1 && last.body.phase === 1) ||
+    (path === '/api/pointer' && body.buttons === last.body.buttons)
+  )) {
+    last.body = body;
   } else {
     sendQueue.push({path, body});
   }
   flushQueue();
 }
 
-img.addEventListener('pointerdown', (e) => {
+// A Mac: the browser's mouse and keyboard are its own.
+const HID = {
+  Enter: 0x28, Escape: 0x29, Backspace: 0x2A, Tab: 0x2B, Space: 0x2C, Minus: 0x2D, Equal: 0x2E,
+  BracketLeft: 0x2F, BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35,
+  Comma: 0x36, Period: 0x37, Slash: 0x38, CapsLock: 0x39, Home: 0x4A, PageUp: 0x4B, Delete: 0x4C,
+  End: 0x4D, PageDown: 0x4E, ArrowRight: 0x4F, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52,
+  NumpadDivide: 0x54, NumpadMultiply: 0x55, NumpadSubtract: 0x56, NumpadAdd: 0x57, NumpadEnter: 0x58,
+  NumpadDecimal: 0x63, IntlBackslash: 0x64,
+  ControlLeft: 0xE0, ShiftLeft: 0xE1, AltLeft: 0xE2, MetaLeft: 0xE3,
+  ControlRight: 0xE4, ShiftRight: 0xE5, AltRight: 0xE6, MetaRight: 0xE7,
+};
+function usageOf(code) {
+  let m;
+  if ((m = /^Key([A-Z])$/.exec(code))) return 0x04 + m[1].charCodeAt(0) - 65;
+  if ((m = /^Digit([0-9])$/.exec(code))) return m[1] === '0' ? 0x27 : 0x1D + Number(m[1]);
+  if ((m = /^Numpad([0-9])$/.exec(code))) return m[1] === '0' ? 0x62 : 0x58 + Number(m[1]);
+  if ((m = /^F([1-9]|1[0-2])$/.exec(code))) return 0x39 + Number(m[1]);
+  return HID[code];
+}
+if (MAC) {
+  document.getElementById('phone').style.display = 'none';
+  img.style.maxWidth = '98vw';
+  document.getElementById('stage').style.borderRadius = '6px';
+  const held = new Set();
+  let buttons = 0, at = [0.5, 0.5];
+  const pointer = (e) => {
+    e.preventDefault();
+    if (e.type === 'pointerdown') img.setPointerCapture(e.pointerId);
+    at = coords(e);
+    buttons = e.type === 'pointercancel' ? 0 : e.buttons & 31;
+    post('/api/pointer', {buttons, x: at[0], y: at[1]});
+  };
+  for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) img.addEventListener(t, pointer);
+  img.addEventListener('contextmenu', (e) => e.preventDefault());
+  img.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const unit = e.deltaMode === 0 ? 0.03 : 1;  // a notch is 100 pixels or 3 lines, and 3 on the link
+    const turn = (d) => Math.max(-100, Math.min(100, d * unit));
+    post('/api/wheel', {dx: turn(e.deltaX), dy: turn(e.deltaY)});
+  }, {passive: false});
+  const key = (usage, isDown) => {
+    if (isDown) held.add(usage); else held.delete(usage);
+    post('/api/hid', {usage, down: isDown});
+  };
+  window.addEventListener('keydown', (e) => {
+    const usage = usageOf(e.code);
+    if (usage === undefined) return;
+    e.preventDefault();
+    if (!e.repeat) key(usage, true);
+  });
+  window.addEventListener('keyup', (e) => {
+    const usage = usageOf(e.code);
+    if (usage === undefined) return;
+    e.preventDefault();
+    if (held.has(usage)) key(usage, false);
+    // A browser on a Mac tells of no key let go while Command is held.
+    if (usage === 0xE3 || usage === 0xE7) for (const u of [...held]) if (u < 0xE0) key(u, false);
+  });
+  window.addEventListener('blur', () => {  // what is let go elsewhere is not told here
+    for (const u of [...held]) key(u, false);
+    if (buttons) { buttons = 0; post('/api/pointer', {buttons, x: at[0], y: at[1]}); }
+  });
+}
+
+if (!MAC) img.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   img.setPointerCapture(e.pointerId);
   down = true;
@@ -152,9 +217,9 @@ async function pollStatus() {
     } else {
       statusEl.style.display = 'flex';
       statusEl.textContent = s.connected
-        ? 'Connected to panel link; waiting for first iOS frame...'
-        : 'Booting iOS... waiting for backboardd panel link (port 27042)';
-      metaEl.textContent = s.connected ? 'Waiting for first frame...' : 'Waiting for backboardd...';
+        ? `Connected to panel link; waiting for first ${SYSTEM} frame...`
+        : `Booting ${SYSTEM}... waiting for the panel link`;
+      metaEl.textContent = s.connected ? 'Waiting for first frame...' : 'Waiting for the panel link...';
     }
   } catch (e) {
     // The stream does not start again by itself: a page opened anew has one.
@@ -189,7 +254,8 @@ def recv_exact(sock: socket.socket, n: int) -> bytes:
 
 
 class PanelBridge:
-    def __init__(self, host: str, port: int):
+    def __init__(self, host: str, port: int, max_width: int = 720):
+        self.max_width = max_width
         self.host = host
         self.port = port
         self.lock = threading.Lock()
@@ -223,9 +289,9 @@ class PanelBridge:
                         rgba = recv_exact(s, a * b * 4)
                         img = Image.frombytes("RGBA", (a, b), rgba).convert("RGB")
                         # Scale down slightly if huge to keep MJPEG responsive
-                        if a > 720:
-                            nh = int(b * 720 / a)
-                            img = img.resize((720, nh), Image.Resampling.BILINEAR)
+                        if a > self.max_width:
+                            nh = int(b * self.max_width / a)
+                            img = img.resize((self.max_width, nh), Image.Resampling.BILINEAR)
                         out = io.BytesIO()
                         img.save(out, format="JPEG", quality=82)
                         jpg = out.getvalue()
@@ -278,6 +344,18 @@ class PanelBridge:
                 return False
             time.sleep(0.06)
             return self.send_raw(struct.pack("<IIIII", KEY, page, usage, 0, 0))
+
+    def pointer(self, buttons: int, x: float, y: float) -> bool:
+        with self.input_lock:
+            return self.send_raw(struct.pack("<IIIff", POINTER, buttons, 1, x, y))  # 1: x, y across the panel
+
+    def wheel(self, dx: float, dy: float) -> bool:
+        with self.input_lock:
+            return self.send_raw(struct.pack("<IffII", WHEEL, dy, dx, 0, 0))
+
+    def hid(self, usage: int, down: bool) -> bool:
+        with self.input_lock:
+            return self.send_raw(struct.pack("<IIIII", KEY, 0x07, usage, int(down), 0))
 
     def swipe(self, x0: float, y0: float, x1: float, y1: float, duration: float = 0.25) -> None:
         duration = max(0.02, min(float(duration), 5.0))
@@ -347,7 +425,9 @@ def _reject_constant(name: str):
     raise InvalidControl(f"{name} is not a number the panel can use")
 
 
-def make_handler(bridge: PanelBridge):
+def make_handler(bridge: PanelBridge, mac: bool = False):
+    page = HTML_PAGE.replace("/*MAC*/false", "true").replace("iOS", "macOS") if mac else HTML_PAGE
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -376,7 +456,7 @@ def make_handler(bridge: PanelBridge):
 
         def do_GET(self):
             if self.path in ("/", "/index.html"):
-                body = HTML_PAGE.encode("utf-8")
+                body = page.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -417,11 +497,14 @@ def make_handler(bridge: PanelBridge):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 last_seq = -1
+                again = False  # Chrome shows a picture when the next one begins: a still one goes twice
                 try:
                     while True:
                         with bridge.cond:
                             while bridge.frames == last_seq or bridge.jpeg is None:
-                                bridge.cond.wait(timeout=2.0)
+                                if not bridge.cond.wait(timeout=0.1 if again else 2.0) and again:
+                                    break
+                            again = bridge.frames != last_seq
                             jpg = bridge.jpeg
                             last_seq = bridge.frames
                         self.wfile.write(
@@ -472,6 +555,17 @@ def make_handler(bridge: PanelBridge):
                     if not isinstance(name, str) or name not in KEY_CODES:
                         raise InvalidControl(f"unknown key: {name!r}")
                     bridge.key(name)
+                elif self.path == "/api/pointer":
+                    bridge.pointer(int(control_number(data, "buttons", 0, 0, 31)),
+                                   control_number(data, "x", 0.5, 0.0, 1.0),
+                                   control_number(data, "y", 0.5, 0.0, 1.0))
+                elif self.path == "/api/wheel":
+                    bridge.wheel(control_number(data, "dx", 0.0, -100.0, 100.0),
+                                 control_number(data, "dy", 0.0, -100.0, 100.0))
+                elif self.path == "/api/hid":
+                    if not isinstance(data.get("down"), bool):
+                        raise InvalidControl("down is not true or false")
+                    bridge.hid(int(control_number(data, "usage", None, 0x04, 0xE7)), data["down"])
                 elif self.path == "/api/swipe":
                     bridge.swipe(
                         control_number(data, "x0", 0.5, 0.0, 1.0),
@@ -499,11 +593,12 @@ def main():
     ap.add_argument("--panel-port", type=int, default=27042)
     ap.add_argument("--listen-host", default="0.0.0.0")
     ap.add_argument("--listen-port", type=int, default=8080)
+    ap.add_argument("--mac", action="store_true", help="the guest is macOS: send a mouse and a keyboard")
     args = ap.parse_args()
 
-    bridge = PanelBridge(args.panel_host, args.panel_port)
+    bridge = PanelBridge(args.panel_host, args.panel_port, 1920 if args.mac else 720)
     bridge.start()
-    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge))
+    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, args.mac))
     print(f"[web-panel] listening on http://{args.listen_host}:{args.listen_port}", flush=True)
     srv.serve_forever()
 
