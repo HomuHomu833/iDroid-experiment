@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# OpenGL straight to the phone's GPU for programs in iDroid's macOS: Mesa's radeonsi for Samsung's
+# Xclipse, built for macOS (scripts/build-native-mac-gl.sh). In the making: by hand only, from the
+# fork's commit and the change given.
+name: Native macOS OpenGL
+on:
+  workflow_dispatch:
+    inputs:
+      patch:
+        description: The change on top of the commit (git diff | gzip | base64)
+        default: ""
+permissions:
+  contents: read
+jobs:
+  radeonsi:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: |
+          brew install -q bison flex ninja 2>&1 | tail -3
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" -q install meson mako packaging pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+      - name: Sources
+        env:
+          PATCH: ${{ inputs.patch }}
+        run: |
+          S=work/src/radeonsi-xclipse
+          git init -q $S
+          git -C $S fetch -q --depth 1 https://github.com/JimVulkan/radeonsi-xclipse de14709fcdbb948d0fd302f075e1dc919122e4ac
+          git -C $S checkout -q FETCH_HEAD
+          [ -z "$PATCH" ] || echo "$PATCH" | base64 --decode | gunzip | git -C $S apply --index -
+      - name: radeonsi
+        run: scripts/build-native-mac-gl.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-mac-gl
+          path: build/native-mac/dist-gl
+          retention-days: 7
