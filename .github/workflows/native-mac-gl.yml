@@ -10,11 +10,14 @@ on:
       patch:
         description: The change on top of the commit (git diff | gzip | base64)
         default: ""
+      runner:
+        description: The Mac (any Xcode does)
+        default: macos-15
 permissions:
   contents: read
 jobs:
   radeonsi:
-    runs-on: macos-15  # any Xcode does, and more of these are free
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
