@@ -22,6 +22,7 @@ typedef kern_return_t (*set_voucher_fn)(mach_port_t, mach_port_t);
 typedef kern_return_t (*swap_voucher_fn)(mach_port_t, mach_port_t, mach_port_t*);
 typedef kern_return_t (*create_voucher_fn)(mach_port_t, const void*, mach_msg_type_number_t, mach_port_t*);
 typedef kern_return_t (*corpse_fn)(mach_port_t, mach_port_t*);
+typedef kern_return_t (*read_for_pid_fn)(mach_port_t, int, mach_port_t*);
 
 static void* idle(void* arg) {
   (void)arg;
@@ -98,7 +99,8 @@ int main(void) {
   check("no handler is a zero id", !none || none->port_object == 0);
 
   mach_port_t read_port = MACH_PORT_NULL;
-  if (task_read_for_pid(self, getpid(), &read_port) == KERN_SUCCESS) {
+  read_for_pid_fn read_for_pid = (read_for_pid_fn)dlsym(RTLD_DEFAULT, "task_read_for_pid");
+  if (read_for_pid && read_for_pid(self, getpid(), &read_port) == KERN_SUCCESS) {
     check("from the task's read port too",
           get(task_info_fn, read_port, &h2) == KERN_SUCCESS && handler(&h2, EXC_MASK_BAD_ACCESS, NULL) && pa &&
               handler(&h2, EXC_MASK_BAD_ACCESS, NULL)->port_object == pa->port_object);
