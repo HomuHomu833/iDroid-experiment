@@ -53,6 +53,8 @@ ninja -C "$OUT/gl-e" -k 0 || MESA=$?
 # The engine OpenGL.framework loads beside its own, from the SDK's headers of its dispatch table.
 H=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/OpenGL.framework/Headers
 python3 guest/gl/gen_dispatch.py "$H" "$OUT/dispatch.inc"
+REGISTRY=$SRC/src/mesa/glapi/glapi/registry/gl.xml
+python3 guest/gl/gen_offered.py "$H/../Versions/A/Libraries/libGL.tbd" "$REGISTRY" gl "$OUT/offered.inc"
 E=$OUT/dist-gl/GLEngineIDroid.bundle
 mkdir -p "$E"
 xcrun --sdk macosx clang -arch arm64 -arch arm64e -mmacosx-version-min=14.0 -O2 -Wall -Wno-deprecated-declarations -DGL_SILENCE_DEPRECATION \
@@ -61,6 +63,8 @@ xcrun --sdk macosx clang -arch arm64 -arch arm64e -mmacosx-version-min=14.0 -O2 
 # iOS's, whose table is made of macOS's header and Khronos's.
 mkdir -p "$OUT/es"
 python3 guest/gl/gen_dispatch.py "$H" "$OUT/es/dispatch.inc" "$SRC/include"
+python3 guest/gl/gen_offered.py "$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/OpenGLES.framework/OpenGLES.tbd" \
+    "$REGISTRY" gles "$OUT/es/offered.inc"
 xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=17.0 -O2 -Wall -Wno-deprecated-declarations -DGLES_SILENCE_DEPRECATION \
     -fvisibility=hidden -bundle -I "$OUT/es" guest/gl/glengine_es.c -o "$OUT/dist-gl/GLEnginR" \
     -framework CoreFoundation -framework IOSurface

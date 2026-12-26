@@ -26,18 +26,18 @@ SampleCoveragex PointParameterx PointParameterxv CurrentPaletteMatrixOES LoadPal
 MatrixIndexPointerOES WeightPointerOES DrawTexsOES DrawTexiOES DrawTexxOES DrawTexsvOES DrawTexivOES DrawTexxvOES
 DrawTexfOES DrawTexfvOES InvalidateFramebuffer FramebufferParameteriAPPLE GetFramebufferParameteriAPPLE
 ResolveMultisampleFramebufferAPPLE CopyTextureLevelsAPPLE InvalidateSubFramebuffer""".split()
-# What the engines do themselves (surface.h), and what glengine_es.c does besides.
+# What the engines do themselves (surface.h, offered.h), and what glengine_es.c does besides.
 OWN = {"glTexImage2D": "image", "glBindTexture": "bind_texture", "glDeleteTextures": "delete_textures",
        "glBindFramebuffer": "bind_framebuffer", "glBindFramebufferEXT": "bind_framebuffer",
        "glFramebufferTexture2D": "framebuffer_texture", "glFramebufferTexture2DEXT": "framebuffer_texture",
        "glFramebufferRenderbuffer": "framebuffer_renderbuffer", "glFramebufferRenderbufferEXT": "framebuffer_renderbuffer",
        "glDeleteRenderbuffers": "delete_renderbuffers", "glDeleteRenderbuffersEXT": "delete_renderbuffers",
        "glRenderbufferStorage": "renderbuffer_storage", "glRenderbufferStorageEXT": "renderbuffer_storage",
-       "glFlush": "flush", "glFinish": "finish"}
+       "glFlush": "flush", "glFinish": "finish",
+       "glGetString": "string", "glGetStringi": "string_at", "glGetIntegerv": "integers"}
 OWN_ES = {"glResolveMultisampleFramebufferAPPLE": "resolve", "glCompressedTexImage2D": "compressed_image",
           "glCompressedTexSubImage2D": "compressed_part", "glTexStorage2D": "storage",
-          "glTexStorage2DEXT": "storage", "glGetString": "string", "glGetStringi": "string_at",
-          "glGetIntegerv": "integers"}
+          "glTexStorage2DEXT": "storage"}
 
 
 def read(name):

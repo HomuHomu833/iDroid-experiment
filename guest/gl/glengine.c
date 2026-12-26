@@ -28,6 +28,9 @@ static const char kApple[] =
 enum { kSlots = 975 };  // entries of the dispatch table the framework copies
 struct gl;
 static void swap(struct gl* c);
+static const GLubyte* string(struct gl* c, GLenum name);
+static const GLubyte* string_at(struct gl* c, GLenum name, GLuint index);
+static void integers(struct gl* c, GLenum name, GLint* value);
 #include "engine.h"
 
 // ---- contexts --------------------------------------------------------------------------------------
@@ -49,6 +52,7 @@ struct gl {
   const void* group;   // contexts that share objects have one name
   struct gl* next;     // of all contexts
   struct pins pins;
+  struct offered offered;
   GLuint framebuffer;  // the reader's
   bool drew;           // since the last flush, or into the framebuffer in use
   int width, height;
@@ -111,6 +115,14 @@ static int bits(uint32_t mask) {
   return most;
 }
 
+static const char* const kExtensions[] = {NULL};  // none of its own
+enum { kAdded = 0 };
+#include "offered.h"
+static void integers(struct gl* c, GLenum name, GLint* value) {
+  use(c);
+  if (!offered_integer(c, name, value)) REAL(void, glGetIntegerv, (GLenum, GLint*), name, value);
+}
+
 static struct gl* create(const struct format* f, struct gl* shared, uint32_t flags) {
   struct gl* c = calloc(1, sizeof *c);
   if (!c) return NULL;
@@ -128,6 +140,7 @@ static struct gl* create(const struct format* f, struct gl* shared, uint32_t fla
   const int core[] = {0x3098, flags & 16 ? 4 : 3, 0x30FB, flags & 16 ? 1 : 2, 0x30FD, 1, 0x3038}, legacy[] = {0x3038};
   if (found)
     c->context = egl.context(g_display, c->config, shared ? shared->context : NULL, flags & 24 ? core : legacy);
+  c->offered.version = flags & 24 ? 41 : 21;
   if (c->context) c->reader = egl.context(g_display, c->config, c->context, legacy);
   if (!c->reader || !resize(c, 1, 1)) {
     if (c->reader) egl.destroy(g_display, c->reader);
@@ -428,6 +441,7 @@ OUT int gliDestroyContext(struct gl* c) {
   egl.destroy(g_display, c->reader);
   egl.destroy(g_display, c->context);
   if (c->surface) egl.destroy_surface(g_display, c->surface);
+  free(c->offered.names), free(c->offered.text), free(c->offered.each);
   free(c);
   return 0;
 }

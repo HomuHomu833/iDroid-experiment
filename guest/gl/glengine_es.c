@@ -55,7 +55,7 @@ struct gl {
   struct view* views;
   struct pins pins;
   int version;
-  char* extensions;    // Mesa's and kExtensions
+  struct offered offered;
   int parameters[32][2], n;
 };
 static _Thread_local struct gl* t_current;
@@ -182,34 +182,14 @@ enum { kAdded = sizeof kExtensions / sizeof *kExtensions };
 static const GLint kFormats[] = {0x8C00, 0x8C01, 0x8C02, 0x8C03, 0x8A54, 0x8A55, 0x8A56, 0x8A57};
 enum { kFormatsAdded = sizeof kFormats / sizeof *kFormats };
 
-static const GLubyte* string(struct gl* c, GLenum name) {
-  use(c);
-  const char* own = REAL(const char*, glGetString, (GLenum), name);
-  if (name != GL_EXTENSIONS || !own) return (const GLubyte*)own;
-  if (!c->extensions && (c->extensions = malloc(strlen(own) + 200))) {
-    char* end = stpcpy(c->extensions, own);
-    if (end > c->extensions && end[-1] == ' ') end--;
-    for (int i = 0; i < kAdded; i++) end += snprintf(end, 48, " %s", kExtensions[i]);
-  }
-  return (const GLubyte*)(c->extensions ? c->extensions : own);
-}
-static GLint count(GLenum name) {
-  GLint n = 0;
-  REAL(void, glGetIntegerv, (GLenum, GLint*), name, &n);
-  return n;
-}
-static const GLubyte* string_at(struct gl* c, GLenum name, GLuint index) {
-  use(c);
-  const GLuint own = name == GL_EXTENSIONS ? (GLuint)count(GL_NUM_EXTENSIONS) : 0;
-  if (name == GL_EXTENSIONS && index >= own && index - own < kAdded) return (const GLubyte*)kExtensions[index - own];
-  return REAL(const GLubyte*, glGetStringi, (GLenum, GLuint), name, index);
-}
+#include "offered.h"
+
 static void integers(struct gl* c, GLenum name, GLint* value) {
   use(c);
-  const GLint before = name == GL_COMPRESSED_TEXTURE_FORMATS ? count(GL_NUM_COMPRESSED_TEXTURE_FORMATS) : 0;
+  if (c->version == 3 && offered_integer(c, name, value)) return;
+  const GLint before = name == GL_COMPRESSED_TEXTURE_FORMATS ? mesa_integer(GL_NUM_COMPRESSED_TEXTURE_FORMATS) : 0;
   REAL(void, glGetIntegerv, (GLenum, GLint*), name, value);
   if (!value) return;
-  if (name == GL_NUM_EXTENSIONS && c->version == 3) *value += kAdded;
   if (name == GL_NUM_COMPRESSED_TEXTURE_FORMATS) *value += kFormatsAdded;
   if (name == GL_COMPRESSED_TEXTURE_FORMATS) memcpy(value + before, kFormats, sizeof kFormats);
 }
@@ -236,6 +216,7 @@ static struct gl* create(const void* group, uint32_t flags) {
     if (c->context) c->reader = egl.context(g_display, c->config, c->context, desktop);
   }
   c->version = version;
+  c->offered.version = version == 1 ? 11 : version * 10;
   if (c->reader) c->next = g_all, g_all = c;
   os_unfair_lock_unlock(&g_lock);
   if (c->reader) return c;
@@ -394,7 +375,7 @@ OUT int gliDestroyContext(struct gl* c) {
   if (t_current == c) egl.bind(0x30A0), egl.current(g_display, NULL, NULL, NULL), t_current = NULL;
   egl.destroy(g_display, c->reader);
   egl.destroy(g_display, c->context);
-  free(c->extensions);
+  free(c->offered.names), free(c->offered.text), free(c->offered.each);
   free(c);
   return 0;
 }

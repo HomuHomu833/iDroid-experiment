@@ -47,6 +47,14 @@ struct pins {
   int next;
 };
 
+// What a context says it has (offered.h).
+struct offered {
+  int version;
+  unsigned count;
+  char *names, *text, gl[160], language[160];
+  const char** each;
+};
+
 typedef void *EGLDisplay, *EGLConfig, *EGLContext, *EGLSurface;
 static struct {
   void* (*proc)(const char*);

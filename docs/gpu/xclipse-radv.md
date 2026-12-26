@@ -50,6 +50,11 @@ which it hands every call where Mesa has no GPU. Apple's own programs are arm64e
 library, so Mesa is built for that too, in `arm64e/` beside the other. With any other choice Apple's is
 put back. `IDROID_GL_LOG=1` says what becomes of windows.
 
+An engine says it is of the version Apple's is (4.1 and 2.1, in iOS 3.0, 2.0 and 1.1) and lists of Mesa's
+extensions those alone whose functions Apple's framework has (`guest/gl/offered.h`): a program takes a
+function out of the framework where the version or an extension promises it, and Mesa's 4.6 promised
+compute shaders at address 0.
+
 A shader with more values than registers keeps the rest in scratch memory, which the GPU finds through
 registers radeonsi did not write on these chips: such a shader was wrong and reset the GPU until
 `radeonsi-give-Xclipse-s-shaders-their-scratch-memory.patch`.

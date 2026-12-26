@@ -185,6 +185,14 @@ int main(int argc, char** argv) {
     if (r) return printf("%#x\n", r), 1;
     const char* (*string)(void*, unsigned) = (const char* (*)(void*, unsigned))table[kGetString];
     printf("%s | %s\n", string(context, 0x1F01), string(context, 0x1F02));
+    // As Apple's: a program takes what a later version has out of the framework, which has it not.
+    check("the version is Apple's", !strncmp(string(context, 0x1F02), core ? "4.1 " : "2.1 ", 4));
+    if (!core) {
+      const char* all = string(context, 0x1F03);
+      check("extensions are listed", all && strstr(all, "GL_EXT_texture_filter_anisotropic"));
+      check("but none whose functions are not there",
+            all && !strstr(all, "GL_ARB_compute_shader") && !strstr(all, "GL_KHR_debug"));
+    }
     GL(kGenFramebuffers, (V, int, unsigned*), 2, framebuffer);
     of_a_surface(100, 60);
     of_a_surface(1280, 720);
