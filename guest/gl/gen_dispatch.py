@@ -26,8 +26,15 @@ SampleCoveragex PointParameterx PointParameterxv CurrentPaletteMatrixOES LoadPal
 MatrixIndexPointerOES WeightPointerOES DrawTexsOES DrawTexiOES DrawTexxOES DrawTexsvOES DrawTexivOES DrawTexxvOES
 DrawTexfOES DrawTexfvOES InvalidateFramebuffer FramebufferParameteriAPPLE GetFramebufferParameteriAPPLE
 ResolveMultisampleFramebufferAPPLE CopyTextureLevelsAPPLE InvalidateSubFramebuffer""".split()
-# What glengine_es.c does itself.
-OWN = {"glTexImage2D": "image", "glResolveMultisampleFramebufferAPPLE": "resolve"}
+# What the engines do themselves (surface.h), and what glengine_es.c does besides.
+OWN = {"glTexImage2D": "image", "glBindTexture": "bind_texture", "glDeleteTextures": "delete_textures",
+       "glBindFramebuffer": "bind_framebuffer", "glBindFramebufferEXT": "bind_framebuffer",
+       "glFramebufferTexture2D": "framebuffer_texture", "glFramebufferTexture2DEXT": "framebuffer_texture",
+       "glFlush": "flush", "glFinish": "finish"}
+OWN_ES = {"glResolveMultisampleFramebufferAPPLE": "resolve", "glCompressedTexImage2D": "compressed_image",
+          "glCompressedTexSubImage2D": "compressed_part", "glTexStorage2D": "storage",
+          "glTexStorage2DEXT": "storage", "glGetString": "string", "glGetStringi": "string_at",
+          "glGetIntegerv": "integers"}
 
 
 def read(name):
@@ -74,13 +81,16 @@ def of_es(entry):
     return None
 
 
-body, fill, unknown = [], [], []
+if khronos:
+    OWN.update(OWN_ES)
+body, fill, unknown, missed = [], [], [], set(OWN.values())
 for place, (kind, entry, args) in enumerate(entries):
+    own = [OWN[n] for n in names.get(entry) or [derived(entry)] if n in OWN]
+    if own:
+        fill.append(f"  table[{place}] = (void*){own[0]};")
+        missed.discard(own[0])
+        continue
     if khronos:
-        own = [OWN[n] for n in names.get(entry, []) if n in OWN]
-        if own:
-            fill.append(f"  table[{place}] = (void*){own[0]};")
-            continue
         found = of_es(entry)
         if not found:  # a function no program of iOS can call, or one Mesa has not
             continue
@@ -121,6 +131,7 @@ for place, (kind, entry, args) in enumerate(entries):
     listed = ", ".join(f'"{n}"' for n in tries)
     fill.append(f"  if ((g_mesa[{place}] = find((const char*[]){{{listed}, NULL}}))) table[{place}] = (void*)call_{place};")
 
+assert not missed, f"no entry for {missed}"
 assert len(entries) > 500 and len(body) > (350 if khronos else 500), f"{len(entries)} entries, {len(body)} known: the headers changed"
 with open(out, "w", encoding="utf-8") as f:
     f.write("// Made by gen_dispatch.py.\n")

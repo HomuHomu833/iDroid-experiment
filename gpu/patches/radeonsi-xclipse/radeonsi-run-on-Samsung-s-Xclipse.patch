@@ -46,7 +46,7 @@ Upstream-Status: Inappropriate [a fork's port of a phone's GPU]
  create mode 100644 src/gallium/drivers/radeonsi/si_xclipse_prof.c
 
 diff --git a/meson.build b/meson.build
-index 96f877072..c1078d176 100644
+index 96f87707224aa927f7280eca9d084100cd01ce37..c1078d1760a6f536142e2c70860ee32337334ea0 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -2150,7 +2150,8 @@ if not with_platform_windows and not dep_elf.found()
@@ -60,7 +60,7 @@ index 96f877072..c1078d176 100644
  elif with_nouveau_vk
    error('NVK requires libelf')
 diff --git a/src/amd/common/meson.build b/src/amd/common/meson.build
-index 819bec058..dff5e1311 100644
+index 819bec05859f34aeb2fa273ab7a7349b32b9675d..dff5e1311b100519baef5823f29a59920f7f631d 100644
 --- a/src/amd/common/meson.build
 +++ b/src/amd/common/meson.build
 @@ -99,6 +99,7 @@ amd_common_files = files(
@@ -81,7 +81,7 @@ index 819bec058..dff5e1311 100644
  
  idep_amd_generated_headers = declare_dependency(
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index cefb0616c..e59f506f7 100644
+index cefb0616c0f549f7893d50810a7008f4d8a19419..e59f506f771fc61071d88959fad00548c987382d 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
 @@ -24,6 +24,8 @@
@@ -114,7 +114,7 @@ index cefb0616c..e59f506f7 100644
           tc_add_slot_based_call(tc, TC_CALL_texture_subdata, tc_texture_subdata, size);
  
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
-index 5dac461cb..ab7c2c094 100644
+index 5dac461cb79291fef86da77587e886d82f053ce2..ab7c2c09407c83cf12d53ee29f10703adad373b9 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.h
 +++ b/src/gallium/auxiliary/util/u_threaded_context.h
 @@ -294,6 +294,11 @@ struct tc_unflushed_batch_token;
@@ -130,7 +130,7 @@ index 5dac461cb..ab7c2c094 100644
     TC_BINDING_VERTEX_BUFFER,
     TC_BINDING_STREAMOUT_BUFFER,
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_compute.c b/src/gallium/drivers/radeonsi/gfx/si_compute.c
-index 75f6eaf1d..b6f7cad12 100644
+index 75f6eaf1d94278bace5414ee2e84d8c976e1ddb1..b6f7cad128360249ae52fd7a746e3e5afcdf9afd 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_compute.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_compute.c
 @@ -851,6 +851,9 @@ static void si_launch_grid(struct pipe_context *ctx, const struct pipe_grid_info
@@ -144,7 +144,7 @@ index 75f6eaf1d..b6f7cad12 100644
  
     if (sctx->is_gfx_queue) {
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c b/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c
-index 064a55cbc..30dba6f65 100644
+index 064a55cbce61066f008141af44efe046230d9ab7..30dba6f65b047f1a42cdcb188efcaf8fdc53f588 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c
 @@ -744,7 +744,11 @@ bool si_compute_blit(struct si_context *sctx, const struct pipe_blit_info *info,
@@ -161,7 +161,7 @@ index 064a55cbc..30dba6f65 100644
  
     ac_cs_blit_description blit = {
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c b/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
-index 5c55f3149..7b7ecfe31 100644
+index 5c55f31494b88579e9d926c1f38a1d2e7810d77e..7b7ecfe316f0a4e3ae60c3098f773f0ab641c243 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
 @@ -13,8 +13,16 @@
@@ -280,7 +280,7 @@ index 5c55f3149..7b7ecfe31 100644
     if (sscreen->use_aco && !support_aco) {
        mesa_loge("ACO does not support this chip yet");
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
-index b0b6d898c..089c25e31 100644
+index b0b6d898c4a7634428efb3ab2ac24ce47a453b24..089c25e3182b0c01840786dae730c916656f5b89 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
 @@ -59,7 +59,7 @@ static nir_def *build_attr_ring_desc(nir_builder *b, struct si_shader *shader,
@@ -329,7 +329,7 @@ index b0b6d898c..089c25e31 100644
     nir_def *comp[] = {
        ac_nir_load_arg(b, &s->args->ac, s->args->mesh_scratch_ring_addr),
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c
-index c9d04bd31..dbb44a137 100644
+index c9d04bd31b03a4962dc494c88d9af89cf4148da8..dbb44a1378587fc345e157124982a5dd0a1bf243 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c
 @@ -43,7 +43,7 @@ static nir_def *load_ubo_desc_fast_path(nir_builder *b, nir_def *addr_lo,
@@ -342,7 +342,7 @@ index c9d04bd31..dbb44a137 100644
     return nir_vec4(b, addr_lo, nir_imm_int(b, desc[1]), nir_imm_int(b, desc[2]),
                     nir_imm_int(b, desc[3]));
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader.c b/src/gallium/drivers/radeonsi/gfx/si_shader.c
-index 8969699d1..f6543721a 100644
+index 8969699d124cb335ce57319d9667d9c67b036230..f6543721a9fce4efb455d7ecd79c52fd7c2f782b 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_shader.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_shader.c
 @@ -679,7 +679,7 @@ static void si_preprocess_nir(struct si_nir_shader_ctx *ctx)
@@ -364,7 +364,7 @@ index 8969699d1..f6543721a 100644
           .bc_optimize_for_linear = key->ps.part.prolog.bc_optimize_for_linear,
           .uses_discard = shader->info.uses_discard,
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
-index 8d7c762ec..826c1143e 100644
+index 8d7c762ec1bf6734d1605bc76ef090bec37e0e53..826c1143e9ae660078201c07bf2074092b3c9e64 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
 @@ -46,6 +46,14 @@ si_fill_aco_options(struct si_screen *screen, mesa_shader_stage stage,
@@ -393,7 +393,7 @@ index 8d7c762ec..826c1143e 100644
           else
              value |= S_008F04_SWIZZLE_ENABLE_GFX6(1);
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
-index 903fc4d47..6fa7f11b0 100644
+index 903fc4d470834a5b6d8aa3dbefee57640d320a18..6fa7f11b0b317d6114f1de259baba30256e75027 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
 +++ b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
 @@ -1240,8 +1240,10 @@ static void gfx10_shader_ngg(struct si_screen *sscreen, struct si_shader *shader
@@ -420,7 +420,7 @@ index 903fc4d47..6fa7f11b0 100644
     sctx->shader.ps.current = (sel && sel->variants_count) ? sel->variants[0] : NULL;
  
 diff --git a/src/gallium/drivers/radeonsi/meson.build b/src/gallium/drivers/radeonsi/meson.build
-index 7177c60bb..deca35601 100644
+index 7177c60bbc1208fac7f28b3554a0e7da7de3f7f1..deca35601cdc36314b85550ef1c4bdb282ad8cd1 100644
 --- a/src/gallium/drivers/radeonsi/meson.build
 +++ b/src/gallium/drivers/radeonsi/meson.build
 @@ -32,6 +32,7 @@ files_libradeonsi = files(
@@ -432,7 +432,7 @@ index 7177c60bb..deca35601 100644
    'si_gfx_cs.c',
    'si_gpu_load.c',
 diff --git a/src/gallium/drivers/radeonsi/si_build_pm4.h b/src/gallium/drivers/radeonsi/si_build_pm4.h
-index cea97afee..a8bcfbca1 100644
+index cea97afee1a7113c16bfe4aa23bf3537ea68f92d..a8bcfbca14b70966858518eeebe6c00a404dfb48 100644
 --- a/src/gallium/drivers/radeonsi/si_build_pm4.h
 +++ b/src/gallium/drivers/radeonsi/si_build_pm4.h
 @@ -44,7 +44,23 @@
@@ -556,7 +556,7 @@ index cea97afee..a8bcfbca1 100644
  #define radeon_opt_set_sh_reg2(reg, reg_enum, v1, v2) \
     radeon_opt_set_reg2(reg, reg_enum, v1, v2, SI_SH, PKT3_SET_SH_REG)
 diff --git a/src/gallium/drivers/radeonsi/si_clear.c b/src/gallium/drivers/radeonsi/si_clear.c
-index 7ae6f8b1a..235e24e35 100644
+index 7ae6f8b1a0755e262e85b8ecea66eceb8ee20098..235e24e35592c5cb5c953ae015b2aa81603af279 100644
 --- a/src/gallium/drivers/radeonsi/si_clear.c
 +++ b/src/gallium/drivers/radeonsi/si_clear.c
 @@ -618,8 +618,9 @@ static void si_fast_clear(struct si_context *sctx, unsigned *buffers,
@@ -572,7 +572,7 @@ index 7ae6f8b1a..235e24e35 100644
  
           if (level > 0)
 diff --git a/src/gallium/drivers/radeonsi/si_context.c b/src/gallium/drivers/radeonsi/si_context.c
-index bf17b063c..6b3d301f7 100644
+index bf17b063ce390678c7087222a1d75e8bab001562..6b3d301f70019ac9886f8554a76d344bc0c70c2d 100644
 --- a/src/gallium/drivers/radeonsi/si_context.c
 +++ b/src/gallium/drivers/radeonsi/si_context.c
 @@ -20,6 +20,7 @@ static void si_destroy_context(struct pipe_context *context)
@@ -584,7 +584,7 @@ index bf17b063c..6b3d301f7 100644
     si_fini_mm_context(sctx);
  
 diff --git a/src/gallium/drivers/radeonsi/si_descriptors.c b/src/gallium/drivers/radeonsi/si_descriptors.c
-index 5b0534fdb..c55467273 100644
+index 5b0534fdb4be0bad62769fb0f7951b8489783b5f..c55467273553578f0623b1f5deae19242145a3e2 100644
 --- a/src/gallium/drivers/radeonsi/si_descriptors.c
 +++ b/src/gallium/drivers/radeonsi/si_descriptors.c
 @@ -1001,7 +1001,7 @@ static void si_init_buffer_resources(struct si_context *sctx,
@@ -606,7 +606,7 @@ index 5b0534fdb..c55467273 100644
        pipe_resource_reference(&buffers->buffers[slot], buffer);
        radeon_add_to_buffer_list(sctx, &sctx->gfx_cs, si_resource(buffer),
 diff --git a/src/gallium/drivers/radeonsi/si_fence.c b/src/gallium/drivers/radeonsi/si_fence.c
-index ce8fefad4..bb99685bc 100644
+index ce8fefad441e5bf6058bf1578d96cd178d993842..bb99685bcf309cc31f0359a017eac69c07032782 100644
 --- a/src/gallium/drivers/radeonsi/si_fence.c
 +++ b/src/gallium/drivers/radeonsi/si_fence.c
 @@ -4,6 +4,7 @@
@@ -676,7 +676,7 @@ index ce8fefad4..bb99685bc 100644
     if (flags & (PIPE_FLUSH_TOP_OF_PIPE | PIPE_FLUSH_BOTTOM_OF_PIPE)) {
        assert(flags & PIPE_FLUSH_DEFERRED);
 diff --git a/src/gallium/drivers/radeonsi/si_get.c b/src/gallium/drivers/radeonsi/si_get.c
-index 8b1364a89..4a880953c 100644
+index 8b1364a89a8ecd42d925d241b686f865dfb346eb..4a880953c42f236787b7d77ccb996cd255d6223d 100644
 --- a/src/gallium/drivers/radeonsi/si_get.c
 +++ b/src/gallium/drivers/radeonsi/si_get.c
 @@ -87,7 +87,7 @@ void si_init_renderer_string(struct si_screen *sscreen)
@@ -700,7 +700,7 @@ index 8b1364a89..4a880953c 100644
     caps->pci_bus = sscreen->info.pci.bus;
     caps->pci_device = sscreen->info.pci.dev;
 diff --git a/src/gallium/drivers/radeonsi/si_gfx_cs.c b/src/gallium/drivers/radeonsi/si_gfx_cs.c
-index 2b26bfafb..1a520d6b1 100644
+index 2b26bfafb91103e7d11983b01ebff0ab2b5eac29..1a520d6b172683a797644d92095dc5d49c255b1e 100644
 --- a/src/gallium/drivers/radeonsi/si_gfx_cs.c
 +++ b/src/gallium/drivers/radeonsi/si_gfx_cs.c
 @@ -202,6 +202,8 @@ void si_flush_gfx_cs(struct si_context *ctx, unsigned flags, struct pipe_fence_h
@@ -744,7 +744,7 @@ index 2b26bfafb..1a520d6b1 100644
     ctx->initial_gfx_cs_size = ctx->gfx_cs.current.cdw;
  
 diff --git a/src/gallium/drivers/radeonsi/si_pipe.c b/src/gallium/drivers/radeonsi/si_pipe.c
-index 04207e1e6..3ed2c672b 100644
+index 04207e1e6a7208b4e6ae1d38f39dafc35ae8e2bd..3ed2c672bf7c93dbaa50c884c34c66803e677926 100644
 --- a/src/gallium/drivers/radeonsi/si_pipe.c
 +++ b/src/gallium/drivers/radeonsi/si_pipe.c
 @@ -27,6 +27,10 @@
@@ -789,7 +789,7 @@ index 04207e1e6..3ed2c672b 100644
         !sscreen->info.has_tmz_support) {
        fprintf(stderr, "radeonsi: requesting TMZ features but TMZ is not supported\n");
 diff --git a/src/gallium/drivers/radeonsi/si_pipe.h b/src/gallium/drivers/radeonsi/si_pipe.h
-index f0deae104..b5499918b 100644
+index f0deae1040d42f87651b12f74bd5698219ccc37e..b5499918b8fb47af9561c3537090104661d3cb9c 100644
 --- a/src/gallium/drivers/radeonsi/si_pipe.h
 +++ b/src/gallium/drivers/radeonsi/si_pipe.h
 @@ -1058,6 +1058,15 @@ struct si_context {
@@ -822,7 +822,7 @@ index f0deae104..b5499918b 100644
  }
  #endif
 diff --git a/src/gallium/drivers/radeonsi/si_query.c b/src/gallium/drivers/radeonsi/si_query.c
-index 5405388c0..6d53958c2 100644
+index 5405388c0d1b81c334bebd00b124f81d6fbeb860..6d53958c298d93414de5bb5ac6b21f5ee06c3cf6 100644
 --- a/src/gallium/drivers/radeonsi/si_query.c
 +++ b/src/gallium/drivers/radeonsi/si_query.c
 @@ -800,7 +800,8 @@ static void si_query_hw_do_emit_start(struct si_context *sctx, struct si_query_h
@@ -846,7 +846,7 @@ index 5405388c0..6d53958c2 100644
           else
              radeon_emit(EVENT_TYPE(V_028A90_ZPASS_DONE) | EVENT_INDEX(1));
 diff --git a/src/gallium/drivers/radeonsi/si_state.c b/src/gallium/drivers/radeonsi/si_state.c
-index dc932c167..76a961afb 100644
+index dc932c1674138d74154533f25044435012d68edd..76a961afba061b271d758f0838289da0da9795ff 100644
 --- a/src/gallium/drivers/radeonsi/si_state.c
 +++ b/src/gallium/drivers/radeonsi/si_state.c
 @@ -5,6 +5,7 @@
@@ -1129,7 +1129,7 @@ index dc932c167..76a961afb 100644
        ac_pm4_set_reg(&pm4->base, R_028034_PA_SC_SCREEN_SCISSOR_BR,
                       S_028034_BR_X(16384) | S_028034_BR_Y(16384));
 diff --git a/src/gallium/drivers/radeonsi/si_state_draw.cpp b/src/gallium/drivers/radeonsi/si_state_draw.cpp
-index 8135a70f6..4748a5356 100644
+index 8135a70f685c94794cd112db9b2e02fef82efbef..4748a5356d0a8405fff20d9f224f40cd2fde60cc 100644
 --- a/src/gallium/drivers/radeonsi/si_state_draw.cpp
 +++ b/src/gallium/drivers/radeonsi/si_state_draw.cpp
 @@ -1090,6 +1090,11 @@ static void si_emit_rasterizer_prim_state(struct si_context *sctx)
@@ -1145,7 +1145,7 @@ index 8135a70f6..4748a5356 100644
           radeon_opt_set_context_reg(R_028A6C_VGT_GS_OUT_PRIM_TYPE,
                                      AC_TRACKED_VGT_GS_OUT_PRIM_TYPE, sctx->gs_out_prim);
 diff --git a/src/gallium/drivers/radeonsi/si_state_viewport.c b/src/gallium/drivers/radeonsi/si_state_viewport.c
-index 4cfdfa5a1..899320f53 100644
+index 4cfdfa5a1d306e1f466d50b7c7be1e1c510499ce..899320f5315bb73379be1a4ab5ddaac848d72395 100644
 --- a/src/gallium/drivers/radeonsi/si_state_viewport.c
 +++ b/src/gallium/drivers/radeonsi/si_state_viewport.c
 @@ -697,7 +697,8 @@ void si_init_viewport_functions(struct si_context *ctx)
@@ -1160,7 +1160,7 @@ index 4cfdfa5a1..899320f53 100644
        ctx->atoms.s.viewports.emit = gfx6_emit_viewport_states;
 diff --git a/src/gallium/drivers/radeonsi/si_xclipse_prof.c b/src/gallium/drivers/radeonsi/si_xclipse_prof.c
 new file mode 100644
-index 000000000..b9d67ff3c
+index 0000000000000000000000000000000000000000..b9d67ff3c294c1ae6882559be81285d308b7a30b
 --- /dev/null
 +++ b/src/gallium/drivers/radeonsi/si_xclipse_prof.c
 @@ -0,0 +1,291 @@
@@ -1456,7 +1456,7 @@ index 000000000..b9d67ff3c
 +
 +#endif
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
-index 506b89a71..a6f87e602 100644
+index 506b89a7152fff1b1e04cb9390a81b92837754c2..a6f87e6020841bd94e2f8baf8b2e85482820499c 100644
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 @@ -5,6 +5,7 @@
@@ -1529,7 +1529,7 @@ index 506b89a71..a6f87e602 100644
  
     int r;
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
-index 81535577a..4e61e4f4a 100644
+index 81535577aa465ae4ed78e98b9bf2cb1c7d2fd234..4e61e4f4a039bd085154b3105073a9f02731a426 100644
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
 @@ -114,6 +114,11 @@ struct amdgpu_bo_real {
@@ -1545,7 +1545,7 @@ index 81535577a..4e61e4f4a 100644
  
  /* Same as amdgpu_bo_real except this BO isn't destroyed when its reference count drops to 0.
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp b/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
-index a3f20c67e..7e5427bf0 100644
+index a3f20c67e772e5f8ad8d7d995224a0618c5d657a..7e5427bf09e89b9c7ce593bc69bc44227c54db11 100644
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
 @@ -560,6 +560,14 @@ amdgpu_ctx_query_reset_status(struct radeon_winsys_ctx *rwctx, bool full_reset_o
@@ -1591,7 +1591,7 @@ index a3f20c67e..7e5427bf0 100644
        } else {
           if (!get_real_bo(buffer->bo)->is_shared)
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c b/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
-index 75ffef6de..036ed9716 100644
+index 75ffef6de62d511ab5e0cc56220e749324adbddb..036ed9716660db1364a40080467ca28e8b192219 100644
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
 @@ -72,6 +72,12 @@ static bool do_winsys_init(struct amdgpu_winsys *aws,
@@ -1608,7 +1608,7 @@ index 75ffef6de..036ed9716 100644
        amdgpu_userq_start_job_log_thread(aws);
  
 diff --git a/src/util/meson.build b/src/util/meson.build
-index 72d866026..e8a5a3634 100644
+index 72d866026a79f6cd345125c38d6c0a43eeec7674..e8a5a3634a58b19f3a658cb5e98865e269744c06 100644
 --- a/src/util/meson.build
 +++ b/src/util/meson.build
 @@ -152,6 +152,8 @@ files_mesa_util = files(
@@ -1621,7 +1621,7 @@ index 72d866026..e8a5a3634 100644
    'u_vector.h',
    'u_math.c',
 diff --git a/subprojects/libdrm.wrap b/subprojects/libdrm.wrap
-index b09a8952f..8e7850e4d 100644
+index b09a8952f85c7b7dce3f8f09f6ac41b5a9e716db..8e7850e4d983e22a0af50251333381422928c366 100644
 --- a/subprojects/libdrm.wrap
 +++ b/subprojects/libdrm.wrap
 @@ -5,6 +5,7 @@ source_filename = libdrm-2.4.133.tar.xz

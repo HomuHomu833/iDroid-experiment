@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Homura <egzozu.be.bas@gmail.com>
+Date: Sat, 26 Dec 2026 13:51:08 +0300
+Subject: [PATCH] util: only the last thread out of a barrier may destroy it
+
+Where the system has no pthread_barrier (macOS) util_barrier_wait said true to every thread, and
+util_queue_finish destroys the barrier for each: the first out destroyed the mutex that the others had
+yet to take, and one of them could wait for it for ever. A program that let go of an OpenGL context hung
+about once in ten times. Say true to the last to leave alone.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Homura <egzozu.be.bas@gmail.com>
+---
+ src/util/u_thread.c | 6 +++++-
+ src/util/u_thread.h | 1 +
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/util/u_thread.c b/src/util/u_thread.c
+index 2da7583ce6e6735660cb395951a6c73507c1b94c..b21d090594fbc6940fabdef82eb148cee4906244 100644
+--- a/src/util/u_thread.c
++++ b/src/util/u_thread.c
+@@ -223,6 +223,7 @@ void util_barrier_init(util_barrier *barrier, unsigned count)
+ {
+    barrier->count = count;
+    barrier->waiters = 0;
++   barrier->leaving = 0;
+    barrier->sequence = 0;
+    (void) mtx_init(&barrier->mutex, mtx_plain);
+    cnd_init(&barrier->condvar);
+@@ -250,13 +251,16 @@ bool util_barrier_wait(util_barrier *barrier)
+       } while (sequence == barrier->sequence);
+    } else {
+       barrier->waiters = 0;
++      barrier->leaving = barrier->count;
+       barrier->sequence++;
+       cnd_broadcast(&barrier->condvar);
+    }
+ 
++   /* The one thread told so may destroy the barrier: the last to need the mutex. */
++   const bool last = --barrier->leaving == 0;
+    mtx_unlock(&barrier->mutex);
+ 
+-   return true;
++   return last;
+ }
+ 
+ #endif
+diff --git a/src/util/u_thread.h b/src/util/u_thread.h
+index 57ebdc51ba1a9f9a8decd7b5aae34c786e2b099e..061db6b7886bf0385b8a1c37fd5588f5334a74e0 100644
+--- a/src/util/u_thread.h
++++ b/src/util/u_thread.h
+@@ -125,6 +125,7 @@ typedef pthread_barrier_t util_barrier;
+ typedef struct {
+    unsigned count;
+    unsigned waiters;
++   unsigned leaving;
+    uint64_t sequence;
+    mtx_t mutex;
+    cnd_t condvar;

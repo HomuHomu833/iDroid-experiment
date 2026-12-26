@@ -2,7 +2,7 @@
 
 // What the engines of macOS (glengine.c) and iOS (glengine_es.c) have in common: Apple's own engine,
 // which every call goes on to where Mesa has no GPU, Mesa's EGL, and the table of OpenGL's functions.
-// An engine defines kApple and kSlots before, and `struct gl` and use() after.
+// An engine defines kApple and kSlots before, and `struct gl` and use() after, then includes surface.h.
 #pragma once
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -40,6 +40,13 @@ static void* apple(const char* name) {
     return f ? f(__VA_ARGS__) : (ret)kBadAttribute;      \
   } while (0)
 
+// Surfaces whose memory is the GPU's too (surface.h), kept for the next frame: a window has two or three.
+enum { kPins = 4 };
+struct pins {
+  struct pin { IOSurfaceRef surface; GLuint buffer; uintptr_t start; } of[kPins];
+  int next;
+};
+
 typedef void *EGLDisplay, *EGLConfig, *EGLContext, *EGLSurface;
 static struct {
   void* (*proc)(const char*);
@@ -61,6 +68,15 @@ static void* g_table[kSlots];
 // gen_dispatch.py from the SDK's headers.
 struct gl;
 static void use(struct gl* c);
+static void bind_texture(struct gl* c, GLenum target, GLuint name);
+static void delete_textures(struct gl* c, GLsizei n, const GLuint* names);
+static void bind_framebuffer(struct gl* c, GLenum target, GLuint name);
+static void framebuffer_texture(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name, GLint level);
+static void flush(struct gl* c);
+static void finish(struct gl* c);
+static void flushed(struct gl* c);  // what an engine has to do besides where its program flushes
+static void image(struct gl* c, GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height,
+                  GLint border, GLenum format, GLenum type, const void* pixels);
 static long none(void) { return 0; }
 #include "dispatch.inc"
 

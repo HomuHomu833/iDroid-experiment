@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenGL ES as a program of iOS uses it: contexts, a layer's renderbuffer drawn into and presented, what
-// Apple's OpenGL ES has of its own (BGRA pixels in an RGBA texture, the multisample resolve), and objects
-// two contexts share. True of Apple's engine and of iDroid's (guest/gl/glengine_es.c), for which:
+// Apple's OpenGL ES has of its own (BGRA pixels in an RGBA texture, the multisample resolve, PVRTC), textures
+// made of pictures (CVOpenGLESTextureCache), and objects two contexts share. True of Apple's engine and of iDroid's (guest/gl/glengine_es.c), for which:
 //   scripts/test-gpu.sh --opengl -e IDROID_GL_DRIVER=/usr/local/lib/idroid/gl/libEGL.1.dylib
 //       /usr/local/bin/eaglframes
+#import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/EAGLDrawable.h>
@@ -40,6 +41,62 @@ static uint32_t pixel(int x, int y) {
   uint32_t p = 0;
   glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &p);
   return p;
+}
+
+enum { kWide = 100, kHigh = 60 };
+static uint32_t* row(CVPixelBufferRef picture, int y) {
+  return (uint32_t*)((uint8_t*)CVPixelBufferGetBaseAddress(picture) + (size_t)y * CVPixelBufferGetBytesPerRow(picture));
+}
+
+// A picture's texture drawn with the program in use: its pixels, those it has after they change, and what
+// is drawn into it. Leaves its own framebuffer and texture bound.
+static void of_a_picture(EAGLContext* context) {
+  CVPixelBufferRef picture = NULL;
+  CVOpenGLESTextureCacheRef cache = NULL;
+  CVOpenGLESTextureRef texture = NULL;
+  CVPixelBufferCreate(NULL, kWide, kHigh, kCVPixelFormatType_32BGRA,
+                      (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey : @{}}, &picture);
+  CVOpenGLESTextureCacheCreate(NULL, NULL, context, NULL, &cache);
+  static uint32_t got[kWide * kHigh];
+  for (uint32_t round = 0; round < 2; round++) {
+    CVPixelBufferLockBaseAddress(picture, 0);
+    for (int i = 0; i < kWide * kHigh; i++)
+      row(picture, i / kWide)[i % kWide] = 0xff000000u | (uint32_t)(i % kWide) << 16 | (uint32_t)(i / kWide) << 8 | round;
+    CVPixelBufferUnlockBaseAddress(picture, 0);
+    if (!round)
+      CVOpenGLESTextureCacheCreateTextureFromImage(NULL, cache, picture, NULL, GL_TEXTURE_2D, GL_RGBA, kWide, kHigh,
+                                                   GL_BGRA, GL_UNSIGNED_BYTE, 0, &texture);
+    if (!texture) return check("a picture's texture", false);
+    glBindTexture(GL_TEXTURE_2D, CVOpenGLESTextureGetName(texture));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glViewport(0, 0, kWide, kHigh);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glReadPixels(0, 0, kWide, kHigh, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    int right = 0;
+    for (int i = 0; i < kWide * kHigh; i++)
+      right += got[i] == (0xff000000u | round << 16 | (uint32_t)(i / kWide) << 8 | (uint32_t)(i % kWide));
+    check(round ? "it follows the picture" : "a picture's texture, every pixel", right == kWide * kHigh);
+  }
+  GLuint framebuffer;
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glGenFramebuffers(1, &framebuffer);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, CVOpenGLESTextureGetName(texture), 0);
+  check("it can be drawn into", glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  glClearColor(1, 0.2f, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glFlush();
+  CVPixelBufferLockBaseAddress(picture, kCVPixelBufferLock_ReadOnly);
+  int right = 0;
+  for (int i = 0; i < kWide * kHigh; i++) right += row(picture, i / kWide)[i % kWide] == 0xffff3300u;
+  CVPixelBufferUnlockBaseAddress(picture, kCVPixelBufferLock_ReadOnly);
+  check("the picture has what is drawn", right == kWide * kHigh);
+  CFRelease(texture);
+  CFRelease(cache);
+  CVPixelBufferRelease(picture);
 }
 
 int main(void) {
@@ -115,6 +172,22 @@ int main(void) {
     glResolveMultisampleFramebufferAPPLE();
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     check("Apple's multisample resolve", pixel(60, 50) == 0xffff00ff);
+
+    if (strstr((const char*)glGetString(GL_EXTENSIONS), "GL_IMG_texture_compression_pvrtc")) {
+      uint8_t red[32];
+      for (int i = 0; i < 4; i++) memcpy(red + 8 * i, "\0\0\0\0\0\xfc\0\xfc", 8);
+      GLuint pvrtc;
+      glGenTextures(1, &pvrtc);
+      glBindTexture(GL_TEXTURE_2D, pvrtc);
+      glCompressedTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG, 8, 8, 0, sizeof red, red);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      check("a PVRTC texture", pixel(60, 50) == 0xff0000ff);
+    } else {
+      check("PVRTC is there", false);
+    }
+    of_a_picture(c);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 
     @autoreleasepool {
       EAGLContext* second = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2 sharegroup:c.sharegroup];

@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// IOSurfaces for both engines. Their memory is the GPU's too: AMD_pinned_memory makes a buffer of a
+// program's own pages, so the GPU writes a frame into a window's picture, and the processor copies nothing.
+//
+// A texture made of an IOSurface is Mesa's own, as the GPU draws only into rows of 256 bytes and an
+// IOSurface's are of 64: the GPU copies the surface into it where it is made or bound, and what was drawn
+// into it back where the program flushes, which is when Apple's OpenGL lets others see it.
+//
+// Needs of `struct gl`: context, reader (a desktop context sharing the program's objects, so nothing of the
+// program's own state changes), framebuffer (the reader's), group (which contexts share objects), pins.
+#pragma once
+
+#define REAL(ret, name, args, ...)                     \
+  ({                                                   \
+    static ret(*real) args;                            \
+    if (!real) real = (ret(*) args)egl.proc(#name);    \
+    real(__VA_ARGS__);                                 \
+  })
+
+// Makes the reader current, whose state is its own; use(c) is the way back.
+static bool reading(struct gl* c) {
+  use(c);
+  REAL(void, glFlush, (void), );
+  egl.bind(0x30A2 /*EGL_OPENGL_API*/);
+  t_current = NULL;
+  return egl.current(g_display, NULL, NULL, c->reader);
+}
+
+// The buffer over a surface's memory, whose first byte is that of the page the surface begins in, or 0
+// where the GPU cannot have it. In a desktop context.
+static GLuint pin(struct gl* c, IOSurfaceRef surface, uintptr_t* start) {
+  static bool refused;
+  struct pins* p = &c->pins;
+  const IOSurfaceID id = IOSurfaceGetID(surface);
+  *start = 0;
+  for (int i = 0; i < kPins; i++) {
+    if (!p->of[i].surface || IOSurfaceGetID(p->of[i].surface) != id) continue;
+    *start = p->of[i].start;
+    return p->of[i].buffer;
+  }
+  if (refused) return 0;
+  const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddress(surface), page = base & ~(uintptr_t)4095;
+  const GLenum memory = 0x9160;  // GL_EXTERNAL_VIRTUAL_MEMORY_BUFFER_AMD
+  GLuint buffer = 0;
+  GLint size = 0;
+  REAL(void, glGenBuffers, (GLsizei, GLuint*), 1, &buffer);
+  REAL(void, glBindBuffer, (GLenum, GLuint), memory, buffer);
+  REAL(void, glBufferData, (GLenum, GLsizeiptr, const void*, GLenum), memory,
+       (GLsizeiptr)(base - page + IOSurfaceGetAllocSize(surface)), (const void*)page, GL_DYNAMIC_DRAW);
+  REAL(void, glGetBufferParameteriv, (GLenum, GLenum, GLint*), memory, GL_BUFFER_SIZE, &size);
+  REAL(void, glBindBuffer, (GLenum, GLuint), memory, 0);
+  if (!size) {
+    const GLenum error = REAL(GLenum, glGetError, (void), );
+    LOG("the GPU cannot have a surface's memory (%#x): frames are copied\n", error);
+    REAL(void, glDeleteBuffers, (GLsizei, const GLuint*), 1, &buffer);
+    refused = true;
+    return 0;
+  }
+  struct pin* to = &p->of[p->next++ % kPins];
+  if (to->surface) {
+    REAL(void, glDeleteBuffers, (GLsizei, const GLuint*), 1, &to->buffer);
+    CFRelease(to->surface);
+  }
+  *to = (struct pin){(IOSurfaceRef)CFRetain(surface), buffer, page};
+  return *start = page, buffer;
+}
+
+static void unpin(struct gl* c) {
+  if (!c->pins.next) return;
+  // Not by the program's context, which another thread may have.
+  egl.bind(0x30A2);
+  t_current = NULL;
+  const bool current = egl.current(g_display, NULL, NULL, c->reader);
+  for (int i = 0; i < kPins; i++) {
+    if (!c->pins.of[i].surface) continue;
+    if (current) REAL(void, glDeleteBuffers, (GLsizei, const GLuint*), 1, &c->pins.of[i].buffer);
+    CFRelease(c->pins.of[i].surface);
+    c->pins.of[i].surface = NULL;
+  }
+}
+
+// What is read of the bound framebuffer, into a plane of a surface. In a desktop context whose pack state
+// is the caller's to set but for the buffer, which this leaves unbound.
+static void read_into(struct gl* c, IOSurfaceRef to, size_t plane, GLsizei width, GLsizei height, GLenum format, GLenum type) {
+  uintptr_t start;
+  IOSurfaceLock(to, 0, NULL);
+  const uintptr_t at = (uintptr_t)IOSurfaceGetBaseAddressOfPlane(to, plane);
+  const GLuint buffer = pin(c, to, &start);
+  REAL(void, glBindBuffer, (GLenum, GLuint), GL_PIXEL_PACK_BUFFER, buffer);
+  REAL(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*), 0, 0, width, height, format, type,
+       (void*)(at - start));
+  REAL(void, glBindBuffer, (GLenum, GLuint), GL_PIXEL_PACK_BUFFER, 0);
+  if (buffer) REAL(void, glFinish, (void), );  // who reads the surface next knows no fence of Mesa's
+  IOSurfaceUnlock(to, 0, NULL);
+}
+
+// ---- textures made of IOSurfaces ---------------------------------------------------------------------
+
+struct texture {
+  struct texture* next;
+  const void* group;
+  IOSurfaceRef surface;
+  size_t plane;
+  GLuint name, framebuffer;  // where it is attached
+  GLenum target, format, type;
+  GLsizei width, height;
+  uint32_t seed;  // the surface's, when the two were last alike
+  bool drawn;     // into, since
+};
+static struct texture* g_textures;
+static os_unfair_lock g_textures_lock = OS_UNFAIR_LOCK_INIT;
+
+static struct texture* texture_of(struct gl* c, GLuint name) {
+  if (!name || !__atomic_load_n(&g_textures, __ATOMIC_RELAXED)) return NULL;
+  os_unfair_lock_lock(&g_textures_lock);
+  struct texture* t = g_textures;
+  while (t && (t->name != name || t->group != c->group)) t = t->next;
+  os_unfair_lock_unlock(&g_textures_lock);
+  return t;
+}
+
+// Forgets the texture of a name, or all of the group's.
+static void forget(const void* group, GLuint name) {
+  if (!__atomic_load_n(&g_textures, __ATOMIC_RELAXED)) return;
+  os_unfair_lock_lock(&g_textures_lock);
+  for (struct texture **p = &g_textures, *t; (t = *p);) {
+    if (t->group != group || (name && t->name != name)) {
+      p = &t->next;
+      continue;
+    }
+    *p = t->next;
+    CFRelease(t->surface);
+    free(t);
+  }
+  os_unfair_lock_unlock(&g_textures_lock);
+}
+
+static GLint row(const struct texture* t) {
+  const size_t size = IOSurfaceGetBytesPerElementOfPlane(t->surface, t->plane);
+  return size ? (GLint)(IOSurfaceGetBytesPerRowOfPlane(t->surface, t->plane) / size) : 0;
+}
+
+// The surface into the texture, given `internal` where it has no storage yet.
+static bool take(struct gl* c, struct texture* t, GLint internal) {
+  if (!reading(c)) return use(c), false;
+  while (REAL(GLenum, glGetError, (void), )) {}
+  uintptr_t start;
+  IOSurfaceLock(t->surface, kIOSurfaceLockReadOnly, NULL);
+  const uintptr_t at = (uintptr_t)IOSurfaceGetBaseAddressOfPlane(t->surface, t->plane);
+  const GLuint buffer = pin(c, t->surface, &start);
+  REAL(void, glBindBuffer, (GLenum, GLuint), GL_PIXEL_UNPACK_BUFFER, buffer);
+  REAL(void, glBindTexture, (GLenum, GLuint), t->target, t->name);
+  REAL(void, glPixelStorei, (GLenum, GLint), GL_UNPACK_ALIGNMENT, 1);
+  REAL(void, glPixelStorei, (GLenum, GLint), GL_UNPACK_ROW_LENGTH, row(t));
+  if (internal)
+    REAL(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*), t->target, 0,
+         internal, t->width, t->height, 0, t->format, t->type, (const void*)(at - start));
+  else
+    REAL(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*), t->target, 0,
+         0, 0, t->width, t->height, t->format, t->type, (const void*)(at - start));
+  const GLenum error = REAL(GLenum, glGetError, (void), );
+  REAL(void, glBindTexture, (GLenum, GLuint), t->target, 0);
+  REAL(void, glBindBuffer, (GLenum, GLuint), GL_PIXEL_UNPACK_BUFFER, 0);
+  IOSurfaceUnlock(t->surface, kIOSurfaceLockReadOnly, NULL);
+  t->seed = IOSurfaceGetSeed(t->surface);
+  use(c);
+  if (error) LOG("a surface as a texture, format %#x of type %#x: %#x\n", t->format, t->type, error);
+  return !error;
+}
+
+// What was drawn into textures of surfaces, into the surfaces.
+static void give(struct gl* c) {
+  if (!__atomic_load_n(&g_textures, __ATOMIC_RELAXED)) return;
+  use(c);
+  GLint bound = 0;
+  REAL(void, glGetIntegerv, (GLenum, GLint*), GL_FRAMEBUFFER_BINDING, &bound);
+  bool read = false;
+  for (;;) {
+    struct texture* t;
+    os_unfair_lock_lock(&g_textures_lock);
+    for (t = g_textures; t && (!t->drawn || t->group != c->group); t = t->next) {}
+    if (t) t->drawn = false;
+    os_unfair_lock_unlock(&g_textures_lock);
+    if (!t || (!read && !reading(c))) break;
+    read = true;
+    if (!c->framebuffer) REAL(void, glGenFramebuffers, (GLsizei, GLuint*), 1, &c->framebuffer);
+    REAL(void, glBindFramebuffer, (GLenum, GLuint), GL_READ_FRAMEBUFFER, c->framebuffer);
+    REAL(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint), GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+         t->target, t->name, 0);
+    REAL(void, glPixelStorei, (GLenum, GLint), 0x8758 /*GL_PACK_INVERT_MESA*/, 0);
+    REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ALIGNMENT, 1);
+    REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ROW_LENGTH, row(t));
+    read_into(c, t->surface, t->plane, t->width, t->height, t->format, t->type);
+    REAL(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint), GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+         t->target, 0, 0);
+    t->seed = IOSurfaceGetSeed(t->surface);
+  }
+  use(c);
+  if (!read || !bound) return;
+  // The framebuffer in use may be drawn into again.
+  os_unfair_lock_lock(&g_textures_lock);
+  for (struct texture* t = g_textures; t; t = t->next)
+    if (t->group == c->group && t->framebuffer == (GLuint)bound) t->drawn = true;
+  os_unfair_lock_unlock(&g_textures_lock);
+}
+
+// A size for the unsized formats that are no 8 bits in desktop OpenGL as they are in OpenGL ES.
+static GLint sized(GLint internal, GLenum format, GLenum type) {
+  const int channels = format == GL_RED ? 0 : format == GL_RG ? 1 : format == GL_RGBA || format == GL_BGRA_EXT ? 2 : -1;
+  const bool unsized = internal == (GLint)format || internal == GL_RGBA || internal == GL_RED || internal == GL_RG;
+  if (channels < 0 || !unsized) return internal;
+  static const GLint half[] = {GL_R16F, GL_RG16F, GL_RGBA16F}, whole[] = {GL_R32F, GL_RG32F, GL_RGBA32F},
+                     bytes[] = {GL_R8, GL_RG8, GL_RGBA8};
+  return type == GL_HALF_FLOAT ? half[channels] : type == GL_FLOAT ? whole[channels]
+         : type == GL_UNSIGNED_BYTE ? bytes[channels] : internal;
+}
+
+// CGLTexImageIOSurface2D and EAGLContext's texImageIOSurface: the surface's id, then glTexImage2D's
+// arguments and the plane.
+static int texture(struct gl* c, const uint32_t* v) {
+  GLint name = 0;
+  const GLenum binding = v[1] == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D : v[1] == 0x84F5 /*RECTANGLE*/ ? 0x84F6 : 0;
+  use(c);
+  if (binding) REAL(void, glGetIntegerv, (GLenum, GLint*), binding, &name);
+  IOSurfaceRef from = name ? IOSurfaceLookup(v[0]) : NULL;
+  struct texture* t = from ? calloc(1, sizeof *t) : NULL;
+  if (!t) {
+    if (from) CFRelease(from);
+    return kBadAttribute;
+  }
+  *t = (struct texture){.group = c->group, .surface = from, .plane = v[7], .name = (GLuint)name, .target = v[1],
+                        .format = v[5], .type = v[6] == 0x8D61 /*HALF_FLOAT_OES*/ ? GL_HALF_FLOAT : v[6],
+                        .width = (GLsizei)v[3], .height = (GLsizei)v[4]};
+  forget(c->group, t->name);
+  if (!take(c, t, sized((GLint)v[2], t->format, t->type))) {
+    CFRelease(from);
+    free(t);
+    return kBadAttribute;
+  }
+  os_unfair_lock_lock(&g_textures_lock);
+  t->next = g_textures;
+  __atomic_store_n(&g_textures, t, __ATOMIC_RELEASE);
+  os_unfair_lock_unlock(&g_textures_lock);
+  return 0;
+}
+
+// ---- OpenGL's functions that have to do with them (gen_dispatch.py, OWN) -------------------------------
+
+static void bind_texture(struct gl* c, GLenum target, GLuint name) {
+  struct texture* t = texture_of(c, name);
+  // Who else draws into the surface may leave no word of it: only what this program draws is known.
+  if (t && !t->drawn && (!t->framebuffer || t->seed != IOSurfaceGetSeed(t->surface))) take(c, t, 0);
+  use(c);
+  REAL(void, glBindTexture, (GLenum, GLuint), target, name);
+}
+static void delete_textures(struct gl* c, GLsizei n, const GLuint* names) {
+  for (GLsizei i = 0; names && i < n; i++)
+    if (names[i]) forget(c->group, names[i]);
+  use(c);
+  REAL(void, glDeleteTextures, (GLsizei, const GLuint*), n, names);
+}
+static void bind_framebuffer(struct gl* c, GLenum target, GLuint name) {
+  use(c);
+  REAL(void, glBindFramebuffer, (GLenum, GLuint), target, name);
+  if (!name || target == GL_READ_FRAMEBUFFER || !__atomic_load_n(&g_textures, __ATOMIC_RELAXED)) return;
+  os_unfair_lock_lock(&g_textures_lock);
+  for (struct texture* t = g_textures; t; t = t->next)
+    if (t->group == c->group && t->framebuffer == name) t->drawn = true;
+  os_unfair_lock_unlock(&g_textures_lock);
+}
+static void framebuffer_texture(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name, GLint level) {
+  use(c);
+  REAL(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint), target, attachment, kind, name, level);
+  struct texture* t = target == GL_READ_FRAMEBUFFER ? NULL : texture_of(c, name);
+  if (!t) return;
+  GLint bound = 0;
+  REAL(void, glGetIntegerv, (GLenum, GLint*), GL_FRAMEBUFFER_BINDING, &bound);
+  t->framebuffer = (GLuint)bound, t->drawn = true;
+}
+static void flush(struct gl* c) {
+  give(c);
+  flushed(c);
+  use(c);
+  REAL(void, glFlush, (void), );
+}
+static void finish(struct gl* c) {
+  give(c);
+  flushed(c);
+  use(c);
+  REAL(void, glFinish, (void), );
+}
+// A texture given other pixels is no longer a surface's.
+static void image_given(struct gl* c, GLenum target) {
+  if (!__atomic_load_n(&g_textures, __ATOMIC_RELAXED)) return;
+  GLint name = 0;
+  if (target == GL_TEXTURE_2D || target == 0x84F5)
+    REAL(void, glGetIntegerv, (GLenum, GLint*), target == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D : 0x84F6, &name);
+  if (name) forget(c->group, (GLuint)name);
+}

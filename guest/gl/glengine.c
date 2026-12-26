@@ -41,18 +41,25 @@ struct format {
 _Static_assert(offsetof(struct format, samples) == 0x2a, "the framework reads it there");
 
 struct gl {
-  EGLContext context;
+  EGLContext context, reader;
   EGLSurface surface;
   EGLConfig config;
+  const void* group;   // contexts that share objects have one name
+  struct gl* next;     // of all contexts
+  struct pins pins;
+  GLuint framebuffer;  // the reader's
   int width, height;
   // The window's surface: a connection, window and surface number, which is also the kernel's.
   uint32_t window[3];
   io_connect_t drawable;
-  uint32_t next;  // which of the two pictures is drawn into
+  uint32_t pbuffer;  // the number of the one it draws into, or 0
+  uint32_t picture;  // which of the two is drawn into
   int interval, parameters[32][2], n;
   uint64_t shown;  // when the last frame was
 };
 static _Thread_local struct gl* t_current;
+static struct gl* g_all;
+static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
 
 // OpenGL.framework's own: a frame shown (connection, window, surface, rectangle, height, options,
 // picture), and a window's surface opened for a GPU, which may change its number (connection, window,
@@ -67,6 +74,16 @@ static void use(struct gl* c) {
   if (!egl.current(g_display, c->surface, c->surface, c->context))
     fprintf(stderr, "iDroid: an OpenGL context cannot be used (%#x)\n", egl.error());
   t_current = c;
+}
+
+#include "surface.h"
+
+static void image(struct gl* c, GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height,
+                  GLint border, GLenum format, GLenum type, const void* pixels) {
+  use(c);
+  if (!level) image_given(c, target);
+  REAL(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*), target, level,
+       internal, width, height, border, format, type, pixels);
 }
 
 static bool resize(struct gl* c, int width, int height) {
@@ -107,12 +124,18 @@ static struct gl* create(const struct format* f, struct gl* shared, uint32_t fla
   const int core[] = {0x3098, flags & 16 ? 4 : 3, 0x30FB, flags & 16 ? 1 : 2, 0x30FD, 1, 0x3038}, legacy[] = {0x3038};
   if (found)
     c->context = egl.context(g_display, c->config, shared ? shared->context : NULL, flags & 24 ? core : legacy);
-  if (!c->context || !resize(c, 1, 1)) {
+  if (c->context) c->reader = egl.context(g_display, c->config, c->context, legacy);
+  if (!c->reader || !resize(c, 1, 1)) {
+    if (c->reader) egl.destroy(g_display, c->reader);
     if (c->context) egl.destroy(g_display, c->context);
     free(c);
     return NULL;
   }
-  c->interval = 0;
+  static uintptr_t groups;
+  os_unfair_lock_lock(&g_lock);
+  c->group = shared ? shared->group : (const void*)++groups;
+  c->next = g_all, g_all = c;
+  os_unfair_lock_unlock(&g_lock);
   return c;
 }
 
@@ -129,6 +152,8 @@ struct config {
 };
 
 static int attach(struct gl* c, uint32_t* window) {
+  unpin(c);
+  c->pbuffer = 0;
   if (!window) {
     if (c->drawable) IOServiceClose(c->drawable);
     c->drawable = 0;
@@ -156,6 +181,72 @@ static int attach(struct gl* c, uint32_t* window) {
   return resize(c, (int)is.width, (int)is.height) ? 0 : kBadAlloc;
 }
 
+// ---- pbuffers --------------------------------------------------------------------------------------
+
+// What OpenGL.framework keeps of one, as far as it matters here, and its CGLTexImagePBuffer's arguments.
+struct pbuffer { uint64_t unknown; uint32_t number, target, internal, level, width, height; };
+struct pbuffer_image { uint32_t number, target, internal, width, height; };
+
+// The pictures of the last few, for a texture of any context: a program's own memory, as it need not
+// share objects with the context that draws.
+static struct { uint32_t number, width, height; void* pixels; } g_pbuffers[8];
+static os_unfair_lock g_pbuffers_lock = OS_UNFAIR_LOCK_INIT;
+
+static int attach_pbuffer(struct gl* c, const struct pbuffer* p) {
+  attach(c, NULL);
+  if (!resize(c, (int)p->width, (int)p->height)) return kBadAlloc;
+  c->pbuffer = p->number;
+  return 0;
+}
+
+static void flushed(struct gl* c) {
+  if (!c->pbuffer || !reading(c)) return;
+  // The program's surface in the reader, whose pack state is not the program's.
+  egl.current(g_display, c->surface, c->surface, c->reader);
+  REAL(void, glBindFramebuffer, (GLenum, GLuint), GL_READ_FRAMEBUFFER, 0);
+  REAL(void, glPixelStorei, (GLenum, GLint), 0x8758 /*GL_PACK_INVERT_MESA*/, 0);
+  REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ROW_LENGTH, 0);
+  void* pixels = malloc((size_t)c->width * (size_t)c->height * 4);
+  if (pixels) {
+    REAL(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*), 0, 0, c->width, c->height, GL_BGRA,
+         GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
+    static unsigned next;
+    os_unfair_lock_lock(&g_pbuffers_lock);
+    unsigned i = 0;
+    while (i < 8 && g_pbuffers[i].number != c->pbuffer) i++;
+    if (i == 8) i = next++ % 8;
+    free(g_pbuffers[i].pixels);
+    g_pbuffers[i].number = c->pbuffer, g_pbuffers[i].pixels = pixels;
+    g_pbuffers[i].width = (uint32_t)c->width, g_pbuffers[i].height = (uint32_t)c->height;
+    os_unfair_lock_unlock(&g_pbuffers_lock);
+  }
+  use(c);
+}
+
+// shortcut: no cube maps made of a pbuffer's faces, for which it has a picture each.
+static int texture_of_pbuffer(struct gl* c, const struct pbuffer_image* p) {
+  GLint name = 0;
+  const GLenum binding = p->target == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D : p->target == 0x84F5 /*RECTANGLE*/ ? 0x84F6 : 0;
+  use(c);
+  if (binding) REAL(void, glGetIntegerv, (GLenum, GLint*), binding, &name);
+  if (!name) return kBadAttribute;
+  forget(c->group, (GLuint)name);
+  if (!reading(c)) return kBadContext;
+  REAL(void, glBindTexture, (GLenum, GLuint), p->target, (GLuint)name);
+  REAL(void, glPixelStorei, (GLenum, GLint), GL_UNPACK_ROW_LENGTH, 0);
+  os_unfair_lock_lock(&g_pbuffers_lock);
+  const void* pixels = NULL;
+  for (int i = 0; i < 8; i++)
+    if (g_pbuffers[i].number == p->number && g_pbuffers[i].width == p->width && g_pbuffers[i].height == p->height)
+      pixels = g_pbuffers[i].pixels;
+  REAL(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*), p->target, 0,
+       (GLint)p->internal, (GLsizei)p->width, (GLsizei)p->height, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
+  os_unfair_lock_unlock(&g_pbuffers_lock);
+  REAL(void, glBindTexture, (GLenum, GLuint), p->target, 0);
+  use(c);
+  return 0;
+}
+
 // Waits so that frames are `interval` refreshes of the display apart, whose rate ikernel tells every
 // program for Core Animation (kernel/main.cpp, --refresh).
 // shortcut: a clock of its own, not the display's beat; follow CVDisplayLink if frames judder.
@@ -177,15 +268,15 @@ static void pace(struct gl* c) {
   }
 }
 
-// shortcut: the frame goes through memory (glReadPixels into the IOSurface); draw into its memory as an
-// imported buffer when that costs too much.
+// The frame into the window's picture, by the program's own context: only it has what is drawn without a
+// framebuffer of the program's.
 static void copy(struct gl* c, IOSurfaceRef to) {
   static void (*geti)(GLenum, GLint*), (*store)(GLenum, GLint), (*bind)(GLenum, GLuint), (*buffer)(GLenum, GLuint),
-      (*from)(GLenum), (*read)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+      (*from)(GLenum);
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     geti = egl.proc("glGetIntegerv"), store = egl.proc("glPixelStorei"), bind = egl.proc("glBindFramebuffer");
-    buffer = egl.proc("glBindBuffer"), from = egl.proc("glReadBuffer"), read = egl.proc("glReadPixels");
+    buffer = egl.proc("glBindBuffer"), from = egl.proc("glReadBuffer");
   });
   GLenum format = GL_BGRA, type = GL_UNSIGNED_INT_8_8_8_8_REV;
   int size = 4;
@@ -201,15 +292,11 @@ static void copy(struct gl* c, IOSurfaceRef to) {
   for (int i = 0; i < 6; i++) geti(kStore[i], &was[i]);
   geti(GL_READ_FRAMEBUFFER_BINDING, &framebuffer), geti(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
   if (framebuffer) bind(GL_READ_FRAMEBUFFER, 0);
-  if (pack) buffer(GL_PIXEL_PACK_BUFFER, 0);
   geti(GL_READ_BUFFER, &source), from(GL_BACK);
   const GLint is[] = {4, (GLint)IOSurfaceGetBytesPerRow(to) / size, 0, 0, 0, 1};
   for (int i = 0; i < 6; i++) store(kStore[i], is[i]);
-  IOSurfaceLock(to, 0, NULL);
   const int width = (int)IOSurfaceGetWidth(to), height = (int)IOSurfaceGetHeight(to);
-  read(0, 0, width < c->width ? width : c->width, height < c->height ? height : c->height, format, type,
-       IOSurfaceGetBaseAddress(to));
-  IOSurfaceUnlock(to, 0, NULL);
+  read_into(c, to, 0, width < c->width ? width : c->width, height < c->height ? height : c->height, format, type);
   for (int i = 0; i < 6; i++) store(kStore[i], was[i]);
   from((GLenum)source);
   if (pack) buffer(GL_PIXEL_PACK_BUFFER, (GLuint)pack);
@@ -217,13 +304,15 @@ static void copy(struct gl* c, IOSurfaceRef to) {
 }
 
 static void swap(struct gl* c) {
+  give(c);
+  flushed(c);
   use(c);
   if (!c->drawable) return;
-  uint64_t index = c->next, port = 0;
+  uint64_t index = c->picture, port = 0;
   uint32_t one = 1;
   const int r = IOConnectCallScalarMethod(c->drawable, 5, &index, 1, &port, &one);
   if (r) {
-    LOG("no picture %u to draw into: %#x\n", c->next, r);
+    LOG("no picture %u to draw into: %#x\n", c->picture, r);
     return;
   }
   IOSurfaceRef to = IOSurfaceLookupFromMachPort((mach_port_t)port);
@@ -232,9 +321,9 @@ static void swap(struct gl* c) {
   copy(c, to);
   CFRelease(to);
   pace(c);
-  const int shown = g_flush ? g_flush(c->window[0], c->window[1], c->window[2], NULL, 0, 0, c->next) : 0;
-  if (shown) LOG("picture %u is not shown: %#x\n", c->next, shown);
-  c->next ^= 1;
+  const int shown = g_flush ? g_flush(c->window[0], c->window[1], c->window[2], NULL, 0, 0, c->picture) : 0;
+  if (shown) LOG("picture %u is not shown: %#x\n", c->picture, shown);
+  c->picture ^= 1;
 }
 
 // ---- what OpenGL.framework calls -------------------------------------------------------------------
@@ -282,8 +371,22 @@ OUT int gliCreateContextWithShared(void** out, const void* a, void* b, void** c,
 OUT int gliDestroyContext(struct gl* c) {
   if (!native()) APPLE(int, gliDestroyContext, (void*), c);
   if (!c) return kBadContext;
+  unpin(c);
+  bool last = true;
+  os_unfair_lock_lock(&g_lock);
+  for (struct gl** p = &g_all; *p;) {
+    if (*p == c) {
+      *p = c->next;
+      continue;
+    }
+    if ((*p)->group == c->group) last = false;
+    p = &(*p)->next;
+  }
+  os_unfair_lock_unlock(&g_lock);
+  if (last) forget(c->group, 0);
   if (t_current == c) egl.current(g_display, NULL, NULL, NULL), t_current = NULL;
   if (c->drawable) IOServiceClose(c->drawable);
+  egl.destroy(g_display, c->reader);
   egl.destroy(g_display, c->context);
   if (c->surface) egl.destroy_surface(g_display, c->surface);
   free(c);
@@ -293,9 +396,10 @@ OUT int gliDestroyContext(struct gl* c) {
 OUT int gliAttachDrawableWithOptions(struct gl* c, int type, void* what, int screen, uint32_t options) {
   if (!native()) APPLE(int, gliAttachDrawableWithOptions, (void*, int, const void*, int, uint32_t), c, type, what, screen, options);
   if (!c) return kBadContext;
-  // shortcut: windows alone (0x50, kCGLPFAWindow); draw into a program's memory (0x35) and pbuffers
-  // (0x5a) when one asks.
-  if (type && type != 0x50) {
+  if (type == 0x5a /*kCGLPFAPBuffer*/) return attach_pbuffer(c, what);
+  // shortcut: not a program's own memory (0x35, kCGLPFAOffScreen), for which macOS has had no pixel format
+  // of a GPU since 10.7; draw into it if one is found that asks.
+  if (type && type != 0x50 /*kCGLPFAWindow*/) {
     LOG("a drawable of kind %#x is not supported\n", type);
     return kBadDrawable;
   }
@@ -305,31 +409,11 @@ OUT int gliAttachDrawable(struct gl* c, int type, void* what, int screen) {
   return gliAttachDrawableWithOptions(c, type, what, screen, 0);
 }
 
-// CGLTexImageIOSurface2D: the surface's id, then its own arguments but the surface.
-// shortcut: the picture is copied once, at the call; import the surface's memory for one that changes.
-static int texture(struct gl* c, const uint32_t* v) {
-  use(c);
-  IOSurfaceRef from = IOSurfaceLookup(v[0]);
-  if (!from) return kBadAttribute;
-  void (*store)(GLenum, GLint) = egl.proc("glPixelStorei");
-  void (*geti)(GLenum, GLint*) = egl.proc("glGetIntegerv");
-  void (*image)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*) = egl.proc("glTexImage2D");
-  const uint32_t plane = v[7], size = (uint32_t)IOSurfaceGetBytesPerElementOfPlane(from, plane);
-  GLint was;
-  geti(GL_UNPACK_ROW_LENGTH, &was);
-  store(GL_UNPACK_ROW_LENGTH, size ? (GLint)(IOSurfaceGetBytesPerRowOfPlane(from, plane) / size) : 0);
-  IOSurfaceLock(from, kIOSurfaceLockReadOnly, NULL);
-  image(v[1], 0, (GLint)v[2], (GLsizei)v[3], (GLsizei)v[4], 0, v[5], v[6], IOSurfaceGetBaseAddressOfPlane(from, plane));
-  IOSurfaceUnlock(from, kIOSurfaceLockReadOnly, NULL);
-  store(GL_UNPACK_ROW_LENGTH, was);
-  CFRelease(from);
-  return 0;
-}
-
 OUT int gliSetInteger(struct gl* c, int name, const int* value) {
   if (!native()) APPLE(int, gliSetInteger, (void*, int, const int*), c, name, value);
   if (!c || !value) return kBadContext;
   if (name == 0x38e) return texture(c, (const uint32_t*)value);
+  if (name == 0x3e5) return texture_of_pbuffer(c, (const struct pbuffer_image*)value);
   if (name == 222) c->interval = *value;  // kCGLCPSwapInterval
   for (int i = 0; i < c->n; i++)
     if (c->parameters[i][0] == name) return c->parameters[i][1] = *value, 0;

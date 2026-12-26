@@ -1,0 +1,400 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Homura <egzozu.be.bas@gmail.com>
+Date: Sat, 26 Dec 2026 13:51:08 +0300
+Subject: [PATCH] vulkan/wsi/metal: a software driver's blit may write the
+ drawable's IOSurface
+
+A software swapchain's frame went into a buffer, from which Metal copied it into the drawable. Where the
+driver imports a program's memory (VK_EXT_external_memory_host) its blit writes the picture's own, which is
+the IOSurface the drawable's texture is made of, and the drawable is only presented. The surfaces come back
+in turn, so an image's commands are seldom recorded anew. A layer without an IOSurface, or of another size
+than the swapchain, is copied to as before.
+
+Upstream-Status: Inappropriate [for a GPU driver in iDroid, which has an IOSurface's memory in place]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Homura <egzozu.be.bas@gmail.com>
+---
+ src/vulkan/meson.build                  |   2 +-
+ src/vulkan/wsi/wsi_common.c             |  49 +++++++++
+ src/vulkan/wsi/wsi_common_metal.c       | 138 +++++++++++++++++++++++-
+ src/vulkan/wsi/wsi_common_metal_layer.h |  21 ++++
+ src/vulkan/wsi/wsi_common_metal_layer.m |  41 +++++++
+ src/vulkan/wsi/wsi_common_private.h     |   7 ++
+ 6 files changed, 255 insertions(+), 3 deletions(-)
+
+diff --git a/src/vulkan/meson.build b/src/vulkan/meson.build
+index fc195b02ec650ab39912538ba6f055d9e1505fb6..14610f3fcd95a504bd3be4832c394884f9b95873 100644
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -73,7 +73,7 @@ if with_platform_macos
+   vulkan_wsi_list += '-DVK_USE_PLATFORM_METAL_EXT'
+   vulkan_wsi_deps += dependency(
+     'appleframeworks',
+-    modules : ['QuartzCore', 'Metal', 'Foundation', 'CoreGraphics']
++    modules : ['QuartzCore', 'Metal', 'Foundation', 'CoreGraphics', 'IOSurface']
+   )
+ endif
+ 
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 6d08cf5751fcaedf06e407ac9928625e222661f7..e6412d512e0da1a02a05ad2a33986c185ebaf311 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -3708,6 +3708,55 @@ wsi_cpu_image_needs_buffer_blit(const struct wsi_device *wsi,
+    return true;
+ }
+ 
++VkResult
++wsi_retarget_buffer_blit(const struct wsi_swapchain *chain,
++                         struct wsi_image *image,
++                         VkBuffer buffer, uint32_t row_pitch)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   const int cmd_buffer_count =
++      chain->blit.queue != NULL ? 1 : wsi->queue_family_count;
++   struct wsi_image_info info = chain->image_info;
++   info.linear_stride = row_pitch;
++
++   assert(chain->blit.type == WSI_SWAPCHAIN_BUFFER_BLIT);
++   for (uint32_t i = 0; i < cmd_buffer_count; i++) {
++      if (!chain->cmd_pools[i])
++         continue;
++
++      wsi->FreeCommandBuffers(chain->device, chain->cmd_pools[i], 1,
++                              &image->blit.cmd_buffers[i]);
++      image->blit.cmd_buffers[i] = VK_NULL_HANDLE;
++      const VkCommandBufferAllocateInfo cmd_buffer_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = chain->cmd_pools[i],
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = 1,
++      };
++      VkResult result =
++         wsi->AllocateCommandBuffers(chain->device, &cmd_buffer_info,
++                                     &image->blit.cmd_buffers[i]);
++      if (result != VK_SUCCESS)
++         return result;
++
++      const VkCommandBufferBeginInfo begin_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      };
++      wsi->BeginCommandBuffer(image->blit.cmd_buffers[i], &begin_info);
++      const VkBuffer own = image->blit.buffer;
++      image->blit.buffer = buffer;
++      wsi_cmd_blit_image_to_buffer(
++         image->blit.cmd_buffers[i], wsi, &info, image,
++         chain->blit.queue ? chain->blit.queue->queue_family_index : i);
++      image->blit.buffer = own;
++      result = wsi->EndCommandBuffer(image->blit.cmd_buffers[i]);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   return VK_SUCCESS;
++}
++
+ VkResult
+ wsi_configure_cpu_image(const struct wsi_swapchain *chain,
+                         const VkSwapchainCreateInfoKHR *pCreateInfo,
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index 54542c60c38c4f3082cf2df1650a48c5e65c1c09..258375fec6f86eec11faf330ffe0ccdb1e5b1705 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "vk_format.h"
+ #include "vk_instance.h"
+ #include "vk_physical_device.h"
+ #include "vk_util.h"
+@@ -337,8 +338,20 @@ wsi_metal_surface_get_present_rectangles(VkIcdSurfaceBase *surface,
+ struct wsi_metal_image {
+    struct wsi_image base;
+    CAMetalDrawable *drawable;
++   /* The IOSurface the image's blit writes, NULL where it is the image's own
++    * buffer. */
++   void *target;
+ };
+ 
++/* The memory of a drawable's IOSurface as a buffer of the driver's. */
++struct wsi_metal_import {
++   void *surface;
++   VkBuffer buffer;
++   VkDeviceMemory memory;
++};
++/* More than a layer has drawables, so that none in use is let go. */
++#define WSI_METAL_IMPORTS 6
++
+ struct wsi_metal_present_info {
+    /* Present info is ref-counted so that, if a lingering present handler is
+     * waiting to execute after the swapchain is freed, we can defer freeing it
+@@ -363,6 +376,9 @@ struct wsi_metal_swapchain {
+ 
+    uint32_t current_image_index;
+ 
++   struct wsi_metal_import imports[WSI_METAL_IMPORTS];
++   uint32_t next_import;
++
+    /* VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR */
+    bool opaque_composition;
+ 
+@@ -587,6 +603,117 @@ wsi_cmd_blit_image_to_image(const struct wsi_swapchain *chain,
+    return result;
+ }
+ 
++static void
++wsi_metal_drop_import(const struct wsi_swapchain *chain,
++                      struct wsi_metal_import *import)
++{
++   if (!import->surface)
++      return;
++   chain->wsi->DestroyBuffer(chain->device, import->buffer, &chain->alloc);
++   chain->wsi->FreeMemory(chain->device, import->memory, &chain->alloc);
++   wsi_metal_surface_release(import->surface);
++   *import = (struct wsi_metal_import){0};
++}
++
++static VkBuffer
++wsi_metal_import_surface(struct wsi_metal_swapchain *metal_chain,
++                         const struct wsi_metal_surface *surface)
++{
++   const struct wsi_swapchain *chain = &metal_chain->base;
++   const struct wsi_device *wsi = chain->wsi;
++
++   for (uint32_t i = 0; i < WSI_METAL_IMPORTS; i++) {
++      if (metal_chain->imports[i].surface == surface->surface)
++         return metal_chain->imports[i].buffer;
++   }
++
++   /* The kernel driver takes whole pages. */
++   if (!wsi->has_import_memory_host || ((uintptr_t)surface->base & 4095))
++      return VK_NULL_HANDLE;
++
++   struct wsi_metal_import *import =
++      &metal_chain->imports[metal_chain->next_import++ % WSI_METAL_IMPORTS];
++   wsi_metal_drop_import(chain, import);
++
++   const uint64_t size = align64(surface->size, 4096);
++   const VkExternalMemoryBufferCreateInfo external_info = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++   };
++   const VkBufferCreateInfo buffer_info = {
++      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++      .pNext = &external_info,
++      .size = size,
++      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++   };
++   VkBuffer buffer;
++   if (wsi->CreateBuffer(chain->device, &buffer_info, &chain->alloc,
++                         &buffer) != VK_SUCCESS)
++      return VK_NULL_HANDLE;
++
++   VkMemoryRequirements reqs;
++   wsi->GetBufferMemoryRequirements(chain->device, buffer, &reqs);
++   const VkImportMemoryHostPointerInfoEXT host_ptr_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++      .pHostPointer = surface->base,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &host_ptr_info,
++      .allocationSize = size,
++      .memoryTypeIndex = chain->image_info.select_blit_dst_memory_type(
++         wsi, reqs.memoryTypeBits),
++   };
++   VkDeviceMemory memory = VK_NULL_HANDLE;
++   if (reqs.size > size ||
++       wsi->AllocateMemory(chain->device, &memory_info, &chain->alloc,
++                           &memory) != VK_SUCCESS ||
++       wsi->BindBufferMemory(chain->device, buffer, memory, 0) != VK_SUCCESS) {
++      wsi->FreeMemory(chain->device, memory, &chain->alloc);
++      wsi->DestroyBuffer(chain->device, buffer, &chain->alloc);
++      return VK_NULL_HANDLE;
++   }
++
++   wsi_metal_surface_retain(surface->surface);
++   *import = (struct wsi_metal_import){
++      .surface = surface->surface,
++      .buffer = buffer,
++      .memory = memory,
++   };
++   return buffer;
++}
++
++/* Has the image's blit write the drawable's own picture, or where that cannot
++ * be the image's buffer, from which Metal copies it. Every blit of the image is
++ * done: the queue's present waits for a software swapchain's. */
++static VkResult
++wsi_metal_target_drawable(struct wsi_metal_swapchain *chain,
++                          struct wsi_metal_image *image)
++{
++   struct wsi_metal_surface surface;
++   VkBuffer buffer = VK_NULL_HANDLE;
++   const uint32_t block = vk_format_get_blocksize(chain->vk_format);
++
++   if (wsi_metal_drawable_surface(image->drawable, &surface) &&
++       surface.width == chain->extent.width &&
++       surface.height == chain->extent.height &&
++       surface.row_pitch >= surface.width * block &&
++       surface.row_pitch % block == 0)
++      buffer = wsi_metal_import_surface(chain, &surface);
++
++   void *target = buffer != VK_NULL_HANDLE ? surface.surface : NULL;
++   if (image->target == target)
++      return VK_SUCCESS;
++
++   VkResult result = wsi_retarget_buffer_blit(
++      &chain->base, &image->base, target ? buffer : image->base.blit.buffer,
++      target ? surface.row_pitch : chain->base.image_info.linear_stride);
++   image->target = target;
++   return result;
++}
++
+ static VkResult
+ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
+                                        const VkAcquireNextImageInfoKHR *info,
+@@ -616,8 +743,9 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
+             /* Since present images will only be backed by MTLTextures after acquisition,
+              * we need to re-record the command buffer so it uses the new drawable. */
+             wsi_cmd_blit_image_to_image(wsi_chain, &wsi_chain->image_info, &image->base);
++            return VK_SUCCESS;
+          }
+-         return VK_SUCCESS;
++         return wsi_metal_target_drawable(chain, image);
+       }
+ 
+       /* Check for timeout. */
+@@ -705,7 +833,10 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
+          present_id);
+    }
+ 
+-   if (wsi_chain->wsi->sw) {
++   if (image->target) {
++      wsi_metal_surface_written(image->target);
++      wsi_metal_layer_present(&image->drawable);
++   } else if (wsi_chain->wsi->sw) {
+       wsi_metal_layer_blit_and_present(chain->blit_context,
+          &image->drawable,
+          image->base.cpu_map,
+@@ -856,6 +987,9 @@ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+          wsi_metal_destroy_image(chain, image);
+    }
+ 
++   for (uint32_t i = 0; i < WSI_METAL_IMPORTS; i++)
++      wsi_metal_drop_import(&chain->base, &chain->imports[i]);
++
+    if (chain->base.wsi->sw)
+       wsi_destroy_metal_layer_blit_context(chain->blit_context);
+ 
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.h b/src/vulkan/wsi/wsi_common_metal_layer.h
+index f98fd1a1c7499cd4f97bc94f250332ac9d8b8668..4cfba5f4d524d73986be002f6c6e3e226128ca55 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.h
++++ b/src/vulkan/wsi/wsi_common_metal_layer.h
+@@ -44,6 +44,27 @@ wsi_metal_layer_add_presented_handler(CAMetalDrawable *drawable_ptr,
+                                       void (*presented_handler)(void *, uint64_t),
+                                       void *present_info_ptr, uint64_t present_id);
+ 
++/* The IOSurface a drawable's picture is in, whose memory other GPU drivers than Metal's may write. */
++struct wsi_metal_surface {
++   void *surface;
++   void *base;
++   uint64_t size;
++   uint32_t width, height, row_pitch;
++};
++
++bool
++wsi_metal_drawable_surface(CAMetalDrawable *drawable_ptr,
++                           struct wsi_metal_surface *out);
++void
++wsi_metal_surface_retain(void *surface);
++
++void
++wsi_metal_surface_release(void *surface);
++
++/* Says that the surface has been written, by no command of Metal's. */
++void
++wsi_metal_surface_written(void *surface);
++
+ struct wsi_metal_layer_blit_context;
+ 
+ struct wsi_metal_layer_blit_context *
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+index 6308d70da1117cfb4b1939287c9a5573c7a228b7..a50db7de0d3d64dacedb0f896e33a75f0ce6f637 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -10,6 +10,7 @@
+ 
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <Metal/Metal.h>
++#import <IOSurface/IOSurface.h>
+ 
+ void
+ wsi_metal_layer_size(const CAMetalLayer *metal_layer,
+@@ -282,6 +283,46 @@ wsi_metal_release_drawable(CAMetalDrawable *drawable_ptr)
+    [(id<CAMetalDrawable>)drawable_ptr release];
+ }
+ 
++bool
++wsi_metal_drawable_surface(CAMetalDrawable *drawable_ptr,
++                           struct wsi_metal_surface *out)
++{
++   @autoreleasepool {
++      id<MTLTexture> texture = [(id<CAMetalDrawable>)drawable_ptr texture];
++      IOSurfaceRef surface = [texture iosurface];
++      if (!surface || IOSurfaceGetPlaneCount(surface) || texture.iosurfacePlane)
++         return false;
++      *out = (struct wsi_metal_surface){
++         .surface = surface,
++         .base = IOSurfaceGetBaseAddress(surface),
++         .size = IOSurfaceGetAllocSize(surface),
++         .width = IOSurfaceGetWidth(surface),
++         .height = IOSurfaceGetHeight(surface),
++         .row_pitch = IOSurfaceGetBytesPerRow(surface),
++      };
++      return out->base != NULL;
++   }
++}
++
++void
++wsi_metal_surface_retain(void *surface)
++{
++   CFRetain(surface);
++}
++
++void
++wsi_metal_surface_release(void *surface)
++{
++   CFRelease(surface);
++}
++
++void
++wsi_metal_surface_written(void *surface)
++{
++   IOSurfaceLock(surface, 0, NULL);
++   IOSurfaceUnlock(surface, 0, NULL);
++}
++
+ void
+ wsi_metal_layer_add_presented_handler(CAMetalDrawable *drawable_ptr,
+                                       void (*presented_handler)(void *, uint64_t),
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 715962e6174ca88b0f258125b1525ef2a65c1637..6ec305635f534a35cde58029b0cbc4b855ea0d61 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -407,6 +407,13 @@ bool
+ wsi_cpu_image_needs_buffer_blit(const struct wsi_device *wsi,
+                                 const struct wsi_cpu_image_params *params);
+ 
++/* Records the image's blit anew, into another buffer of the caller's with rows of row_pitch bytes. The
++ * command buffers it has must not be in use. */
++VkResult
++wsi_retarget_buffer_blit(const struct wsi_swapchain *chain,
++                         struct wsi_image *image,
++                         VkBuffer buffer, uint32_t row_pitch);
++
+ VkResult
+ wsi_configure_cpu_image(const struct wsi_swapchain *chain,
+                         const VkSwapchainCreateInfoKHR *pCreateInfo,

@@ -22,7 +22,7 @@ Upstream-Status: Inappropriate [for a fork's port of a phone's GPU]
  7 files changed, 38 insertions(+), 9 deletions(-)
 
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c b/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
-index ee8f3dd61..03996c9df 100644
+index ee8f3dd61cc9b7b98f24725e9218ec7a8e2eadde..03996c9df9935ec781737196afcca222b4d2fc6e 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
 @@ -491,7 +491,7 @@ static void si_prefetch_mesh_shaders(struct si_context *sctx)
@@ -35,7 +35,7 @@ index ee8f3dd61..03996c9df 100644
     sctx->max_seen_task_scratch_bytes_per_wave =
        MAX2(sctx->max_seen_task_scratch_bytes_per_wave, bytes_per_wave);
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader.c b/src/gallium/drivers/radeonsi/gfx/si_shader.c
-index f6543721a..557b54ed3 100644
+index f6543721a9fce4efb455d7ecd79c52fd7c2f782b..557b54ed3bd92a052e87809c587836b150e1a82f 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_shader.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_shader.c
 @@ -1577,6 +1577,15 @@ bool si_compile_shader(struct si_screen *sscreen, struct ac_llvm_compiler *compi
@@ -55,7 +55,7 @@ index f6543721a..557b54ed3 100644
     if (mesa_shader_stage_is_compute(nir->info.stage)) {
        unsigned max_vgprs =
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader.h b/src/gallium/drivers/radeonsi/gfx/si_shader.h
-index 6852b2706..e45b8aeef 100644
+index 6852b27068d8678efe6d71fb72f9ed0deb78874f..e45b8aeefa4d9799d9497be333dcfbaed81984ed 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_shader.h
 +++ b/src/gallium/drivers/radeonsi/gfx/si_shader.h
 @@ -925,6 +925,7 @@ unsigned si_shader_lshs_vertex_stride(struct si_shader *ls);
@@ -67,7 +67,7 @@ index 6852b2706..e45b8aeef 100644
                                   bool is_compute, unsigned *spi_tmpring_size);
  
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
-index 826c1143e..8d333ef62 100644
+index 826c1143e9ae660078201c07bf2074092b3c9e64..8d333ef6296745160f58625e66bfad0f1ace587c 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
 @@ -54,6 +54,8 @@ si_fill_aco_options(struct si_screen *screen, mesa_shader_stage stage,
@@ -80,7 +80,7 @@ index 826c1143e..8d333ef62 100644
  
  static void
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader_args.c b/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
-index fb543f925..70f8c1902 100644
+index fb543f925043e0f6ea44362edd21896b2ab966d6..70f8c190259fc54f2a0477d40655d75e2de02afe 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
 @@ -214,7 +214,7 @@ void si_init_shader_args(struct si_shader *shader, struct si_shader_args *args,
@@ -138,7 +138,7 @@ index fb543f925..70f8c1902 100644
  
        /* Hardware VGPRs. */
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
-index 6fa7f11b0..d310a666f 100644
+index 6fa7f11b0b317d6114f1de259baba30256e75027..d310a666f04b989b9d3df4a1260ffe3cc438bbbe 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
 +++ b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
 @@ -4056,7 +4056,8 @@ static void si_emit_scratch_state(struct si_context *sctx, unsigned index)
@@ -177,7 +177,7 @@ index 6fa7f11b0..d310a666f 100644
     if (is_compute) {
        sctx->max_seen_compute_scratch_bytes_per_wave =
 diff --git a/src/gallium/drivers/radeonsi/si_pipe.c b/src/gallium/drivers/radeonsi/si_pipe.c
-index 73e54aab3..61b28d31c 100644
+index 73e54aab35516303735b974004cd521b932bbe4b..61b28d31c1e4707f1a7e91c71693c41f9549d357 100644
 --- a/src/gallium/drivers/radeonsi/si_pipe.c
 +++ b/src/gallium/drivers/radeonsi/si_pipe.c
 @@ -236,6 +236,10 @@ static struct pipe_screen *radeonsi_screen_create_impl(struct radeon_winsys *ws,

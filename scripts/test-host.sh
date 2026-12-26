@@ -39,6 +39,7 @@ PREBUILT_TESTS="
   procsignaltest
   airdropenvtest
   procstatparsetest
+  pvrtctest
   rcpc2test
   scalertest
   scalertransfertest
@@ -152,6 +153,7 @@ HOST_TESTS="
   displaygeometrytest
   displayreleasetest
   keygrabtest
+  pvrtctest
   scalertransfertest
   clipboardrestoretest
   coalitionpolicytest
@@ -354,6 +356,8 @@ if [ -x "$CXX" ]; then
     tests/host/displayreleasetest.c -o build/host/displayreleasetest
   spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
     tests/host/keygrabtest.c -o build/host/keygrabtest
+  spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
+    tests/host/pvrtctest.c -o build/host/pvrtctest
   link_test scalertransfertest tests/host/scalertransfertest.cpp "$OBJ/scaler.o"
   link_test clipboardrestoretest tests/host/clipboardrestoretest.cpp
   link_test coalitionpolicytest tests/host/coalitionpolicytest.cpp "$OBJ/proc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"

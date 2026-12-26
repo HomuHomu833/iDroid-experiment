@@ -15,7 +15,7 @@ Upstream-Status: Pending
  3 files changed, 13 insertions(+)
 
 diff --git a/src/gallium/drivers/radeonsi/si_pipe.c b/src/gallium/drivers/radeonsi/si_pipe.c
-index 3ed2c672b..73e54aab3 100644
+index 3ed2c672bf7c93dbaa50c884c34c66803e677926..73e54aab35516303735b974004cd521b932bbe4b 100644
 --- a/src/gallium/drivers/radeonsi/si_pipe.c
 +++ b/src/gallium/drivers/radeonsi/si_pipe.c
 @@ -27,6 +27,8 @@
@@ -40,7 +40,7 @@ index 3ed2c672b..73e54aab3 100644
        sscreen->debug_flags |= DBG(NO_FMASK) | DBG(NO_NGG_CULLING);
        /* DCC: on by default on both chips, as in RADV. The 530 went 30 -> 46 fps in Minecraft. On
 diff --git a/src/gallium/drivers/radeonsi/si_state.h b/src/gallium/drivers/radeonsi/si_state.h
-index 9384506df..d6f076de9 100644
+index 9384506df16a09e814e6ad580f927caefacbf8e3..d6f076de995bcd1ea75a2e3f484ec21318829af0 100644
 --- a/src/gallium/drivers/radeonsi/si_state.h
 +++ b/src/gallium/drivers/radeonsi/si_state.h
 @@ -514,6 +514,8 @@ void *si_create_shader_selector(struct pipe_context *ctx,
@@ -53,7 +53,7 @@ index 9384506df..d6f076de9 100644
                          enum amd_gfx_level gfx_level,
                          struct pipe_resource *buf,
 diff --git a/src/gallium/drivers/radeonsi/si_state_draw.cpp b/src/gallium/drivers/radeonsi/si_state_draw.cpp
-index 4748a5356..8c9c70741 100644
+index 4748a5356d0a8405fff20d9f224f40cd2fde60cc..8c9c70741ec4d475494ebd1d67d32753a043ca16 100644
 --- a/src/gallium/drivers/radeonsi/si_state_draw.cpp
 +++ b/src/gallium/drivers/radeonsi/si_state_draw.cpp
 @@ -645,6 +645,10 @@ static void si_cp_dma_prefetch_inline(struct radeon_cmdbuf *cs, uint64_t address

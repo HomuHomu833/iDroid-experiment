@@ -1,3 +1,5 @@
 radv-xclipse-map-GL2_BYPASS-buffers-UC-under-the-def.patch
 radv-xclipse-size-scratch-rings-for-the-Xclipse-940-.patch
 radv-build-for-macOS-and-draw-into-its-windows-on-a-.patch
+util-only-the-last-thread-out-of-a-barrier-may-destr.patch
+vulkan-wsi-metal-a-software-driver-s-blit-may-write-.patch

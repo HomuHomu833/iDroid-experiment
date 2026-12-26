@@ -56,6 +56,70 @@ static void in_a_window(void* gl, void* context) {
   check("the window's pixels are drawn", px[0] == 255 && px[1] == 0 && px[2] == 255);
 }
 
+// A texture made of an IOSurface: its pixels, what it has after they change, and what is drawn into it.
+static void of_a_surface(void* gl, void* context) {
+  void* ios = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_NOW);
+#define GET(type, name, ...) type (*name)(__VA_ARGS__) = (type (*)(__VA_ARGS__))dlsym(ios, #name)
+  GET(void*, CFDictionaryCreateMutable, void*, long, const void*, const void*);
+  GET(void, CFDictionarySetValue, void*, const void*, const void*);
+  GET(const void*, CFNumberCreate, void*, long, const void*);
+  GET(void*, IOSurfaceCreate, void*);
+  GET(uint8_t*, IOSurfaceGetBaseAddress, void*);
+  GET(size_t, IOSurfaceGetBytesPerRow, void*);
+  GET(int, IOSurfaceLock, void*, uint32_t, uint32_t*);
+  GET(int, IOSurfaceUnlock, void*, uint32_t, uint32_t*);
+  FROM(gl, CGLTexImageIOSurface2D, void*, unsigned, unsigned, int, int, unsigned, unsigned, void*, unsigned);
+  FROM(gl, glGenTextures, int, unsigned*);
+  FROM(gl, glBindTexture, unsigned, unsigned);
+  FROM(gl, glGenFramebuffersEXT, int, unsigned*);
+  FROM(gl, glBindFramebufferEXT, unsigned, unsigned);
+  FROM(gl, glFramebufferTexture2DEXT, unsigned, unsigned, unsigned, unsigned, int);
+  FROM(gl, glClearColor, float, float, float, float);
+  FROM(gl, glClear, unsigned);
+  FROM(gl, glFlush, void);
+  FROM(gl, glReadPixels, int, int, int, int, unsigned, unsigned, void*);
+  enum { kWide = 100, kHigh = 60, kRectangle = 0x84F5, kFramebuffer = 0x8D40, kReadFramebuffer = 0x8CA8 };
+  static const char* const names[] = {"kIOSurfaceWidth", "kIOSurfaceHeight", "kIOSurfaceBytesPerElement", "kIOSurfacePixelFormat"};
+  const int values[] = {kWide, kHigh, 4, 'BGRA'};
+  void* asked = CFDictionaryCreateMutable(0, 0, dlsym(ios, "kCFTypeDictionaryKeyCallBacks"), dlsym(ios, "kCFTypeDictionaryValueCallBacks"));
+  for (int i = 0; i < 4; i++)
+    CFDictionarySetValue(asked, *(const void**)dlsym(ios, names[i]), CFNumberCreate(0, 3 /*kCFNumberSInt32Type*/, &values[i]));
+  void* surface = IOSurfaceCreate(asked);
+  if (!surface) return check("a surface", 0);
+  uint8_t* base = IOSurfaceGetBaseAddress(surface);
+  const size_t row = IOSurfaceGetBytesPerRow(surface);
+  static uint32_t got[kWide * kHigh];
+  unsigned texture = 0, fbo[2];
+  glGenTextures(1, &texture);
+  glGenFramebuffersEXT(2, fbo);
+  for (int round = 0; round < 2; round++) {
+    IOSurfaceLock(surface, 0, 0);
+    for (int i = 0; i < kWide * kHigh; i++)
+      *(uint32_t*)(base + i / kWide * row + i % kWide * 4) = 0xff000000u | i % kWide << 16 | i / kWide << 8 | round;
+    IOSurfaceUnlock(surface, 0, 0);
+    glBindTexture(kRectangle, texture);
+    if (!round)
+      check("a surface's texture", !CGLTexImageIOSurface2D(context, kRectangle, 0x8058, kWide, kHigh, 0x80E1 /*GL_BGRA*/,
+                                                           0x8367 /*UNSIGNED_INT_8_8_8_8_REV*/, surface, 0));
+    glBindFramebufferEXT(kReadFramebuffer, fbo[0]);
+    glFramebufferTexture2DEXT(kReadFramebuffer, 0x8CE0, kRectangle, texture, 0);
+    glReadPixels(0, 0, kWide, kHigh, 0x80E1, 0x8367, got);
+    int right = 0;
+    for (int i = 0; i < kWide * kHigh; i++) right += got[i] == (0xff000000u | i % kWide << 16 | i / kWide << 8 | round);
+    check(round ? "it follows the surface" : "every pixel of it", right == kWide * kHigh);
+  }
+  glBindFramebufferEXT(kFramebuffer, fbo[1]);
+  glFramebufferTexture2DEXT(kFramebuffer, 0x8CE0, kRectangle, texture, 0);
+  glClearColor(1, 0.2f, 0, 1);
+  glClear(0x4000);
+  glFlush();
+  IOSurfaceLock(surface, 1 /*kIOSurfaceLockReadOnly*/, 0);
+  int right = 0;
+  for (int i = 0; i < kWide * kHigh; i++) right += *(uint32_t*)(base + i / kWide * row + i % kWide * 4) == 0xffff3300u;
+  IOSurfaceUnlock(surface, 1, 0);
+  check("the surface has what is drawn into it", right == kWide * kHigh);
+}
+
 int main(void) {
   void* gl = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_NOW);
   if (!gl) return printf("no OpenGL.framework: not macOS\ndone\n"), 0;
@@ -121,6 +185,7 @@ int main(void) {
   glReadPixels(8, 8, 1, 1, 0x1908, 0x1401, px);
   printf("pixel %u %u %u %u, error %#x\n", px[0], px[1], px[2], px[3], glGetError());
   check("a clear reaches the pixels", px[0] == 255 && px[1] == 0 && px[2] == 255 && px[3] == 255);
+  of_a_surface(gl, context);
   in_a_window(gl, context);
   if (!failures) printf("done\n");
   return failures != 0;

@@ -13,7 +13,7 @@ Upstream-Status: Pending
  1 file changed, 4 insertions(+), 3 deletions(-)
 
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
-index a6f87e602..90e0ebec8 100644
+index a6f87e6020841bd94e2f8baf8b2e85482820499c..90e0ebec865a33834d86cb573205f96a960446b2 100644
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 @@ -713,8 +713,9 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,

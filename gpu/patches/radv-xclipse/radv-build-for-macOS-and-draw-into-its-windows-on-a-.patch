@@ -31,8 +31,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/vulkan/meson.build                        |   4 +-
  src/vulkan/wsi/meson.build                    |   2 +-
  subprojects/libdrm.wrap                       |   2 +-
- subprojects/packagefiles/libdrm-darwin.patch  | 112 ++++++++++++++++++
- 13 files changed, 139 insertions(+), 11 deletions(-)
+ subprojects/packagefiles/libdrm-darwin.patch  | 126 ++++++++++++++++++
+ 13 files changed, 153 insertions(+), 11 deletions(-)
  create mode 100644 subprojects/packagefiles/libdrm-darwin.patch
 
 diff --git a/meson.build b/meson.build
@@ -233,10 +233,10 @@ index 8e7850e4d983e22a0af50251333381422928c366..bb17bd5131bb4f8486bb932291dcbed9
  dependency_names = libdrm, libdrm_amdgpu, libdrm_etnaviv, libdrm_exynos, libdrm_freedreno, libdrm_intel, libdrm_nouveau, libdrm_omap, libdrm_radeon, libdrm_tegra
 diff --git a/subprojects/packagefiles/libdrm-darwin.patch b/subprojects/packagefiles/libdrm-darwin.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d3b2ae5438bb264dfbaa0fd44995351bbf8e261
+index 0000000000000000000000000000000000000000..cf5c92f2ad451d1874050e744d5024461f8a0f0d
 --- /dev/null
 +++ b/subprojects/packagefiles/libdrm-darwin.patch
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,126 @@
 +macOS (iDroid): build there, and find the GPU's node.
 +
 +iDroid runs macOS programs as processes of an Android phone and lets them open the phone's DRM
@@ -269,6 +269,20 @@ index 0000000000000000000000000000000000000000..8d3b2ae5438bb264dfbaa0fd44995351
 + 		goto get_cpu;
 + 	}
 + 
++diff --git a/amdgpu/amdgpu_bo.c b/amdgpu/amdgpu_bo.c
++--- a/amdgpu/amdgpu_bo.c
+++++ b/amdgpu/amdgpu_bo.c
++@@ -584,8 +584,8 @@ drm_public int amdgpu_create_bo_from_user_mem(amdgpu_device_handle dev,
++ 	struct drm_amdgpu_gem_userptr args;
++ 
++ 	args.addr = (uintptr_t)cpu;
++-	args.flags = AMDGPU_GEM_USERPTR_ANONONLY | AMDGPU_GEM_USERPTR_REGISTER |
++-		AMDGPU_GEM_USERPTR_VALIDATE;
+++	/* Not anonymous memory alone: a window's picture is an IOSurface's, which programs share. */
+++	args.flags = AMDGPU_GEM_USERPTR_REGISTER | AMDGPU_GEM_USERPTR_VALIDATE;
++ 	args.size = size;
++ 	r = drmCommandWriteRead(dev->fd, DRM_AMDGPU_GEM_USERPTR,
++ 				&args, sizeof(args));
 +diff --git a/xf86drm.c b/xf86drm.c
 +--- a/xf86drm.c
 ++++ b/xf86drm.c
