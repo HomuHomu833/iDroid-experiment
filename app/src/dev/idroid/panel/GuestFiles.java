@@ -693,7 +693,8 @@ final class GuestFiles {
     private static void nativeDrivers(Context c, File root) {
         String fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so").getPath();
         String to = new File(root, Gpu.NATIVE_DRIVERS).getPath();
-        String[][] parts = {{"assets/vulkan-mac/", to}, {"assets/opengl-mac/gl/", to + "/gl"}};
+        String[][] parts = {{"assets/vulkan-mac/", to}, {"assets/opengl-mac/gl/", to + "/gl"},
+                {"assets/opengl-mac/gl/arm64e/", to + "/gl/arm64e"}};  // the last for Apple's own programs
         try {
             for (String[] part : parts) {
                 Process p = new ProcessBuilder(Pin.wrap(fwprep, "ios-libraries", c.getApplicationInfo().sourceDir,

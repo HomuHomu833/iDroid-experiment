@@ -434,6 +434,8 @@ jobs:
           unzip -p build/apk/idroid.apk assets/opengl-mac/engine/GLEngineIDroid |
             cmp - build/native-mac/dist-gl/GLEngineIDroid.bundle/GLEngineIDroid
           unzip -p build/apk/idroid.apk assets/opengl-ios/GLEnginR | cmp - build/native-mac/dist-gl/GLEnginR
+          unzip -p build/apk/idroid.apk assets/opengl-mac/gl/arm64e/libgallium_dri.dylib |
+            cmp - build/native-mac/dist-gl/arm64e/libgallium_dri.dylib
           unzip -l build/apk/idroid.apk > build/apk-contents.txt
           for lib in libidroid_vulkan.so libvulkan_freedreno.so libvulkan_panfrost.so libvulkan_radeon.so; do
             grep -q "lib/arm64-v8a/$lib\$" build/apk-contents.txt ||

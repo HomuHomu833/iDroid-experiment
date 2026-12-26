@@ -72,6 +72,10 @@ static void bind_texture(struct gl* c, GLenum target, GLuint name);
 static void delete_textures(struct gl* c, GLsizei n, const GLuint* names);
 static void bind_framebuffer(struct gl* c, GLenum target, GLuint name);
 static void framebuffer_texture(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name, GLint level);
+static void framebuffer_renderbuffer(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name);
+static void delete_renderbuffers(struct gl* c, GLsizei n, const GLuint* names);
+static void renderbuffer_storage(struct gl* c, GLenum target, GLenum internal, GLsizei width, GLsizei height);
+static void draws(struct gl* c);
 static void flush(struct gl* c);
 static void finish(struct gl* c);
 static void flushed(struct gl* c);  // what an engine has to do besides where its program flushes
@@ -80,14 +84,28 @@ static void image(struct gl* c, GLenum target, GLint level, GLint internal, GLsi
 static long none(void) { return 0; }
 #include "dispatch.inc"
 
+// Whether the program is arm64e, as Apple's own are. It is not the first image where libraries are put in
+// beside it, as iDroid does for some of iOS's.
+static bool program_is_arm64e(void) {
+  for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+    const struct mach_header* h = _dyld_get_image_header(i);
+    if (h && h->filetype == 2 /*MH_EXECUTE*/) return (h->cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E;
+  }
+  return false;
+}
+
 static bool native(void) {
   static bool ok;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    // Apple's own programs are arm64e, for which Mesa is not built: theirs is Apple's engine. It is the
+    // Apple's own programs take only arm64e libraries, which are beside the others, in arm64e/. It is the
     // program that counts: dyld takes this file's arm64e half in an arm64 one too, its keys off.
-    if ((_dyld_get_image_header(0)->cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) return;
     const char* path = getenv("IDROID_GL_DRIVER");
+    const char* name = path ? strrchr(path, '/') : NULL;
+    char other[1024];
+    if (name && program_is_arm64e() &&
+        snprintf(other, sizeof other, "%.*s/arm64e%s", (int)(name - path), path, name) < (int)sizeof other)
+      path = other;
     void* lib = path && *path ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
     if (!lib) {
       if (path && *path) fprintf(stderr, "iDroid: no native OpenGL: %s\n", dlerror());

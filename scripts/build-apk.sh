@@ -238,9 +238,10 @@ fi
 # radeonsi for macOS and the engines that bring it to OpenGL.framework and iOS's OpenGLES.framework
 # (scripts/build-native-mac-gl.sh). iOS's libraries the app makes of macOS's (GuestFiles.nativeDrivers).
 G=build/native-mac/dist-gl
-if [ -f $G/GLEngineIDroid.bundle/GLEngineIDroid ] && [ -f $G/libgallium_dri.dylib ]; then
-  mkdir -p "$O/assets/opengl-mac/gl" "$O/assets/opengl-mac/engine" "$O/assets/opengl-ios"
+if [ -f $G/GLEngineIDroid.bundle/GLEngineIDroid ] && [ -f $G/arm64e/libgallium_dri.dylib ]; then
+  mkdir -p "$O/assets/opengl-mac/gl/arm64e" "$O/assets/opengl-mac/engine" "$O/assets/opengl-ios"
   cp $G/libEGL.1.dylib $G/libgallium_dri.dylib "$O/assets/opengl-mac/gl/"
+  cp $G/arm64e/*.dylib "$O/assets/opengl-mac/gl/arm64e/"  # for Apple's own programs
   cp $G/GLEngineIDroid.bundle/GLEngineIDroid "$O/assets/opengl-mac/engine/"
   cp $G/GLEnginR "$O/assets/opengl-ios/"
   cat $G/NOTICE.txt >> "$O/assets/NOTICES.txt"

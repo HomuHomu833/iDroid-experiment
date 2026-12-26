@@ -49,6 +49,7 @@ struct gl {
   EGLContext context, reader;
   EGLConfig config;
   GLuint framebuffer;  // the reader's
+  bool drew;           // since the last flush, or into the framebuffer in use
   const void* group;   // the framework's name for the objects contexts share
   struct gl* next;     // of all contexts
   struct view* views;
@@ -273,6 +274,7 @@ static bool bind_view(struct gl* c, struct window* w, GLenum format) {
   const GLuint buffer = bound(c);
   if (!buffer) return false;
   leave(c, buffer);
+  forget_one(c->group, buffer, true);
   void (*storage)(GLenum, GLenum, GLsizei, GLsizei) = egl.proc("glRenderbufferStorage");
   if (!w) return storage(GL_RENDERBUFFER, GL_RGBA8, 0, 0), true;
   struct view* v = calloc(1, sizeof *v);

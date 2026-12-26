@@ -40,6 +40,8 @@ struct format {
 };
 _Static_assert(offsetof(struct format, samples) == 0x2a, "the framework reads it there");
 
+// CGLSetOffScreen's: a program's own memory, whose first row is the picture's top.
+struct memory { int32_t width, height, row; void* base; };
 struct gl {
   EGLContext context, reader;
   EGLSurface surface;
@@ -48,11 +50,13 @@ struct gl {
   struct gl* next;     // of all contexts
   struct pins pins;
   GLuint framebuffer;  // the reader's
+  bool drew;           // since the last flush, or into the framebuffer in use
   int width, height;
   // The window's surface: a connection, window and surface number, which is also the kernel's.
   uint32_t window[3];
   io_connect_t drawable;
-  uint32_t pbuffer;  // the number of the one it draws into, or 0
+  uint32_t pbuffer, pbuffer_options;  // the number of the one it draws into or 0, its level and face
+  struct memory memory;               // or the program's own, where it has a base
   uint32_t picture;  // which of the two is drawn into
   int interval, parameters[32][2], n;
   uint64_t shown;  // when the last frame was
@@ -153,7 +157,7 @@ struct config {
 
 static int attach(struct gl* c, uint32_t* window) {
   unpin(c);
-  c->pbuffer = 0;
+  c->pbuffer = 0, c->memory.base = NULL;
   if (!window) {
     if (c->drawable) IOServiceClose(c->drawable);
     c->drawable = 0;
@@ -184,49 +188,78 @@ static int attach(struct gl* c, uint32_t* window) {
 // ---- pbuffers --------------------------------------------------------------------------------------
 
 // What OpenGL.framework keeps of one, as far as it matters here, and its CGLTexImagePBuffer's arguments.
-struct pbuffer { uint64_t unknown; uint32_t number, target, internal, level, width, height; };
-struct pbuffer_image { uint32_t number, target, internal, width, height; };
+struct pbuffer { uint64_t unknown; uint32_t number, target, internal, levels, width, height; };
+struct pbuffer_image { uint32_t number, target, internal, width, height, format, type, levels; };
+_Static_assert(offsetof(struct memory, base) == 16, "the framework has it there");
 
-// The pictures of the last few, for a texture of any context: a program's own memory, as it need not
-// share objects with the context that draws.
-static struct { uint32_t number, width, height; void* pixels; } g_pbuffers[8];
-static os_unfair_lock g_pbuffers_lock = OS_UNFAIR_LOCK_INIT;
+// The pictures drawn into pbuffers, for a texture of any context: a program's own memory, as it need not
+// share objects with the context that draws. A picture is a face's and a level's.
+struct picture { struct picture* next; uint32_t number, options, width, height; uint32_t pixels[]; };
+static struct picture* g_pictures;
+static os_unfair_lock g_pictures_lock = OS_UNFAIR_LOCK_INIT;
+enum { kPictures = 64 };  // the oldest go: nobody says when a pbuffer does
 
-static int attach_pbuffer(struct gl* c, const struct pbuffer* p) {
+// `options`: a pbuffer's level, and its face above that.
+static int attach_pbuffer(struct gl* c, const struct pbuffer* p, uint32_t options) {
   attach(c, NULL);
-  if (!resize(c, (int)p->width, (int)p->height)) return kBadAlloc;
-  c->pbuffer = p->number;
+  const uint32_t level = options & 0xff, width = p->width >> level, height = p->height >> level;
+  if (!resize(c, width ? (int)width : 1, height ? (int)height : 1)) return kBadAlloc;
+  c->pbuffer = p->number, c->pbuffer_options = options;
+  return 0;
+}
+static int attach_memory(struct gl* c, const struct memory* m) {
+  attach(c, NULL);
+  if (m->width <= 0 || m->height <= 0 || !m->base || !resize(c, m->width, m->height)) return kBadDrawable;
+  c->memory = *m;
   return 0;
 }
 
-static void flushed(struct gl* c) {
-  if (!c->pbuffer || !reading(c)) return;
-  // The program's surface in the reader, whose pack state is not the program's.
+// The program's own surface read by the reader, whose pack state is not the program's.
+static void read_surface(struct gl* c, bool top_first, GLint row, GLenum format, GLenum type, void* to) {
   egl.current(g_display, c->surface, c->surface, c->reader);
   REAL(void, glBindFramebuffer, (GLenum, GLuint), GL_READ_FRAMEBUFFER, 0);
-  REAL(void, glPixelStorei, (GLenum, GLint), 0x8758 /*GL_PACK_INVERT_MESA*/, 0);
-  REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ROW_LENGTH, 0);
-  void* pixels = malloc((size_t)c->width * (size_t)c->height * 4);
-  if (pixels) {
-    REAL(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*), 0, 0, c->width, c->height, GL_BGRA,
-         GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
-    static unsigned next;
-    os_unfair_lock_lock(&g_pbuffers_lock);
-    unsigned i = 0;
-    while (i < 8 && g_pbuffers[i].number != c->pbuffer) i++;
-    if (i == 8) i = next++ % 8;
-    free(g_pbuffers[i].pixels);
-    g_pbuffers[i].number = c->pbuffer, g_pbuffers[i].pixels = pixels;
-    g_pbuffers[i].width = (uint32_t)c->width, g_pbuffers[i].height = (uint32_t)c->height;
-    os_unfair_lock_unlock(&g_pbuffers_lock);
+  REAL(void, glPixelStorei, (GLenum, GLint), 0x8758 /*GL_PACK_INVERT_MESA*/, top_first);
+  REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ALIGNMENT, 1);
+  REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ROW_LENGTH, row);
+  REAL(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*), 0, 0, c->width, c->height, format, type, to);
+}
+
+static void flushed(struct gl* c) {
+  if ((!c->pbuffer && !c->memory.base) || !reading(c)) return;
+  if (c->memory.base) {
+    // Of 32 bits a pixel, or 16 where a row has no room for that.
+    const bool deep = c->memory.row >= c->width * 4;
+    read_surface(c, true, c->memory.row / (deep ? 4 : 2), GL_BGRA,
+                 deep ? GL_UNSIGNED_INT_8_8_8_8_REV : GL_UNSIGNED_SHORT_1_5_5_5_REV, c->memory.base);
+  } else {
+    struct picture* p = malloc(sizeof *p + (size_t)c->width * (size_t)c->height * 4);
+    if (p) {
+      p->number = c->pbuffer, p->options = c->pbuffer_options;
+      p->width = (uint32_t)c->width, p->height = (uint32_t)c->height;
+      read_surface(c, false, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, p->pixels);
+      os_unfair_lock_lock(&g_pictures_lock);
+      p->next = g_pictures, g_pictures = p;
+      int kept = 0;
+      for (struct picture **at = &p->next, *o; (o = *at);) {
+        if (++kept < kPictures && (o->number != p->number || o->options != p->options)) {
+          at = &o->next;
+          continue;
+        }
+        *at = o->next;
+        free(o);
+      }
+      os_unfair_lock_unlock(&g_pictures_lock);
+    }
   }
   use(c);
 }
 
-// shortcut: no cube maps made of a pbuffer's faces, for which it has a picture each.
+// Every face and level of the bound texture that the pbuffer has a picture of; its first level always.
 static int texture_of_pbuffer(struct gl* c, const struct pbuffer_image* p) {
   GLint name = 0;
-  const GLenum binding = p->target == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D : p->target == 0x84F5 /*RECTANGLE*/ ? 0x84F6 : 0;
+  const bool cube = p->target == GL_TEXTURE_CUBE_MAP;
+  const GLenum binding = p->target == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D : cube ? GL_TEXTURE_BINDING_CUBE_MAP
+                         : p->target == 0x84F5 /*RECTANGLE*/ ? 0x84F6 : 0;
   use(c);
   if (binding) REAL(void, glGetIntegerv, (GLenum, GLint*), binding, &name);
   if (!name) return kBadAttribute;
@@ -234,14 +267,20 @@ static int texture_of_pbuffer(struct gl* c, const struct pbuffer_image* p) {
   if (!reading(c)) return kBadContext;
   REAL(void, glBindTexture, (GLenum, GLuint), p->target, (GLuint)name);
   REAL(void, glPixelStorei, (GLenum, GLint), GL_UNPACK_ROW_LENGTH, 0);
-  os_unfair_lock_lock(&g_pbuffers_lock);
-  const void* pixels = NULL;
-  for (int i = 0; i < 8; i++)
-    if (g_pbuffers[i].number == p->number && g_pbuffers[i].width == p->width && g_pbuffers[i].height == p->height)
-      pixels = g_pbuffers[i].pixels;
-  REAL(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*), p->target, 0,
-       (GLint)p->internal, (GLsizei)p->width, (GLsizei)p->height, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
-  os_unfair_lock_unlock(&g_pbuffers_lock);
+  os_unfair_lock_lock(&g_pictures_lock);
+  for (uint32_t face = 0; face < (cube ? 6 : 1); face++) {
+    for (uint32_t level = 0; level <= p->levels && level < 16; level++) {
+      const uint32_t width = p->width >> level, height = p->height >> level;
+      const struct picture* o = g_pictures;
+      while (o && (o->number != p->number || o->options != (level | face << 8))) o = o->next;
+      if (!o && level) break;
+      REAL(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*),
+           cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + face : p->target, (GLint)level, (GLint)p->internal,
+           width ? (GLsizei)width : 1, height ? (GLsizei)height : 1, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
+           o ? o->pixels : NULL);
+    }
+  }
+  os_unfair_lock_unlock(&g_pictures_lock);
   REAL(void, glBindTexture, (GLenum, GLuint), p->target, 0);
   use(c);
   return 0;
@@ -396,9 +435,8 @@ OUT int gliDestroyContext(struct gl* c) {
 OUT int gliAttachDrawableWithOptions(struct gl* c, int type, void* what, int screen, uint32_t options) {
   if (!native()) APPLE(int, gliAttachDrawableWithOptions, (void*, int, const void*, int, uint32_t), c, type, what, screen, options);
   if (!c) return kBadContext;
-  if (type == 0x5a /*kCGLPFAPBuffer*/) return attach_pbuffer(c, what);
-  // shortcut: not a program's own memory (0x35, kCGLPFAOffScreen), for which macOS has had no pixel format
-  // of a GPU since 10.7; draw into it if one is found that asks.
+  if (type == 0x5a /*kCGLPFAPBuffer*/) return attach_pbuffer(c, what, options);
+  if (type == 0x35 /*kCGLPFAOffScreen*/) return attach_memory(c, what);
   if (type && type != 0x50 /*kCGLPFAWindow*/) {
     LOG("a drawable of kind %#x is not supported\n", type);
     return kBadDrawable;

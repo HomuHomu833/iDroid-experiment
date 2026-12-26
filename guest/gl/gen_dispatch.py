@@ -30,6 +30,9 @@ ResolveMultisampleFramebufferAPPLE CopyTextureLevelsAPPLE InvalidateSubFramebuff
 OWN = {"glTexImage2D": "image", "glBindTexture": "bind_texture", "glDeleteTextures": "delete_textures",
        "glBindFramebuffer": "bind_framebuffer", "glBindFramebufferEXT": "bind_framebuffer",
        "glFramebufferTexture2D": "framebuffer_texture", "glFramebufferTexture2DEXT": "framebuffer_texture",
+       "glFramebufferRenderbuffer": "framebuffer_renderbuffer", "glFramebufferRenderbufferEXT": "framebuffer_renderbuffer",
+       "glDeleteRenderbuffers": "delete_renderbuffers", "glDeleteRenderbuffersEXT": "delete_renderbuffers",
+       "glRenderbufferStorage": "renderbuffer_storage", "glRenderbufferStorageEXT": "renderbuffer_storage",
        "glFlush": "flush", "glFinish": "finish"}
 OWN_ES = {"glResolveMultisampleFramebufferAPPLE": "resolve", "glCompressedTexImage2D": "compressed_image",
           "glCompressedTexSubImage2D": "compressed_part", "glTexStorage2D": "storage",
@@ -59,6 +62,8 @@ def derived(entry):
 
 table = re.search(r"struct\s+__GLIFunctionDispatchRec\s*\{(.*?)\n\s*\}", read("gliDispatch.h"), re.S).group(1)
 entries = re.findall(r"([\w\s*]+?)\(\s*\*\s*(\w+)\s*\)\s*\((.*?)\)\s*;", table, re.S)
+# The functions that draw, before which the engine is told (surface.h, draws).
+DRAWS = re.compile(r"gl(Draw(?!Buffer)|MultiDraw|MultiMode|Clear(ARB|Buffer|$)|Blit|Begin$|CallList|CopyPixels|Bitmap|Rect)")
 SUFFIX = re.compile(r"(ARB|EXT|APPLE|NV|ATI|SGIS|SGI|IBM|OES)$")
 
 prototypes = {}
@@ -122,7 +127,7 @@ for place, (kind, entry, args) in enumerate(entries):
     value = "return " if kind != "void" else ""
     if kind == "GLhandleARB":
         call = f"(GLhandleARB)(uintptr_t){call}"
-    body.append(f"static {kind} call_{place}(struct gl* c{params}) {{ use(c); {value}{call}; }}")
+    body.append(f"static {kind} call_{place}(struct gl* c{params}) {{ use(c); {'draws(c); ' if any(DRAWS.match(n) for n in names[entry]) else ''}{value}{call}; }}")
     tries = []
     for name in names[entry]:
         for n in (name, SUFFIX.sub("", name), SUFFIX.sub("", name) + "ARB", SUFFIX.sub("", name) + "EXT"):
