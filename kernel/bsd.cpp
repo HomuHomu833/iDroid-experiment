@@ -3882,6 +3882,9 @@ void init_status_lock() {
 }
 
 void reset_sync_after_fork() {
+  // Where Linux has Yama (no Android does) only a process's parents may take its descriptors, which
+  // netstat and lsof need of any: a child is told apart anew.
+  prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
   bsd_aio::reset();
   memobj::reset_lock_after_fork();
   vm::reset_reclaim_lock_after_fork();

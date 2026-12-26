@@ -963,6 +963,7 @@ void init_first(int32_t pid) {
   // them and release their tasks even when their original parent has already exited.
   g = shm::make<Table>();
   g->subreaper = prctl(PR_SET_CHILD_SUBREAPER, 1) == 0;
+  prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);  // reset_sync_after_fork says why
   if (!g->subreaper)
     logf("ikernel: child subreaper unavailable: %s", strerror(errno));
   g->next_pid = pid + 1;
