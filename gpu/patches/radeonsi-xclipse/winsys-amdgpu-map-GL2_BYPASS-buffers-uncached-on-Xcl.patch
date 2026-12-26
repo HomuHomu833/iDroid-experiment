@@ -13,7 +13,7 @@ Upstream-Status: Pending
  1 file changed, 4 insertions(+), 3 deletions(-)
 
 diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
-index 095049ee404b134509113c59bc60f83a1b82c918..9b191e91943a794952dfba524df2c16222b9d4f0 100644
+index a6f87e602..90e0ebec8 100644
 --- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 +++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
 @@ -713,8 +713,9 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,
@@ -28,7 +28,7 @@ index 095049ee404b134509113c59bc60f83a1b82c918..9b191e91943a794952dfba524df2c162
           vm_flags |= AMDGPU_VM_MTYPE_UC;
  
        r = amdgpu_bo_va_op_common(aws, NULL, kms_handle, false, &bo->vm_timeline_point, 0,
-@@ -1988,7 +1989,7 @@ static bool amdgpu_buffer_assign_vma(struct radeon_winsys *rws, struct pb_buffer
+@@ -2003,7 +2004,7 @@ static bool amdgpu_buffer_assign_vma(struct radeon_winsys *rws, struct pb_buffer
     unsigned vm_flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE;
  
     assert(buf->usage & RADEON_FLAG_NO_VMA);

@@ -15,7 +15,7 @@ Upstream-Status: Pending
  3 files changed, 13 insertions(+)
 
 diff --git a/src/gallium/drivers/radeonsi/si_pipe.c b/src/gallium/drivers/radeonsi/si_pipe.c
-index 093ed3114d83737d1c94f445bcaba9d7de1d660b..055a832feaa34df8122bdabf4db66a36083d8716 100644
+index 3ed2c672b..73e54aab3 100644
 --- a/src/gallium/drivers/radeonsi/si_pipe.c
 +++ b/src/gallium/drivers/radeonsi/si_pipe.c
 @@ -27,6 +27,8 @@
@@ -27,11 +27,11 @@ index 093ed3114d83737d1c94f445bcaba9d7de1d660b..055a832feaa34df8122bdabf4db66a36
  #if DETECT_OS_ANDROID
  #include <sys/system_properties.h>
  #endif
-@@ -222,6 +224,11 @@ static struct pipe_screen *radeonsi_screen_create_impl(struct radeon_winsys *ws,
+@@ -229,6 +231,11 @@ static struct pipe_screen *radeonsi_screen_create_impl(struct radeon_winsys *ws,
      *   - no FMASK: MSAA the GFX11 way (ac_surface also drops MSAA CMASK)
      *   - no NGG culling: back-to-back culling draws hang without a VGT_FLUSH between them
      */
-+   si_xclipse_no_cp_dma_prefetch = !sscreen->info.cp_dma_prefetch;
++   si_xclipse_no_cp_dma_prefetch = ac_xclipse_chip_info(&sscreen->info)->no_cp_dma_prefetch;
 +   /* The 940 hangs on shader uploads through CP DMA too: write shaders through the CPU's map. */
 +   if (sscreen->info.xclipse_model == AC_XCLIPSE_940)
 +      sscreen->debug_flags |= DBG(NO_DMA_SHADERS);
@@ -40,27 +40,27 @@ index 093ed3114d83737d1c94f445bcaba9d7de1d660b..055a832feaa34df8122bdabf4db66a36
        sscreen->debug_flags |= DBG(NO_FMASK) | DBG(NO_NGG_CULLING);
        /* DCC: on by default on both chips, as in RADV. The 530 went 30 -> 46 fps in Minecraft. On
 diff --git a/src/gallium/drivers/radeonsi/si_state.h b/src/gallium/drivers/radeonsi/si_state.h
-index aad354c3dbb1889a60e6f8bc7a81d407d4b7c806..77cdda6616f8171aff69f2c1a473f34ba1b2ad7a 100644
+index 9384506df..d6f076de9 100644
 --- a/src/gallium/drivers/radeonsi/si_state.h
 +++ b/src/gallium/drivers/radeonsi/si_state.h
-@@ -509,6 +509,8 @@ void *si_create_shader_selector(struct pipe_context *ctx,
+@@ -514,6 +514,8 @@ void *si_create_shader_selector(struct pipe_context *ctx,
  void si_destroy_shader_selector(struct pipe_context *ctx, void *cso);
  
  /* si_state_draw.cpp */
-+/* No CP DMA L2 prefetches (radeon_info::cp_dma_prefetch == 0: the Xclipse 940). */
++/* No CP DMA L2 prefetches (ac_xclipse_chip::no_cp_dma_prefetch: the Xclipse 940). */
 +extern bool si_xclipse_no_cp_dma_prefetch;
  void si_cp_dma_prefetch(struct radeon_cmdbuf *cs,
                          enum amd_gfx_level gfx_level,
                          struct pipe_resource *buf,
 diff --git a/src/gallium/drivers/radeonsi/si_state_draw.cpp b/src/gallium/drivers/radeonsi/si_state_draw.cpp
-index 10c28e67dda8affacd64ce821bd8b54e1df9fad1..edafa90148078ae58041a651aa6938b58461a43b 100644
+index 4748a5356..8c9c70741 100644
 --- a/src/gallium/drivers/radeonsi/si_state_draw.cpp
 +++ b/src/gallium/drivers/radeonsi/si_state_draw.cpp
-@@ -644,6 +644,10 @@ static void si_cp_dma_prefetch_inline(struct radeon_cmdbuf *cs, uint64_t address
+@@ -645,6 +645,10 @@ static void si_cp_dma_prefetch_inline(struct radeon_cmdbuf *cs, uint64_t address
  {
     assert(GFX_VERSION >= GFX7);
  
-+   /* Xclipse 940: CP DMA L2 prefetches hang it (radeon_info::cp_dma_prefetch, as in RADV). */
++   /* Xclipse 940: CP DMA L2 prefetches hang it (ac_xclipse_chip::no_cp_dma_prefetch, as in RADV). */
 +   if (unlikely(si_xclipse_no_cp_dma_prefetch))
 +      return;
 +

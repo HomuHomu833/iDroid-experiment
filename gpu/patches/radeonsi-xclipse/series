@@ -1,4 +1,4 @@
-amd-recognise-the-Xclipse-940-and-run-it-with-the-53.patch
+radeonsi-run-on-Samsung-s-Xclipse.patch
 radeonsi-no-CP-DMA-for-prefetches-and-shader-uploads.patch
 winsys-amdgpu-map-GL2_BYPASS-buffers-uncached-on-Xcl.patch
 radeonsi-build-for-macOS-on-a-Linux-DRM-node.patch

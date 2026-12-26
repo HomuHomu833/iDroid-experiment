@@ -81,7 +81,8 @@ jobs:
           VULKAN=$(git ls-files -s -- gpu/patches/radv-xclipse guest/vulkan scripts/build-native-mac.sh .github/workflows/native-mac.yml
             grep '^radv-xclipse ' gpu/sources.lock)
           echo "vulkan=vulkan-mac-$(printf '%s\n' "$VULKAN" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          OPENGL=$(git ls-files -s -- gpu/patches/radeonsi-xclipse guest/gl scripts/build-native-mac-gl.sh .github/workflows/native-mac-gl.yml)
+          OPENGL=$(grep '^radv-xclipse ' gpu/sources.lock
+            git ls-files -s -- gpu/patches/radv-xclipse gpu/patches/radeonsi-xclipse guest/gl scripts/build-native-mac-gl.sh .github/workflows/native-mac-gl.yml)
           echo "opengl=opengl-mac-$(printf '%s\n' "$OPENGL" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: kept

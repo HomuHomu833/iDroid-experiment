@@ -1,0 +1,2917 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JimVulkan <82179343+JimVulkan@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:07:24 +0300
+Subject: [PATCH] radeonsi: run on Samsung's Xclipse
+
+What the radeonsi-xclipse fork (https://github.com/JimVulkan/radeonsi-xclipse, de14709, MIT) changes of
+Mesa 31ea2512 but for the shared AMD code, brought to 7aa9657e, the Mesa radv-xclipse is made from. That
+code is radv-xclipse's (prepare.sh).
+
+Upstream-Status: Inappropriate [a fork's port of a phone's GPU]
+---
+ THIRD_PARTY_NOTICES.md                        | 155 +++++++
+ meson.build                                   |   5 +-
+ src/amd/common/meson.build                    |   3 +
+ src/egl/drivers/dri2/egl_dri2.h               |  21 +
+ src/egl/drivers/dri2/platform_android.c       | 409 +++++++++++++++++-
+ src/egl/drivers/dri2/platform_android.h       |   4 +
+ .../drivers/dri2/platform_android_connect.c   |  25 ++
+ src/egl/drivers/dri2/platform_surfaceless.c   |  56 +++
+ src/egl/main/eglcurrent.h                     |   5 +-
+ src/egl/meson.build                           |   2 +-
+ .../auxiliary/util/u_threaded_context.c       |   7 +-
+ .../auxiliary/util/u_threaded_context.h       |   5 +
+ src/gallium/drivers/radeonsi/gfx/si_compute.c |   3 +
+ .../drivers/radeonsi/gfx/si_compute_blit.c    |   6 +-
+ .../drivers/radeonsi/gfx/si_gfx_screen.c      |  71 ++-
+ .../drivers/radeonsi/gfx/si_nir_lower_abi.c   |  10 +-
+ .../radeonsi/gfx/si_nir_lower_resource.c      |   2 +-
+ src/gallium/drivers/radeonsi/gfx/si_shader.c  |   2 +
+ .../drivers/radeonsi/gfx/si_shader_aco.c      |  11 +-
+ .../drivers/radeonsi/gfx/si_state_shaders.cpp |   9 +-
+ src/gallium/drivers/radeonsi/meson.build      |   1 +
+ src/gallium/drivers/radeonsi/si_build_pm4.h   |  64 +--
+ src/gallium/drivers/radeonsi/si_clear.c       |   5 +-
+ src/gallium/drivers/radeonsi/si_context.c     |   1 +
+ src/gallium/drivers/radeonsi/si_descriptors.c |   4 +-
+ src/gallium/drivers/radeonsi/si_fence.c       |  36 +-
+ src/gallium/drivers/radeonsi/si_get.c         |   6 +-
+ src/gallium/drivers/radeonsi/si_gfx_cs.c      |  12 +-
+ src/gallium/drivers/radeonsi/si_pipe.c        |  27 ++
+ src/gallium/drivers/radeonsi/si_pipe.h        |  15 +
+ src/gallium/drivers/radeonsi/si_query.c       |   6 +-
+ src/gallium/drivers/radeonsi/si_state.c       | 130 +++++-
+ .../drivers/radeonsi/si_state_draw.cpp        |   5 +
+ .../drivers/radeonsi/si_state_viewport.c      |   3 +-
+ .../drivers/radeonsi/si_xclipse_prof.c        | 291 +++++++++++++
+ src/gallium/drivers/zink/zink_screen.c        |   7 +
+ src/gallium/frontends/dri/dri2.c              |   9 +-
+ src/gallium/frontends/dri/dri_drawable.c      |  45 ++
+ src/gallium/frontends/dri/dri_helpers.c       |  25 +-
+ src/gallium/frontends/dri/dri_helpers.h       |   2 +
+ src/gallium/frontends/dri/dri_util.h          |   3 +
+ src/gallium/include/frontend/api.h            |   2 +
+ src/gallium/targets/dri/dri.sym.in            |   1 +
+ src/gallium/winsys/amdgpu/drm/amdgpu_bo.c     |  20 +-
+ src/gallium/winsys/amdgpu/drm/amdgpu_bo.h     |   5 +
+ src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp   |  14 +-
+ src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c |   6 +
+ src/loader/loader.c                           |  17 +
+ src/mesa/state_tracker/st_manager.c           |   2 +
+ src/meson.build                               |   7 +-
+ src/util/meson.build                          |   2 +
+ src/util/u_gralloc/meson.build                |   5 +
+ subprojects/libdrm.wrap                       |   1 +
+ 53 files changed, 1475 insertions(+), 115 deletions(-)
+ create mode 100644 THIRD_PARTY_NOTICES.md
+ create mode 100644 src/egl/drivers/dri2/platform_android_connect.c
+ create mode 100644 src/gallium/drivers/radeonsi/si_xclipse_prof.c
+
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+new file mode 100644
+index 000000000..3f5925048
+--- /dev/null
++++ b/THIRD_PARTY_NOTICES.md
+@@ -0,0 +1,155 @@
++# Third-party notices
++
++This repository is a subset of Mesa 26.2.3 with changes by JimVulkan. Every file keeps the
++license stated in its header, and most are MIT (`LICENSE`); `docs/license.rst` is Mesa's own
++overview. The files below are under other licenses. Full license texts are in `LICENSES/`.
++
++Meson fetches these at configure time (not in this repository): libdrm 2.4.133 (MIT) and
++zlib 1.3.1 (Zlib), both linked into the libraries, and Expat 2.5.0 (MIT), which is not.
++The notices for everything compiled into the libraries are in `android/NOTICE.txt`, which
++the package includes.
++
++## Apache-2.0
++
++Text: `LICENSES/Apache-2.0.txt`
++
++- `include/CL/cl.h`
++- `include/CL/cl_d3d10.h`
++- `include/CL/cl_d3d11.h`
++- `include/CL/cl_dx9_media_sharing.h`
++- `include/CL/cl_dx9_media_sharing_intel.h`
++- `include/CL/cl_egl.h`
++- `include/CL/cl_ext.h`
++- `include/CL/cl_ext_intel.h`
++- `include/CL/cl_function_types.h`
++- `include/CL/cl_gl.h`
++- `include/CL/cl_gl_ext.h`
++- `include/CL/cl_half.h`
++- `include/CL/cl_icd.h`
++- `include/CL/cl_layer.h`
++- `include/CL/cl_platform.h`
++- `include/CL/cl_va_api_media_sharing_intel.h`
++- `include/CL/cl_version.h`
++- `include/CL/opencl.h`
++- `include/EGL/egl.h`
++- `include/EGL/eglext.h`
++- `include/EGL/eglplatform.h`
++- `include/GLES/egl.h`
++- `include/GLES/glplatform.h`
++- `include/GLES2/gl2platform.h`
++- `include/GLES3/gl3platform.h`
++- `include/android_stub/android/data_space.h`
++- `include/android_stub/android/hardware_buffer.h`
++- `include/android_stub/android/log.h`
++- `include/android_stub/android/native_window.h`
++- `include/android_stub/android/rect.h`
++- `include/android_stub/android/sync.h`
++- `include/android_stub/cutils/native_handle.h`
++- `include/android_stub/hardware/fb.h`
++- `include/android_stub/hardware/gralloc.h`
++- `include/android_stub/hardware/gralloc1.h`
++- `include/android_stub/hardware/hardware.h`
++- `include/android_stub/nativebase/nativebase.h`
++- `include/android_stub/ndk/sync.h`
++- `include/android_stub/sync/sync.h`
++- `include/android_stub/system/graphics.h`
++- `include/android_stub/system/window.h`
++- `include/android_stub/vndk/hardware_buffer.h`
++- `include/android_stub/vndk/window.h`
++- `include/vulkan/vk_android_native_buffer.h`
++- `src/egl/generate/egl.xml`
++- `src/mesa/glapi/glapi/registry/gl.xml`
++
++## Apache-2.0 OR MIT
++
++Text: `LICENSES/Apache-2.0.txt`, `LICENSES/MIT.txt`
++
++- `include/vk_video/vulkan_video_codec_av1std.h`
++- `include/vk_video/vulkan_video_codec_av1std_decode.h`
++- `include/vk_video/vulkan_video_codec_av1std_encode.h`
++- `include/vk_video/vulkan_video_codec_h264std.h`
++- `include/vk_video/vulkan_video_codec_h264std_decode.h`
++- `include/vk_video/vulkan_video_codec_h264std_encode.h`
++- `include/vk_video/vulkan_video_codec_h265std.h`
++- `include/vk_video/vulkan_video_codec_h265std_decode.h`
++- `include/vk_video/vulkan_video_codec_h265std_encode.h`
++- `include/vk_video/vulkan_video_codec_vp9std.h`
++- `include/vk_video/vulkan_video_codec_vp9std_decode.h`
++- `include/vk_video/vulkan_video_codecs_common.h`
++- `include/vulkan/vk_layer.h`
++- `include/vulkan/vk_platform.h`
++- `include/vulkan/vulkan.h`
++- `include/vulkan/vulkan_android.h`
++- `include/vulkan/vulkan_core.h`
++- `src/vulkan/registry/vk.xml`
++
++## BSD-2-Clause
++
++Text: `LICENSES/BSD-2-Clause.txt`
++
++- `src/util/xxhash.h`
++
++## BSD-3-Clause
++
++Text: `LICENSES/BSD-3-Clause.txt`
++
++- `src/compiler/glsl/float32.glsl`
++- `src/compiler/glsl/float64.glsl`
++- `src/gtest/include/gtest/gtest-assertion-result.h`
++- `src/gtest/include/gtest/gtest-death-test.h`
++- `src/gtest/include/gtest/gtest-matchers.h`
++- `src/gtest/include/gtest/gtest-message.h`
++- `src/gtest/include/gtest/gtest-param-test.h`
++- `src/gtest/include/gtest/gtest-printers.h`
++- `src/gtest/include/gtest/gtest-spi.h`
++- `src/gtest/include/gtest/gtest-test-part.h`
++- `src/gtest/include/gtest/gtest-typed-test.h`
++- `src/gtest/include/gtest/gtest.h`
++- `src/gtest/include/gtest/gtest_pred_impl.h`
++- `src/gtest/include/gtest/gtest_prod.h`
++- `src/gtest/include/gtest/internal/custom/gtest-port.h`
++- `src/gtest/include/gtest/internal/custom/gtest-printers.h`
++- `src/gtest/include/gtest/internal/custom/gtest.h`
++- `src/gtest/include/gtest/internal/gtest-death-test-internal.h`
++- `src/gtest/include/gtest/internal/gtest-filepath.h`
++- `src/gtest/include/gtest/internal/gtest-internal.h`
++- `src/gtest/include/gtest/internal/gtest-param-util.h`
++- `src/gtest/include/gtest/internal/gtest-port-arch.h`
++- `src/gtest/include/gtest/internal/gtest-port.h`
++- `src/gtest/include/gtest/internal/gtest-string.h`
++- `src/gtest/include/gtest/internal/gtest-type-util.h`
++- `src/gtest/include/gtest/internal/gtest-type-util.h.pump`
++- `src/gtest/src/gtest-all.cc`
++- `src/gtest/src/gtest-assertion-result.cc`
++- `src/gtest/src/gtest-death-test.cc`
++- `src/gtest/src/gtest-filepath.cc`
++- `src/gtest/src/gtest-internal-inl.h`
++- `src/gtest/src/gtest-matchers.cc`
++- `src/gtest/src/gtest-port.cc`
++- `src/gtest/src/gtest-printers.cc`
++- `src/gtest/src/gtest-test-part.cc`
++- `src/gtest/src/gtest-typed-test.cc`
++- `src/gtest/src/gtest.cc`
++- `src/gtest/src/gtest_main.cc`
++- `src/util/softfloat.c`
++- `src/util/softfloat.h`
++
++## BSL-1.0
++
++Text: `LICENSES/BSL-1.0.txt`
++
++- `src/c11/impl/threads_posix.c`
++- `src/c11/impl/threads_win32.c`
++- `src/c11/impl/time.c`
++- `src/c11/threads.h`
++- `src/gallium/auxiliary/gallivm/f.cpp`
++
++## GPL-2.0 WITH Linux-syscall-note
++
++Text: `LICENSES/GPL-2.0-only.txt`, `LICENSES/Linux-syscall-note.txt`
++
++- `include/drm-uapi/dma-buf.h`
++
++## Public domain
++
++- `src/util/perf/gpuvis_trace_utils.h`
+diff --git a/meson.build b/meson.build
+index 96f877072..d7af64411 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1046,7 +1046,7 @@ with_llvm = with_llvm \
+ 
+ with_poly = [
+   with_gallium_asahi, with_asahi_vk, with_tools.contains('asahi'),
+-  with_kosmickrisp_vk,
++  with_kosmickrisp_vk, with_panfrost_vk, with_gallium_panfrost,
+ ].contains(true)
+ 
+ dep_clc = null_dep
+@@ -2150,7 +2150,8 @@ if not with_platform_windows and not dep_elf.found()
+ endif
+ if dep_elf.found()
+   pre_args += '-DUSE_LIBELF'
+-elif with_gallium_radeonsi and with_gfx_compute
++elif with_gallium_radeonsi and with_gfx_compute and amd_with_llvm
++  # Only LLVM emits ELF shader binaries; ACO binaries are raw (see ac_rtld_stub.c).
+   error('Gallium driver radeonsi requires libelf')
+ elif with_nouveau_vk
+   error('NVK requires libelf')
+diff --git a/src/amd/common/meson.build b/src/amd/common/meson.build
+index 819bec058..dff5e1311 100644
+--- a/src/amd/common/meson.build
++++ b/src/amd/common/meson.build
+@@ -99,6 +99,7 @@ amd_common_files = files(
+   'ac_binary.c',
+   'ac_binary.h',
+   'ac_cmdbuf.c',
++  'radv_log_helper.c',
+   'ac_cmdbuf.h',
+   'ac_cmdbuf_base.h',
+   'ac_cmdbuf_cp.c',
+@@ -228,6 +229,8 @@ if dep_elf.found()
+     'ac_rtld.h',
+     'ac_rgp_elf_object_pack.c',
+   )
++else
++  amd_common_files += files('ac_rtld_stub.c')
+ endif
+ 
+ idep_amd_generated_headers = declare_dependency(
+diff --git a/src/egl/drivers/dri2/egl_dri2.h b/src/egl/drivers/dri2/egl_dri2.h
+index 64bca5fd3..1e26ee53e 100644
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -74,6 +74,7 @@ struct zwp_linux_dmabuf_feedback_v1;
+ #include <hardware/gralloc.h>
+ 
+ #include "util/u_gralloc/u_gralloc.h"
++#include <pthread.h>
+ 
+ #if ANDROID_API_LEVEL >= 26
+ #include <vndk/window.h>
+@@ -358,6 +359,9 @@ struct dri2_egl_surface {
+    struct ANativeWindow *window;
+    struct ANativeWindowBuffer *buffer;
+ 
++   /* We connected the window as its EGL producer (see droid_create_surface). */
++   bool window_connected;
++
+    /* in-fence associated with buffer, -1 once passed down to dri layer: */
+    int in_fence_fd;
+ 
+@@ -372,8 +376,25 @@ struct dri2_egl_surface {
+    struct {
+       struct ANativeWindowBuffer *buffer;
+       int age;
++      /* The buffer's DRI image, kept across frames (window surfaces), and the inode of its
++       * dma-buf, which tells a reallocated buffer at a recycled address apart. */
++      struct dri_image *dri_image;
++      uint64_t dmabuf_ino;
+    } *color_buffers, *back;
+    uint32_t gralloc_usage;
++
++   /* Async present: exporting the out-fence and queueBuffer run on a per-surface thread, so
++    * eglSwapBuffers doesn't wait for the driver thread and the kernel submission. */
++   bool async_present;
++   bool present_started, present_quit;
++   pthread_t present_thread;
++   pthread_mutex_t present_mtx;
++   pthread_cond_t present_cond;
++   struct {
++      struct ANativeWindowBuffer *buffer;
++      void *fence;
++   } present_q[4];
++   unsigned present_head, present_tail;
+ #endif
+ 
+    /* surfaceless and device */
+diff --git a/src/egl/drivers/dri2/platform_android.c b/src/egl/drivers/dri2/platform_android.c
+index 5da2a2523..0da2a453e 100644
+--- a/src/egl/drivers/dri2/platform_android.c
++++ b/src/egl/drivers/dri2/platform_android.c
+@@ -32,6 +32,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdbool.h>
++#include <inttypes.h>
+ #include <stdio.h>
+ #include "util/libdrm.h"
+ #include <sys/system_properties.h>
+@@ -42,6 +43,7 @@
+ #include "util/compiler.h"
+ #include "util/libsync.h"
+ #include "util/os_file.h"
++#include "util/os_misc.h"
+ 
+ #include "main/glconfig.h"
+ #include "egl_dri2.h"
+@@ -49,6 +51,95 @@
+ #include "loader.h"
+ #include "loader_dri_helper.h"
+ #include "platform_android.h"
++
++#include <sys/mman.h>
++#include "util/u_gralloc/u_gralloc_xclipse_dump.h"
++#include <sys/stat.h>
++#include <linux/dma-buf.h>
++#include <sys/ioctl.h>
++
++/* Xclipse bring-up instrument, off by default: MESA_XCLIPSE_PRESENT_PROBE=<n> (or the property
++ * debug.mesa_xclipse_present_probe) reads back every n-th presented window buffer on the CPU,
++ * after its render fence, and logs its layout and what the GPU left in it. Answers "is the black
++ * screen in the buffer, or after it?". debug.mesa_xclipse_hnd_dump 1 logs each gralloc handle. */
++static int
++droid_present_probe_frame(void)
++{
++   static int frame = -2;
++   if (frame == -2) {
++      const char *e = getenv("MESA_XCLIPSE_PRESENT_PROBE");
++      char v[PROP_VALUE_MAX] = {0};
++      if (!(e && e[0]) && __system_property_get("debug.mesa_xclipse_present_probe", v) > 0)
++         e = v;
++      frame = e && e[0] ? atoi(e) : -1;
++   }
++   return frame;
++}
++
++static void
++droid_present_probe(struct dri2_egl_display *dri2_dpy, struct ANativeWindowBuffer *buf,
++                    int fence_fd)
++{
++   static int presented;
++   const int every = droid_present_probe_frame();
++   const int want = presented++;
++   if (every <= 0 || want % every)
++      return;
++
++   struct u_gralloc_buffer_basic_info info;
++   struct u_gralloc_buffer_handle h = {
++      .handle = buf->handle, .hal_format = buf->format, .pixel_stride = buf->stride,
++   };
++   if (u_gralloc_get_buffer_basic_info(dri2_dpy->gralloc, &h, &info)) {
++      _eglLog(_EGL_WARNING, "[PRESENT_PROBE] no buffer info");
++      return;
++   }
++   int waited = -2;
++   if (fence_fd >= 0)
++      waited = sync_wait(fence_fd, 2000);
++
++   const size_t size = (size_t)info.offsets[0] + (size_t)info.strides[0] * buf->height;
++   uint8_t *map = mmap(NULL, size, PROT_READ, MAP_SHARED, info.fds[0], 0);
++   if (map == MAP_FAILED) {
++      _eglLog(_EGL_WARNING, "[PRESENT_PROBE] mmap of %zu bytes failed", size);
++      return;
++   }
++   struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
++   ioctl(info.fds[0], DMA_BUF_IOCTL_SYNC, &sync);
++
++   const uint8_t *base = map + info.offsets[0];
++   unsigned nonzero = 0, total = 0;
++   int fx = -1, fy = -1;
++   uint32_t first = 0;
++   for (int y = 0; y < buf->height; y += 8) {
++      for (int x = 0; x < buf->width; x += 8) {
++         const uint32_t p = *(const uint32_t *)(base + (size_t)y * info.strides[0] + x * 4);
++         total++;
++         if (p & 0x00ffffff) {
++            if (!nonzero) {
++               fx = x;
++               fy = y;
++               first = p;
++            }
++            nonzero++;
++         }
++      }
++   }
++   const uint32_t centre =
++      *(const uint32_t *)(base + (size_t)(buf->height / 2) * info.strides[0] + (buf->width / 2) * 4);
++   _eglLog(_EGL_WARNING,
++           "[PRESENT_PROBE] frame %d %dx%d hal_fmt %d buf_stride %d | fourcc 0x%x mod 0x%llx "
++           "stride %d offset %d | fence %d wait %d | centre 0x%08x, %u/%u sampled pixels with colour, "
++           "first (%d,%d) 0x%08x",
++           want, buf->width, buf->height, buf->format, buf->stride, info.drm_fourcc,
++           (unsigned long long)info.modifier, info.strides[0], info.offsets[0], fence_fd, waited,
++           centre, nonzero, total, fx, fy, first);
++
++   sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++   ioctl(info.fds[0], DMA_BUF_IOCTL_SYNC, &sync);
++   munmap(map, size);
++}
++
+ #include "dri_util.h"
+ 
+ static struct dri_image *
+@@ -57,14 +148,38 @@ droid_create_image_from_buffer_info(
+    struct u_gralloc_buffer_basic_info *buf_info,
+    struct u_gralloc_buffer_color_info *color_info, void *priv)
+ {
+-   unsigned error;
++   unsigned error = 0;
+ 
+-   return dri2_from_dma_bufs(
++   struct dri_image *img = dri2_from_dma_bufs(
+       dri2_dpy->dri_screen_render_gpu, width, height, buf_info->drm_fourcc,
+       buf_info->modifier, buf_info->fds, buf_info->num_planes,
+       buf_info->strides, buf_info->offsets, color_info->yuv_color_space,
+       color_info->sample_range, color_info->horizontal_siting,
+       color_info->vertical_siting, 0, &error, priv);
++   if (!img)
++      _eglLog(_EGL_WARNING,
++              "android: dma-buf import failed (error 0x%x): %dx%d fourcc 0x%x modifier 0x%" PRIx64
++              " planes %d fd %d stride %d offset %d",
++              error, width, height, buf_info->drm_fourcc, buf_info->modifier,
++              buf_info->num_planes, buf_info->fds[0], buf_info->strides[0],
++              buf_info->offsets[0]);
++   return img;
++}
++
++static bool
++droid_samsung_gralloc_needs_linear(const char *driver_name)
++{
++   if (!strcmp(driver_name, "radeonsi"))
++      return true;
++   if (strcmp(driver_name, "zink"))
++      return false;
++
++   static int samsung = -1;
++   if (samsung < 0) {
++      char v[PROP_VALUE_MAX] = {0};
++      samsung = __system_property_get("ro.soc.manufacturer", v) > 0 && !strcasecmp(v, "samsung");
++   }
++   return samsung;
+ }
+ 
+ static struct dri_image *
+@@ -82,6 +197,8 @@ droid_create_image_from_native_buffer(_EGLDisplay *disp,
+    };
+    struct dri_image *img = NULL;
+ 
++   u_gralloc_xclipse_dump("egl", buf->handle);
++
+    if (u_gralloc_get_buffer_basic_info(dri2_dpy->gralloc, &gr_handle,
+                                        &buf_info))
+       return NULL;
+@@ -135,6 +252,162 @@ close_in_fence_fd(struct dri2_egl_surface *dri2_surf)
+    dri2_surf->in_fence_fd = -1;
+ }
+ 
++/* Window buffers keep their DRI image across frames. Upstream destroyed it after every
++ * queueBuffer and imported the gralloc buffer again on the next dequeue: a dma-buf import, a GPU
++ * VA map and unmap and a handful of other ioctls per frame, and on Samsung sgpu every VA map is a
++ * page-table update the kernel flushes by hand. A buffer is recognised by its ANativeWindowBuffer
++ * and the inode of its dma-buf (the cached import holds the dma-buf, so a new buffer can't reuse
++ * the inode). */
++static uint64_t
++droid_buffer_dmabuf_ino(const struct ANativeWindowBuffer *buf)
++{
++   struct stat st;
++
++   if (!buf || !buf->handle || buf->handle->numFds < 1 || fstat(buf->handle->data[0], &st))
++      return 0;
++   return st.st_ino;
++}
++
++static void
++droid_drop_cached_image(struct dri2_egl_surface *dri2_surf, int i)
++{
++   if (dri2_surf->color_buffers[i].dri_image) {
++      if (dri2_surf->dri_image_back == dri2_surf->color_buffers[i].dri_image)
++         dri2_surf->dri_image_back = NULL;
++      dri2_destroy_image(dri2_surf->color_buffers[i].dri_image);
++      dri2_surf->color_buffers[i].dri_image = NULL;
++   }
++   dri2_surf->color_buffers[i].dmabuf_ino = 0;
++}
++
++/* Let go of the back image: destroy it unless the cache owns it. */
++static void
++droid_release_back_image(struct dri2_egl_surface *dri2_surf)
++{
++   if (!dri2_surf->dri_image_back)
++      return;
++
++   bool cached = false;
++   for (int i = 0; i < dri2_surf->color_buffers_count; i++)
++      cached |= dri2_surf->color_buffers[i].dri_image == dri2_surf->dri_image_back;
++   if (!cached)
++      dri2_destroy_image(dri2_surf->dri_image_back);
++   dri2_surf->dri_image_back = NULL;
++}
++
++/* Async present. The app thread flushes the frame with an asynchronous fence and hands the
++ * buffer to this thread, which exports the fence (it waits for the driver thread and the kernel
++ * submission) and queues the buffer. Buffers are queued in order; at most two wait here, and
++ * dequeueBuffer still paces the app like before. */
++static void *
++droid_present_thread_main(void *arg)
++{
++   struct dri2_egl_surface *dri2_surf = arg;
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(dri2_surf->base.Resource.Display);
++
++   pthread_mutex_lock(&dri2_surf->present_mtx);
++   for (;;) {
++      while (dri2_surf->present_head == dri2_surf->present_tail && !dri2_surf->present_quit)
++         pthread_cond_wait(&dri2_surf->present_cond, &dri2_surf->present_mtx);
++      if (dri2_surf->present_head == dri2_surf->present_tail)
++         break;
++      const unsigned i = dri2_surf->present_head % ARRAY_SIZE(dri2_surf->present_q);
++      struct ANativeWindowBuffer *buffer = dri2_surf->present_q[i].buffer;
++      void *fence = dri2_surf->present_q[i].fence;
++      pthread_mutex_unlock(&dri2_surf->present_mtx);
++
++      int fence_fd = -1;
++      if (fence) {
++         fence_fd = dri_get_fence_fd(dri2_dpy->dri_screen_render_gpu, fence);
++         dri_destroy_fence(dri2_dpy->dri_screen_render_gpu, fence);
++      }
++      droid_present_probe(dri2_dpy, buffer, fence_fd);
++      ANativeWindow_queueBuffer(dri2_surf->window, buffer, fence_fd);
++
++      pthread_mutex_lock(&dri2_surf->present_mtx);
++      dri2_surf->present_head++;
++      pthread_cond_broadcast(&dri2_surf->present_cond);
++   }
++   pthread_mutex_unlock(&dri2_surf->present_mtx);
++   return NULL;
++}
++
++static void
++droid_present_push(struct dri2_egl_surface *dri2_surf, struct ANativeWindowBuffer *buffer,
++                   void *fence)
++{
++   if (!dri2_surf->present_started) {
++      sigset_t all, saved;
++      sigfillset(&all);
++      pthread_sigmask(SIG_BLOCK, &all, &saved);
++      dri2_surf->present_started =
++         pthread_create(&dri2_surf->present_thread, NULL, droid_present_thread_main, dri2_surf) == 0;
++      pthread_sigmask(SIG_SETMASK, &saved, NULL);
++      if (!dri2_surf->present_started) {
++         /* No thread: present synchronously, as upstream does. */
++         struct dri2_egl_display *dri2_dpy = dri2_egl_display(dri2_surf->base.Resource.Display);
++         int fence_fd = -1;
++         if (fence) {
++            fence_fd = dri_get_fence_fd(dri2_dpy->dri_screen_render_gpu, fence);
++            dri_destroy_fence(dri2_dpy->dri_screen_render_gpu, fence);
++         }
++         ANativeWindow_queueBuffer(dri2_surf->window, buffer, fence_fd);
++         dri2_surf->async_present = false;
++         return;
++      }
++   }
++
++   pthread_mutex_lock(&dri2_surf->present_mtx);
++   while (dri2_surf->present_tail - dri2_surf->present_head >= 2)
++      pthread_cond_wait(&dri2_surf->present_cond, &dri2_surf->present_mtx);
++   const unsigned i = dri2_surf->present_tail % ARRAY_SIZE(dri2_surf->present_q);
++   dri2_surf->present_q[i].buffer = buffer;
++   dri2_surf->present_q[i].fence = fence;
++   dri2_surf->present_tail++;
++   pthread_cond_broadcast(&dri2_surf->present_cond);
++   pthread_mutex_unlock(&dri2_surf->present_mtx);
++}
++
++/* Wait until every handed-off buffer is queued. Anything else that talks to the window in an
++ * order-dependent way (swap interval, shared-buffer mode, teardown) calls this first. */
++static void
++droid_present_drain(struct dri2_egl_surface *dri2_surf)
++{
++   if (!dri2_surf->present_started)
++      return;
++   pthread_mutex_lock(&dri2_surf->present_mtx);
++   while (dri2_surf->present_head != dri2_surf->present_tail)
++      pthread_cond_wait(&dri2_surf->present_cond, &dri2_surf->present_mtx);
++   pthread_mutex_unlock(&dri2_surf->present_mtx);
++}
++
++static void
++droid_present_stop(struct dri2_egl_surface *dri2_surf)
++{
++   if (!dri2_surf->present_started)
++      return;
++   pthread_mutex_lock(&dri2_surf->present_mtx);
++   dri2_surf->present_quit = true;
++   pthread_cond_broadcast(&dri2_surf->present_cond);
++   pthread_mutex_unlock(&dri2_surf->present_mtx);
++   pthread_join(dri2_surf->present_thread, NULL);
++   dri2_surf->present_started = false;
++}
++
++/* On by default for radeonsi (only the Xclipse runs it on Android);
++ * MESA_XCLIPSE_ASYNC_PRESENT=0 or debug.mesa_xclipse_async_present 0 turns it off. */
++static bool
++droid_want_async_present(struct dri2_egl_display *dri2_dpy)
++{
++   if (!dri2_dpy->has_native_fence_fd || strcmp(dri2_dpy->driver_name, "radeonsi"))
++      return false;
++   const char *e = getenv("MESA_XCLIPSE_ASYNC_PRESENT");
++   char v[PROP_VALUE_MAX] = {0};
++   if (!(e && e[0]) && __system_property_get("debug.mesa_xclipse_async_present", v) > 0)
++      e = v;
++   return !(e && e[0] == '0');
++}
++
+ static EGLBoolean
+ droid_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
+ {
+@@ -170,6 +443,7 @@ droid_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
+        * the color_buffers
+        */
+       for (int i = 0; i < dri2_surf->color_buffers_count; i++) {
++         droid_drop_cached_image(dri2_surf, i);
+          dri2_surf->color_buffers[i].buffer = NULL;
+          dri2_surf->color_buffers[i].age = 0;
+       }
+@@ -196,15 +470,13 @@ droid_window_enqueue_buffer(_EGLDisplay *disp,
+     */
+    int fence_fd = dri2_surf->out_fence_fd;
+    dri2_surf->out_fence_fd = -1;
++   droid_present_probe(dri2_egl_display(disp), dri2_surf->buffer, fence_fd);
+    ANativeWindow_queueBuffer(dri2_surf->window, dri2_surf->buffer, fence_fd);
+ 
+    dri2_surf->buffer = NULL;
+    dri2_surf->back = NULL;
+ 
+-   if (dri2_surf->dri_image_back) {
+-      dri2_destroy_image(dri2_surf->dri_image_back);
+-      dri2_surf->dri_image_back = NULL;
+-   }
++   droid_release_back_image(dri2_surf);
+ 
+    return EGL_TRUE;
+ }
+@@ -240,6 +512,10 @@ droid_set_shared_buffer_mode(_EGLDisplay *disp, _EGLSurface *surf, bool mode)
+ 
+    _eglLog(_EGL_DEBUG, "%s: mode=%d", __func__, mode);
+ 
++   /* Shared-buffer mode presents through droid_display_shared_buffer: go synchronous. */
++   droid_present_drain(dri2_surf);
++   dri2_surf->async_present = false;
++
+    if (ANativeWindow_setSharedBufferMode(window, mode)) {
+       _eglLog(_EGL_WARNING,
+               "failed ANativeWindow_setSharedBufferMode"
+@@ -290,11 +566,31 @@ droid_create_surface(_EGLDisplay *disp, EGLint type, _EGLConfig *conf,
+                           native_window))
+       goto cleanup_surface;
+ 
++   if (type == EGL_WINDOW_BIT && droid_want_async_present(dri2_dpy)) {
++      /* The swap makes its own fence; the generic out-fence path stays off. */
++      dri2_surf->async_present = true;
++      dri2_surf->enable_out_fence = false;
++      pthread_mutex_init(&dri2_surf->present_mtx, NULL);
++      pthread_cond_init(&dri2_surf->present_cond, NULL);
++   }
++
+    if (type == EGL_WINDOW_BIT) {
+       int format;
+       int buffer_count;
+       int min_undequeued_buffers;
+ 
++      /* Android's libEGL connects the window as its producer before calling the driver. An app
++       * that loads this library directly (Minecraft launchers) has no such wrapper, and every
++       * dequeueBuffer then fails with "BufferQueue has no connected producer". Connect here;
++       * -EINVAL means someone already did. */
++      const int cr = droid_native_window_api_connect(window);
++      if (cr == 0) {
++         dri2_surf->window_connected = true;
++      } else if (cr != -EINVAL) {
++         _eglError(EGL_BAD_NATIVE_WINDOW, "droid_create_surface: api_connect");
++         goto cleanup_surface;
++      }
++
+       format = ANativeWindow_getFormat(window);
+       if (format < 0) {
+          _eglError(EGL_BAD_NATIVE_WINDOW, "droid_create_surface");
+@@ -338,6 +634,19 @@ droid_create_surface(_EGLDisplay *disp, EGLint type, _EGLConfig *conf,
+             ? GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN
+             : GRALLOC_USAGE_HW_RENDER;
+ 
++      /* Arm's gralloc (kbase Malis) hands a render buffer back AFBC-compressed in a layout no
++       * driver can read; MALI_GRALLOC_USAGE_NO_AFBC (private bit 29) and composer usage keep it
++       * linear on both the Exynos and the MediaTek allocator (see panvk_android.c). */
++      if (loader_fd_is_kbase(dri2_dpy->fd_render_gpu))
++         dri2_surf->gralloc_usage |= (1u << 29) | GRALLOC_USAGE_HW_COMPOSER;
++      /* Samsung gralloc gives a GPU+composer-only buffer a non-linear layout (a zero byte stride,
++       * dimensions padded to 64) that the composer decodes as such, while the drivers here import
++       * it as linear rows (the Samsung handle parser in u_gralloc_fallback), so the screen stays
++       * black. Any CPU usage bit makes gralloc allocate plain linear rows. radeonsi on Android
++       * only exists on Xclipse; zink gets the same buffers on any Samsung phone. */
++      if (droid_samsung_gralloc_needs_linear(dri2_dpy->driver_name))
++         dri2_surf->gralloc_usage |= GRALLOC_USAGE_SW_READ_RARELY | GRALLOC_USAGE_SW_WRITE_RARELY;
++
+       if (dri2_surf->base.ActiveRenderBuffer == EGL_SINGLE_BUFFER)
+          dri2_surf->gralloc_usage |= dri2_dpy->front_rendering_usage;
+ 
+@@ -365,6 +674,8 @@ droid_create_surface(_EGLDisplay *disp, EGLint type, _EGLConfig *conf,
+    return &dri2_surf->base;
+ 
+ cleanup_surface:
++   if (dri2_surf->window_connected)
++      droid_native_window_api_disconnect(window);
+    if (dri2_surf->color_buffers_count)
+       free(dri2_surf->color_buffers);
+    free(dri2_surf);
+@@ -393,18 +704,18 @@ droid_destroy_surface(_EGLDisplay *disp, _EGLSurface *surf)
+    struct dri2_egl_surface *dri2_surf = dri2_egl_surface(surf);
+ 
+    if (dri2_surf->base.Type == EGL_WINDOW_BIT) {
++      droid_present_stop(dri2_surf);
+       if (dri2_surf->buffer)
+          droid_window_cancel_buffer(dri2_surf);
+ 
++      if (dri2_surf->window_connected)
++         droid_native_window_api_disconnect(dri2_surf->window);
+       ANativeWindow_release(dri2_surf->window);
+    }
+ 
+-   if (dri2_surf->dri_image_back) {
+-      _eglLog(_EGL_DEBUG, "%s : %d : destroy dri_image_back", __func__,
+-              __LINE__);
+-      dri2_destroy_image(dri2_surf->dri_image_back);
+-      dri2_surf->dri_image_back = NULL;
+-   }
++   droid_release_back_image(dri2_surf);
++   for (int i = 0; i < dri2_surf->color_buffers_count; i++)
++      droid_drop_cached_image(dri2_surf, i);
+ 
+    if (dri2_surf->dri_image_front) {
+       _eglLog(_EGL_DEBUG, "%s : %d : destroy dri_image_front", __func__,
+@@ -429,6 +740,7 @@ droid_swap_interval(_EGLDisplay *disp, _EGLSurface *surf, EGLint interval)
+    struct dri2_egl_surface *dri2_surf = dri2_egl_surface(surf);
+    struct ANativeWindow *window = dri2_surf->window;
+ 
++   droid_present_drain(dri2_surf);
+    if (ANativeWindow_setSwapInterval(window, interval))
+       return EGL_FALSE;
+ 
+@@ -445,6 +757,12 @@ update_buffers(struct dri2_egl_surface *dri2_surf)
+    if (dri2_surf->base.Type != EGL_WINDOW_BIT)
+       return 0;
+ 
++   /* Windows can cap the dequeued-buffer count at one, so the previous frame has to be queued
++    * first. Apps dequeue at their first draw into the window (games: the final blit), so the
++    * present thread has had most of a frame to finish. */
++   if (!dri2_surf->buffer)
++      droid_present_drain(dri2_surf);
++
+    /* try to dequeue the next back buffer */
+    if (!dri2_surf->buffer && !droid_window_dequeue_buffer(dri2_surf)) {
+       _eglLog(_EGL_WARNING, "Could not dequeue buffer from native window");
+@@ -507,11 +825,24 @@ get_back_bo(struct dri2_egl_surface *dri2_surf)
+          return -1;
+       }
+ 
+-      dri2_surf->dri_image_back =
+-         droid_create_image_from_native_buffer(disp, dri2_surf->buffer, NULL);
+-      if (!dri2_surf->dri_image_back) {
+-         _eglLog(_EGL_WARNING, "failed to create DRI image from FD");
+-         return -1;
++      const uint64_t ino = droid_buffer_dmabuf_ino(dri2_surf->buffer);
++      if (dri2_surf->back && dri2_surf->back->dri_image && ino &&
++          dri2_surf->back->dmabuf_ino == ino) {
++         dri2_surf->dri_image_back = dri2_surf->back->dri_image;
++      } else {
++         if (dri2_surf->back)
++            droid_drop_cached_image(dri2_surf, dri2_surf->back - dri2_surf->color_buffers);
++
++         dri2_surf->dri_image_back =
++            droid_create_image_from_native_buffer(disp, dri2_surf->buffer, NULL);
++         if (!dri2_surf->dri_image_back) {
++            _eglLog(_EGL_WARNING, "failed to create DRI image from FD");
++            return -1;
++         }
++         if (dri2_surf->back && ino) {
++            dri2_surf->back->dri_image = dri2_surf->dri_image_back;
++            dri2_surf->back->dmabuf_ino = ino;
++         }
+       }
+ 
+       handle_in_fence_fd(dri2_surf, dri2_surf->dri_image_back);
+@@ -643,6 +974,27 @@ droid_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw,
+    if (dri2_surf->back)
+       dri2_surf->back->age = 1;
+ 
++   if (dri2_surf->async_present && !dri2_dpy->pure_swrast) {
++      /* One asynchronous flush for the frame and its fence; the present thread exports the fence
++       * and queues the buffer. */
++      _EGLContext *ctx = _eglGetCurrentContext();
++      void *fence = dri_flush_swap_with_fence(dri2_egl_context(ctx)->dri_context,
++                                              dri2_surf->dri_drawable,
++                                              __DRI2_FLUSH_DRAWABLE |
++                                                 __DRI2_FLUSH_INVALIDATE_ANCILLARY,
++                                              __DRI2_NOTHROTTLE_SWAPBUFFER);
++      if (dri2_surf->buffer) {
++         droid_present_push(dri2_surf, dri2_surf->buffer, fence);
++         dri2_surf->buffer = NULL;
++         dri2_surf->back = NULL;
++         droid_release_back_image(dri2_surf);
++      } else if (fence) {
++         dri_destroy_fence(dri2_dpy->dri_screen_render_gpu, fence);
++      }
++      dri_invalidate_drawable(dri2_surf->dri_drawable);
++      goto swapped;
++   }
++
+    dri2_flush_drawable_for_swapbuffers_flags(disp, draw,
+                                              __DRI2_NOTHROTTLE_SWAPBUFFER);
+ 
+@@ -663,6 +1015,7 @@ droid_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw,
+       dri_invalidate_drawable(dri2_surf->dri_drawable);
+    }
+ 
++swapped:
+    /* Update the shared buffer mode */
+    if (has_mutable_rb &&
+        draw->ActiveRenderBuffer != draw->RequestedRenderBuffer) {
+@@ -933,10 +1286,7 @@ droid_display_shared_buffer(struct dri_drawable *driDrawable, int fence_fd,
+       dri2_surf->buffer = NULL;
+       dri2_surf->back = NULL;
+ 
+-      if (dri2_surf->dri_image_back) {
+-         dri2_destroy_image(dri2_surf->dri_image_back);
+-         dri2_surf->dri_image_back = NULL;
+-      }
++      droid_release_back_image(dri2_surf);
+ 
+       dri_invalidate_drawable(dri2_surf->dri_drawable);
+       return;
+@@ -1157,6 +1507,19 @@ droid_open_device(_EGLDisplay *disp, bool swrast)
+       dev_list = _eglDeviceNext(dev_list);
+    }
+ 
++   /* No DRM device: an Arm Mali on the stock kbase kernel driver has /dev/mali0 instead, which
++    * gallium panfrost drives through its kbase backend. */
++   if (dri2_dpy->fd_render_gpu < 0 && !swrast && !disp->Options.Zink) {
++      const char *node = os_get_option("MESA_KBASE_NODE");
++      dri2_dpy->fd_render_gpu = loader_open_device(node ? node : "/dev/mali0");
++      _eglLog(_EGL_DEBUG, "android: kbase node %s: fd %d", node ? node : "/dev/mali0",
++              dri2_dpy->fd_render_gpu);
++      if (dri2_dpy->fd_render_gpu >= 0 && !droid_probe_device(disp, false)) {
++         close(dri2_dpy->fd_render_gpu);
++         dri2_dpy->fd_render_gpu = -1;
++      }
++   }
++
+    if (dri2_dpy->fd_render_gpu < 0) {
+       _eglLog(_EGL_WARNING, "Failed to open %s DRM device",
+               vendor_name ? "desired" : "any");
+@@ -1207,7 +1570,9 @@ dri2_initialize_android(_EGLDisplay *disp)
+ 
+    dri2_dpy->fd_display_gpu = dri2_dpy->fd_render_gpu;
+ 
+-   if (!dri2_dpy->pure_swrast && !dri2_setup_device(disp, false)) {
++   /* A kbase node has no DRM device behind it to describe; it gets the software EGLDevice. */
++   if (!dri2_dpy->pure_swrast &&
++       !dri2_setup_device(disp, loader_fd_is_kbase(dri2_dpy->fd_render_gpu))) {
+       err = "DRI2: failed to setup EGLDevice";
+       goto cleanup;
+    }
+diff --git a/src/egl/drivers/dri2/platform_android.h b/src/egl/drivers/dri2/platform_android.h
+index ea1c193b3..891f28530 100644
+--- a/src/egl/drivers/dri2/platform_android.h
++++ b/src/egl/drivers/dri2/platform_android.h
+@@ -116,4 +116,8 @@ ANativeWindow_query(const struct ANativeWindow *window,
+ }
+ #endif // ANDROID_API_LEVEL < 26
+ 
++/* platform_android_connect.c: connect/disconnect as the window's EGL producer. */
++int droid_native_window_api_connect(struct ANativeWindow *window);
++int droid_native_window_api_disconnect(struct ANativeWindow *window);
++
+ #endif /* EGL_ANDROID_INCLUDED */
+diff --git a/src/egl/drivers/dri2/platform_android_connect.c b/src/egl/drivers/dri2/platform_android_connect.c
+new file mode 100644
+index 000000000..69aab6ee9
+--- /dev/null
++++ b/src/egl/drivers/dri2/platform_android_connect.c
+@@ -0,0 +1,25 @@
++/*
++ * Copyright 2026 JimVulkan
++ * SPDX-License-Identifier: MIT
++ */
++
++/* Producer connect/disconnect for an ANativeWindow. Kept apart from platform_android.c because
++ * it needs the full struct ANativeWindow from <system/window.h>, which clashes with the
++ * <vndk/window.h> that file uses. */
++
++#include <system/window.h>
++
++int droid_native_window_api_connect(struct ANativeWindow *window);
++int droid_native_window_api_disconnect(struct ANativeWindow *window);
++
++int
++droid_native_window_api_connect(struct ANativeWindow *window)
++{
++   return native_window_api_connect(window, NATIVE_WINDOW_API_EGL);
++}
++
++int
++droid_native_window_api_disconnect(struct ANativeWindow *window)
++{
++   return native_window_api_disconnect(window, NATIVE_WINDOW_API_EGL);
++}
+diff --git a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
+index 540a36817..ce016510b 100644
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
+@@ -220,6 +220,59 @@ static const struct dri_loader_funcs kopper_loader_funcs = {
+    .kopper = &kopper_pbuffer_loader_extension,
+ };
+ 
++/* MESA_KBASE_NODE: bring up a screen on a node that is NOT a DRM device.
++ *
++ * The normal probe walks libdrm's device list, so it can only ever find /dev/dri/*. A Mali
++ * running ARM's kbase has no DRM node at all -- the GPU is /dev/mali0 -- and pan_kmod grew a
++ * kbase backend to talk to it, so gallium panfrost can drive that GPU once something hands it
++ * the fd. This does exactly that and nothing else: open the node, take the driver name the
++ * normal way (MESA_LOADER_DRIVER_OVERRIDE=panfrost is how you say it, since the fd will not
++ * answer a DRM version ioctl meaningfully), and create the screen.
++ *
++ * This exists to run panfrost GL against a Mali-G76 as a REFERENCE for panvk, whose IDVS path
++ * renders nothing on the same hardware. It is a diagnostic path, gated on an environment
++ * variable, and it does not touch the DRM probe below it. */
++static bool
++surfaceless_probe_kbase_node(_EGLDisplay *disp)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++   const char *node = getenv("MESA_KBASE_NODE");
++
++   if (!node)
++      return false;
++
++   dri2_dpy->fd_render_gpu = loader_open_device(node);
++   if (dri2_dpy->fd_render_gpu < 0) {
++      _eglLog(_EGL_WARNING, "surfaceless: cannot open %s", node);
++      return false;
++   }
++   dri2_dpy->fd_display_gpu = dri2_dpy->fd_render_gpu;
++
++   dri2_dpy->driver_name = loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
++   if (!dri2_dpy->driver_name) {
++      _eglLog(_EGL_WARNING,
++              "surfaceless: no driver for %s (set MESA_LOADER_DRIVER_OVERRIDE)", node);
++      close(dri2_dpy->fd_render_gpu);
++      dri2_dpy->fd_render_gpu = -1;
++      return false;
++   }
++
++   dri2_dpy->loader_extensions = image_loader_extensions;
++
++   if (!dri2_create_screen(disp)) {
++      _eglLog(_EGL_WARNING, "surfaceless: failed to create a %s screen on %s",
++              dri2_dpy->driver_name, node);
++      free(dri2_dpy->driver_name);
++      dri2_dpy->driver_name = NULL;
++      close(dri2_dpy->fd_render_gpu);
++      dri2_dpy->fd_render_gpu = -1;
++      return false;
++   }
++
++   _eglLog(_EGL_INFO, "surfaceless: %s screen up on %s", dri2_dpy->driver_name, node);
++   return true;
++}
++
+ static bool
+ surfaceless_probe_device(_EGLDisplay *disp, bool swrast, bool zink)
+ {
+@@ -228,6 +281,9 @@ surfaceless_probe_device(_EGLDisplay *disp, bool swrast, bool zink)
+    _EGLDevice *dev_list = _eglGlobal.DeviceList;
+    drmDevicePtr device;
+ 
++   if (!swrast && !zink && surfaceless_probe_kbase_node(disp))
++      return true;
++
+    while (dev_list) {
+       if (!_eglDeviceSupports(dev_list, _EGL_DEVICE_DRM))
+          goto next;
+diff --git a/src/egl/main/eglcurrent.h b/src/egl/main/eglcurrent.h
+index e0f6f7b6b..e76a9d788 100644
+--- a/src/egl/main/eglcurrent.h
++++ b/src/egl/main/eglcurrent.h
+@@ -66,8 +66,9 @@ struct _egl_thread_info {
+ static inline EGLBoolean
+ _eglIsApiValid(EGLenum api)
+ {
+-#if HAVE_OPENGL && !DETECT_OS_ANDROID
+-   /* OpenGL is not a valid/supported API on Android */
++   /* Upstream refuses desktop OpenGL on Android; this build is for apps that bring their own GL
++    * (Minecraft Java launchers load this libEGL_mesa.so directly), so allow it. */
++#if HAVE_OPENGL
+    if (api == EGL_OPENGL_API)
+       return true;
+ #endif
+diff --git a/src/egl/meson.build b/src/egl/meson.build
+index e0db3293f..eebabbd84 100644
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -121,7 +121,7 @@ if with_dri
+   endif
+   if with_platform_android
+     deps_for_egl += [dep_android, idep_u_gralloc]
+-    files_egl += files('drivers/dri2/platform_android.c')
++    files_egl += files('drivers/dri2/platform_android.c', 'drivers/dri2/platform_android_connect.c')
+   endif
+ elif with_platform_haiku
+   c_args_for_egl += [
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index cefb0616c..e59f506f7 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -24,6 +24,8 @@
+  *
+  **************************************************************************/
+ 
++#include "util/os_time.h"
++#include "util/u_xclipse_prof.h"
+ #include "util/u_threaded_context.h"
+ #include "util/u_cpu_detect.h"
+ #include "util/format/u_format.h"
+@@ -751,7 +753,10 @@ _tc_sync(struct threaded_context *tc, UNUSED const char *info, UNUSED const char
+ 
+    /* Only wait for queued calls... */
+    if (!util_queue_fence_is_signalled(&last->fence)) {
++      const int64_t t0 = u_xclipse_prof_active() ? os_time_get_nano() : 0;
+       util_queue_fence_wait(&last->fence);
++      if (t0)
++         u_xclipse_prof_wait(U_XCLIPSE_WAIT_TC_SYNC, os_time_get_nano() - t0);
+       synced = true;
+    }
+ 
+@@ -3716,7 +3721,7 @@ tc_texture_subdata(struct pipe_context *_pipe,
+       ended = tc_check_fb_access(tc, NULL, resource);
+ 
+    /* Small uploads can be enqueued, big uploads must sync. */
+-   if (size <= TC_MAX_SUBDATA_BYTES) {
++   if (size <= TC_MAX_TEXTURE_SUBDATA_BYTES) {
+       struct tc_texture_subdata *p =
+          tc_add_slot_based_call(tc, TC_CALL_texture_subdata, tc_texture_subdata, size);
+ 
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 5dac461cb..ab7c2c094 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -294,6 +294,11 @@ struct tc_unflushed_batch_token;
+  */
+ #define TC_MAX_SUBDATA_BYTES        320
+ 
++/* Texture uploads up to this size are copied into the batch instead of syncing the driver thread:
++ * a 32x32 RGBA8 sprite, the size of the per-tick animated-texture updates games do by the hundred.
++ * Well under a batch (TC_SLOTS_PER_BATCH * 8 bytes). */
++#define TC_MAX_TEXTURE_SUBDATA_BYTES 4096
++
+ enum tc_binding_type {
+    TC_BINDING_VERTEX_BUFFER,
+    TC_BINDING_STREAMOUT_BUFFER,
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_compute.c b/src/gallium/drivers/radeonsi/gfx/si_compute.c
+index 75f6eaf1d..b6f7cad12 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_compute.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_compute.c
+@@ -851,6 +851,9 @@ static void si_launch_grid(struct pipe_context *ctx, const struct pipe_grid_info
+    if (program->shader.compilation_failed)
+       return;
+ 
++   si_xprof_pass_boundary(sctx, true,
++                          info->indirect ? 0 : info->grid[0] * info->grid[1] * info->grid[2]);
++
+    si_check_dirty_buffers_textures(sctx);
+ 
+    if (sctx->is_gfx_queue) {
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c b/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c
+index 064a55cbc..30dba6f65 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_compute_blit.c
+@@ -744,7 +744,11 @@ bool si_compute_blit(struct si_context *sctx, const struct pipe_blit_info *info,
+                       /* Compressed and subsampled image blits can't fail because
+                        * the gfx (pixel shader) blit doesn't support them. */
+                       !((src_access | dst_access) & SI_IMAGE_ACCESS_BLOCK_FORMAT_AS_UINT) &&
+-                      !(sctx->screen->debug_flags & DBG(FORCE_COMPUTE_BLIT)),
++                      !(sctx->screen->debug_flags & DBG(FORCE_COMPUTE_BLIT)) &&
++                      /* Xclipse 920: compute copies beat the pixel-shader blit on this chip
++                       * (texture sub-uploads -29% CPU / -52% GPU, a full-screen copy -6%), and
++                       * skip u_blitter's state save/restore. Clears keep their own logic. */
++                      !(sctx->screen->info.gfx11_shader_core && !is_clear),
+    };
+ 
+    ac_cs_blit_description blit = {
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c b/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
+index 5c55f3149..7b7ecfe31 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
+@@ -13,8 +13,16 @@
+ #include "util/hex.h"
+ #include "util/u_cpu_detect.h"
+ #include "util/u_screen.h"
++#include "util/detect_os.h"
++#include "util/log.h"
++#include "util/u_xclipse_prof.h"
+ 
+ #include <sys/utsname.h>
++#if DETECT_OS_ANDROID
++#include <dlfcn.h>
++#include <sys/system_properties.h>
++#include <unistd.h>
++#endif
+ 
+ #if AMD_LLVM_AVAILABLE
+ #include <llvm-c/TargetMachine.h>
+@@ -76,6 +84,42 @@ parse_hex(char *out, const char *in, unsigned length)
+    }
+ }
+ 
++#if DETECT_OS_ANDROID
++/* Android disk shader cache on Samsung Xclipse. Upstream keeps it off on Android and apps have no
++ * HOME, so every launch recompiled every GLSL program and every shader variant. Directory: $TMPDIR
++ * (the app's cache dir on Android), else the directory this library was loaded from; /data/ only,
++ * because cache reads run on the compiling thread. MESA_SHADER_CACHE_DIR/DISABLE still win.
++ * Same policy as RADV on this chip. */
++static void si_xclipse_android_disk_cache(struct si_screen *sscreen)
++{
++   if (sscreen->info.pci_id != 0x73a0)
++      return;
++
++   char dir[512] = {0};
++   const char *how = "no writable app-private dir, cache stays off";
++   const char *t = getenv("TMPDIR");
++   if (t && !strncmp(t, "/data/", 6) && access(t, W_OK) == 0) {
++      snprintf(dir, sizeof(dir), "%s", t);
++      how = "TMPDIR";
++   } else {
++      Dl_info info;
++      if (dladdr((void *)si_xclipse_android_disk_cache, &info) && info.dli_fname &&
++          !strncmp(info.dli_fname, "/data/", 6)) {
++         snprintf(dir, sizeof(dir), "%s", info.dli_fname);
++         char *slash = strrchr(dir, '/');
++         if (slash)
++            *slash = '\0';
++         if (access(dir, W_OK) == 0)
++            how = "driver dir";
++         else
++            dir[0] = '\0';
++      }
++   }
++   disk_cache_set_default_dir(dir[0] ? dir : NULL);
++   mesa_logi("radeonsi: shader disk cache dir=%s (%s)", dir[0] ? dir : "NONE", how);
++}
++#endif
++
+ static void si_disk_cache_create(struct si_screen *sscreen)
+ {
+    /* Don't use the cache if shader dumping is enabled. */
+@@ -113,6 +157,9 @@ static void si_disk_cache_create(struct si_screen *sscreen)
+    _mesa_blake3_final(&ctx, blake3);
+    mesa_bytes_to_hex(cache_id, blake3, BLAKE3_KEY_LEN);
+ 
++#if DETECT_OS_ANDROID
++   si_xclipse_android_disk_cache(sscreen);
++#endif
+    sscreen->disk_shader_cache = disk_cache_create(ac_get_family_name(sscreen->info.family),
+                                                   cache_id, sscreen->info.address32_hi);
+ }
+@@ -418,7 +465,10 @@ static void si_init_shader_caps(struct si_screen *sscreen)
+       /* We need F16C for fast FP16 conversions in glUniform.
+        * It's supported since Intel Ivy Bridge and AMD Bulldozer.
+        */
+-      bool has_16bit_alu = sscreen->info.gfx_level >= GFX8 && util_get_cpu_caps()->has_f16c;
++      /* On aarch64 the conversions are done without F16C (slower, and only for 16-bit uniforms);
++       * the GPU side is what matters, and the Xclipse shader core has 16-bit ALUs. */
++      bool has_16bit_alu = sscreen->info.gfx_level >= GFX8 &&
++                           (util_get_cpu_caps()->has_f16c || sscreen->info.gfx11_shader_core);
+ 
+       caps->fp16 = has_16bit_alu;
+       caps->fp16_derivatives = has_16bit_alu;
+@@ -884,6 +934,24 @@ bool si_init_gfx_screen(struct si_screen *sscreen) {
+    sscreen->context_roll_log_filename = debug_get_option("AMD_ROLLS", NULL);
+    sscreen->shader_debug_flags = debug_get_flags_option("AMD_DEBUG", radeonsi_shader_debug_options, 0);
+ 
++   /* Xclipse: Wave32 pixel shaders by default. radeonsi keeps a GFX10.3 pixel shader with inputs
++    * on Wave64 because interpolation is slower in Wave32 there, and prefers Wave64 on GFX11 for the
++    * dual-issue VALU. Neither applies here: the shader core interpolates the GFX11 way (ALU
++    * instructions) and has no dual issue. With a Minecraft shader pack (heavy deferred PS at 96-168
++    * VGPRs) Wave32 went from ~10 to 15 fps. MESA_XCLIPSE_W32PS or debug.mesa_xclipse_w32ps 0 turns
++    * it off; AMD_DEBUG=w32ps/w64ps still win. */
++   if (sscreen->info.gfx11_shader_core &&
++       !(sscreen->shader_debug_flags & (DBG(W32_PS) | DBG(W64_PS)))) {
++      const char *w32 = getenv("MESA_XCLIPSE_W32PS");
++#if DETECT_OS_ANDROID
++      char prop[PROP_VALUE_MAX] = {0};
++      if (!(w32 && w32[0]) && __system_property_get("debug.mesa_xclipse_w32ps", prop) > 0)
++         w32 = prop;
++#endif
++      if (!(w32 && w32[0] == '0'))
++         sscreen->shader_debug_flags |= DBG(W32_PS);
++   }
++
+    if (sscreen->debug_flags & DBG(NO_DISPLAY_DCC)) {
+       sscreen->info.use_display_dcc_unaligned = false;
+       sscreen->info.use_display_dcc_with_retile_blit = false;
+@@ -913,6 +981,7 @@ bool si_init_gfx_screen(struct si_screen *sscreen) {
+ #endif
+ 
+    si_disk_cache_create(sscreen);
++   u_xclipse_prof_start();
+ 
+    if (sscreen->use_aco && !support_aco) {
+       mesa_loge("ACO does not support this chip yet");
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
+index b0b6d898c..089c25e31 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_abi.c
+@@ -59,7 +59,7 @@ static nir_def *build_attr_ring_desc(nir_builder *b, struct si_shader *shader,
+    unsigned stride = 16 * total_params;
+    uint32_t desc[4];
+ 
+-   ac_build_attr_ring_descriptor(sel->screen->info.gfx_level,
++   ac_build_attr_ring_descriptor(sel->screen->info.desc_gfx_level,
+                                  sel->screen->info.compiler_info.has_desc_resource_level,
+                                  (uint64_t)sel->screen->info.address32_hi << 32,
+                                  0xffffffff, stride, desc);
+@@ -80,7 +80,7 @@ static nir_def *build_tess_ring_desc(nir_builder *b, struct si_screen *screen,
+    nir_def *addr = ac_nir_load_arg(b, &args->ac, args->tes_offchip_addr);
+    uint32_t desc[4];
+ 
+-   ac_build_raw_buffer_descriptor(screen->info.gfx_level,
++   ac_build_raw_buffer_descriptor(screen->info.desc_gfx_level,
+                                   screen->info.compiler_info.has_desc_resource_level,
+                                   (uint64_t)screen->info.address32_hi << 32,
+                                   0xffffffff, desc);
+@@ -168,7 +168,7 @@ static bool build_gsvs_ring_desc(nir_builder *b, struct lower_abi_state *s)
+          };
+          uint32_t tmp_desc[4];
+ 
+-         ac_build_buffer_descriptor(sel->screen->info.gfx_level, &buffer_state, tmp_desc);
++         ac_build_buffer_descriptor(sel->screen->info.desc_gfx_level, &buffer_state, tmp_desc);
+ 
+          nir_def *desc[4];
+          desc[0] = nir_unpack_64_2x32_split_x(b, base_addr);
+@@ -205,7 +205,7 @@ static nir_def *build_task_ring_desc(nir_builder *b, struct lower_abi_state *s,
+    };
+ 
+    unsigned desc[4];
+-   ac_build_buffer_descriptor(screen->info.gfx_level, &ac_state, desc);
++   ac_build_buffer_descriptor(screen->info.desc_gfx_level, &ac_state, desc);
+ 
+    nir_def *addr = ac_nir_load_arg(b, &s->args->ac, s->args->task_ring_addr);
+    unsigned offset = payload ? info->payload_ring_offset : info->draw_ring_offset;
+@@ -235,7 +235,7 @@ static nir_def *build_mesh_scratch_ring_desc(nir_builder *b, struct lower_abi_st
+    };
+ 
+    unsigned desc[4];
+-   ac_build_buffer_descriptor(screen->info.gfx_level, &ac_state, desc);
++   ac_build_buffer_descriptor(screen->info.desc_gfx_level, &ac_state, desc);
+ 
+    nir_def *comp[] = {
+       ac_nir_load_arg(b, &s->args->ac, s->args->mesh_scratch_ring_addr),
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c
+index c9d04bd31..dbb44a137 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_nir_lower_resource.c
+@@ -43,7 +43,7 @@ static nir_def *load_ubo_desc_fast_path(nir_builder *b, nir_def *addr_lo,
+    };
+    uint32_t desc[4];
+ 
+-   ac_build_buffer_descriptor(sel->screen->info.gfx_level, &buffer_state, desc);
++   ac_build_buffer_descriptor(sel->screen->info.desc_gfx_level, &buffer_state, desc);
+ 
+    return nir_vec4(b, addr_lo, nir_imm_int(b, desc[1]), nir_imm_int(b, desc[2]),
+                    nir_imm_int(b, desc[3]));
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader.c b/src/gallium/drivers/radeonsi/gfx/si_shader.c
+index 8969699d1..438a882d2 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader.c
+@@ -1057,6 +1057,8 @@ static void si_postprocess_nir(struct si_nir_shader_ctx *ctx)
+       ac_nir_lower_ps_late_options late_options = {
+          .gfx_level = sel->screen->info.gfx_level,
+          .use_aco = nir->info.use_aco_amd,
++         /* Xclipse 920: packed colour exports the GFX11 way (a COMPR export is dropped). */
++         .gfx11_export_conventions = sel->screen->info.gfx11_shader_core,
+          .bc_optimize_for_persp = key->ps.part.prolog.bc_optimize_for_persp,
+          .bc_optimize_for_linear = key->ps.part.prolog.bc_optimize_for_linear,
+          .uses_discard = shader->info.uses_discard,
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
+index 8d7c762ec..826c1143e 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
+@@ -46,6 +46,14 @@ si_fill_aco_options(struct si_screen *screen, mesa_shader_stage stage,
+    options->family = screen->info.family;
+    options->gfx_level = screen->info.gfx_level;
+    options->address32_hi = screen->info.address32_hi;
++
++   /* Samsung Xclipse 920: GFX10_3 command processor and registers, GFX11 shader core. Only the ISA
++    * is GFX11; dual-issue VALU and s_delay_alu are RDNA3 hardware and must stay off (VOPD faults,
++    * s_delay_alu hangs divergent loops). Same as RADV on this chip. */
++   if (screen->info.gfx11_shader_core)
++      options->gfx_level = GFX11;
++   options->has_vopd = options->gfx_level >= GFX11 && !screen->info.gfx11_shader_core;
++   options->no_delay_alu = screen->info.gfx11_shader_core;
+ }
+ 
+ static void
+@@ -192,7 +200,8 @@ si_aco_resolve_symbols(struct si_shader *shader, uint32_t *code_for_write,
+       case aco_symbol_scratch_addr_hi:
+          value = S_008F04_BASE_ADDRESS_HI(scratch_va >> 32);
+ 
+-         if (sel->screen->info.gfx_level >= GFX11)
++         /* A buffer descriptor: follows the texture unit (desc_gfx_level), not gfx_level. */
++         if (sel->screen->info.desc_gfx_level >= GFX11)
+             value |= S_008F04_SWIZZLE_ENABLE_GFX11(1);
+          else
+             value |= S_008F04_SWIZZLE_ENABLE_GFX6(1);
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
+index 903fc4d47..6fa7f11b0 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
++++ b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
+@@ -1240,8 +1240,10 @@ static void gfx10_shader_ngg(struct si_screen *sscreen, struct si_shader *shader
+             oversub_pc_factor = 2;
+       }
+       oversub_pc_lines = late_alloc_wave64 ? (sscreen->info.pc_lines / 4) * oversub_pc_factor : 0;
+-      shader->ngg.ge_pc_alloc = S_030980_OVERSUB_EN(oversub_pc_lines > 0) |
+-                                S_030980_NUM_PC_LINES(oversub_pc_lines - 1);
++      /* Without oversubscription NUM_PC_LINES(0 - 1) would fill the field; write 0. */
++      shader->ngg.ge_pc_alloc = oversub_pc_lines ? S_030980_OVERSUB_EN(1) |
++                                                   S_030980_NUM_PC_LINES(oversub_pc_lines - 1)
++                                                 : 0;
+       shader->ngg.vgt_primitiveid_en |= S_028A84_PRIMITIVEID_EN(es_enable_prim_id);
+       shader->ngg.spi_shader_pgm_rsrc3_gs =
+          ac_apply_cu_en(S_00B21C_CU_EN(cu_mask) |
+@@ -3464,6 +3466,9 @@ static void si_bind_ps_shader(struct pipe_context *ctx, void *state)
+    if (old_sel == sel)
+       return;
+ 
++   /* Xclipse field profiler: a new pixel shader starts a new pass. */
++   si_xprof_pass_boundary(sctx, false, 0);
++
+    sctx->shader.ps.cso = sel;
+    sctx->shader.ps.current = (sel && sel->variants_count) ? sel->variants[0] : NULL;
+ 
+diff --git a/src/gallium/drivers/radeonsi/meson.build b/src/gallium/drivers/radeonsi/meson.build
+index 7177c60bb..deca35601 100644
+--- a/src/gallium/drivers/radeonsi/meson.build
++++ b/src/gallium/drivers/radeonsi/meson.build
+@@ -32,6 +32,7 @@ files_libradeonsi = files(
+   'si_debug.c',
+   'si_descriptors.c',
+   'si_fence.c',
++  'si_xclipse_prof.c',
+   'si_get.c',
+   'si_gfx_cs.c',
+   'si_gpu_load.c',
+diff --git a/src/gallium/drivers/radeonsi/si_build_pm4.h b/src/gallium/drivers/radeonsi/si_build_pm4.h
+index cea97afee..a8bcfbca1 100644
+--- a/src/gallium/drivers/radeonsi/si_build_pm4.h
++++ b/src/gallium/drivers/radeonsi/si_build_pm4.h
+@@ -44,7 +44,23 @@
+ #define radeon_set_reg_seq(reg, num, idx, prefix_name, packet, reset_filter_cam) do { \
+    assert((reg) >= prefix_name##_REG_OFFSET && (reg) < prefix_name##_REG_END); \
+    radeon_emit(PKT3(packet, num, 0) | PKT3_RESET_FILTER_CAM_S(reset_filter_cam)); \
+-   radeon_emit((((reg) - prefix_name##_REG_OFFSET) >> 2) | ((idx) << 28)); \
++   /* Xclipse 530: apply TITAN's register map, as ac_cmdbuf does (no-op elsewhere). */ \
++   ac_titan_check_run(prefix_name##_REG_OFFSET, ((reg) - prefix_name##_REG_OFFSET) >> 2, (num)); \
++   radeon_emit(ac_titan_remap_dw(prefix_name##_REG_OFFSET, ((reg) - prefix_name##_REG_OFFSET) >> 2) | \
++               ((idx) << 28)); \
++} while (0)
++
++/* A run of registers. On the Xclipse 530 a run the map does not keep contiguous goes out one
++ * register at a time. */
++#define radeon_set_reg_run(reg, num, values, prefix_name, packet) do { \
++   if (unlikely(ac_titan_run_split(prefix_name##_REG_OFFSET, \
++                                   ((reg) - prefix_name##_REG_OFFSET) >> 2, (num)))) { \
++      for (unsigned __k = 0; __k < (unsigned)(num); __k++) \
++         radeon_set_reg((reg) + __k * 4, 0, (values)[__k], prefix_name, packet); \
++   } else { \
++      radeon_set_reg_seq(reg, num, 0, prefix_name, packet, 0); \
++      radeon_emit_array(values, num); \
++   } \
+ } while (0)
+ 
+ #define radeon_set_reg(reg, idx, value, prefix_name, packet) do { \
+@@ -71,9 +87,8 @@
+                                       (reg_enum), (reg_enum) + 1, 0x3) || \
+        sctx->tracked_regs.reg_value[(reg_enum)] != __v1 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 1] != __v2) { \
+-      radeon_set_reg_seq(reg, 2, 0, prefix_name, packet, 0); \
+-      radeon_emit(__v1); \
+-      radeon_emit(__v2); \
++      { const uint32_t __vals[2] = {__v1, __v2}; \
++        radeon_set_reg_run(reg, 2, __vals, prefix_name, packet); } \
+       BITSET_SET_RANGE_INSIDE_WORD(sctx->tracked_regs.reg_saved_mask, \
+                                    (reg_enum), (reg_enum) + 1); \
+       sctx->tracked_regs.reg_value[(reg_enum)] = __v1; \
+@@ -90,10 +105,8 @@
+        sctx->tracked_regs.reg_value[(reg_enum)] != __v1 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 1] != __v2 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 2] != __v3) { \
+-      radeon_set_reg_seq(reg, 3, 0, prefix_name, packet, 0); \
+-      radeon_emit(__v1); \
+-      radeon_emit(__v2); \
+-      radeon_emit(__v3); \
++      { const uint32_t __vals[3] = {__v1, __v2, __v3}; \
++        radeon_set_reg_run(reg, 3, __vals, prefix_name, packet); } \
+       BITSET_SET_RANGE_INSIDE_WORD(sctx->tracked_regs.reg_saved_mask, \
+                                    (reg_enum), (reg_enum) + 2); \
+       sctx->tracked_regs.reg_value[(reg_enum)] = __v1; \
+@@ -112,11 +125,8 @@
+        sctx->tracked_regs.reg_value[(reg_enum) + 1] != __v2 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 2] != __v3 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 3] != __v4) { \
+-      radeon_set_reg_seq(reg, 4, 0, prefix_name, packet, 0); \
+-      radeon_emit(__v1); \
+-      radeon_emit(__v2); \
+-      radeon_emit(__v3); \
+-      radeon_emit(__v4); \
++      { const uint32_t __vals[4] = {__v1, __v2, __v3, __v4}; \
++        radeon_set_reg_run(reg, 4, __vals, prefix_name, packet); } \
+       BITSET_SET_RANGE_INSIDE_WORD(sctx->tracked_regs.reg_saved_mask, \
+                                    (reg_enum), (reg_enum) + 3); \
+       sctx->tracked_regs.reg_value[(reg_enum)] = __v1; \
+@@ -137,12 +147,8 @@
+        sctx->tracked_regs.reg_value[(reg_enum) + 2] != __v3 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 3] != __v4 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 4] != __v5) { \
+-      radeon_set_reg_seq(reg, 5, 0, prefix_name, packet, 0); \
+-      radeon_emit(__v1); \
+-      radeon_emit(__v2); \
+-      radeon_emit(__v3); \
+-      radeon_emit(__v4); \
+-      radeon_emit(__v5); \
++      { const uint32_t __vals[5] = {__v1, __v2, __v3, __v4, __v5}; \
++        radeon_set_reg_run(reg, 5, __vals, prefix_name, packet); } \
+       BITSET_SET_RANGE_INSIDE_WORD(sctx->tracked_regs.reg_saved_mask, \
+                                    (reg_enum), (reg_enum) + 4); \
+       sctx->tracked_regs.reg_value[(reg_enum)] = __v1; \
+@@ -165,13 +171,8 @@
+        sctx->tracked_regs.reg_value[(reg_enum) + 3] != __v4 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 4] != __v5 || \
+        sctx->tracked_regs.reg_value[(reg_enum) + 5] != __v6) { \
+-      radeon_set_reg_seq(reg, 6, 0, prefix_name, packet, 0); \
+-      radeon_emit(__v1); \
+-      radeon_emit(__v2); \
+-      radeon_emit(__v3); \
+-      radeon_emit(__v4); \
+-      radeon_emit(__v5); \
+-      radeon_emit(__v6); \
++      { const uint32_t __vals[6] = {__v1, __v2, __v3, __v4, __v5, __v6}; \
++        radeon_set_reg_run(reg, 6, __vals, prefix_name, packet); } \
+       BITSET_SET_RANGE_INSIDE_WORD(sctx->tracked_regs.reg_saved_mask, \
+                                    (reg_enum), (reg_enum) + 5); \
+       sctx->tracked_regs.reg_value[(reg_enum)] = __v1; \
+@@ -185,8 +186,7 @@
+ 
+ #define radeon_opt_set_regn(reg, values, saved_values, num, prefix_name, packet) do { \
+    if (memcmp(values, saved_values, sizeof(uint32_t) * (num))) { \
+-      radeon_set_reg_seq(reg, num, 0, prefix_name, packet, 0); \
+-      radeon_emit_array(values, num); \
++      radeon_set_reg_run(reg, num, values, prefix_name, packet); \
+       memcpy(saved_values, values, sizeof(uint32_t) * (num)); \
+    } \
+ } while (0)
+@@ -233,8 +233,12 @@
+ #define radeon_set_sh_reg(reg, value) \
+    ac_cmdbuf_set_sh_reg(reg, value)
+ 
+-#define radeon_opt_set_sh_reg(reg, reg_enum, value) \
+-   radeon_opt_set_reg(reg, reg_enum, 0, value, SI_SH, PKT3_SET_SH_REG)
++/* On the Xclipse 530 the two GS CU-mask registers are not written, as in RADV (the vendor never
++ * writes them either; see ac_titan_sh_suppressed()). */
++#define radeon_opt_set_sh_reg(reg, reg_enum, value) do { \
++   if (!ac_titan_sh_suppressed(reg)) \
++      radeon_opt_set_reg(reg, reg_enum, 0, value, SI_SH, PKT3_SET_SH_REG); \
++} while (0)
+ 
+ #define radeon_opt_set_sh_reg2(reg, reg_enum, v1, v2) \
+    radeon_opt_set_reg2(reg, reg_enum, v1, v2, SI_SH, PKT3_SET_SH_REG)
+diff --git a/src/gallium/drivers/radeonsi/si_clear.c b/src/gallium/drivers/radeonsi/si_clear.c
+index 7ae6f8b1a..235e24e35 100644
+--- a/src/gallium/drivers/radeonsi/si_clear.c
++++ b/src/gallium/drivers/radeonsi/si_clear.c
+@@ -618,8 +618,9 @@ static void si_fast_clear(struct si_context *sctx, unsigned *buffers,
+             fmask_decompress_needed = true;
+          }
+       } else {
+-         /* No CMASK on GFX11. */
+-         if (sctx->gfx_level >= GFX11)
++         /* No CMASK on GFX11. Nor on Xclipse 920: its GFX11 texture unit can't read CMASK fast
++          * clears, so fast-cleared targets would sample black and drop colour writes. */
++         if (sctx->gfx_level >= GFX11 || sctx->screen->info.gfx11_shader_core)
+             continue;
+ 
+          if (level > 0)
+diff --git a/src/gallium/drivers/radeonsi/si_context.c b/src/gallium/drivers/radeonsi/si_context.c
+index bf17b063c..6b3d301f7 100644
+--- a/src/gallium/drivers/radeonsi/si_context.c
++++ b/src/gallium/drivers/radeonsi/si_context.c
+@@ -20,6 +20,7 @@ static void si_destroy_context(struct pipe_context *context)
+ {
+    struct si_context *sctx = (struct si_context *)context;
+ 
++   si_xprof_destroy(sctx);
+    si_fini_gfx_context(sctx);
+    si_fini_mm_context(sctx);
+ 
+diff --git a/src/gallium/drivers/radeonsi/si_descriptors.c b/src/gallium/drivers/radeonsi/si_descriptors.c
+index 5b0534fdb..c55467273 100644
+--- a/src/gallium/drivers/radeonsi/si_descriptors.c
++++ b/src/gallium/drivers/radeonsi/si_descriptors.c
+@@ -1001,7 +1001,7 @@ static void si_init_buffer_resources(struct si_context *sctx,
+    for (unsigned i = 0; i < num_buffers; i++) {
+       uint32_t *desc = descs->list + i * 4;
+ 
+-      ac_set_buf_desc_word3(sctx->gfx_level, &buffer_state, &desc[3]);
++      ac_set_buf_desc_word3(sctx->screen->info.desc_gfx_level, &buffer_state, &desc[3]);
+    }
+ }
+ 
+@@ -1448,7 +1448,7 @@ void si_set_ring_buffer(struct si_context *sctx, uint slot, struct pipe_resource
+          .add_tid = add_tid,
+       };
+ 
+-      ac_build_buffer_descriptor(sctx->gfx_level, &buffer_state, desc);
++      ac_build_buffer_descriptor(sctx->screen->info.desc_gfx_level, &buffer_state, desc);
+ 
+       pipe_resource_reference(&buffers->buffers[slot], buffer);
+       radeon_add_to_buffer_list(sctx, &sctx->gfx_cs, si_resource(buffer),
+diff --git a/src/gallium/drivers/radeonsi/si_fence.c b/src/gallium/drivers/radeonsi/si_fence.c
+index ce8fefad4..bb99685bc 100644
+--- a/src/gallium/drivers/radeonsi/si_fence.c
++++ b/src/gallium/drivers/radeonsi/si_fence.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/u_xclipse_prof.h"
+ #include "si_pipe.h"
+ #include "gfx/si_gfx.h"
+ #include "ac_cmdbuf_cp.h"
+@@ -239,14 +240,44 @@ static void si_fine_fence_set(struct si_context *ctx, struct si_fine_fence *fine
+    }
+ }
+ 
++static bool si_fence_finish_impl(struct pipe_screen *screen, struct pipe_context *ctx,
++                                 struct pipe_fence_handle *fence, uint64_t timeout);
++
++/* Xclipse field profiler: time client fence waits (glClientWaitSync, glFinish). */
+ static bool si_fence_finish(struct pipe_screen *screen, struct pipe_context *ctx,
+                             struct pipe_fence_handle *fence, uint64_t timeout)
++{
++   if (likely(!u_xclipse_prof_active()) || !timeout)
++      return si_fence_finish_impl(screen, ctx, fence, timeout);
++   const int64_t t0 = os_time_get_nano();
++   const bool r = si_fence_finish_impl(screen, ctx, fence, timeout);
++   u_xclipse_prof_wait(U_XCLIPSE_WAIT_CLIENT_FENCE, os_time_get_nano() - t0);
++   return r;
++}
++
++static bool si_fence_finish_impl(struct pipe_screen *screen, struct pipe_context *ctx,
++                                 struct pipe_fence_handle *fence, uint64_t timeout)
+ {
+    struct radeon_winsys *rws = ((struct si_screen *)screen)->ws;
+    struct si_fence *sfence = (struct si_fence *)fence;
+    struct si_context *sctx;
+    int64_t abs_timeout = os_time_get_absolute_timeout(timeout);
+ 
++   /* Fast paths that don't drain the driver thread (unwrap_sync below does): games poll their
++    * frame fences every frame, and most polls find the fence either done or not yet submitted.
++    * - Done: the driver thread already processed the flush (ready) and the submission retired.
++    * - Not yet processed and not waiting: flush the fence's batch asynchronously and report busy,
++    *   which is what the slow path ends up doing for this case. */
++   if (util_queue_fence_is_signalled(&sfence->ready)) {
++      if (!sfence->gfx || (sfence->fine.buf && si_fine_fence_signaled(rws, &sfence->fine)) ||
++          rws->fence_wait(rws, sfence->gfx, 0))
++         return true;
++   } else if (!timeout) {
++      if (sfence->tc_token && ctx)
++         threaded_context_flush(ctx, sfence->tc_token, true);
++      return false;
++   }
++
+    ctx = threaded_context_unwrap_sync(ctx);
+    sctx = (struct si_context *)(ctx ? ctx : NULL);
+ 
+@@ -434,8 +465,11 @@ static void si_flush_all_queues(struct pipe_context *ctx,
+       si_flush_implicit_resources(sctx);
+    }
+ 
+-   if (flags & PIPE_FLUSH_END_OF_FRAME)
++   if (flags & PIPE_FLUSH_END_OF_FRAME) {
+       rflags |= PIPE_FLUSH_END_OF_FRAME;
++      u_xclipse_prof_frame();
++      sctx->xprof_frame++;
++   }
+ 
+    if (flags & (PIPE_FLUSH_TOP_OF_PIPE | PIPE_FLUSH_BOTTOM_OF_PIPE)) {
+       assert(flags & PIPE_FLUSH_DEFERRED);
+diff --git a/src/gallium/drivers/radeonsi/si_get.c b/src/gallium/drivers/radeonsi/si_get.c
+index 8b1364a89..4a880953c 100644
+--- a/src/gallium/drivers/radeonsi/si_get.c
++++ b/src/gallium/drivers/radeonsi/si_get.c
+@@ -87,7 +87,7 @@ void si_init_renderer_string(struct si_screen *sscreen)
+ {
+    char first_name[256], second_name[32] = {}, kernel_version[128] = {};
+    struct utsname uname_data;
+-   const char *name = ac_get_family_name(sscreen->info.family);
++   const char *name = ac_get_gpu_display_name(&sscreen->info);
+ 
+    snprintf(first_name, sizeof(first_name), "%s", sscreen->info.marketing_name);
+    memset(second_name, 0, sizeof(second_name));
+@@ -166,7 +166,9 @@ void si_init_screen_caps(struct si_screen *sscreen)
+       : PIPE_DEVICE_TYPE_INTEGRATED_GPU;
+    caps->vendor_id = ATI_VENDOR_ID;
+    caps->device_id = sscreen->info.pci_id;
+-   caps->video_memory = sscreen->info.vram_size_kb >> 10;
++   /* Xclipse has no VRAM (vram_size 0); report the GTT that backs everything instead of 0 MB. */
++   caps->video_memory = (sscreen->info.vram_size_kb ? sscreen->info.vram_size_kb
++                                                    : sscreen->info.gart_size_kb) >> 10;
+    caps->pci_group = sscreen->info.pci.domain;
+    caps->pci_bus = sscreen->info.pci.bus;
+    caps->pci_device = sscreen->info.pci.dev;
+diff --git a/src/gallium/drivers/radeonsi/si_gfx_cs.c b/src/gallium/drivers/radeonsi/si_gfx_cs.c
+index 2b26bfafb..1a520d6b1 100644
+--- a/src/gallium/drivers/radeonsi/si_gfx_cs.c
++++ b/src/gallium/drivers/radeonsi/si_gfx_cs.c
+@@ -202,6 +202,8 @@ void si_flush_gfx_cs(struct si_context *ctx, unsigned flags, struct pipe_fence_h
+    if (unlikely(ctx->sqtt.data))
+       si_sqtt_describe_flush(ctx);
+ 
++   si_xprof_end_cs(ctx);
++
+    /* Flush the CS. */
+    ws->cs_flush(cs, flags, &ctx->last_gfx_fence);
+ 
+@@ -473,8 +475,10 @@ void si_begin_new_gfx_cs(struct si_context *ctx, bool first_cs)
+    if (ctx->queued.named.ps)
+       ctx->prefetch_L2_mask |= SI_PREFETCH_PS;
+ 
+-   /* CLEAR_STATE disables all colorbuffers, so only enable bound ones. */
+-   bool has_clear_state = ctx->screen->info.has_clear_state;
++   /* CLEAR_STATE disables all colorbuffers, so only enable bound ones.
++    * The Xclipse 530's preamble has no CLEAR_STATE (see gfx10_init_gfx_preamble_state), so nothing
++    * can be assumed about register values when a command buffer starts. */
++   bool has_clear_state = ctx->screen->info.has_clear_state && !ac_titan_regmap_active;
+    if (has_clear_state) {
+       ctx->framebuffer.dirty_cbufs =
+             BITFIELD_MASK(ctx->framebuffer.state.nr_cbufs);
+@@ -534,7 +538,7 @@ void si_begin_new_gfx_cs(struct si_context *ctx, bool first_cs)
+       si_mark_atom_dirty(ctx, &ctx->atoms.s.vgt_pipeline_state);
+       si_mark_atom_dirty(ctx, &ctx->atoms.s.tess_io_layout);
+ 
+-      ac_init_tracked_regs(&ctx->tracked_regs, &ctx->screen->info, true);
++      ac_init_tracked_regs(&ctx->tracked_regs, &ctx->screen->info, has_clear_state);
+    }
+ 
+    /* Invalidate various draw states so that they are emitted before
+@@ -568,6 +572,8 @@ void si_begin_new_gfx_cs(struct si_context *ctx, bool first_cs)
+    if (!list_is_empty(&ctx->active_queries))
+       si_resume_queries(ctx);
+ 
++   si_xprof_begin_cs(ctx);
++
+    assert(!ctx->gfx_cs.prev_dw);
+    ctx->initial_gfx_cs_size = ctx->gfx_cs.current.cdw;
+ 
+diff --git a/src/gallium/drivers/radeonsi/si_pipe.c b/src/gallium/drivers/radeonsi/si_pipe.c
+index 04207e1e6..3ed2c672b 100644
+--- a/src/gallium/drivers/radeonsi/si_pipe.c
++++ b/src/gallium/drivers/radeonsi/si_pipe.c
+@@ -27,6 +27,10 @@
+ 
+ #include <xf86drm.h>
+ 
++#if DETECT_OS_ANDROID
++#include <sys/system_properties.h>
++#endif
++
+ static const struct debug_named_value radeonsi_debug_options[] = {
+    /* Information logging options: */
+    {"info", DBG(INFO), "Print driver information"},
+@@ -220,6 +224,29 @@ static struct pipe_screen *radeonsi_screen_create_impl(struct radeon_winsys *ws,
+ 
+    sscreen->debug_flags = debug_flags;
+ 
++   /* Samsung Xclipse 920: GFX10_3 registers, GFX11 shader core and texture unit. Where the two
++    * disagree, run it the way RADV does on this chip:
++    *   - no FMASK: MSAA the GFX11 way (ac_surface also drops MSAA CMASK)
++    *   - no NGG culling: back-to-back culling draws hang without a VGT_FLUSH between them
++    */
++   if (sscreen->info.gfx11_shader_core) {
++      sscreen->debug_flags |= DBG(NO_FMASK) | DBG(NO_NGG_CULLING);
++      /* DCC: on by default on both chips, as in RADV. The 530 went 30 -> 46 fps in Minecraft. On
++       * the 920, render targets sampled back (glprobe rtt: 1280x720 RGBA8/RGBA16F/R11G11B10F/RGB10A2,
++       * fast clear, draw, upload, generated mips) read the same with DCC as without, and Minecraft
++       * with a shader pack ran smoother. MESA_XCLIPSE_DCC or debug.mesa_xclipse_dcc: 0 turns it off,
++       * 1 on. */
++      const char *dcc = getenv("MESA_XCLIPSE_DCC");
++#if DETECT_OS_ANDROID
++      char prop[PROP_VALUE_MAX] = {0};
++      if (!(dcc && dcc[0]) && __system_property_get("debug.mesa_xclipse_dcc", prop) > 0)
++         dcc = prop;
++#endif
++      const bool use_dcc = dcc && dcc[0] ? dcc[0] == '1' : true;
++      if (!use_dcc)
++         sscreen->debug_flags |= DBG(NO_DCC);
++   }
++
+    if ((sscreen->debug_flags & DBG(TMZ)) &&
+        !sscreen->info.has_tmz_support) {
+       fprintf(stderr, "radeonsi: requesting TMZ features but TMZ is not supported\n");
+diff --git a/src/gallium/drivers/radeonsi/si_pipe.h b/src/gallium/drivers/radeonsi/si_pipe.h
+index f0deae104..b5499918b 100644
+--- a/src/gallium/drivers/radeonsi/si_pipe.h
++++ b/src/gallium/drivers/radeonsi/si_pipe.h
+@@ -1058,6 +1058,15 @@ struct si_context {
+    struct pipe_resource *gsvs_ring;
+    union pipe_color_union *border_color_table; /* in CPU memory, any endian */
+    struct si_resource *border_color_buffer;
++   /* Xclipse field profiler: IB start/end GPU timestamps (si_xclipse_prof.c). */
++   struct si_resource *xprof_ts;
++   uint64_t *xprof_ts_map;
++   unsigned xprof_ts_next, xprof_slot;
++   bool xprof_slot_open;
++   struct si_resource *xprof_pass_ts;
++   uint64_t *xprof_pass_map;
++   struct si_xprof_pass *xprof_pass_meta;
++   unsigned xprof_pass_n, xprof_pass_draws0, xprof_frame;
+    union pipe_color_union *border_color_map; /* in VRAM (slow access), little endian */
+    unsigned border_color_count;
+    unsigned num_vs_blit_sgprs;
+@@ -2170,6 +2179,12 @@ si_emit_all_states(struct si_context *sctx, uint64_t skip_atom_mask)
+ #define PRINT_ERR(fmt, args...)                                                                    \
+    mesa_loge("%s:%d %s - " fmt, __FILE__, __LINE__, __func__, ##args)
+ 
++/* si_xclipse_prof.c */
++void si_xprof_begin_cs(struct si_context *ctx);
++void si_xprof_end_cs(struct si_context *ctx);
++void si_xprof_pass_boundary(struct si_context *ctx, bool compute, unsigned groups);
++void si_xprof_destroy(struct si_context *ctx);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/gallium/drivers/radeonsi/si_query.c b/src/gallium/drivers/radeonsi/si_query.c
+index 5405388c0..6d53958c2 100644
+--- a/src/gallium/drivers/radeonsi/si_query.c
++++ b/src/gallium/drivers/radeonsi/si_query.c
+@@ -800,7 +800,8 @@ static void si_query_hw_do_emit_start(struct si_context *sctx, struct si_query_h
+          radeon_emit(PKT3(PKT3_EVENT_WRITE_ZPASS, 1, 0));
+       } else {
+          radeon_emit(PKT3(PKT3_EVENT_WRITE, 2, 0));
+-         if (sctx->gfx_level >= GFX11)
++         /* Xclipse 920: the DB ignores ZPASS_DONE; it counts the GFX11 way. */
++         if (sctx->gfx_level >= GFX11 || sctx->screen->info.gfx11_shader_core)
+             radeon_emit(EVENT_TYPE(V_028A90_PIXEL_PIPE_STAT_DUMP) | EVENT_INDEX(1));
+          else
+             radeon_emit(EVENT_TYPE(V_028A90_ZPASS_DONE) | EVENT_INDEX(1));
+@@ -949,7 +950,8 @@ static void si_query_hw_do_emit_stop(struct si_context *sctx, struct si_query_hw
+          radeon_emit(PKT3(PKT3_EVENT_WRITE_ZPASS, 1, 0));
+       } else {
+          radeon_emit(PKT3(PKT3_EVENT_WRITE, 2, 0));
+-         if (sctx->gfx_level >= GFX11)
++         /* Xclipse 920: the DB ignores ZPASS_DONE; it counts the GFX11 way. */
++         if (sctx->gfx_level >= GFX11 || sctx->screen->info.gfx11_shader_core)
+             radeon_emit(EVENT_TYPE(V_028A90_PIXEL_PIPE_STAT_DUMP) | EVENT_INDEX(1));
+          else
+             radeon_emit(EVENT_TYPE(V_028A90_ZPASS_DONE) | EVENT_INDEX(1));
+diff --git a/src/gallium/drivers/radeonsi/si_state.c b/src/gallium/drivers/radeonsi/si_state.c
+index dc932c167..76a961afb 100644
+--- a/src/gallium/drivers/radeonsi/si_state.c
++++ b/src/gallium/drivers/radeonsi/si_state.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "si_build_pm4.h"
++#include "ac_xclipse_ctxinit.h"
+ #include "si_query.h"
+ #include "gfx/si_gfx.h"
+ #include "gfx/si_shader_internal.h"
+@@ -114,8 +115,10 @@ static void si_emit_cb_render_state(struct si_context *sctx, unsigned index)
+ 
+       /* If there are no color outputs, the first color export is
+        * always enabled as 32_R, so also set this to enable RB+.
++       *
++       * Not on Xclipse 920, where a zero downconvert is legitimate (as in RADV).
+        */
+-      if (!sx_ps_downconvert)
++      if (!sx_ps_downconvert && !sctx->screen->info.gfx11_shader_core)
+          sx_ps_downconvert = V_028754_SX_RT_EXPORT_32_R;
+    }
+ 
+@@ -531,8 +534,11 @@ static void *si_create_blend_state_mode(struct pipe_context *ctx,
+    if (sctx->screen->info.rbplus_allowed) {
+       /* Disable RB+ blend optimizations for dual source blending.
+        * Vulkan does this.
++       *
++       * Xclipse 920: always. The optimisation hints make its CB skip real destination reads, so
++       * colour writes never land. RB+ itself stays on.
+        */
+-      if (blend->dual_src_blend) {
++      if (blend->dual_src_blend || sctx->screen->info.gfx11_shader_core) {
+          for (int i = 0; i < num_shader_outputs; i++) {
+             sx_mrt_blend_opt[i] = S_028760_COLOR_COMB_FCN(V_028760_OPT_COMB_NONE) |
+                                   S_028760_ALPHA_COMB_FCN(V_028760_OPT_COMB_NONE);
+@@ -1789,8 +1795,9 @@ static void si_emit_db_render_state(struct si_context *sctx, unsigned index)
+          db_count_control |= S_028004_DISABLE_CONSERVATIVE_ZPASS_COUNTS(1);
+    }
+ 
+-   /* This should always be set on GFX11. */
+-   if (sctx->gfx_level >= GFX11)
++   /* This should always be set on GFX11, and on Xclipse 920, whose pixel pipe counts the GFX11
++    * way. */
++   if (sctx->gfx_level >= GFX11 || sctx->screen->info.gfx11_shader_core)
+       db_count_control |= S_028004_DISABLE_CONSERVATIVE_ZPASS_COUNTS(1);
+ 
+    db_shader_control |= sctx->ps_db_shader_control;
+@@ -2044,8 +2051,15 @@ static bool si_is_sampler_format_supported(struct pipe_screen *screen, enum pipe
+        desc->channel[0].size == 64)
+       return false;
+ 
++   /* Xclipse 920: the texture unit decodes BC1-BC3 only. Without BC4-BC7 here, st/mesa decodes
++    * RGTC/LATC/BPTC on upload. */
++   if (sscreen->info.gfx11_shader_core &&
++       (desc->layout == UTIL_FORMAT_LAYOUT_RGTC || desc->layout == UTIL_FORMAT_LAYOUT_BPTC))
++      return false;
++
+    if (sscreen->info.gfx_level >= GFX10) {
+-      const struct gfx10_format *fmt = &ac_get_gfx10_format_table(sscreen->info.gfx_level)[format];
++      const struct gfx10_format *fmt =
++         &ac_get_gfx10_format_table(sscreen->info.desc_gfx_level)[format];
+       if (!fmt->img_format || fmt->buffers_only)
+          return false;
+       return true;
+@@ -2153,8 +2167,9 @@ static unsigned si_is_vertex_format_supported(struct pipe_screen *screen, enum p
+    }
+ 
+    if (sscreen->info.gfx_level >= GFX10) {
+-      const struct gfx10_format *fmt = &ac_get_gfx10_format_table(sscreen->info.gfx_level)[format];
+-      unsigned first_image_only_format = sscreen->info.gfx_level >= GFX11 ? 64 : 128;
++      const struct gfx10_format *fmt =
++         &ac_get_gfx10_format_table(sscreen->info.desc_gfx_level)[format];
++      unsigned first_image_only_format = sscreen->info.desc_gfx_level >= GFX11 ? 64 : 128;
+ 
+       if (!fmt->img_format || fmt->img_format >= first_image_only_format)
+          return 0;
+@@ -2246,6 +2261,14 @@ bool si_is_format_supported(struct pipe_screen *screen, enum pipe_format format,
+       }
+    }
+ 
++   /* Xclipse 920: ASTC LDR and ETC2/EAC decode in the texture unit, for sampling only (3D
++    * textures too: sliced ASTC, one 2D block layer per slice). */
++   if (ac_xclipse_native_texture_format(&sscreen->info, format)) {
++      if (target != PIPE_BUFFER && sample_count <= 1)
++         retval |= usage & PIPE_BIND_SAMPLER_VIEW;
++      return retval == usage;
++   }
++
+    if (usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE)) {
+       if (target == PIPE_BUFFER) {
+          retval |= si_is_vertex_format_supported(
+@@ -2476,6 +2499,8 @@ static void si_set_framebuffer_state(struct pipe_context *ctx,
+    bool old_gfx12_has_hiz = sctx->framebuffer.gfx12_has_hiz;
+    int i;
+ 
++   si_xprof_pass_boundary(sctx, false, 0);
++
+    /* Reject zero-sized framebuffers due to a hw bug on GFX6 that occurs
+     * when PA_SU_HARDWARE_SCREEN_OFFSET != 0 and any_scissor.BR_X/Y <= 0.
+     * We could implement the full workaround here, but it's a useless case.
+@@ -2776,6 +2801,25 @@ static void gfx6_emit_framebuffer_state(struct si_context *sctx, unsigned index)
+          radeon_set_context_reg(R_028EA0_CB_COLOR0_DCC_BASE_EXT + i * 4, cb_surf.cb_dcc_base >> 32);
+          radeon_set_context_reg(R_028EC0_CB_COLOR0_ATTRIB2 + i * 4, cb_surf.cb_color_attrib2);
+          radeon_set_context_reg(R_028EE0_CB_COLOR0_ATTRIB3 + i * 4, cb_surf.cb_color_attrib3);
++      } else if (ac_titan_regmap_active) {
++         /* Xclipse 530 (TITAN): the per-MRT block is 9 dwords and CB_COLORi_INFO lives in its own
++          * array, so GFX10's run would land on the wrong registers. Each one goes out on its own
++          * through the map. */
++         radeon_set_context_reg(R_028C60_CB_COLOR0_BASE + i * 0x3C, cb_surf.cb_color_base);
++         radeon_set_context_reg(R_028C6C_CB_COLOR0_VIEW + i * 0x3C, cb_surf.cb_color_view);
++         radeon_set_context_reg(R_028C70_CB_COLOR0_INFO + i * 0x3C, cb_surf.cb_color_info);
++         radeon_set_context_reg(R_028C74_CB_COLOR0_ATTRIB + i * 0x3C, cb_surf.cb_color_attrib);
++         if (mutable_cb_state.dcc_enabled) {
++            radeon_set_context_reg(R_028C78_CB_COLOR0_DCC_CONTROL + i * 0x3C, cb_surf.cb_dcc_control);
++            radeon_set_context_reg(R_028C94_CB_COLOR0_DCC_BASE + i * 0x3C, cb_surf.cb_dcc_base);
++            radeon_set_context_reg(R_028EA0_CB_COLOR0_DCC_BASE_EXT + i * 4, cb_surf.cb_dcc_base >> 32);
++            /* The colour a DCC fast clear stands for. */
++            radeon_set_context_reg(R_028C8C_CB_COLOR0_CLEAR_WORD0 + i * 0x3C, tex->color_clear_value[0]);
++            radeon_set_context_reg(R_028C90_CB_COLOR0_CLEAR_WORD1 + i * 0x3C, tex->color_clear_value[1]);
++         }
++         radeon_set_context_reg(R_028E40_CB_COLOR0_BASE_EXT + i * 4, cb_surf.cb_color_base >> 32);
++         radeon_set_context_reg(R_028EC0_CB_COLOR0_ATTRIB2 + i * 4, cb_surf.cb_color_attrib2);
++         radeon_set_context_reg(R_028EE0_CB_COLOR0_ATTRIB3 + i * 4, cb_surf.cb_color_attrib3);
+       } else if (sctx->gfx_level >= GFX10) {
+          radeon_set_context_reg_seq(R_028C60_CB_COLOR0_BASE + i * 0x3C, 14);
+          radeon_emit(cb_surf.cb_color_base);             /* CB_COLOR0_BASE */
+@@ -2871,7 +2915,8 @@ static void gfx6_emit_framebuffer_state(struct si_context *sctx, unsigned index)
+          radeon_set_context_reg(R_028014_DB_HTILE_DATA_BASE, ds.u.gfx6.db_htile_data_base);
+          radeon_set_context_reg(R_02801C_DB_DEPTH_SIZE_XY, ds.db_depth_size);
+ 
+-         if (sctx->gfx_level >= GFX11) {
++         /* The Xclipse 530 has no DB_DEPTH_INFO: that offset maps to DB_DEPTH_SIZE_XY's old slot. */
++         if (sctx->gfx_level >= GFX11 || ac_titan_regmap_active) {
+             radeon_set_context_reg_seq(R_028040_DB_Z_INFO, 6);
+          } else {
+             radeon_set_context_reg_seq(R_02803C_DB_DEPTH_INFO, 7);
+@@ -2884,12 +2929,21 @@ static void gfx6_emit_framebuffer_state(struct si_context *sctx, unsigned index)
+          radeon_emit(ds.db_depth_base);   /* DB_Z_WRITE_BASE */
+          radeon_emit(ds.db_stencil_base); /* DB_STENCIL_WRITE_BASE */
+ 
+-         radeon_set_context_reg_seq(R_028068_DB_Z_READ_BASE_HI, 5);
+-         radeon_emit(ds.db_depth_base >> 32);      /* DB_Z_READ_BASE_HI */
+-         radeon_emit(ds.db_stencil_base >> 32);    /* DB_STENCIL_READ_BASE_HI */
+-         radeon_emit(ds.db_depth_base >> 32);      /* DB_Z_WRITE_BASE_HI */
+-         radeon_emit(ds.db_stencil_base >> 32);    /* DB_STENCIL_WRITE_BASE_HI */
+-         radeon_emit(ds.u.gfx6.db_htile_data_base >> 32); /* DB_HTILE_DATA_BASE_HI */
++         if (ac_titan_regmap_active) {
++            /* The Xclipse 530 scatters the five high halves; the map places each one. */
++            radeon_set_context_reg(R_028068_DB_Z_READ_BASE_HI, ds.db_depth_base >> 32);
++            radeon_set_context_reg(R_02806C_DB_STENCIL_READ_BASE_HI, ds.db_stencil_base >> 32);
++            radeon_set_context_reg(R_028070_DB_Z_WRITE_BASE_HI, ds.db_depth_base >> 32);
++            radeon_set_context_reg(R_028074_DB_STENCIL_WRITE_BASE_HI, ds.db_stencil_base >> 32);
++            radeon_set_context_reg(R_028078_DB_HTILE_DATA_BASE_HI, ds.u.gfx6.db_htile_data_base >> 32);
++         } else {
++            radeon_set_context_reg_seq(R_028068_DB_Z_READ_BASE_HI, 5);
++            radeon_emit(ds.db_depth_base >> 32);      /* DB_Z_READ_BASE_HI */
++            radeon_emit(ds.db_stencil_base >> 32);    /* DB_STENCIL_READ_BASE_HI */
++            radeon_emit(ds.db_depth_base >> 32);      /* DB_Z_WRITE_BASE_HI */
++            radeon_emit(ds.db_stencil_base >> 32);    /* DB_STENCIL_WRITE_BASE_HI */
++            radeon_emit(ds.u.gfx6.db_htile_data_base >> 32); /* DB_HTILE_DATA_BASE_HI */
++         }
+       } else if (sctx->gfx_level == GFX9) {
+          radeon_set_context_reg_seq(R_028014_DB_HTILE_DATA_BASE, 3);
+          radeon_emit(ds.u.gfx6.db_htile_data_base); /* DB_HTILE_DATA_BASE */
+@@ -3546,7 +3600,7 @@ void si_make_buffer_descriptor(struct si_screen *screen, struct si_resource *buf
+       .has_desc_resource_level = screen->info.compiler_info.has_desc_resource_level,
+    };
+ 
+-   ac_build_buffer_descriptor(screen->info.gfx_level, &buffer_state, &state[0]);
++   ac_build_buffer_descriptor(screen->info.desc_gfx_level, &buffer_state, &state[0]);
+ }
+ 
+ /**
+@@ -3629,7 +3683,7 @@ static void cdna_emu_make_image_descriptor(struct si_screen *screen, struct si_t
+       .has_desc_resource_level = screen->info.compiler_info.has_desc_resource_level,
+    };
+ 
+-   ac_build_buffer_descriptor(screen->info.gfx_level, &buffer_state, &state[0]);
++   ac_build_buffer_descriptor(screen->info.desc_gfx_level, &buffer_state, &state[0]);
+ 
+    /* Additional fields used by image opcode emulation. */
+    state[4] = width | (height << 16);
+@@ -4474,7 +4528,7 @@ static void *si_create_vertex_elements(struct pipe_context *ctx, unsigned count,
+          .has_desc_resource_level = sscreen->info.compiler_info.has_desc_resource_level,
+       };
+ 
+-      ac_set_buf_desc_word3(sscreen->info.gfx_level, &buffer_state, &v->elem[i].rsrc_word3);
++      ac_set_buf_desc_word3(sscreen->info.desc_gfx_level, &buffer_state, &v->elem[i].rsrc_word3);
+    }
+ 
+    if (v->instance_divisor_is_fetched) {
+@@ -4849,15 +4903,28 @@ static void si_init_graphics_preamble_state(struct si_context *sctx,
+    uint64_t border_color_va =
+       sctx->border_color_buffer ? sctx->border_color_buffer->gpu_address : 0;
+ 
++   /* Xclipse 920: CB/DB use the kernel clear-state GL2 policy (stream writes, no-allocate reads),
++    * as in RADV on this chip. */
++   const bool xclipse = sscreen->info.gfx11_shader_core;
++
+    const struct ac_preamble_state preamble_state = {
+       .border_color_va = border_color_va,
+-      .gfx10.cache_cb_gl2 = sctx->gfx_level >= GFX10 && sscreen->options.cache_cb_gl2,
++      .gfx10.cache_cb_gl2 = sctx->gfx_level >= GFX10 && sscreen->options.cache_cb_gl2 && !xclipse,
+       .gfx10.cache_db_gl2 = sctx->gfx_level >= GFX10 && sscreen->options.cache_db_gl2 &&
+-                            !is_process_name_param("GpuTest", "fur"),
++                            !is_process_name_param("GpuTest", "fur") && !xclipse,
+    };
+ 
+    ac_init_graphics_preamble_state(&preamble_state, &pm4->base);
+ 
++   /* Xclipse IFPO guard: the sgpu kernel's inter-frame power-off can wedge a CPU in its power-on
++    * busy-wait until the watchdog resets the phone. It does not power off while CP_PERFMON_CNTL
++    * bits [7:0] are non-zero, so keep the perfmon block in STOP_COUNTING, re-armed by every
++    * submit's preamble. Same as RADV on this chip. */
++   if (xclipse) {
++      ac_pm4_set_reg(&pm4->base, R_036020_CP_PERFMON_CNTL,
++                     S_036020_PERFMON_STATE(V_036020_CP_PERFMON_STATE_STOP_COUNTING));
++   }
++
+    if (sctx->gfx_level >= GFX7 && sctx->gfx_level < GFX12) {
+       /* If any sample location uses the -8 coordinate, the EXCLUSION fields should be set to 0. */
+       ac_pm4_set_reg(&pm4->base, R_02882C_PA_SU_PRIM_FILTER_CNTL,
+@@ -4957,8 +5024,12 @@ static bool gfx10_init_gfx_preamble_state(struct si_context *sctx)
+ {
+    struct si_screen *sscreen = sctx->screen;
+ 
++   /* Xclipse 530: no CLEAR_STATE (unstable on this chip); every preamble programs the context
++    * registers to the values the vendor's init establishes instead, as RADV does. */
++   const bool titan = ac_titan_regmap_active;
++
+    /* We need more space because the preamble is large. */
+-   struct si_pm4_state *pm4 = si_pm4_create_sized(sscreen, 214, sctx->is_gfx_queue);
++   struct si_pm4_state *pm4 = si_pm4_create_sized(sscreen, titan ? 2048 : 214, sctx->is_gfx_queue);
+    if (!pm4) {
+       mesa_loge("failed to allocate memory for cs_preamble_state");
+       return false;
+@@ -4987,12 +5058,18 @@ static bool gfx10_init_gfx_preamble_state(struct si_context *sctx)
+          ac_pm4_cmd_add(&pm4->base, EVENT_TYPE(V_028A90_BREAK_BATCH) | EVENT_INDEX(0));
+       }
+ 
+-      if (sctx->gfx_level < GFX11) {
++      if (sctx->gfx_level < GFX11 && !titan) {
+          ac_pm4_cmd_add(&pm4->base, PKT3(PKT3_CLEAR_STATE, 0, 0));
+          ac_pm4_cmd_add(&pm4->base, 0);
+       }
+    }
+ 
++   if (titan && sctx->is_gfx_queue) {
++      /* Ascending order: ac_pm4_set_reg coalesces consecutive registers. */
++      for (unsigned i = 0; i < ARRAY_SIZE(ac_xclipse_ctx_init); i++)
++         ac_pm4_set_reg(&pm4->base, ac_xclipse_ctx_init[i].reg, ac_xclipse_ctx_init[i].val);
++   }
++
+    si_init_compute_preamble_state(sctx, pm4);
+ 
+    if (!sctx->is_gfx_queue)
+@@ -5001,6 +5078,15 @@ static bool gfx10_init_gfx_preamble_state(struct si_context *sctx)
+    /* Graphics registers. */
+    si_init_graphics_preamble_state(sctx, pm4);
+ 
++   if (titan) {
++      /* What CLEAR_STATE would have set, as in RADV without it. */
++      for (unsigned i = 0; i < 16; i++) {
++         ac_pm4_set_reg(&pm4->base, R_0282D0_PA_SC_VPORT_ZMIN_0 + i * 8, 0);
++         ac_pm4_set_reg(&pm4->base, R_0282D4_PA_SC_VPORT_ZMAX_0 + i * 8, fui(1.0));
++      }
++      ac_pm4_set_reg(&pm4->base, R_028230_PA_SC_EDGERULE, 0xAAAAAAAA);
++   }
++
+    ac_pm4_set_reg(&pm4->base, R_028708_SPI_SHADER_IDX_FORMAT,
+                   S_028708_IDX0_EXPORT_FORMAT(V_028708_SPI_SHADER_1COMP));
+ 
+@@ -5019,7 +5105,7 @@ static bool gfx10_init_gfx_preamble_state(struct si_context *sctx)
+                      S_028848_SAMPLE_ITER_COMBINER_MODE(V_028848_SC_VRS_COMB_MODE_OVERRIDE));
+    }
+ 
+-   if (sctx->gfx_level >= GFX11) {
++   if (sctx->gfx_level >= GFX11 || titan) {
+       /* These are set by CLEAR_STATE on gfx10. We don't use CLEAR_STATE on gfx11. */
+       ac_pm4_set_reg(&pm4->base, R_028034_PA_SC_SCREEN_SCISSOR_BR,
+                      S_028034_BR_X(16384) | S_028034_BR_Y(16384));
+diff --git a/src/gallium/drivers/radeonsi/si_state_draw.cpp b/src/gallium/drivers/radeonsi/si_state_draw.cpp
+index 8135a70f6..4748a5356 100644
+--- a/src/gallium/drivers/radeonsi/si_state_draw.cpp
++++ b/src/gallium/drivers/radeonsi/si_state_draw.cpp
+@@ -1090,6 +1090,11 @@ static void si_emit_rasterizer_prim_state(struct si_context *sctx)
+       if (GFX_VERSION >= GFX11) {
+          radeon_opt_set_uconfig_reg(R_030998_VGT_GS_OUT_PRIM_TYPE,
+                                     AC_TRACKED_VGT_GS_OUT_PRIM_TYPE_UCONFIG, sctx->gs_out_prim);
++      } else if (GFX_VERSION == GFX10_3 && ac_titan_regmap_active) {
++         /* The Xclipse 530 moved it to UCONFIG 0x030904 (as in RADV); context 0x29b is another
++          * register there. */
++         radeon_opt_set_uconfig_reg(0x030904, AC_TRACKED_VGT_GS_OUT_PRIM_TYPE_UCONFIG,
++                                    sctx->gs_out_prim);
+       } else {
+          radeon_opt_set_context_reg(R_028A6C_VGT_GS_OUT_PRIM_TYPE,
+                                     AC_TRACKED_VGT_GS_OUT_PRIM_TYPE, sctx->gs_out_prim);
+diff --git a/src/gallium/drivers/radeonsi/si_state_viewport.c b/src/gallium/drivers/radeonsi/si_state_viewport.c
+index 4cfdfa5a1..899320f53 100644
+--- a/src/gallium/drivers/radeonsi/si_state_viewport.c
++++ b/src/gallium/drivers/radeonsi/si_state_viewport.c
+@@ -697,7 +697,8 @@ void si_init_viewport_functions(struct si_context *ctx)
+ {
+    ctx->atoms.s.guardband.emit = si_emit_guardband;
+    ctx->atoms.s.scissors.emit = si_emit_scissors;
+-   if (ctx->gfx_level >= GFX12)
++   /* The Xclipse 530 lays the viewports out like GFX12 (ZMIN/ZMAX inside each viewport's run). */
++   if (ctx->gfx_level >= GFX12 || ac_titan_regmap_active)
+       ctx->atoms.s.viewports.emit = gfx12_emit_viewport_states;
+    else
+       ctx->atoms.s.viewports.emit = gfx6_emit_viewport_states;
+diff --git a/src/gallium/drivers/radeonsi/si_xclipse_prof.c b/src/gallium/drivers/radeonsi/si_xclipse_prof.c
+new file mode 100644
+index 000000000..b9d67ff3c
+--- /dev/null
++++ b/src/gallium/drivers/radeonsi/si_xclipse_prof.c
+@@ -0,0 +1,291 @@
++/*
++ * Copyright 2026 JimVulkan
++ * SPDX-License-Identifier: MIT
++ */
++
++/* GPU side of the Xclipse field profiler (util/u_xclipse_prof.c), for one gfx context while it
++ * samples. No register reads: only timestamps the CP writes, as for queries.
++ *  - Busy time: every IB writes a top-of-pipe timestamp when the CP starts it and a bottom-of-pipe
++ *    one when its work retires; the union of the spans is the time the GPU spent on this app.
++ *  - Passes: a bottom-of-pipe timestamp at every framebuffer change, pixel-shader bind and compute
++ *    dispatch marks the end of everything before it, so the gap to the next one is that pass's GPU time. Passes are
++ *    grouped by kind, shader (first word of its source BLAKE3), VGPRs and target. */
++
++#include "si_pipe.h"
++#include "sid.h"
++#include "ac_cmdbuf_cp.h"
++#include "util/u_xclipse_prof.h"
++
++#if defined(__ANDROID__) && defined(__aarch64__)
++
++#include <stdlib.h>
++
++#define XPROF_SLOTS 16384
++#define XPASS_SLOTS (1 << 18)
++
++struct si_xprof_pass {
++   uint32_t frame;
++   uint32_t shader;
++   uint32_t draws;
++   uint32_t groups;
++   uint16_t w, h;
++   uint16_t cb0, zs;
++   uint16_t vgprs;
++   uint8_t ncb, kind; /* kind: 0 draws into a framebuffer, 1 compute dispatch */
++};
++
++static struct si_context *xprof_ctx;
++
++static int
++xprof_cmp(const void *a, const void *b)
++{
++   const uint64_t *x = a, *y = b;
++   return x[0] < y[0] ? -1 : x[0] > y[0];
++}
++
++struct xpass_group {
++   struct si_xprof_pass key;
++   double ms;
++   unsigned n;
++   uint64_t draws, groups;
++};
++
++static int
++xgroup_cmp(const void *a, const void *b)
++{
++   const struct xpass_group *x = a, *y = b;
++   return x->ms < y->ms ? 1 : x->ms > y->ms ? -1 : 0;
++}
++
++static void
++si_xprof_report(void *data, FILE *f)
++{
++   struct si_context *ctx = data;
++   const double khz = ctx->screen->info.clock_crystal_freq;
++
++   /* IB busy time */
++   const unsigned n = MIN2(ctx->xprof_ts_next, XPROF_SLOTS);
++   uint64_t (*pairs)[2] = malloc(sizeof(*pairs) * (n ? n : 1));
++   unsigned m = 0;
++   for (unsigned i = 0; i < n; i++) {
++      const uint64_t s = ctx->xprof_ts_map[2 * i], e = ctx->xprof_ts_map[2 * i + 1];
++      if (s && e && e >= s) {
++         pairs[m][0] = s;
++         pairs[m][1] = e;
++         m++;
++      }
++   }
++   qsort(pairs, m, sizeof(*pairs), xprof_cmp);
++   uint64_t busy = 0, cur_s = 0, cur_e = 0;
++   for (unsigned i = 0; i < m; i++) {
++      if (!cur_e || pairs[i][0] > cur_e) {
++         busy += cur_e - cur_s;
++         cur_s = pairs[i][0];
++         cur_e = pairs[i][1];
++      } else if (pairs[i][1] > cur_e) {
++         cur_e = pairs[i][1];
++      }
++   }
++   busy += cur_e - cur_s;
++   const double span = m ? (pairs[m - 1][1] - pairs[0][0]) / khz : 0;
++   fprintf(f, "# gpu busy_ms %.1f span_ms %.1f ibs %u busy_pct %.1f\n", busy / khz, span, m,
++           span > 0 ? 100.0 * busy / khz / span : 0.0);
++   free(pairs);
++
++   /* Passes */
++   const unsigned np = MIN2(ctx->xprof_pass_n, XPASS_SLOTS);
++   const struct si_xprof_pass *meta = ctx->xprof_pass_meta;
++   struct xpass_group *g = calloc(np ? np : 1, sizeof(*g));
++   unsigned ng = 0;
++   uint32_t f0 = np ? meta[0].frame : 0, f1 = f0;
++   double total = 0;
++   for (unsigned i = 0; i + 1 < np; i++) {
++      const uint64_t t0 = ctx->xprof_pass_map[i], t1 = ctx->xprof_pass_map[i + 1];
++      if (!t0 || !t1 || t1 < t0)
++         continue;
++      const double ms = (t1 - t0) / khz;
++      if (ms > 1000)
++         continue;
++      f1 = MAX2(f1, meta[i].frame);
++      struct si_xprof_pass k = meta[i];
++      k.frame = 0;
++      k.draws = 0;
++      k.groups = 0;
++      unsigned j;
++      for (j = 0; j < ng; j++)
++         if (!memcmp(&g[j].key, &k, sizeof(k)))
++            break;
++      if (j == ng) {
++         g[ng].key = k;
++         ng++;
++      }
++      g[j].ms += ms;
++      g[j].n++;
++      g[j].draws += meta[i].draws;
++      g[j].groups += meta[i].groups;
++      total += ms;
++   }
++   qsort(g, ng, sizeof(*g), xgroup_cmp);
++   const unsigned frames = MAX2(f1 - f0, 1);
++   fprintf(f, "# passes %u groups %u frames %u gpu_ms_per_frame %.2f\n", np, ng, frames,
++           total / frames);
++   for (unsigned j = 0; j < ng && j < 40; j++) {
++      const struct si_xprof_pass *k = &g[j].key;
++      fprintf(f,
++              "# pass %s shader %08x vgprs %u %ux%u cb %u:%s zs %s  ms/frame %.2f (%.1f%%)  "
++              "per-pass %.3f ms  x%u  draws/pass %.1f  groups/pass %.0f\n",
++              k->kind ? "CS" : "FB", k->shader, k->vgprs, k->w, k->h, k->ncb,
++              k->ncb ? util_format_short_name(k->cb0) : "-",
++              k->zs ? util_format_short_name(k->zs) : "-", g[j].ms / frames,
++              total > 0 ? 100.0 * g[j].ms / total : 0, g[j].ms / g[j].n, g[j].n,
++              (double)g[j].draws / g[j].n, (double)g[j].groups / g[j].n);
++   }
++   free(g);
++}
++
++static bool
++si_xprof_setup(struct si_context *ctx)
++{
++   struct pipe_resource *buf = pipe_buffer_create(&ctx->screen->b, 0, PIPE_USAGE_STAGING,
++                                                  XPROF_SLOTS * 16);
++   struct pipe_resource *pbuf = pipe_buffer_create(&ctx->screen->b, 0, PIPE_USAGE_STAGING,
++                                                   XPASS_SLOTS * 8);
++   ctx->xprof_pass_meta = calloc(XPASS_SLOTS, sizeof(struct si_xprof_pass));
++   if (!buf || !pbuf || !ctx->xprof_pass_meta)
++      goto fail;
++   ctx->xprof_ts = si_resource(buf);
++   ctx->xprof_pass_ts = si_resource(pbuf);
++   buf = pbuf = NULL;
++   const unsigned map = PIPE_MAP_READ | PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED;
++   ctx->xprof_ts_map = ctx->ws->buffer_map(ctx->ws, ctx->xprof_ts->buf, NULL, map);
++   ctx->xprof_pass_map = ctx->ws->buffer_map(ctx->ws, ctx->xprof_pass_ts->buf, NULL, map);
++   if (!ctx->xprof_ts_map || !ctx->xprof_pass_map)
++      goto fail;
++   memset(ctx->xprof_ts_map, 0, XPROF_SLOTS * 16);
++   memset(ctx->xprof_pass_map, 0, XPASS_SLOTS * 8);
++   return true;
++fail:
++   pipe_resource_reference(&buf, NULL);
++   pipe_resource_reference(&pbuf, NULL);
++   si_resource_reference(&ctx->xprof_ts, NULL);
++   si_resource_reference(&ctx->xprof_pass_ts, NULL);
++   free(ctx->xprof_pass_meta);
++   ctx->xprof_pass_meta = NULL;
++   return false;
++}
++
++void
++si_xprof_begin_cs(struct si_context *ctx)
++{
++   if (likely(!u_xclipse_prof_active()) || !ctx->is_gfx_queue ||
++       (ctx->context_flags & SI_CONTEXT_FLAG_AUX))
++      return;
++
++   if (!xprof_ctx) {
++      /* The first gfx context seen while sampling is the one measured. */
++      if (!si_xprof_setup(ctx))
++         return;
++      xprof_ctx = ctx;
++      u_xclipse_prof_set_gpu_reporter(si_xprof_report, ctx);
++   }
++   if (xprof_ctx != ctx)
++      return;
++
++   radeon_add_to_buffer_list(ctx, &ctx->gfx_cs, ctx->xprof_pass_ts,
++                             RADEON_USAGE_WRITE | RADEON_PRIO_QUERY);
++   if (ctx->xprof_ts_next >= XPROF_SLOTS)
++      return;
++   ctx->xprof_slot = ctx->xprof_ts_next++;
++   const uint64_t va = ctx->xprof_ts->gpu_address + ctx->xprof_slot * 16;
++   radeon_add_to_buffer_list(ctx, &ctx->gfx_cs, ctx->xprof_ts, RADEON_USAGE_WRITE | RADEON_PRIO_QUERY);
++   ac_emit_cp_copy_data(&ctx->gfx_cs.current, COPY_DATA_TIMESTAMP, COPY_DATA_DST_MEM, 0, va,
++                        AC_CP_COPY_DATA_WR_CONFIRM | AC_CP_COPY_DATA_COUNT_SEL, false);
++   ctx->xprof_slot_open = true;
++}
++
++void
++si_xprof_end_cs(struct si_context *ctx)
++{
++   if (!ctx->xprof_slot_open)
++      return;
++   ctx->xprof_slot_open = false;
++   const uint64_t va = ctx->xprof_ts->gpu_address + ctx->xprof_slot * 16 + 8;
++   si_cp_release_mem(ctx, &ctx->gfx_cs, V_028A90_BOTTOM_OF_PIPE_TS, 0, EOP_DST_SEL_MEM,
++                     EOP_INT_SEL_NONE, EOP_DATA_SEL_TIMESTAMP, NULL, va, 0,
++                     PIPE_QUERY_TIMESTAMP);
++}
++
++/* Called before a framebuffer change (compute = false) or a dispatch (compute = true). */
++void
++si_xprof_pass_boundary(struct si_context *ctx, bool compute, unsigned groups)
++{
++   if (xprof_ctx != ctx || !u_xclipse_prof_active())
++      return;
++
++   struct si_xprof_pass *meta = ctx->xprof_pass_meta;
++   const unsigned n = ctx->xprof_pass_n;
++
++   /* Close the previous pass: its draws, and for draw passes the last pixel shader it used. */
++   if (n && n <= XPASS_SLOTS) {
++      struct si_xprof_pass *prev = &meta[n - 1];
++      if (!prev->kind) {
++         prev->draws = ctx->num_draw_calls - ctx->xprof_pass_draws0;
++         struct si_shader_selector *ps = ctx->shader.ps.cso;
++         if (ps) {
++            memcpy(&prev->shader, ps->info.base.source_blake3, 4);
++            if (ctx->shader.ps.current)
++               prev->vgprs = ctx->shader.ps.current->config.num_vgprs;
++         }
++      }
++   }
++   if (n >= XPASS_SLOTS)
++      return;
++
++   struct si_xprof_pass *p = &meta[n];
++   memset(p, 0, sizeof(*p));
++   p->frame = ctx->xprof_frame;
++   p->kind = compute;
++   if (compute) {
++      struct si_compute *prog = ctx->cs_shader_state.program;
++      if (prog) {
++         memcpy(&p->shader, prog->sel.info.base.source_blake3, 4);
++         p->vgprs = prog->shader.config.num_vgprs;
++      }
++      p->groups = groups;
++   } else {
++      const struct pipe_framebuffer_state *fb = &ctx->framebuffer.state;
++      p->w = fb->width;
++      p->h = fb->height;
++      p->ncb = fb->nr_cbufs;
++      p->cb0 = fb->nr_cbufs && fb->cbufs[0].texture ? fb->cbufs[0].format : 0;
++      p->zs = fb->zsbuf.texture ? fb->zsbuf.format : 0;
++   }
++   ctx->xprof_pass_draws0 = ctx->num_draw_calls;
++   ctx->xprof_pass_n = n + 1;
++
++   si_cp_release_mem(ctx, &ctx->gfx_cs, V_028A90_BOTTOM_OF_PIPE_TS, 0, EOP_DST_SEL_MEM,
++                     EOP_INT_SEL_NONE, EOP_DATA_SEL_TIMESTAMP, NULL,
++                     ctx->xprof_pass_ts->gpu_address + n * 8, 0, PIPE_QUERY_TIMESTAMP);
++}
++
++void
++si_xprof_destroy(struct si_context *ctx)
++{
++   if (xprof_ctx != ctx)
++      return;
++   u_xclipse_prof_set_gpu_reporter(NULL, NULL);
++   xprof_ctx = NULL;
++   si_resource_reference(&ctx->xprof_ts, NULL);
++   si_resource_reference(&ctx->xprof_pass_ts, NULL);
++   free(ctx->xprof_pass_meta);
++   ctx->xprof_pass_meta = NULL;
++}
++
++#else
++
++void si_xprof_begin_cs(struct si_context *ctx) {}
++void si_xprof_end_cs(struct si_context *ctx) {}
++void si_xprof_pass_boundary(struct si_context *ctx, bool compute, unsigned groups) {}
++void si_xprof_destroy(struct si_context *ctx) {}
++
++#endif
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 8ff5bef33..563f84dcf 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -3637,6 +3637,13 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+ 
+    u_trace_state_init();
+ 
++#if DETECT_OS_ANDROID
++   /* Minecraft launchers (MojoLauncher/Pojav) load a private copy of the Vulkan loader as
++    * libmjlvlk.so, routed to the driver bundled with the app; the system libvulkan.so would give
++    * the vendor driver instead. Prefer it when it is there. */
++   screen->loader_lib = util_dl_open("libmjlvlk.so");
++   if (!screen->loader_lib)
++#endif
+    screen->loader_lib = util_dl_open(VK_LIBNAME);
+    if (!screen->loader_lib) {
+       if (!screen->driver_name_is_inferred)
+diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
+index 4846d9c1c..0c9befefe 100644
+--- a/src/gallium/frontends/dri/dri2.c
++++ b/src/gallium/frontends/dri/dri2.c
+@@ -29,6 +29,8 @@
+  */
+ 
+ #include "util/libdrm.h"
++#include "util/os_time.h"
++#include "util/u_xclipse_prof.h"
+ #include "git_sha1.h"
+ #include "GL/mesa_glinterop.h"
+ #include "mesa_interface.h"
+@@ -137,12 +139,17 @@ dri_image_drawable_get_buffers(struct dri_drawable *drawable,
+     *    st_api_make_current
+     *    st_manager_validate_framebuffers (part of st_validate_state)
+     */
+-   return drawable->screen->loader.image->getBuffers(
++   /* Xclipse field profiler: on Android this is where the window buffer is dequeued. */
++   const int64_t prof_t0 = u_xclipse_prof_active() ? os_time_get_nano() : 0;
++   const int r = drawable->screen->loader.image->getBuffers(
+                                           drawable,
+                                           color_format,
+                                           (uint32_t *)&drawable->base.stamp,
+                                           drawable->loaderPrivate, buffer_mask,
+                                           images);
++   if (prof_t0)
++      u_xclipse_prof_wait(U_XCLIPSE_WAIT_DEQUEUE, os_time_get_nano() - prof_t0);
++   return r;
+ }
+ 
+ void
+diff --git a/src/gallium/frontends/dri/dri_drawable.c b/src/gallium/frontends/dri/dri_drawable.c
+index bdf31f5cd..0696f8da1 100644
+--- a/src/gallium/frontends/dri/dri_drawable.c
++++ b/src/gallium/frontends/dri/dri_drawable.c
+@@ -30,6 +30,8 @@
+  */
+ 
+ #include "dri_screen.h"
++#include "util/os_time.h"
++#include "util/u_xclipse_prof.h"
+ #include "dri_context.h"
+ #include "dri_drawable.h"
+ #include "dri_helpers.h"
+@@ -630,11 +632,50 @@ notify_before_flush_cb(void* _args)
+  * \param flags             a combination of _DRI2_FLUSH_xxx flags
+  * \param throttle_reason   the reason for throttling, 0 = no throttling
+  */
++static void
++dri_flush_impl(struct dri_context *ctx,
++               struct dri_drawable *drawable,
++               unsigned flags,
++               enum __DRI2throttleReason reason,
++               struct pipe_fence_handle **present_fence);
++
++/* Xclipse field profiler: time the end-of-frame flush. */
+ void
+ dri_flush(struct dri_context *ctx,
+           struct dri_drawable *drawable,
+           unsigned flags,
+           enum __DRI2throttleReason reason)
++{
++   if (likely(!u_xclipse_prof_active()) || !(flags & __DRI2_FLUSH_DRAWABLE)) {
++      dri_flush_impl(ctx, drawable, flags, reason, NULL);
++      return;
++   }
++   const int64_t t0 = os_time_get_nano();
++   dri_flush_impl(ctx, drawable, flags, reason, NULL);
++   u_xclipse_prof_wait(U_XCLIPSE_WAIT_SWAP, os_time_get_nano() - t0);
++}
++
++/* Android async present: the end-of-frame flush and the present fence in one flush that doesn't
++ * wait for the driver thread. The caller exports the fence's fd later (dri_get_fence_fd), off the
++ * app thread, and queues the buffer with it. Returns NULL if no fence could be made. */
++void *
++dri_flush_swap_with_fence(struct dri_context *ctx, struct dri_drawable *drawable,
++                          unsigned flags, enum __DRI2throttleReason reason)
++{
++   struct pipe_fence_handle *pf = NULL;
++   const int64_t t0 = u_xclipse_prof_active() ? os_time_get_nano() : 0;
++   dri_flush_impl(ctx, drawable, flags, reason, &pf);
++   if (t0)
++      u_xclipse_prof_wait(U_XCLIPSE_WAIT_SWAP, os_time_get_nano() - t0);
++   return pf ? dri_wrap_pipe_fence(ctx->screen, pf) : NULL;
++}
++
++static void
++dri_flush_impl(struct dri_context *ctx,
++               struct dri_drawable *drawable,
++               unsigned flags,
++               enum __DRI2throttleReason reason,
++               struct pipe_fence_handle **present_fence)
+ {
+    struct st_context *st;
+    unsigned flush_flags;
+@@ -698,6 +739,10 @@ dri_flush(struct dri_context *ctx,
+       }
+       drawable->throttle_fence = new_fence;
+    }
++   else if (present_fence) {
++      st_context_flush(st, flush_flags | ST_FLUSH_FENCE_FD | ST_FLUSH_ASYNC, present_fence,
++                       args.ctx ? notify_before_flush_cb : NULL, &args);
++   }
+    else if (flags & (__DRI2_FLUSH_DRAWABLE | __DRI2_FLUSH_CONTEXT)) {
+       st_context_flush(st, flush_flags, NULL, args.ctx ? notify_before_flush_cb : NULL, &args);
+    }
+diff --git a/src/gallium/frontends/dri/dri_helpers.c b/src/gallium/frontends/dri/dri_helpers.c
+index df1ac4ca7..10cdef78c 100644
+--- a/src/gallium/frontends/dri/dri_helpers.c
++++ b/src/gallium/frontends/dri/dri_helpers.c
+@@ -20,6 +20,8 @@
+  * OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include "util/os_time.h"
++#include "util/u_xclipse_prof.h"
+ #include <dlfcn.h>
+ #include "drm-uapi/drm_fourcc.h"
+ #include "util/u_memory.h"
+@@ -128,7 +130,10 @@ dri_create_fence_fd(struct dri_context *dri_ctx, int fd)
+ 
+    if (fd == -1) {
+       /* exporting driver created fence, flush: */
++      const int64_t t0 = u_xclipse_prof_active() ? os_time_get_nano() : 0;
+       st_context_flush(st, ST_FLUSH_FENCE_FD, &fence->pipe_fence, NULL, NULL);
++      if (t0)
++         u_xclipse_prof_wait(U_XCLIPSE_WAIT_SWAP, os_time_get_nano() - t0);
+    } else {
+       /* importing a foreign fence fd: */
+       ctx->create_fence_fd(ctx, &fence->pipe_fence, fd, PIPE_FD_TYPE_NATIVE_SYNC);
+@@ -142,13 +147,31 @@ dri_create_fence_fd(struct dri_context *dri_ctx, int fd)
+    return fence;
+ }
+ 
++/* Takes the reference. */
++void *
++dri_wrap_pipe_fence(struct dri_screen *driscreen, struct pipe_fence_handle *pipe_fence)
++{
++   struct dri2_fence *fence = CALLOC_STRUCT(dri2_fence);
++   if (!fence) {
++      driscreen->base.screen->fence_reference(driscreen->base.screen, &pipe_fence, NULL);
++      return NULL;
++   }
++   fence->driscreen = driscreen;
++   fence->pipe_fence = pipe_fence;
++   return fence;
++}
++
+ int
+ dri_get_fence_fd(struct dri_screen *driscreen, void *_fence)
+ {
+    struct pipe_screen *screen = driscreen->base.screen;
+    struct dri2_fence *fence = (struct dri2_fence*)_fence;
+ 
+-   return screen->fence_get_fd(screen, fence->pipe_fence);
++   const int64_t t0 = u_xclipse_prof_active() ? os_time_get_nano() : 0;
++   const int fd = screen->fence_get_fd(screen, fence->pipe_fence);
++   if (t0)
++      u_xclipse_prof_wait(U_XCLIPSE_WAIT_SWAP, os_time_get_nano() - t0);
++   return fd;
+ }
+ 
+ void *
+diff --git a/src/gallium/frontends/dri/dri_helpers.h b/src/gallium/frontends/dri/dri_helpers.h
+index 7258dc36e..bcabcd789 100644
+--- a/src/gallium/frontends/dri/dri_helpers.h
++++ b/src/gallium/frontends/dri/dri_helpers.h
+@@ -54,6 +54,8 @@ bool
+ dri2_validate_egl_image(struct dri_screen *screen, void *handle);
+ void
+ dri_image_fence_sync(struct dri_context *ctx, struct dri_image *img);
++void *
++dri_wrap_pipe_fence(struct dri_screen *driscreen, struct pipe_fence_handle *pipe_fence);
+ #endif
+ 
+ /* vim: set sw=3 ts=8 sts=3 expandtab: */
+diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
+index 2b6ca2836..74799e42e 100644
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -268,6 +268,9 @@ dri_create_fence_fd(struct dri_context *_ctx, int fd);
+ PUBLIC int
+ dri_get_fence_fd(struct dri_screen *driscreen, void *_fence);
+ PUBLIC void *
++dri_flush_swap_with_fence(struct dri_context *ctx, struct dri_drawable *drawable,
++                          unsigned flags, enum __DRI2throttleReason reason);
++PUBLIC void *
+ dri_get_fence_from_cl_event(struct dri_screen *driscreen, intptr_t cl_event);
+ PUBLIC void
+ dri_destroy_fence(struct dri_screen *driscreen, void *_fence);
+diff --git a/src/gallium/include/frontend/api.h b/src/gallium/include/frontend/api.h
+index d5899520b..11fbccaf3 100644
+--- a/src/gallium/include/frontend/api.h
++++ b/src/gallium/include/frontend/api.h
+@@ -89,6 +89,8 @@ enum st_attachment_type {
+ #define ST_FLUSH_END_OF_FRAME             (1 << 1)
+ #define ST_FLUSH_WAIT                     (1 << 2)
+ #define ST_FLUSH_FENCE_FD                 (1 << 3)
++/* Don't wait for the driver thread: the fence becomes ready once the flush has run there. */
++#define ST_FLUSH_ASYNC                    (1 << 4)
+ 
+ /**
+  * State invalidation flags to notify st_context that states have been changed
+diff --git a/src/gallium/targets/dri/dri.sym.in b/src/gallium/targets/dri/dri.sym.in
+index f2ea9f564..bd59f2dd8 100644
+--- a/src/gallium/targets/dri/dri.sym.in
++++ b/src/gallium/targets/dri/dri.sym.in
+@@ -61,6 +61,7 @@
+ 		dri_create_fence;
+ 		dri_create_fence_fd;
+ 		dri_get_fence_fd;
++		dri_flush_swap_with_fence;
+ 		dri_get_fence_from_cl_event;
+ 		dri_destroy_fence;
+ 		dri_client_wait_sync;
+diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
+index 506b89a71..a6f87e602 100644
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/u_xclipse_prof.h"
+ #include <sys/ioctl.h>
+ 
+ #include "amdgpu_cs.h"
+@@ -457,6 +458,7 @@ void *amdgpu_bo_map(struct radeon_winsys *rws,
+          }
+ 
+          uint64_t end_time = os_time_get_nano();
++         u_xclipse_prof_wait(U_XCLIPSE_WAIT_BO, end_time - time);
+ 
+          simple_mtx_lock(&aws->stats_lock);
+          aws->buffer_wait_time += end_time - time;
+@@ -610,6 +612,15 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,
+    request.alloc_size = size;
+    request.phys_alignment = alignment;
+ 
++   /* Samsung Xclipse: no VRAM at all (vram_size 0), although the chip is treated as having
++    * dedicated VRAM for the heap layout. Place VRAM requests in GTT, write-combined like a VRAM
++    * mapping would be: with a cached CPU mapping, shader code written with memcpy() is not seen by
++    * the GPU's instruction fetch. */
++   if (!aws->info.vram_size_kb && (initial_domain & RADEON_DOMAIN_VRAM)) {
++      initial_domain = (initial_domain & ~RADEON_DOMAIN_VRAM) | RADEON_DOMAIN_GTT;
++      flags |= RADEON_FLAG_GTT_WC;
++   }
++
+    if (initial_domain & RADEON_DOMAIN_VRAM) {
+       request.preferred_heap |= AMDGPU_GEM_DOMAIN_VRAM;
+ 
+@@ -702,7 +713,8 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,
+                           AMDGPU_VM_PAGE_WRITEABLE |
+                           AMDGPU_VM_PAGE_EXECUTABLE;
+ 
+-      if (flags & RADEON_FLAG_GL2_BYPASS)
++      /* Samsung sgpu (0x73a0): map everything like the vendor driver, R|W|X and no MTYPE. */
++      if (flags & RADEON_FLAG_GL2_BYPASS && aws->info.pci_id != 0x73a0)
+          vm_flags |= AMDGPU_VM_MTYPE_UC;
+ 
+       r = amdgpu_bo_va_op_common(aws, NULL, kms_handle, false, &bo->vm_timeline_point, 0,
+@@ -1659,7 +1671,8 @@ retry:
+    r = amdgpu_bo_va_op_common(aws, NULL, kms_handle, false, &bo->vm_timeline_point, 0,
+                               result.alloc_size, va, AMDGPU_VM_PAGE_READABLE |
+                                  AMDGPU_VM_PAGE_WRITEABLE | AMDGPU_VM_PAGE_EXECUTABLE |
+-                                 (is_prime_linear_buffer ? AMDGPU_VM_MTYPE_UC : 0),
++                                 (is_prime_linear_buffer && aws->info.pci_id != 0x73a0 ?
++                                     AMDGPU_VM_MTYPE_UC : 0),
+                               AMDGPU_VA_OP_MAP);
+    if (r)
+       goto error;
+@@ -1697,6 +1710,7 @@ retry:
+    bo->va.handle = va_handle;
+    bo->kms_handle = kms_handle;
+    bo->is_shared = true;
++   bo->resident_off_list = aws->info.pci_id == 0x73a0;
+ 
+    amdgpu_add_buffer_to_global_list(aws, bo);
+ 
+@@ -1989,7 +2003,7 @@ static bool amdgpu_buffer_assign_vma(struct radeon_winsys *rws, struct pb_buffer
+    unsigned vm_flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE;
+ 
+    assert(buf->usage & RADEON_FLAG_NO_VMA);
+-   if (buf->usage & RADEON_FLAG_GL2_BYPASS)
++   if (buf->usage & RADEON_FLAG_GL2_BYPASS && aws->info.pci_id != 0x73a0)
+       vm_flags |= AMDGPU_VM_MTYPE_UC;
+ 
+    int r;
+diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
+index 81535577a..4e61e4f4a 100644
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.h
+@@ -114,6 +114,11 @@ struct amdgpu_bo_real {
+    /* Whether this is a slab buffer and alt_fence was set on one of the slab entries. */
+    bool slab_has_busy_alt_fences;
+    bool vm_always_valid;
++
++   /* Samsung sgpu (0x73a0): an imported dma-buf the kernel keeps resident on its own. Never put in
++    * a submit's BO list, like the vendor driver and RADV on this chip: listing one made the kernel
++    * validate it at submit, on a kernel where a cold bind there can reset the phone. */
++   bool resident_off_list;
+ };
+ 
+ /* Same as amdgpu_bo_real except this BO isn't destroyed when its reference count drops to 0.
+diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp b/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
+index a3f20c67e..7e5427bf0 100644
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_cs.cpp
+@@ -560,6 +560,14 @@ amdgpu_ctx_query_reset_status(struct radeon_winsys_ctx *rwctx, bool full_reset_o
+ 
+ static bool amdgpu_cs_has_user_fence(struct amdgpu_cs *acs)
+ {
++   /* Samsung sgpu (Xclipse, 0x73a0): the FENCE chunk makes the kernel GART-bind the user fence BO
++    * at submit (amdgpu_cs_parser_bos -> amdgpu_ttm_alloc_gart), and every GART bind on this chip
++    * runs a raw-MMIO TLB flush that can take the whole phone down. It is the only CS-time GART bind
++    * a graphics submit can reach. The vendor driver never sends the chunk; neither does RADV here.
++    * Without it amdgpu_fence_wait() asks the kernel instead of reading the fence memory. */
++   if (acs->aws->info.pci_id == 0x73a0)
++      return false;
++
+    return acs->ip_type == AMD_IP_GFX ||
+           acs->ip_type == AMD_IP_COMPUTE ||
+           acs->ip_type == AMD_IP_SDMA;
+@@ -1969,7 +1977,7 @@ static void amdgpu_cs_submit_ib(void *job, void *gdata, int thread_index)
+          amdgpu_set_bo_seq_no(queue_index, bo, next_seq_no);
+ 
+       if (queue_type != USERQ) {
+-         if (!get_real_bo(buffer->bo)->vm_always_valid)
++         if (!get_real_bo(buffer->bo)->vm_always_valid && !get_real_bo(buffer->bo)->resident_off_list)
+             amdgpu_add_to_kernel_bo_list(&bo_list[num_submit_real_buffers++], bo, buffer->usage);
+       } else {
+          vm_timeline_point = MAX2(vm_timeline_point, get_real_bo(bo)->vm_timeline_point);
+@@ -1999,7 +2007,7 @@ static void amdgpu_cs_submit_ib(void *job, void *gdata, int thread_index)
+          amdgpu_set_bo_seq_no(queue_index, bo, next_seq_no);
+ 
+       if (queue_type != USERQ) {
+-         if (!get_real_bo(buffer->bo)->vm_always_valid)
++         if (!get_real_bo(buffer->bo)->vm_always_valid && !get_real_bo(buffer->bo)->resident_off_list)
+             amdgpu_add_to_kernel_bo_list(&bo_list[num_submit_real_buffers++], bo, buffer->usage);
+       } else {
+          vm_timeline_point = MAX2(vm_timeline_point, get_real_bo(bo)->vm_timeline_point);
+@@ -2023,7 +2031,7 @@ static void amdgpu_cs_submit_ib(void *job, void *gdata, int thread_index)
+       struct amdgpu_cs_buffer *buffer = &real_buffers[i];
+ 
+       if (queue_type != USERQ) {
+-         if (!get_real_bo(buffer->bo)->vm_always_valid)
++         if (!get_real_bo(buffer->bo)->vm_always_valid && !get_real_bo(buffer->bo)->resident_off_list)
+             amdgpu_add_to_kernel_bo_list(&bo_list[num_submit_real_buffers++], buffer->bo, buffer->usage);
+       } else {
+          if (!get_real_bo(buffer->bo)->is_shared)
+diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c b/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
+index 75ffef6de..036ed9716 100644
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
+@@ -72,6 +72,12 @@ static bool do_winsys_init(struct amdgpu_winsys *aws,
+    if (!aws->info.userq_ip_mask)
+       aws->info.has_vm_always_valid = false;
+ 
++   /* Samsung sgpu (0x73a0): the vendor driver creates every private buffer VM_ALWAYS_VALID, so its
++    * submits list only shared buffers. Do the same: fewer buffers for the kernel to validate on
++    * every submit, on a kernel where anything that binds GART space at submit is a hazard. */
++   if (aws->info.pci_id == 0x73a0)
++      aws->info.has_vm_always_valid = true;
++
+    if (aws->userq_job_log)
+       amdgpu_userq_start_job_log_thread(aws);
+ 
+diff --git a/src/loader/loader.c b/src/loader/loader.c
+index 0bbccbf5b..b3eb6dc41 100644
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -776,6 +776,18 @@ out:
+    return driver;
+ }
+ 
++bool
++loader_fd_is_kbase(int fd)
++{
++   char link[64], path[PATH_MAX];
++   snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++   const ssize_t n = readlink(link, path, sizeof(path) - 1);
++   if (n <= 0)
++      return false;
++   path[n] = 0;
++   return strncmp(path, "/dev/mali", 9) == 0;
++}
++
+ char *
+ loader_get_driver_for_fd(int fd)
+ {
+@@ -798,6 +810,11 @@ loader_get_driver_for_fd(int fd)
+       return driver;
+ #endif
+ 
++   /* Arm's kbase node (/dev/mali0) is not a DRM device: drmGetVersion on it fails on some kernels
++    * and returns garbage on others. Gallium panfrost drives it through its kbase backend. */
++   if (loader_fd_is_kbase(fd))
++      return strdup("panfrost");
++
+    driver = loader_get_pci_driver(fd);
+    if (!driver)
+       driver = loader_get_kernel_driver_name(fd);
+diff --git a/src/mesa/state_tracker/st_manager.c b/src/mesa/state_tracker/st_manager.c
+index 9a8c4509b..6fe963cd2 100644
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -796,6 +796,8 @@ st_context_flush(struct st_context *st, unsigned flags,
+       pipe_flags |= PIPE_FLUSH_END_OF_FRAME;
+    if (flags & ST_FLUSH_FENCE_FD)
+       pipe_flags |= PIPE_FLUSH_FENCE_FD;
++   if (flags & ST_FLUSH_ASYNC)
++      pipe_flags |= PIPE_FLUSH_ASYNC;
+ 
+    /* We can do these in any order because FLUSH_VERTICES will also flush
+     * the bitmap cache if there are any unflushed vertices.
+diff --git a/src/meson.build b/src/meson.build
+index c4dece9cc..cde94c1de 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -23,7 +23,8 @@ inc_frontends = include_directories('gallium/frontends')
+ pps_datasources = []
+ pps_includes = []
+ 
+-inc_llvmpipe = include_directories('gallium/drivers/llvmpipe')
++# radeonsi-xclipse: llvmpipe and RADV are not shipped in this tree.
++inc_llvmpipe = []
+ 
+ if dep_llvm.found()
+   inc_amd_common_llvm = include_directories('amd/llvm')
+@@ -31,8 +32,8 @@ else
+   inc_amd_common_llvm = []
+ endif
+ 
+-inc_radv_bvh = include_directories('amd/vulkan/bvh')
+-inc_radv_tools = include_directories('amd/vulkan/tools')
++inc_radv_bvh = []
++inc_radv_tools = []
+ inc_vulkan_bvh = include_directories('vulkan/runtime/bvh')
+ 
+ glsl_util_files = files(
+diff --git a/src/util/meson.build b/src/util/meson.build
+index 72d866026..e8a5a3634 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -152,6 +152,8 @@ files_mesa_util = files(
+   'u_string.h',
+   'u_thread.c',
+   'u_thread.h',
++  'u_xclipse_prof.c',
++  'u_xclipse_prof.h',
+   'u_vector.c',
+   'u_vector.h',
+   'u_math.c',
+diff --git a/src/util/u_gralloc/meson.build b/src/util/u_gralloc/meson.build
+index 991e02f3c..5b4456d6d 100644
+--- a/src/util/u_gralloc/meson.build
++++ b/src/util/u_gralloc/meson.build
+@@ -35,6 +35,11 @@ if with_freedreno_vk or with_gallium_freedreno
+   c_args_for_u_gralloc += '-DHAS_FREEDRENO'
+ endif
+ 
++# XCLIPSE: read Samsung gralloc handles directly (RADV WSI, radeonsi EGL window surfaces).
++if with_amd_vk or with_gallium_radeonsi
++  c_args_for_u_gralloc += '-DHAS_SAMSUNG_GRALLOC'
++endif
++
+ _libmesa_u_gralloc = static_library(
+   '_mesa_u_gralloc',
+   [files_u_gralloc],
+diff --git a/subprojects/libdrm.wrap b/subprojects/libdrm.wrap
+index b09a8952f..8e7850e4d 100644
+--- a/subprojects/libdrm.wrap
++++ b/subprojects/libdrm.wrap
+@@ -5,6 +5,7 @@ source_filename = libdrm-2.4.133.tar.xz
+ source_hash = fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5
+ source_fallback_url = https://wrapdb.mesonbuild.com/v2/libdrm_2.4.133-1/get_source/libdrm-2.4.133.tar.xz
+ wrapdb_version = 2.4.133-1
++diff_files = libdrm-xclipse-mmr-cache.patch, libdrm-xclipse-handle-table.patch
+ 
+ [provide]
+ dependency_names = libdrm, libdrm_amdgpu, libdrm_etnaviv, libdrm_exynos, libdrm_freedreno, libdrm_intel, libdrm_nouveau, libdrm_omap, libdrm_radeon, libdrm_tegra

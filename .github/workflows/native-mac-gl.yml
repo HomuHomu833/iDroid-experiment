@@ -4,8 +4,10 @@
 # Xclipse, built for macOS, and the engine by which OpenGL.framework takes it (guest/gl). Both by
 # scripts/build-native-mac-gl.sh, for apk.yml and by hand to try a change.
 #
-# shortcut: the fork's commit is here and not in gpu/sources.lock, a change to which builds every kept
-# part of apk.yml anew, on Macs too; move it there with the next pin that changes that file.
+# The source is the Mesa radv-xclipse is made from, with that fork's shared code (prepare.sh) and the
+# patches of gpu/patches/radeonsi-xclipse.
+# shortcut: Mesa's commit is here and not in gpu/sources.lock, a change to which builds every kept part
+# of apk.yml anew, on Macs too; move it there with the next pin that changes that file.
 name: Native macOS OpenGL
 on:
   workflow_call:
@@ -39,10 +41,12 @@ jobs:
         run: |
           S=work/src/radeonsi-xclipse
           git init -q $S
-          git -C $S fetch -q --depth 1 https://github.com/JimVulkan/radeonsi-xclipse de14709fcdbb948d0fd302f075e1dc919122e4ac
+          git -C $S fetch -q --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git 7aa9657e7214d02c870021e592f590cc73ffa0a3
           git -C $S checkout -q FETCH_HEAD
           git config --global user.name iDroid
           git config --global user.email idroid@localhost
+          scripts/gpu-sources.sh radv-xclipse
+          (cd $S && bash "$GITHUB_WORKSPACE/gpu/patches/radeonsi-xclipse/prepare.sh" && git add -A && git commit -qm "radv-xclipse's shared code")
           sed "s|^|$PWD/gpu/patches/radeonsi-xclipse/|" gpu/patches/radeonsi-xclipse/series |
             xargs git -C $S am -q --keep-cr --whitespace=nowarn
           [ -z "$PATCH" ] || echo "$PATCH" | base64 --decode | gunzip | git -C $S apply --index -
