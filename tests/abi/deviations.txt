@@ -5,9 +5,6 @@
 # A line is for a difference that has a reason, not for one still to be fixed: the list is
 # checked both ways (scripts/abi-compare.py), so a line whose record is XNU's again fails.
 
-sockopt | NOSIGPIPE of a new socket | r=0 len=4 value=1 | a guest's socket is the host's, and ikernel keeps nothing of its own per socket: no send ever raises SIGPIPE (MSG_NOSIGNAL), which the option then says of every socket
-sockopt | NOSIGPIPE after 0 | r=0 len=4 value=1 | as above: clearing it is accepted and changes nothing
-sockopt | NOSIGPIPE after 0 again | r=0 len=4 value=1 | as above
 vmcopy_eof | read the copy past the end | exit 0 | the copy is of bytes into the destination's own memory, not of the file's object: past the file's end the source reads as zeroes for it, and nothing is left to fault on
 vmcopy_eof | write the copy past the end | exit 0 | as above
 semaphore | destroy again | kr=15 | a request to one of the kernel's own objects carries its port names as they are (kernel/mig.cpp parse): a name that is no right is not refused by the send, the call itself answers it

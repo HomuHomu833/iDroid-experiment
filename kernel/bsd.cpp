@@ -3076,21 +3076,6 @@ bool do_ioctl_tty(int fd, uint32_t req, uint64_t arg, Sys* out) {
       *out = host(tcsetattr(fd, TCSANOW, &t));
       return true;
     }
-    case 0x4004667au: {  // FIODTYPE: the device's d_type (vfs_vnops.c): D_TTY 3, D_DISK 2
-      struct stat st{};
-      if (fstat(fd, &st) != 0) { *out = Sys::fail(d::err(errno)); return true; }
-      int32_t type = 0;
-      if (struct stat img; fd_is_disk(fd, &img) || S_ISBLK(st.st_mode)) {
-        type = 2;
-      } else if (S_ISCHR(st.st_mode)) {
-        type = isatty(fd) ? 3 : 0;
-      } else {
-        *out = Sys::fail(d::ENOTTY_);  // not a device
-        return true;
-      }
-      *out = copy_out(arg, &type, sizeof type) ? Sys::ok() : Sys::fail(d::EFAULT_);
-      return true;
-    }
   }
   return false;
 }
@@ -5768,14 +5753,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
           if (S_ISSOCK(st.st_mode)) return Sys::fail(d::EOPNOTSUPP_);
           int32_t type;
+          const bool device = S_ISCHR(st.st_mode);
+          const bool sink = device && major(st.st_rdev) == 1 && (minor(st.st_rdev) == 3 || minor(st.st_rdev) == 5);
           if (isatty(fd)) type = 3;  // D_TTY
-          else if (S_ISCHR(st.st_mode) && major(st.st_rdev) == 1) {
-            switch (minor(st.st_rdev)) {
-              case 3: case 5: type = 2; break;  // null and zero: D_DISK on XNU
-              case 8: case 9: type = 0; break;  // random and urandom
-              default: return Sys::fail(d::ENOTTY_);
-            }
-          } else if (fd_is_disk(fd, &st)) type = 2;
+          else if (sink || S_ISBLK(st.st_mode) || fd_is_disk(fd, &st)) type = 2;  // D_DISK: null and zero too on XNU
+          else if (device) type = 0;  // random, urandom and the others say nothing
           else return Sys::fail(d::ENOTTY_);
           return copy_out(a[2], &type, sizeof type) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
