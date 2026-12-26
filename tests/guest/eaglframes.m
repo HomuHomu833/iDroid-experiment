@@ -8,6 +8,7 @@
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/EAGLDrawable.h>
 #import <OpenGLES/ES3/gl.h>
+#import <OpenGLES/ES2/glext.h>  // Apple's multisample calls: ES3/glext.h has not got them
 #import <OpenGLES/ES3/glext.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -105,7 +106,7 @@ int main(void) {
     glBindFramebuffer(GL_FRAMEBUFFER, multisampled);
     glGenRenderbuffers(1, &samples);
     glBindRenderbuffer(GL_RENDERBUFFER, samples);
-    glRenderbufferStorageMultisampleAPPLE(GL_RENDERBUFFER, 4, GL_RGBA8_OES, kWidth, kHeight);
+    glRenderbufferStorageMultisampleAPPLE(GL_RENDERBUFFER, 4, GL_RGBA8, kWidth, kHeight);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, samples);
     glClearColor(1, 0, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
