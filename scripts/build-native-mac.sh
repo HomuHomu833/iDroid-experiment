@@ -41,7 +41,7 @@ cp "$OUT/radv/src/amd/vulkan/libvulkan_radeon.dylib" "$OUT/dist/"
 python3 guest/vulkan/gen_exports.py "$SRC/include/vulkan/vulkan_core.h" guest/vulkan/moltenvk.c "$OUT/moltenvk.s"
 xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 -O2 -Wall -fvisibility=hidden -I "$SRC/include" -dynamiclib \
     -install_name @rpath/libMoltenVK.dylib -compatibility_version 99 -current_version 99 \
-    guest/vulkan/moltenvk.c "$OUT/moltenvk.s" -o "$OUT/dist/libMoltenVK.dylib"
+    guest/vulkan/moltenvk.c guest/vulkan/builtin.c "$OUT/moltenvk.s" -o "$OUT/dist/libMoltenVK.dylib"
 cat > "$OUT/dist/radeon_icd.json" <<'JSON'
 {"file_format_version": "1.0.1", "ICD": {"library_path": "./libvulkan_radeon.dylib", "api_version": "1.4.0"}}
 JSON

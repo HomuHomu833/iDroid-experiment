@@ -1202,7 +1202,38 @@ int main() {
     expect("a tool among many has none of its own", to("/usr/bin/libMoltenVK.dylib"), "/usr/bin/libMoltenVK.dylib");
     path::set_program("/Users/x/game/game");
     expect("a program without a bundle has its directory's", to("/Users/x/game/lib/libMoltenVK.dylib"), other);
+
+    // One that has MoltenVK in its own file is told by the functions the file names: a thin arm64 one, and
+    // the arm64 part of a universal one.
+    auto program = [&](const char* guest, uint32_t base, const char* name) {
+      std::vector<uint8_t> f(base + 32 + 24 + 64);
+      auto put = [&](size_t at, uint32_t v) { memcpy(f.data() + at, &v, 4); };
+      if (base) {
+        const uint32_t fat[] = {0xCAFEBABE, 2, 0x01000007, 3, 4096, 100, 12, 0x0100000C, 0, base, 120, 14};
+        for (size_t i = 0; i < 12; ++i) put(i * 4, __builtin_bswap32(fat[i]));
+      }
+      const uint32_t head[] = {0xFEEDFACF, 0x0100000C, 0, 2, 1, 24, 0, 0, 2 /*LC_SYMTAB*/, 24, 56, 0, 56, 64};
+      for (size_t i = 0; i < 14; ++i) put(base + i * 4, head[i]);
+      snprintf(reinterpret_cast<char*>(f.data()) + base + 57, 60, "%s", name);
+      at(guest, p);
+      const int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+      const bool wrote = fd >= 0 && write(fd, f.data(), f.size()) == static_cast<ssize_t>(f.size());
+      if (fd >= 0) close(fd);
+      const bool has = wrote && path::has_moltenvk(guest);
+      unlink(p);
+      return has;
+    };
+    auto say = [&](const char* what, bool ok) {
+      printf("%s %s\n", ok ? "ok" : "FAIL", what);
+      failures += !ok;
+    };
+    at("/A.app", p), mkdir(p, 0755);
+    say("MoltenVK in a program's own file", program("/A.app/A", 0, "_vkGetMoltenVKConfiguration2MVK"));
+    say("in the arm64 part of a universal one", program("/A.app/A", 0x14000, "_vkGetMoltenVKConfigurationMVK"));
+    say("a program with a Vulkan loader has none", !program("/A.app/A", 0, "_vkGetInstanceProcAddr"));
     path::set_moltenvk("");
+    say("nor any without the option", !program("/A.app/A", 0, "_vkGetMoltenVKConfigurationMVK"));
+    at("/A.app", p), rmdir(p);
   }
 
   // Clean up.

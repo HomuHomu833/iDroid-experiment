@@ -27,6 +27,7 @@
 
 #include "darwin.h"
 #include "log.h"
+#include "macho.h"
 #include "open_guard.h"
 
 namespace idroid::path {
@@ -303,11 +304,11 @@ static char g_program_dir[kMax];  // what a program carries is under this, which
 
 void set_moltenvk(const char* guest) { snprintf(g_moltenvk, sizeof g_moltenvk, "%s", guest); }
 
-// Which programs' own copy is meant: one inside the same .app, or below the program's directory.
-void set_program(const char* guest) {
-  g_program_dir[0] = 0;
-  if (!g_moltenvk[0]) return;
-  const std::string_view path = guest;
+const char* moltenvk() { return g_moltenvk; }
+
+// Which programs' own copy is meant: one inside the same .app, or below the program's directory, which is
+// this long in its path. 0 for one of the system's.
+static size_t own_dir(std::string_view path) {
   size_t end = path.find(".app/");  // the outermost bundle, whose helpers are of the same program
   if (end != path.npos) {
     end += 5;
@@ -315,10 +316,63 @@ void set_program(const char* guest) {
     // A program without one: its directory, but where many share it.
     end = path.rfind('/') + 1;
     for (std::string_view shared : {"/usr/", "/bin/", "/sbin/", "/opt/", "/System/", "/Library/", "/private/"})
-      if (path.starts_with(shared)) return;
+      if (path.starts_with(shared)) return 0;
   }
-  if (end > 1 && end < sizeof g_program_dir)
+  return end > 1 && end < kMax ? end : 0;
+}
+
+void set_program(const char* guest) {
+  g_program_dir[0] = 0;
+  if (!g_moltenvk[0]) return;
+  if (const size_t end = own_dir(guest))
     snprintf(g_program_dir, sizeof g_program_dir, "%.*s", static_cast<int>(end), guest);
+}
+
+bool has_moltenvk(const char* program) {
+  if (!g_moltenvk[0] || !program || std::string_view(program).starts_with("/System/") || !own_dir(program)) return false;
+  char host[kMax];
+  if (resolve(program, true, host)) return false;
+  const int fd = open(host, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  bool found = false;
+  uint8_t head[macho::kHeaderSize + 65536];
+  uint64_t base = 0;
+  ssize_t n = pread(fd, head, sizeof head, 0);
+  auto be32 = [&](size_t at) { return __builtin_bswap32(*reinterpret_cast<const uint32_t*>(head + at)); };
+  if (n >= 8 && be32(0) == 0xCAFEBABE) {  // a universal file: its arm64 part
+    const uint32_t parts = std::min(be32(4), 16u);
+    for (uint32_t i = 0; i < parts && !base && n >= static_cast<ssize_t>(8 + (i + 1) * 20); ++i)
+      if (be32(8 + i * 20) == macho::kCpuTypeArm64) base = be32(16 + i * 20);
+    n = base ? pread(fd, head, sizeof head, static_cast<off_t>(base)) : 0;
+  }
+  const macho::Header h = n >= static_cast<ssize_t>(macho::kHeaderSize) ? macho::parse_header(head) : macho::Header{};
+  if (h.magic == macho::kMagic64) {
+    const uint64_t end = std::min<uint64_t>(n, macho::kHeaderSize + uint64_t{h.sizeofcmds});
+    uint64_t at = macho::kHeaderSize;
+    for (uint32_t i = 0; i < h.ncmds && at + 24 <= end; ++i) {
+      uint32_t c[6];
+      memcpy(c, head + at, sizeof c);
+      if (c[1] < 8) break;
+      if (c[0] == 2 /*LC_SYMTAB*/ && c[5]) {
+        // Where its names are, in pages of the file.
+        const uint64_t names = base + c[4], page = names & ~uint64_t{0xffff};
+        const size_t size = static_cast<size_t>(names - page + c[5]);
+        struct stat st;
+        if (!fstat(fd, &st) && page + size <= static_cast<uint64_t>(st.st_size)) {
+          void* map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(page));
+          if (map != MAP_FAILED) {
+            static constexpr char kName[] = "_vkGetMoltenVKConfiguration";
+            found = memmem(static_cast<char*>(map) + (names - page), c[5], kName, sizeof kName - 1) != nullptr;
+            munmap(map, size);
+          }
+        }
+        break;
+      }
+      at += c[1];
+    }
+  }
+  close(fd);
+  return found;
 }
 
 static bool own_moltenvk(std::string_view guest) {

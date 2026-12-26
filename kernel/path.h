@@ -105,6 +105,11 @@ inline bool has_nofollow_prefix(const char* guest) {
 // A program that carries MoltenVK (Vulkan on Metal) finds this file, a guest path, where it opens its
 // own copy: Vulkan on a driver of the guest's (--moltenvk; guest/vulkan). Empty for its own.
 void set_moltenvk(const char* guest);
+// Whether a program (its resolved guest path) has MoltenVK in its own file, by the functions the file names:
+// there is no copy for it to open, so it is given that library beside its own (proc.cpp, guest_env), which
+// turns the functions to its own. One stripped of their names cannot be told.
+bool has_moltenvk(const char* program);
+const char* moltenvk();
 // The program this process now runs, by its resolved guest path.
 void set_program(const char* guest);
 
