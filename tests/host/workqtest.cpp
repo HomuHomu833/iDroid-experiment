@@ -2193,7 +2193,9 @@ bool test_ulock_unfair_fast_paths() {
 
   // 3. Exact per-address count on stripe collision: a thread blocked on a1 must report
   //    left=1 for a1 mismatch and exact left=0 for colliding address a2 mismatch.
-  w1->store(0x102u, std::memory_order_release);
+  // The value names the owner's port, and one of no thread is EOWNERDEAD. MACH_PORT_DEAD is no owner.
+  const uint32_t owned = 0xfffffffeu;
+  w1->store(owned, std::memory_order_release);
   w2->store(0x203u, std::memory_order_release);
   std::atomic<bool> t1_started{false};
   std::atomic<int64_t> t1_ret{-999};
@@ -2201,7 +2203,7 @@ bool test_ulock_unfair_fast_paths() {
     ucontext_t tuc{};
     trap::Ctx tctx{&tuc, thread_prepare()};
     t1_started.store(true, std::memory_order_release);
-    uint64_t a[9] = {kUnfairNoErrno, a1, 0x102u, 0, 0, 0, 0, 0, 0};
+    uint64_t a[9] = {kUnfairNoErrno, a1, owned, 0, 0, 0, 0, 0, 0};
     trap::Sys tr = trap::bsd(tctx, B_ulock_wait2, a);
     t1_ret.store(tr.err ? -1000 - tr.err : static_cast<int64_t>(tr.v0), std::memory_order_release);
   });
@@ -2290,7 +2292,7 @@ bool test_ulock_unfair_fast_paths() {
     return false;
   }
   for (uint64_t a : colliding)
-    reinterpret_cast<std::atomic<uint32_t>*>(a)->store(0x302u, std::memory_order_release);
+    reinterpret_cast<std::atomic<uint32_t>*>(a)->store(owned, std::memory_order_release);
 
   std::vector<std::thread> fillers;
   fillers.reserve(16);
@@ -2299,7 +2301,7 @@ bool test_ulock_unfair_fast_paths() {
     fillers.emplace_back([addr] {
       ucontext_t fuc{};
       trap::Ctx fctx{&fuc, thread_prepare()};
-      uint64_t wa[9] = {kUnfairNoErrno, addr, 0x302u, 0, 0, 0, 0, 0, 0};
+      uint64_t wa[9] = {kUnfairNoErrno, addr, owned, 0, 0, 0, 0, 0, 0};
       trap::bsd(fctx, B_ulock_wait2, wa);
     });
   }
@@ -2324,14 +2326,14 @@ bool test_ulock_unfair_fast_paths() {
   std::thread ov_t0([&] {
     ucontext_t ouc{};
     trap::Ctx octx{&ouc, thread_prepare()};
-    uint64_t wa[9] = {kUnfairNoErrno, ov_addr, 0x302u, 0, 0, 0, 0, 0, 0};
+    uint64_t wa[9] = {kUnfairNoErrno, ov_addr, owned, 0, 0, 0, 0, 0, 0};
     trap::Sys tr = trap::bsd(octx, B_ulock_wait2, wa);
     ov_ret[0].store(tr.err ? -1000 - tr.err : static_cast<int64_t>(tr.v0), std::memory_order_release);
   });
   std::thread ov_t1([&] {
     ucontext_t ouc{};
     trap::Ctx octx{&ouc, thread_prepare()};
-    uint64_t wa[9] = {kUnfairNoErrno, ov_addr, 0x302u, 0, 0, 0, 0, 0, 0};
+    uint64_t wa[9] = {kUnfairNoErrno, ov_addr, owned, 0, 0, 0, 0, 0, 0};
     trap::Sys tr = trap::bsd(octx, B_ulock_wait2, wa);
     ov_ret[1].store(tr.err ? -1000 - tr.err : static_cast<int64_t>(tr.v0), std::memory_order_release);
   });
