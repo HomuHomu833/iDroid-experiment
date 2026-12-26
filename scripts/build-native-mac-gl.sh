@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Mesa's radeonsi (OpenGL, no Vulkan or Metal under it) for macOS programs in iDroid, from
-# work/src/radeonsi-xclipse: build/native-mac/dist-gl/{libEGL,libgallium}.dylib. On a Mac, with
-# meson, ninja, bison, flex and Python's mako, packaging and pyyaml.
+# work/src/radeonsi-xclipse: build/native-mac/dist-gl/{libEGL,libgallium}.dylib, and beside them the
+# engines by which macOS's and iOS's OpenGL take it (guest/gl). iOS's copy of the libraries the app makes
+# (tools/fwprep/ioslibrary.go). On a Mac, with meson, ninja, bison, flex and Python's mako, packaging and
+# pyyaml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC=$PWD/work/src/radeonsi-xclipse OUT=$PWD/build/native-mac
@@ -12,7 +14,7 @@ ARGS="'-mmacosx-version-min=14.0'"
 if [ ! -f "$OUT/gl/build.ninja" ]; then
     meson setup "$OUT/gl" "$SRC" -Dbuildtype=release -Db_ndebug=true \
         -Dplatforms= -Degl-native-platform=surfaceless -Dgallium-drivers=radeonsi -Dvulkan-drivers= -Dvulkan-layers= -Dtools= \
-        -Dopengl=true -Degl=enabled -Dgles1=disabled -Dgles2=enabled -Dglx=disabled -Dgbm=disabled \
+        -Dopengl=true -Degl=enabled -Dgles1=enabled -Dgles2=enabled -Dglx=disabled -Dgbm=disabled \
         -Dllvm=disabled -Damd-use-llvm=false -Dzstd=disabled -Dlmsensors=disabled -Dperfetto=false \
         -Dvalgrind=disabled -Dlibunwind=disabled -Dvideo-codecs= -Dbuild-tests=false -Dunversion-libgallium=true \
         -Dallow-fallback-for=libdrm,perfetto --force-fallback-for=expat,libdrm,zlib \
@@ -32,6 +34,12 @@ mkdir -p "$E"
 xcrun --sdk macosx clang -arch arm64 -arch arm64e -mmacosx-version-min=14.0 -O2 -Wall -Wno-deprecated-declarations -DGL_SILENCE_DEPRECATION \
     -fvisibility=hidden -bundle -I "$OUT" guest/gl/glengine.c -o "$E/GLEngineIDroid" \
     -framework CoreFoundation -framework IOKit -framework IOSurface
+# iOS's, whose table is made of macOS's header and Khronos's.
+mkdir -p "$OUT/es"
+python3 guest/gl/gen_dispatch.py "$H" "$OUT/es/dispatch.inc" "$SRC/include"
+xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=17.0 -O2 -Wall -Wno-deprecated-declarations -DGLES_SILENCE_DEPRECATION \
+    -fvisibility=hidden -bundle -I "$OUT/es" guest/gl/glengine_es.c -o "$OUT/dist-gl/GLEnginR" \
+    -framework CoreFoundation -framework IOSurface
 [ $MESA = 0 ] || exit $MESA
 
 # One directory with both libraries, each found beside the other.
@@ -40,8 +48,8 @@ otool -L "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib"
 install_name_tool -id @loader_path/libgallium_dri.dylib "$OUT/dist-gl/libgallium_dri.dylib"
 was=$(otool -L "$OUT/dist-gl/libEGL.1.dylib" | sed -n 's/^[[:space:]]*\([^ ]*libgallium_dri.dylib\) .*/\1/p')
 [ -z "$was" ] || install_name_tool -change "$was" @loader_path/libgallium_dri.dylib "$OUT/dist-gl/libEGL.1.dylib"
-codesign -f -s - "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib" "$E/GLEngineIDroid"
-lipo -info "$E/GLEngineIDroid"
+codesign -f -s - "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib" "$E/GLEngineIDroid" "$OUT/dist-gl/GLEnginR"
+lipo -info "$E/GLEngineIDroid" "$OUT/dist-gl/GLEnginR"
 # Mesa's licences, and the notices radv-xclipse keeps of what is linked in (libdrm, zlib).
 cat "$SRC/docs/license.rst" "$SRC"/licenses/{MIT,SGI-B-2.0,BSL-1.0,Apache-2.0} work/src/radv-xclipse/android/NOTICE.txt \
     > "$OUT/dist-gl/NOTICE.txt"

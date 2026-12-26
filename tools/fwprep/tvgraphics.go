@@ -20,6 +20,7 @@ import (
 // app makes the TV's of the watch's it carries, rather than carry another copy.
 
 const (
+	platformMacOS   = 1
 	platformIOS     = 2
 	platformTVOS    = 3
 	platformWatchOS = 4
@@ -160,8 +161,9 @@ func replaceFile(path string, b []byte, mode fs.FileMode) error {
 }
 
 // retarget changes the platform a thin 64-bit Mach-O is built for, in place, and makes its ad
-// hoc signature good again: the hashes of the page changed and of the new Info.plist.
-func retarget(b []byte, from, to uint32, info []byte) error {
+// hoc signature good again: the hashes of the page changed, of those with the bytes `edited` before,
+// and of the new Info.plist.
+func retarget(b []byte, from, to uint32, info []byte, edited ...int) error {
 	f, err := macho.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return err
@@ -204,7 +206,12 @@ func retarget(b []byte, from, to uint32, info []byte) error {
 		return fmt.Errorf("no build version or signature")
 	}
 	le.PutUint32(b[changed:], to)
-	return resign(b, sig, changed, info)
+	for _, at := range append(edited, changed) {
+		if err := resign(b, sig, at, info); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // resign puts the hashes of the page at `changed` (and of Info.plist when `info` is non-nil)

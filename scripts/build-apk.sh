@@ -233,18 +233,20 @@ if [ -f build/native-mac/dist/libvulkan_radeon.dylib ]; then
   cp build/native-mac/dist/*.dylib build/native-mac/dist/radeon_icd.json "$O/assets/vulkan-mac/"
   (cd "$O" && zip -q -r base.apk assets/vulkan-mac)
 else
-  echo "build-apk.sh: no build/native-mac: macOS will have Vulkan through Metal alone"
+  echo "build-apk.sh: no build/native-mac: macOS and iOS will have Vulkan through Metal alone"
 fi
-# radeonsi for macOS and the engine that brings it to OpenGL.framework (scripts/build-native-mac-gl.sh).
+# radeonsi for macOS and the engines that bring it to OpenGL.framework and iOS's OpenGLES.framework
+# (scripts/build-native-mac-gl.sh). iOS's libraries the app makes of macOS's (GuestFiles.nativeDrivers).
 G=build/native-mac/dist-gl
 if [ -f $G/GLEngineIDroid.bundle/GLEngineIDroid ] && [ -f $G/libgallium_dri.dylib ]; then
-  mkdir -p "$O/assets/opengl-mac/gl" "$O/assets/opengl-mac/engine"
+  mkdir -p "$O/assets/opengl-mac/gl" "$O/assets/opengl-mac/engine" "$O/assets/opengl-ios"
   cp $G/libEGL.1.dylib $G/libgallium_dri.dylib "$O/assets/opengl-mac/gl/"
   cp $G/GLEngineIDroid.bundle/GLEngineIDroid "$O/assets/opengl-mac/engine/"
+  cp $G/GLEnginR "$O/assets/opengl-ios/"
   cat $G/NOTICE.txt >> "$O/assets/NOTICES.txt"
-  (cd "$O" && zip -q -r base.apk assets/opengl-mac assets/NOTICES.txt)
+  (cd "$O" && zip -q -r base.apk assets/opengl-mac assets/opengl-ios assets/NOTICES.txt)
 else
-  echo "build-apk.sh: no build/native-mac/dist-gl: macOS will have OpenGL through Metal alone"
+  echo "build-apk.sh: no build/native-mac/dist-gl: macOS and iOS will have OpenGL through Metal alone"
 fi
 # GuestFiles installs the bundled daemons in /usr/libexec and registers their jobs.
 mkdir -p "$O/assets/daemons"

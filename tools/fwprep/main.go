@@ -20,6 +20,7 @@
 //	fwprep ota OTA.aea DEST [DEVICETREE]                     an OTA update's System volume (ota.go)
 //	fwprep tv-graphics WATCH.bundle TV.bundle                the watch's Metal client as tvOS's (tvgraphics.go)
 //	fwprep tv-binary IOS.bin TV.bin                          an iOS binary retargeted for tvOS (tvgraphics.go)
+//	fwprep ios-libraries APK PREFIX DIR                      the APK's macOS libraries retargeted for iOS (ioslibrary.go)
 //	fwprep dmg IMAGE DEST                                    a disk image's volume, for the
 //	                                                         guest to mount (hfs.go)
 //	fwprep mac-apps HOME NAME.dmg                            expand Mac apps in Downloads
@@ -53,6 +54,8 @@ func main() {
 		err = tvGraphicsCmd(os.Args[2:])
 	case "tv-binary":
 		err = tvBinaryCmd(os.Args[2:])
+	case "ios-libraries":
+		err = iosLibrariesCmd(os.Args[2:])
 	case "dmg":
 		err = dmgCmd(os.Args[2:])
 	case "mac-apps":
@@ -94,6 +97,7 @@ func usage() {
        fwprep ota OTA.aea DEST [DEVICETREE]
        fwprep tv-graphics WATCH.bundle TV.bundle
        fwprep tv-binary IOS.bin TV.bin
+       fwprep ios-libraries APK PREFIX DIR
        fwprep dmg IMAGE DEST
        fwprep mac-apps HOME NAME.dmg
        fwprep decrypt IMAGE.aea OUT

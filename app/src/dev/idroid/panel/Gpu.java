@@ -825,26 +825,31 @@ final class Gpu {
     }
 
     /**
-     * Where macOS has RADV and radeonsi of its own (GuestFiles), which open the GPU themselves: no Metal
-     * between. OpenGL.framework takes radeonsi through an engine beside Apple's (guest/gl).
+     * Where macOS and iOS have RADV and radeonsi of their own (GuestFiles), which open the GPU themselves:
+     * no Metal between. OpenGL's framework takes radeonsi through an engine beside Apple's (guest/gl).
      */
-    static final String MAC_DRIVERS = "usr/local/lib/idroid";
+    static final String NATIVE_DRIVERS = "usr/local/lib/idroid";
     static final String MAC_GL_ENGINES = "System/Library/Frameworks/OpenGL.framework/Versions/A/Resources/";
     static final String MAC_GL_ENGINE = MAC_GL_ENGINES + "GLEngineIDroid.bundle";
+    static final String IOS_GL_ENGINES = "System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle";
 
     /**
-     * macOS's programs to those drivers, where Settings names RADV and it runs here. Else they have what
-     * is there: MoltenVK and Apple's OpenGL.
+     * The system's programs to those drivers, where Settings names RADV and it runs here. Else they have
+     * what is there: MoltenVK and Apple's OpenGL.
      */
     static void addNativeDrivers(List<String> o, Device device, Attempt a, File root) {
-        if (device != Device.MAC || a.driver != Driver.RADV) return;
-        String icd = MAC_DRIVERS + "/radeon_icd.json", egl = MAC_DRIVERS + "/gl/libEGL.1.dylib";
+        if (device != Device.MAC && !device.ios() || a.driver != Driver.RADV) return;
+        String icd = NATIVE_DRIVERS + "/radeon_icd.json", egl = NATIVE_DRIVERS + "/gl/libEGL.1.dylib";
         // A program that carries MoltenVK calls it past the loader: ikernel gives it this for its own.
-        String molten = MAC_DRIVERS + "/libMoltenVK.dylib";
+        String molten = NATIVE_DRIVERS + "/libMoltenVK.dylib";
         if (new File(root, molten).isFile()) Collections.addAll(o, "--moltenvk", "/" + molten);
         if (new File(root, icd).isFile()) Collections.addAll(o, "--system-env", "VK_DRIVER_FILES=/" + icd);
-        if (new File(root, egl).isFile() && new File(root, MAC_GL_ENGINE).isDirectory())
+        boolean engine = device == Device.MAC ? new File(root, MAC_GL_ENGINE).isDirectory()
+                : new File(root, IOS_GL_ENGINES + "/GLEnginR").isFile();
+        if (new File(root, egl).isFile() && engine) {
             Collections.addAll(o, "--system-env", "IDROID_GL_DRIVER=/" + egl);
+            if (device.ios()) o.add("--opengl");
+        }
     }
 
     private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {

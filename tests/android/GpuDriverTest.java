@@ -466,9 +466,9 @@ public class GpuDriverTest {
             throw new AssertionError("vibrancy clamp for " + device + "/" + attempt.probe);
     }
 
-    /** macOS's own drivers are named only with RADV running, in macOS, where they are installed. */
+    /** The systems' own drivers are named only with RADV running, where they are installed. */
     private static void checkNativeDrivers(File home) throws Exception {
-        File root = new File(home, "mac-root"), dir = new File(root, Gpu.MAC_DRIVERS);
+        File root = new File(home, "mac-root"), dir = new File(root, Gpu.NATIVE_DRIVERS);
         Gpu.Attempt radv = new Gpu.Attempt(Gpu.Driver.RADV, false, false, Gpu.Probe.YES);
         Gpu.Attempt system = new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
         List<String> options = new java.util.ArrayList<>();
@@ -476,8 +476,8 @@ public class GpuDriverTest {
         if (!options.isEmpty()) throw new AssertionError("a driver that is not there: " + options);
         if (!dir.mkdirs() || !new File(dir, "radeon_icd.json").createNewFile()) throw new AssertionError(dir);
         Gpu.addNativeDrivers(options, Device.MAC, system, root);
-        Gpu.addNativeDrivers(options, Device.PHONE, radv, root);
-        if (!options.isEmpty()) throw new AssertionError("native Vulkan without RADV in macOS: " + options);
+        Gpu.addNativeDrivers(options, Device.TV, radv, root);
+        if (!options.isEmpty()) throw new AssertionError("native Vulkan without RADV, or in tvOS: " + options);
         Gpu.addNativeDrivers(options, Device.MAC, radv, root);
         if (!options.equals(Arrays.asList("--system-env", "VK_DRIVER_FILES=/usr/local/lib/idroid/radeon_icd.json")))
             throw new AssertionError("native Vulkan: " + options);
@@ -503,9 +503,18 @@ public class GpuDriverTest {
         if (apples.exists() || !options.subList(2, 4).equals(Arrays.asList("--system-env",
                 "IDROID_GL_DRIVER=/usr/local/lib/idroid/gl/libEGL.1.dylib")))
             throw new AssertionError("native OpenGL: " + options);
+        options.clear();
+        Gpu.addNativeDrivers(options, Device.PHONE, radv, root);
+        if (options.contains("--opengl")) throw new AssertionError("macOS's engine in iOS: " + options);
+        File es = new File(root, Gpu.IOS_GL_ENGINES + "/GLEnginR");
+        if (!es.getParentFile().mkdirs() || !es.createNewFile()) throw new AssertionError(es);
+        Gpu.addNativeDrivers(options, Device.PHONE, radv, root);
+        if (!options.subList(options.size() - 3, options.size()).equals(Arrays.asList("--system-env",
+                "IDROID_GL_DRIVER=/usr/local/lib/idroid/gl/libEGL.1.dylib", "--opengl")))
+            throw new AssertionError("native OpenGL ES: " + options);
         GuestFiles.engines(engines, false);
         if (engine.exists() || !apples.isDirectory()) throw new AssertionError("Apple's engine is not back");
-        File[] made = {egl, new File(dir, "radeon_icd.json"), apples};
+        File[] made = {egl, new File(dir, "radeon_icd.json"), apples, es};
         for (File m : made)
             for (File f = m; !f.equals(home); f = f.getParentFile()) f.delete();
     }

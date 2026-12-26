@@ -53,12 +53,12 @@ final class GuestFiles {
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
             boolean radv = Gpu.DriverMode.current(c) == Gpu.DriverMode.RADV;
-            if (radv) copyCached(c, "assets/vulkan-mac/", new File(root, Gpu.MAC_DRIVERS));
+            if (radv) copyCached(c, "assets/vulkan-mac/", new File(root, Gpu.NATIVE_DRIVERS));
             // A program that writes over the MoltenVK it carries must not reach this one.
-            new File(root, Gpu.MAC_DRIVERS + "/libMoltenVK.dylib").setWritable(false, false);
+            new File(root, Gpu.NATIVE_DRIVERS + "/libMoltenVK.dylib").setWritable(false, false);
             File engine = new File(root, Gpu.MAC_GL_ENGINE);
             engines(new File(root, Gpu.MAC_GL_ENGINES), radv
-                    && copyCached(c, "assets/opengl-mac/gl/", new File(root, Gpu.MAC_DRIVERS + "/gl")) > 0
+                    && copyCached(c, "assets/opengl-mac/gl/", new File(root, Gpu.NATIVE_DRIVERS + "/gl")) > 0
                     && copyCached(c, "assets/opengl-mac/engine/", engine) > 0);
             daemonJobs(c, root, false, null, null);
             timeZone(root, device);
@@ -107,6 +107,7 @@ final class GuestFiles {
             CarPlay.stop();
         }
         shallowFramebuffer(root);
+        if (Gpu.DriverMode.current(c) == Gpu.DriverMode.RADV) nativeDrivers(c, root);
         timeZone(root, device);
         registry(c, root);
         if (enableCamera) camera(c, root);
@@ -686,6 +687,27 @@ final class GuestFiles {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** iOS's RADV and radeonsi, which fwprep makes of macOS's, and the engine OpenGL ES takes the second by. */
+    private static void nativeDrivers(Context c, File root) {
+        String fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so").getPath();
+        String to = new File(root, Gpu.NATIVE_DRIVERS).getPath();
+        String[][] parts = {{"assets/vulkan-mac/", to}, {"assets/opengl-mac/gl/", to + "/gl"}};
+        try {
+            for (String[] part : parts) {
+                Process p = new ProcessBuilder(Pin.wrap(fwprep, "ios-libraries", c.getApplicationInfo().sourceDir,
+                        part[0], part[1])).redirectErrorStream(true)
+                        .redirectOutput(new File(root.getParentFile(), "fwprep-drivers.log")).start();
+                if (!BootWait.exited(p, 30)) p.destroy();
+                else if (p.exitValue() != 0) Log.w(TAG, "fwprep ios-libraries failed (files/fwprep-drivers.log)");
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "cannot install iOS's own GPU drivers", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        copyCached(c, "assets/opengl-ios/", new File(root, Gpu.IOS_GL_ENGINES));
     }
 
     /**

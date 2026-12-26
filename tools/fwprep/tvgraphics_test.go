@@ -101,6 +101,26 @@ func TestTVGraphics(t *testing.T) {
 	}
 }
 
+// adHoc is the file of two pages with an ad hoc signature of them behind it, no Info.plist in it.
+func adHoc(b []byte, page int) []byte {
+	be := binary.BigEndian
+	cd := make([]byte, 44+2*32)
+	for at, v := range map[int]uint32{0: csCodeDirectory, 4: uint32(len(cd)), 8: 0x20100, 16: 44, 24: 0, 28: 2, 32: uint32(2 * page)} {
+		be.PutUint32(cd[at:], v)
+	}
+	cd[36], cd[37], cd[39] = 32, 2, 12
+	for n := range 2 {
+		h := sha256.Sum256(b[n*page : (n+1)*page])
+		copy(cd[44+n*32:], h[:])
+	}
+	cms := uint32(28 + len(cd))
+	for _, v := range []uint32{csSuperBlob, cms + 8, 2, 0, 28, 0x10000, cms} {
+		b = be.AppendUint32(b, v)
+	}
+	b = append(b, cd...)
+	return be.AppendUint32(be.AppendUint32(b, 0xfade0b01), 8)
+}
+
 func TestTVBinary(t *testing.T) {
 	dir := t.TempDir()
 	from := filepath.Join(dir, "iDroidAudio.ios")
@@ -108,28 +128,14 @@ func TestTVBinary(t *testing.T) {
 	// Standalone Mach-O with 0 special slots (no Info.plist hash in CodeDirectory).
 	makeBin := func(platform uint32) []byte {
 		const page = 4096
-		le, be := binary.LittleEndian, binary.BigEndian
+		le := binary.LittleEndian
 		b := make([]byte, 2*page)
 		for i, v := range []uint32{macho.Magic64, uint32(macho.CpuArm64), 2, uint32(macho.TypeBundle), 2, 40, 0, 0,
 			lcBuildVersion, 24, platform, 27 << 16, 27 << 16, 0,
 			lcCodeSignature, 16, 2 * page, 12 + 2*8 + 44 + 2*32 + 8} {
 			le.PutUint32(b[4*i:], v)
 		}
-		cd := make([]byte, 44+2*32)
-		for at, v := range map[int]uint32{0: csCodeDirectory, 4: uint32(len(cd)), 8: 0x20100, 16: 44, 24: 0, 28: 2, 32: 2 * page} {
-			be.PutUint32(cd[at:], v)
-		}
-		cd[36], cd[37], cd[39] = 32, 2, 12
-		for n := range 2 {
-			h := sha256.Sum256(b[n*page : (n+1)*page])
-			copy(cd[44+n*32:], h[:])
-		}
-		cms := uint32(28 + len(cd))
-		for _, v := range []uint32{csSuperBlob, cms + 8, 2, 0, 28, 0x10000, cms} {
-			b = be.AppendUint32(b, v)
-		}
-		b = append(b, cd...)
-		return be.AppendUint32(be.AppendUint32(b, 0xfade0b01), 8)
+		return adHoc(b, page)
 	}
 	if err := os.WriteFile(from, makeBin(platformIOS), 0o600); err != nil {
 		t.Fatal(err)

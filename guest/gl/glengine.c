@@ -20,104 +20,15 @@
 #include <OpenGL/gl3ext.h>
 #include <OpenGL/gliContext.h>
 #include <OpenGL/gliDispatch.h>
-#include <dlfcn.h>
-#include <mach-o/dyld.h>
 #include <mach/mach_time.h>
-#include <os/lock.h>
-#include <stdatomic.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <time.h>
-
-#define OUT __attribute__((visibility("default")))
-
-// CGLError.h, by number: a bad attribute, context, drawable and allocation.
-enum { kBadAttribute = 10000, kBadContext = 10004, kBadDrawable = 10005, kBadAlloc = 10016 };
-enum { kSlots = 975 };  // entries of the dispatch table the framework copies
-
-// ---- Apple's engine --------------------------------------------------------------------------------
 
 static const char kApple[] =
     "/System/Library/Frameworks/OpenGL.framework/Versions/A/Resources/GLEngine.bundle/GLEngine";
-
-static void* apple(const char* name) {
-  static void* engine;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    engine = dlopen(kApple, RTLD_LAZY | RTLD_LOCAL);
-  });
-  return engine ? dlsym(engine, name) : NULL;
-}
-#define APPLE(ret, name, args, ...)                      \
-  do {                                                   \
-    static ret(*f) args;                                 \
-    if (!f) f = (ret(*) args)apple(#name);               \
-    return f ? f(__VA_ARGS__) : (ret)kBadAttribute;      \
-  } while (0)
-
-// ---- Mesa ------------------------------------------------------------------------------------------
-
-typedef void *EGLDisplay, *EGLConfig, *EGLContext, *EGLSurface;
-static struct {
-  void* (*proc)(const char*);
-  EGLDisplay (*display)(unsigned, void*, const intptr_t*);
-  unsigned (*initialize)(EGLDisplay, int*, int*);
-  unsigned (*bind)(unsigned);
-  unsigned (*choose)(EGLDisplay, const int*, EGLConfig*, int, int*);
-  EGLContext (*context)(EGLDisplay, EGLConfig, EGLContext, const int*);
-  unsigned (*destroy)(EGLDisplay, EGLContext);
-  EGLSurface (*pbuffer)(EGLDisplay, EGLConfig, const int*);
-  unsigned (*destroy_surface)(EGLDisplay, EGLSurface);
-  unsigned (*current)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
-  int (*error)(void);
-} egl;
-static EGLDisplay g_display;
-static void* g_table[kSlots];
-
-// The functions of the table, each of which makes its context current and calls Mesa's: written by
-// gen_dispatch.py from the SDK's headers.
+enum { kSlots = 975 };  // entries of the dispatch table the framework copies
 struct gl;
-static void use(struct gl* c);
 static void swap(struct gl* c);
-static long none(void) { return 0; }
-#include "dispatch.inc"
-
-static bool native(void) {
-  static bool ok;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    // Apple's own programs are arm64e, for which Mesa is not built: theirs is Apple's engine. It is the
-    // program that counts: dyld takes this file's arm64e half in an arm64 one too, its keys off.
-    if ((_dyld_get_image_header(0)->cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) return;
-    const char* path = getenv("IDROID_GL_DRIVER");
-    void* lib = path && *path ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
-    if (!lib) {
-      if (path && *path) fprintf(stderr, "iDroid: no native OpenGL: %s\n", dlerror());
-      return;
-    }
-    struct { const char* name; void** to; } want[] = {
-        {"eglGetProcAddress", (void**)&egl.proc}, {"eglGetPlatformDisplay", (void**)&egl.display},
-        {"eglInitialize", (void**)&egl.initialize}, {"eglBindAPI", (void**)&egl.bind},
-        {"eglChooseConfig", (void**)&egl.choose}, {"eglCreateContext", (void**)&egl.context},
-        {"eglDestroyContext", (void**)&egl.destroy}, {"eglCreatePbufferSurface", (void**)&egl.pbuffer},
-        {"eglDestroySurface", (void**)&egl.destroy_surface}, {"eglMakeCurrent", (void**)&egl.current},
-        {"eglGetError", (void**)&egl.error}};
-    for (size_t i = 0; i < sizeof want / sizeof *want; i++)
-      if (!(*want[i].to = dlsym(lib, want[i].name))) return;
-    g_display = egl.display(0x31DD /*EGL_PLATFORM_SURFACELESS_MESA*/, NULL, NULL);
-    if (!g_display || !egl.initialize(g_display, NULL, NULL)) {
-      fprintf(stderr, "iDroid: no native OpenGL on this GPU (%#x)\n", egl.error());
-      return;
-    }
-    for (int i = 0; i < kSlots; i++) g_table[i] = (void*)none;
-    fill(g_table);
-    ok = true;
-  });
-  return ok;
-}
+#include "engine.h"
 
 // ---- contexts --------------------------------------------------------------------------------------
 
@@ -149,12 +60,6 @@ static _Thread_local struct gl* t_current;
 static int (*g_flush)(uint32_t, uint32_t, uint32_t, const void*, uint32_t, uint32_t, uint32_t);
 static int (*g_bind)(uint32_t, uint32_t, uint32_t*, uint32_t, io_service_t);
 static io_service_t g_service;
-
-// IDROID_GL_LOG=1 says what becomes of windows.
-#define LOG(...)                                                  \
-  do {                                                            \
-    if (getenv("IDROID_GL_LOG")) fprintf(stderr, "iDroid GL: " __VA_ARGS__); \
-  } while (0)
 
 static void use(struct gl* c) {
   if (t_current == c) return;

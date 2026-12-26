@@ -2,16 +2,32 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Writes glengine.c's dispatch.inc: a function for each entry of OpenGL.framework's dispatch table.
 
-    gen_dispatch.py <OpenGL.framework/Headers> <out>
+    gen_dispatch.py <OpenGL.framework/Headers> <out> [<Khronos's headers>]
 
 The SDK's gliDispatch.h has the table (an entry's place, type and arguments) and its CGLMacro.h which
 OpenGL function each entry is. Each function written makes its context Mesa's current one and calls
 Mesa's function of that name. Neither header nor what is made of them is kept in the repository.
+
+With Khronos's headers (Mesa's include/) it writes glengine_es.c's: iOS's table is macOS's with ES below in
+the middle, and those headers have the arguments of OpenGL ES's functions.
 """
 import re
 import sys
 
-headers, out = sys.argv[1:]
+headers, out, *khronos = sys.argv[1:]
+
+# The entries iOS's table has besides, from ES_AT on: each function OpenGLES.framework exports reads its own.
+ES_AT = 968
+ES = """AlphaFuncx ClearColorx ClearDepthx ClipPlanef ClipPlanex Color4x DepthRangex Fogx Fogxv Frustumf Frustumx
+GetClipPlanef GetClipPlanex GetFixedv GetLightxv GetMaterialxv GetTexEnvxv GetTexParameterxv LightModelx
+LightModelxv Lightx Lightxv LineWidthx LoadMatrixx Materialx Materialxv MultMatrixx Normal3x Orthof Orthox
+PointSizex PolygonOffsetx Rotatex Scalex TexEnvx TexEnvxv TexParameterx TexParameterxv Translatex MultiTexCoord4x
+SampleCoveragex PointParameterx PointParameterxv CurrentPaletteMatrixOES LoadPaletteFromModelViewMatrixOES
+MatrixIndexPointerOES WeightPointerOES DrawTexsOES DrawTexiOES DrawTexxOES DrawTexsvOES DrawTexivOES DrawTexxvOES
+DrawTexfOES DrawTexfvOES InvalidateFramebuffer FramebufferParameteriAPPLE GetFramebufferParameteriAPPLE
+ResolveMultisampleFramebufferAPPLE CopyTextureLevelsAPPLE InvalidateSubFramebuffer""".split()
+# What glengine_es.c does itself.
+OWN = {"glTexImage2D": "image", "glResolveMultisampleFramebufferAPPLE": "resolve"}
 
 
 def read(name):
@@ -38,8 +54,38 @@ table = re.search(r"struct\s+__GLIFunctionDispatchRec\s*\{(.*?)\n\s*\}", read("g
 entries = re.findall(r"([\w\s*]+?)\(\s*\*\s*(\w+)\s*\)\s*\((.*?)\)\s*;", table, re.S)
 SUFFIX = re.compile(r"(ARB|EXT|APPLE|NV|ATI|SGIS|SGI|IBM|OES)$")
 
+prototypes = {}
+if khronos:
+    for header in ("GLES/gl.h", "GLES/glext.h", "GLES2/gl2.h", "GLES2/gl2ext.h", "GLES3/gl32.h"):
+        text = open(f"{khronos[0]}/{header}", encoding="utf-8").read()
+        for kind, name, args in re.findall(r"(?:GL_APICALL|GL_API)\s+(.*?)\s*(?:GL_)?APIENTRY\s+(gl\w+)\s*\((.*?)\)\s*;", text, re.S):
+            prototypes.setdefault(name, (kind, name, "" if args.strip() == "void" else args))
+    entries[ES_AT:ES_AT] = [("void", "gl" + name, "") for name in ES]
+    names.update({"gl" + name: ["gl" + name] for name in ES})
+
+
+def of_es(entry):
+    """The entry's prototype in OpenGL ES, under the first of its names that has one there."""
+    known = names.get(entry) or [derived(entry)]
+    for name in (n + s for n in [*known, *(SUFFIX.sub("", k) for k in known)] for s in ("", "OES", "EXT", "APPLE")):
+        if name in prototypes:
+            names[entry] = [*dict.fromkeys([name, *known])]
+            return prototypes[name]
+    return None
+
+
 body, fill, unknown = [], [], []
 for place, (kind, entry, args) in enumerate(entries):
+    if khronos:
+        own = [OWN[n] for n in names.get(entry, []) if n in OWN]
+        if own:
+            fill.append(f"  table[{place}] = (void*){own[0]};")
+            continue
+        found = of_es(entry)
+        if not found:  # a function no program of iOS can call, or one Mesa has not
+            continue
+        kind, _, args = found
+        args = "context" + (", " + args if args else "")
     kind = " ".join(kind.split())
     if entry in ("swap_APPLE",):
         fill.append(f"  table[{place}] = (void*)swap;")
@@ -75,7 +121,7 @@ for place, (kind, entry, args) in enumerate(entries):
     listed = ", ".join(f'"{n}"' for n in tries)
     fill.append(f"  if ((g_mesa[{place}] = find((const char*[]){{{listed}, NULL}}))) table[{place}] = (void*)call_{place};")
 
-assert len(entries) > 500 and len(body) > 500, f"{len(entries)} entries, {len(body)} known: the headers changed"
+assert len(entries) > 500 and len(body) > (350 if khronos else 500), f"{len(entries)} entries, {len(body)} known: the headers changed"
 with open(out, "w", encoding="utf-8") as f:
     f.write("// Made by gen_dispatch.py.\n")
     f.write(f"_Static_assert({len(entries)} <= kSlots, \"the table grew\");\n")

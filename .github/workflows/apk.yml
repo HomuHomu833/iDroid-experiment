@@ -433,6 +433,7 @@ jobs:
             cmp - build/native-mac/dist/libMoltenVK.dylib
           unzip -p build/apk/idroid.apk assets/opengl-mac/engine/GLEngineIDroid |
             cmp - build/native-mac/dist-gl/GLEngineIDroid.bundle/GLEngineIDroid
+          unzip -p build/apk/idroid.apk assets/opengl-ios/GLEnginR | cmp - build/native-mac/dist-gl/GLEnginR
           unzip -l build/apk/idroid.apk > build/apk-contents.txt
           for lib in libidroid_vulkan.so libvulkan_freedreno.so libvulkan_panfrost.so libvulkan_radeon.so; do
             grep -q "lib/arm64-v8a/$lib\$" build/apk-contents.txt ||

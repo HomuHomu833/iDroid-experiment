@@ -223,6 +223,7 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--serial") && i + 1 < argc) iokit::set_serial(argv[++i]);
     else if (!strcmp(argv[i], "--moltenvk") && i + 1 < argc) path::set_moltenvk(argv[++i]);
+    else if (!strcmp(argv[i], "--opengl")) loader::g_opengl = true;
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing of its own, so Core
       // Animation takes its display's beat from its default (60 a second) or from this

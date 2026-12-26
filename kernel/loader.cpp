@@ -299,6 +299,19 @@ void restore_metal_compositor() {
       fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
 }
 
+// OpenGLES.framework opens GLEngine.bundle/GLEngine beside it, by a path that is in the cache, so a file
+// there would never be looked at. With --opengl the last letter of it is another in this process's copy,
+// and iDroid's engine, GLEnginR, is what it opens (guest/gl/glengine_es.c). Another cache is left alone.
+void redirect_opengl() {
+  constexpr uint64_t kEnd = 0x24ED3C658;  // "e", its end, and "gl" of the string behind it
+  constexpr uint32_t kWas = 0x6C670065, kIs = 0x6C670052;
+  if (!vm::range_in_guest(kEnd, 4) || *reinterpret_cast<uint32_t*>(kEnd) != kWas) {
+    logf("ikernel: the cache's OpenGLES is not the one known: its engine stays Apple's");
+    return;
+  }
+  if (!vm::write_code(kEnd, &kIs, 4)) fatal("cache string at %#llx: %s", (unsigned long long)kEnd, strerror(errno));
+}
+
 // The same for a cache whose patches fwprep keeps a list of its own for (a watch's: the
 // window server's two, and the face gallery left empty): fwprep wrote what its patches
 // replaced into a file beside the cache when it prepared this firmware (restoreFile in
@@ -1074,6 +1087,7 @@ void map_shared_cache(const char* guest_dir) {
     apply_cache_words(host, "idroid-cpu");
   }
   if (identity::ios()) apply_cache_words(host, "idroid-always");
+  if (g_opengl && identity::ios()) redirect_opengl();
   g_cache_cpu_apps = needs_cpu_apps();
   if (g_cache_cpu_apps) apply_cache_words(host, "idroid-cpu-apps");
   if (identity::phone()) set_counter_rate();

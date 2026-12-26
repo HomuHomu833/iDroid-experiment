@@ -52,6 +52,23 @@ buffers, each pixel compared. With Mesa 26.3-devel before it, in a booted macOS:
 threads, and `glxgears` of XQuartz in its window. Not supported yet: drawing into pbuffers and a
 program's own memory; a texture made of an IOSurface is a copy; every frame is copied through memory.
 
+## In iOS
+
+The same libraries serve iOS's programs: `fwprep ios-libraries` (`tools/fwprep/ioslibrary.go`) makes
+iOS's of macOS's out of the APK where RADV is chosen, by the platform they are for, the paths of
+frameworks and the name of `syslog`, and signs what it changed. Programs with their own MoltenVK
+(`MoltenVK.framework`) get RADV as in macOS.
+
+iOS's `OpenGLES.framework` opens one engine, by a path in the shared cache, so `ikernel` turns the last
+letter of that path (`--opengl`) and `guest/gl/glengine_es.c` is what it finds. Its table is macOS's with
+OpenGL ES's own entries in the middle. A layer's renderbuffer is Mesa's memory, copied into the IOSurface
+the layer hands out where it is presented. Apple's own programs (arm64e) keep Apple's engine.
+
+Checked on a Galaxy S25 FE without iOS booted: RADV's buffer and image, the OpenGL test above, and
+through `EAGLContext` and a `CAEAGLLayer` OpenGL ES 2 and 3 contexts, 20 frames presented, Apple's BGRA
+textures and multisample resolve, and objects of a share group. Not supported yet: PVRTC textures, which
+the GPU has not; layers with 10 bits or wide colours; drawing into an IOSurface's texture.
+
 ## Building the Android driver
 
 Build the package with the prebuilt driver (its `vulkan.radeon.so`, renamed) and its notices:
