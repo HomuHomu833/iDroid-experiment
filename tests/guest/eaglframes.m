@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenGL ES as a program of iOS uses it: contexts, a layer's renderbuffer drawn into and presented, what
 // Apple's OpenGL ES has of its own (BGRA pixels in an RGBA texture, the multisample resolve, PVRTC), textures
-// made of pictures (CVOpenGLESTextureCache), and objects two contexts share. True of Apple's engine and of iDroid's (guest/gl/glengine_es.c), for which:
+// made of pictures (CVOpenGLESTextureCache), and objects two contexts share. True of Apple's engine and of
+// iDroid's (guest/gl/glengine_es.c), for which:
 //   scripts/test-gpu.sh --opengl -e IDROID_GL_DRIVER=/usr/local/lib/idroid/gl/libEGL.1.dylib
 //       /usr/local/bin/eaglframes
 #import <CoreVideo/CoreVideo.h>

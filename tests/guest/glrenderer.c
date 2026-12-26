@@ -79,9 +79,11 @@ static void of_a_surface(void* gl, void* context) {
   FROM(gl, glFlush, void);
   FROM(gl, glReadPixels, int, int, int, int, unsigned, unsigned, void*);
   enum { kWide = 100, kHigh = 60, kRectangle = 0x84F5, kFramebuffer = 0x8D40, kReadFramebuffer = 0x8CA8 };
-  static const char* const names[] = {"kIOSurfaceWidth", "kIOSurfaceHeight", "kIOSurfaceBytesPerElement", "kIOSurfacePixelFormat"};
+  static const char* const names[] = {"kIOSurfaceWidth", "kIOSurfaceHeight", "kIOSurfaceBytesPerElement",
+                                      "kIOSurfacePixelFormat"};
   const int values[] = {kWide, kHigh, 4, 'BGRA'};
-  void* asked = CFDictionaryCreateMutable(0, 0, dlsym(ios, "kCFTypeDictionaryKeyCallBacks"), dlsym(ios, "kCFTypeDictionaryValueCallBacks"));
+  void* asked = CFDictionaryCreateMutable(0, 0, dlsym(ios, "kCFTypeDictionaryKeyCallBacks"),
+                                          dlsym(ios, "kCFTypeDictionaryValueCallBacks"));
   for (int i = 0; i < 4; i++)
     CFDictionarySetValue(asked, *(const void**)dlsym(ios, names[i]), CFNumberCreate(0, 3 /*kCFNumberSInt32Type*/, &values[i]));
   void* surface = IOSurfaceCreate(asked);

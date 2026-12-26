@@ -210,7 +210,8 @@ static GLint sized(GLint internal, GLenum format, GLenum type) {
   const int channels = format == GL_RED ? 0 : format == GL_RG ? 1 : format == GL_RGBA || format == GL_BGRA_EXT ? 2 : -1;
   const bool unsized = internal == (GLint)format || internal == GL_RGBA || internal == GL_RED || internal == GL_RG;
   if (channels < 0 || !unsized) return internal;
-  static const GLint half[] = {GL_R16F, GL_RG16F, GL_RGBA16F}, whole[] = {GL_R32F, GL_RG32F, GL_RGBA32F},
+  // GL_RGBA16F and GL_RGBA32F by number, as macOS's gl.h has them only in ARB's name.
+  static const GLint half[] = {GL_R16F, GL_RG16F, 0x881A}, whole[] = {GL_R32F, GL_RG32F, 0x8814},
                      bytes[] = {GL_R8, GL_RG8, GL_RGBA8};
   return type == GL_HALF_FLOAT ? half[channels] : type == GL_FLOAT ? whole[channels]
          : type == GL_UNSIGNED_BYTE ? bytes[channels] : internal;
