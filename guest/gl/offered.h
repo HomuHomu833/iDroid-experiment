@@ -8,6 +8,12 @@
 // version set: 41 or 21 for macOS, 30, 20 or 11 for iOS.
 #include "offered.inc"
 
+#ifndef GL_NUM_EXTENSIONS  // <OpenGL/gl.h> ends before OpenGL 3
+#define GL_MAJOR_VERSION 0x821B
+#define GL_MINOR_VERSION 0x821C
+#define GL_NUM_EXTENSIONS 0x821D
+#endif
+
 static int by_name(const void* a, const void* b) { return strcmp(a, *(const char* const*)b); }
 static bool hidden(const char* name) {
   return bsearch(name, kHidden, sizeof kHidden / sizeof *kHidden, sizeof *kHidden, by_name) != NULL;

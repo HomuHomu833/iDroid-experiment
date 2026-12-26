@@ -45,12 +45,7 @@ setup() {
 }
 setup "$OUT/gl"
 setup "$OUT/gl-e" --cross-file "$OUT/arm64e.ini"
-# -k 0: every file that does not compile, in one go.
-MESA=0
-ninja -C "$OUT/gl" -k 0 || MESA=$?
-ninja -C "$OUT/gl-e" -k 0 || MESA=$?
-
-# The engine OpenGL.framework loads beside its own, from the SDK's headers of its dispatch table.
+# Before Mesa, which takes minutes: the engine OpenGL.framework loads beside its own, from the SDK's headers of its dispatch table.
 H=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/OpenGL.framework/Headers
 python3 guest/gl/gen_dispatch.py "$H" "$OUT/dispatch.inc"
 REGISTRY=$SRC/src/mesa/glapi/glapi/registry/gl.xml
@@ -75,6 +70,11 @@ for a in arm64 arm64e; do
         guest/gl/engine_test.c -o "$OUT/dist-gl/test/engine_test.$a"
     codesign -f -s - "$OUT/dist-gl/test/engine_test.$a"
 done
+
+# -k 0: every file that does not compile, in one go.
+MESA=0
+ninja -C "$OUT/gl" -k 0 || MESA=$?
+ninja -C "$OUT/gl-e" -k 0 || MESA=$?
 [ $MESA = 0 ] || exit $MESA
 
 # One directory with both libraries, each found beside the other.
