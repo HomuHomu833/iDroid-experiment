@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid <idroid@localhost>
+Date: Sat, 26 Dec 2026 04:13:24 +0300
+Subject: [PATCH] radeonsi: give Xclipse's shaders their scratch memory
+
+A shader with more values than registers read and wrote memory at random, and could reset the GPU. These
+chips have GFX10.3's registers and GFX11's shader core, whose shaders do not set FLAT_SCRATCH: from the 530
+on the hardware does, from the scratch base registers, which radeonsi wrote for GFX11 only. The 920 has
+none, so its shaders set it (as RADV measured; not run here). WAVESIZE was too small as well: the compiler
+rounds to 256 bytes, and radeonsi cut that to whole KiB. Same rules as RADV's (hw_scratch_base,
+radv_xclipse_scratch_bytes).
+
+Upstream-Status: Inappropriate [for a fork's port of a phone's GPU]
+---
+ .../drivers/radeonsi/gfx/si_mesh_shader.c       |  2 +-
+ src/gallium/drivers/radeonsi/gfx/si_shader.c    |  9 +++++++++
+ src/gallium/drivers/radeonsi/gfx/si_shader.h    |  1 +
+ .../drivers/radeonsi/gfx/si_shader_aco.c        |  2 ++
+ .../drivers/radeonsi/gfx/si_shader_args.c       | 12 ++++++------
+ .../drivers/radeonsi/gfx/si_state_shaders.cpp   | 17 +++++++++++++++--
+ src/gallium/drivers/radeonsi/si_pipe.c          |  4 ++++
+ 7 files changed, 38 insertions(+), 9 deletions(-)
+
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c b/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
+index ee8f3dd61..03996c9df 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_mesh_shader.c
+@@ -491,7 +491,7 @@ static void si_prefetch_mesh_shaders(struct si_context *sctx)
+ 
+ static void si_set_task_tmpring_size(struct si_context *sctx, unsigned bytes_per_wave)
+ {
+-   bytes_per_wave = ac_compute_scratch_wavesize(&sctx->screen->info, bytes_per_wave);
++   bytes_per_wave = si_scratch_wavesize(&sctx->screen->info, bytes_per_wave);
+ 
+    sctx->max_seen_task_scratch_bytes_per_wave =
+       MAX2(sctx->max_seen_task_scratch_bytes_per_wave, bytes_per_wave);
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader.c b/src/gallium/drivers/radeonsi/gfx/si_shader.c
+index 438a882d2..86f0de507 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader.c
+@@ -1577,6 +1577,15 @@ bool si_compile_shader(struct si_screen *sscreen, struct ac_llvm_compiler *compi
+       }
+    }
+ 
++   /* WAVESIZE has 13 bits there, see si_scratch_wavesize. */
++   if (sscreen->info.gfx11_shader_core && sscreen->info.gfx_level < GFX11 &&
++       shader->config.scratch_bytes_per_wave > 0x1fff * 256) {
++      mesa_loge("a shader needs too much scratch memory: %u bytes per wave",
++                shader->config.scratch_bytes_per_wave);
++      ret = false;
++      goto out;
++   }
++
+    /* Validate SGPR and VGPR usage for compute to detect compiler bugs. */
+    if (mesa_shader_stage_is_compute(nir->info.stage)) {
+       unsigned max_vgprs =
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader.h b/src/gallium/drivers/radeonsi/gfx/si_shader.h
+index 6852b2706..e45b8aeef 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader.h
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader.h
+@@ -925,6 +925,7 @@ unsigned si_shader_lshs_vertex_stride(struct si_shader *ls);
+ bool si_should_clear_lds(struct si_screen *sscreen, const struct nir_shader *shader);
+ unsigned si_get_output_prim_simplified(const struct si_shader_selector *sel,
+                                        const union si_shader_key *key);
++uint32_t si_scratch_wavesize(const struct radeon_info *info, uint32_t bytes_per_wave);
+ void si_get_scratch_tmpring_size(struct si_context *sctx, unsigned bytes_per_wave,
+                                  bool is_compute, unsigned *spi_tmpring_size);
+ 
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
+index 826c1143e..8d333ef62 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader_aco.c
+@@ -54,6 +54,8 @@ si_fill_aco_options(struct si_screen *screen, mesa_shader_stage stage,
+       options->gfx_level = GFX11;
+    options->has_vopd = options->gfx_level >= GFX11 && !screen->info.gfx11_shader_core;
+    options->no_delay_alu = screen->info.gfx11_shader_core;
++   /* The 920 has no scratch base registers: its shaders set FLAT_SCRATCH, as on GFX10.3. */
++   options->gfx10_scratch_init = screen->info.gfx11_shader_core && !screen->info.has_scratch_base_registers;
+ }
+ 
+ static void
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader_args.c b/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
+index fb543f925..70f8c1902 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_shader_args.c
+@@ -214,7 +214,7 @@ void si_init_shader_args(struct si_shader *shader, struct si_shader_args *args,
+       }
+ 
+       /* GFX11 set FLAT_SCRATCH directly instead of using this arg. */
+-      if (info->use_aco_amd && sel->screen->info.gfx_level < GFX11)
++      if (info->use_aco_amd && !sel->screen->info.has_scratch_base_registers)
+          ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.scratch_offset);
+ 
+       /* VGPRs */
+@@ -232,7 +232,7 @@ void si_init_shader_args(struct si_shader *shader, struct si_shader_args *args,
+       ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.tcs_factor_offset);
+ 
+       /* GFX11 set FLAT_SCRATCH directly instead of using this arg. */
+-      if (info->use_aco_amd && sel->screen->info.gfx_level < GFX11)
++      if (info->use_aco_amd && !sel->screen->info.has_scratch_base_registers)
+          ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.scratch_offset);
+ 
+       /* VGPRs */
+@@ -406,7 +406,7 @@ void si_init_shader_args(struct si_shader *shader, struct si_shader_args *args,
+       }
+ 
+       /* GFX11 set FLAT_SCRATCH directly instead of using this arg. */
+-      if (info->use_aco_amd && sel->screen->info.gfx_level < GFX11)
++      if (info->use_aco_amd && !sel->screen->info.has_scratch_base_registers)
+          ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.scratch_offset);
+ 
+       /* VGPRs */
+@@ -420,7 +420,7 @@ void si_init_shader_args(struct si_shader *shader, struct si_shader_args *args,
+       ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.gs_wave_id);
+ 
+       /* GFX11 set FLAT_SCRATCH directly instead of using this arg. */
+-      if (info->use_aco_amd && sel->screen->info.gfx_level < GFX11)
++      if (info->use_aco_amd && !sel->screen->info.has_scratch_base_registers)
+          ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.scratch_offset);
+ 
+       /* VGPRs */
+@@ -483,7 +483,7 @@ void si_init_shader_args(struct si_shader *shader, struct si_shader_args *args,
+          ac_compact_ps_vgpr_args(&args->ac, shader->config.spi_ps_input_addr);
+ 
+          /* GFX11 set FLAT_SCRATCH directly instead of using this arg. */
+-         if (sel->screen->info.gfx_level < GFX11)
++         if (!sel->screen->info.has_scratch_base_registers)
+             ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.scratch_offset);
+       }
+ 
+@@ -581,7 +581,7 @@ void si_init_shader_args(struct si_shader *shader, struct si_shader_args *args,
+          ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.tg_size);
+ 
+       /* GFX11 set FLAT_SCRATCH directly instead of using this arg. */
+-      if (info->use_aco_amd && sel->screen->info.gfx_level < GFX11)
++      if (info->use_aco_amd && !sel->screen->info.has_scratch_base_registers)
+          ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &args->ac.scratch_offset);
+ 
+       /* Hardware VGPRs. */
+diff --git a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
+index 6fa7f11b0..d310a666f 100644
+--- a/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
++++ b/src/gallium/drivers/radeonsi/gfx/si_state_shaders.cpp
+@@ -4056,7 +4056,8 @@ static void si_emit_scratch_state(struct si_context *sctx, unsigned index)
+ {
+    struct radeon_cmdbuf *cs = &sctx->gfx_cs;
+ 
+-   ac_emit_cp_gfx_scratch(&cs->current, sctx->gfx_level,
++   ac_emit_cp_gfx_scratch(&cs->current,
++                          sctx->screen->info.has_scratch_base_registers ? GFX11 : sctx->gfx_level,
+                           sctx->scratch_buffer->gpu_address,
+                           sctx->spi_tmpring_size);
+ 
+@@ -4579,11 +4580,23 @@ static void si_emit_spi_ge_ring_state(struct si_context *sctx, unsigned index)
+    }
+ }
+ 
++/* Xclipse: the compiler rounds to the GFX11 shader core's 256 bytes, and WAVESIZE is in 1 KiB units
++ * where gfx_level is GFX10.3. As in RADV, program as many units as there are 256 bytes and allocate for
++ * the larger unit, which covers both strides. */
++uint32_t
++si_scratch_wavesize(const struct radeon_info *info, uint32_t bytes_per_wave)
++{
++   if (info->gfx11_shader_core && info->gfx_level < GFX11)
++      bytes_per_wave = DIV_ROUND_UP(bytes_per_wave, 256) * 1024;
++
++   return ac_compute_scratch_wavesize(info, bytes_per_wave);
++}
++
+ void
+ si_get_scratch_tmpring_size(struct si_context *sctx, unsigned bytes_per_wave,
+                             bool is_compute, unsigned *spi_tmpring_size)
+ {
+-   bytes_per_wave = ac_compute_scratch_wavesize(&sctx->screen->info, bytes_per_wave);
++   bytes_per_wave = si_scratch_wavesize(&sctx->screen->info, bytes_per_wave);
+ 
+    if (is_compute) {
+       sctx->max_seen_compute_scratch_bytes_per_wave =
+diff --git a/src/gallium/drivers/radeonsi/si_pipe.c b/src/gallium/drivers/radeonsi/si_pipe.c
+index 73e54aab3..61b28d31c 100644
+--- a/src/gallium/drivers/radeonsi/si_pipe.c
++++ b/src/gallium/drivers/radeonsi/si_pipe.c
+@@ -236,6 +236,10 @@ static struct pipe_screen *radeonsi_screen_create_impl(struct radeon_winsys *ws,
+    if (sscreen->info.xclipse_model == AC_XCLIPSE_940)
+       sscreen->debug_flags |= DBG(NO_DMA_SHADERS);
+ 
++   /* The 530 and what came after set FLAT_SCRATCH from the scratch base registers, as GFX11 does. */
++   if (sscreen->info.family == CHIP_TITAN)
++      sscreen->info.has_scratch_base_registers = true;
++
+    if (sscreen->info.gfx11_shader_core) {
+       sscreen->debug_flags |= DBG(NO_FMASK) | DBG(NO_NGG_CULLING);
+       /* DCC: on by default on both chips, as in RADV. The 530 went 30 -> 46 fps in Minecraft. On
