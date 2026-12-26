@@ -689,6 +689,12 @@ bool test_kqueue_close_reclaims_slots_and_knotes() {
 }
 
 bool run_in_fork(bool (*fn)()) {
+  // The tests share these pipes: a byte one of them left there would let the next one's worker go on early.
+  for (int fd : {events[0], ctl_pipe[0]}) {
+    pollfd p{fd, POLLIN, 0};
+    uint8_t left[256];
+    while (poll(&p, 1, 0) == 1 && (p.revents & POLLIN) && read(fd, left, sizeof left) > 0) {}
+  }
   auto child = idroid::proc::fork();
   if (child.err) return false;
   if (child.v1) _exit(fn() ? 0 : 1);
