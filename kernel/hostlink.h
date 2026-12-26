@@ -99,6 +99,13 @@
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
+// A record neither end knows, from a newer peer: where its magic is a link's ('I', then
+// three of A-Z and 0-9: kernel/panel_reader.h's link_magic) it is passed over and the
+// connection stays, as 20 bytes from a client and as a 16-byte header from the server. So
+// a new record from a client is 20 bytes, and one from the server with bytes after its
+// header goes only to a client that asked for it. Bytes that are no record end the
+// connection.
+//
 // The speaker ends at a second socket: --audio-socket, and on TCP the port after the
 // panel's. The audio driver in the guest (guest/audio) writes what the audio server mixes
 // for the built-in speaker to /dev/idroid-audio: 16 bytes that say what the samples are

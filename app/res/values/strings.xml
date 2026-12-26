@@ -89,8 +89,13 @@
     <string name="phantom_adb_note">The app cannot read the limit ADB sets. A device restart may undo it; if iOS stops after a restart, run the commands again.</string>
     <string name="battery_item">Battery optimization</string>
     <string name="battery_off">Off for iDroid</string>
-    <string name="battery_on">On: Android may stop the download or iOS in the background</string>
+    <string name="battery_on">On: may cause stuttering, slow resumes, or restart iOS in the background</string>
     <string name="battery_allow">Allow running in the background</string>
+    <string name="battery_warn_title">Battery optimization may cause lag</string>
+    <string name="battery_warn_body">Battery optimization is still on for iDroid. Android may throttle performance, cause severe stuttering when you switch back, freeze or restart iOS (losing open apps), or interrupt firmware downloads.</string>
+    <string name="battery_skip_confirm">Continue anyway</string>
+    <string name="battery_dont_ask">Don\'t remind me</string>
+    <string name="battery_settings_banner_detail">Tap to turn off battery optimization to avoid stuttering, slow resumes, or unexpected iOS restarts.</string>
     <string name="vendor_hint">On some phones (Xiaomi, Huawei, OPPO, vivo…) also allow iDroid to auto-start and to run in the background in the system\'s app settings.</string>
 
     <string name="firmware_title">iOS firmware</string>

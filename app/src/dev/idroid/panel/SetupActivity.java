@@ -13,7 +13,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -175,10 +174,21 @@ public final class SetupActivity extends Activity {
         super.onPause();
     }
 
+    @Override
+    protected void onDestroy() {
+        if (batteryDialog != null) {
+            batteryDialog.dismiss();
+            batteryDialog = null;
+        }
+        super.onDestroy();
+    }
+
     private int ticks;
     private Setup.Phantom shownPhantom;
     private PhantomGuide shownGuide;
+    private boolean shownBattery;
     private boolean phantomCommands;  // the user asked for the way with a computer
+    private Dialogs.Modal batteryDialog;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -194,7 +204,8 @@ public final class SetupActivity extends Activity {
                 // Lifted with ADB, or a step done beside the app (split screen), while the page
                 // is open: it says so without a round trip.
                 Setup.Phantom p = Setup.phantom(SetupActivity.this);
-                if (p != shownPhantom || PhantomGuide.of(p == Setup.Phantom.ON,
+                boolean battery = Setup.batteryUnrestricted(SetupActivity.this);
+                if (p != shownPhantom || battery != shownBattery || PhantomGuide.of(p == Setup.Phantom.ON,
                         Setup.developerOptions(SetupActivity.this), Build.VERSION.SDK_INT) != shownGuide) render();
             }
             main.postDelayed(this, 500);
@@ -695,16 +706,17 @@ public final class SetupActivity extends Activity {
         }
 
         boolean battery = Setup.batteryUnrestricted(this);
-        item(R.string.battery_item, getString(battery ? R.string.battery_off : R.string.battery_on), battery ? GREEN : AMBER);
-        if (!battery)
-            button(body, getString(R.string.battery_allow), v -> {
-                try {
-                    startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:" + getPackageName())));
-                } catch (RuntimeException e) {
-                    open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-                }
-            });
+        shownBattery = battery;
+        if (battery && batteryDialog != null) {
+            batteryDialog.dismiss();
+            batteryDialog = null;
+        }
+        item(R.string.battery_item, words(getString(battery ? R.string.battery_off : R.string.battery_on)).toString(),
+                battery ? GREEN : AMBER);
+        if (!battery) {
+            Button allow = button(body, getString(R.string.battery_allow), v -> Setup.requestBatteryUnrestricted(this));
+            if (p != Setup.Phantom.ON) primary(allow);
+        }
         String vendor = Build.MANUFACTURER.toLowerCase(Locale.ROOT);
         for (String m : new String[] {"xiaomi", "redmi", "huawei", "honor", "oppo", "vivo", "realme", "oneplus", "meizu"})
             if (vendor.contains(m)) {
@@ -712,6 +724,30 @@ public final class SetupActivity extends Activity {
                 break;
             }
         next.setEnabled(p != Setup.Phantom.ON);
+        if (p != Setup.Phantom.ON && BatteryPrompt.confirmSetupSkip(battery)) {
+            next.setOnClickListener(v -> confirmBatterySkip());
+        }
+    }
+
+    private void confirmBatterySkip() {
+        if (isFinishing() || isDestroyed()) return;
+        if (!BatteryPrompt.confirmSetupSkip(Setup.batteryUnrestricted(this))) {
+            advanceStep();
+            return;
+        }
+        if (batteryDialog != null) batteryDialog.dismiss();
+        batteryDialog = Dialogs.builder(this)
+                .setTitle(R.string.battery_warn_title)
+                .setMessage(words(getString(R.string.battery_warn_body)))
+                .setNegativeButton(R.string.battery_skip_confirm, (d, w) -> advanceStep())
+                .setPositiveButton(R.string.battery_allow, (d, w) -> Setup.requestBatteryUnrestricted(this))
+                .show();
+    }
+
+    private void advanceStep() {
+        java.util.List<Step> now = steps();
+        int at = now.indexOf(step);
+        if (at >= 0 && at + 1 < now.size()) go(now.get(at + 1));
     }
 
     /** What the firmware step looks like, other than its numbers: rebuilt when this changes. */

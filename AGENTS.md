@@ -158,6 +158,7 @@ Load only the document that matches your current task:
 | --- | --- |
 | Android settings, user-facing text or translations | [docs/settings-and-translations.md](docs/settings-and-translations.md) |
 | `kernel/` internals, file-by-file breakdown, app internals, panel/audio links, `fwprep` pipeline | [docs/architecture.md](docs/architecture.md) |
+| Running on a host other than Android, adding a host backend, substrate, translator or presenter; changing a link's wire format or a kernel facility `ikernel` requires | [docs/layers.md](docs/layers.md) and [docs/contracts/](docs/contracts/) |
 | Toolchains, building components, `demo.sh` staging, host-side `work/` firmware layout, `fwprep` CLI | [docs/building.md](docs/building.md) |
 | Running in Docker on arm64 Linux, macOS on a Raspberry Pi | [docs/raspberry-pi.md](docs/raspberry-pi.md) |
 | `ikernel` CLI flags (`--log`, `--probe`, `--poke`, `--scratch`, etc.), `files/ikernel.args`/`.run`, `IDROID_TARGET`, `panel.py`, `prepare-data.sh`, `fwprep cache -patch-only` | [docs/development.md](docs/development.md) |

@@ -3692,6 +3692,12 @@ constexpr int kUlockSlots = 512;
 UlockWaiter g_ulock_waiters[kUlockSlots];
 int g_ulock_hi = 0;  // one past the highest slot in use
 Lock g_ulock_waiters_lock;
+// Threads on their way into the table or in it, by a hash of their address: a wake that finds none,
+// and a wait for a value that has gone by where there is none, need no lock (upstream's stripes).
+std::atomic<uint32_t> g_ulock_waiting[64];
+std::atomic<uint32_t>& ulock_waiting(uint64_t addr) {
+  return g_ulock_waiting[(static_cast<uint32_t>(addr >> 2) * 0x9e3779b1u) >> 26];
+}
 
 }  // namespace
 
@@ -3894,6 +3900,7 @@ void reset_sync_after_fork() {
     w.woken.store(0, std::memory_order_relaxed);
   }
   g_ulock_hi = 0;
+  for (auto& n : g_ulock_waiting) n.store(0, std::memory_order_relaxed);
   new (&g_ulock_waiters_lock) Lock();
   for (auto& g : g_mutex_grants) {
     g.addr.store(0);
@@ -4141,6 +4148,12 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
     if (cur != value) return ulock_result(op, 0);
   }
 
+  if (!ulock_waiting(addr).load(std::memory_order_acquire)) {
+    uint64_t cur = 0;
+    if (!copy_in(&cur, addr, size)) return ulock_result(op, d::EFAULT_);
+    if (cur != value) return ulock_result(op, 0);
+  }
+
   // UL_UNFAIR_LOCK: the value names the owner's thread port (ulock_owner_value_to_port_name).
   // One that is not a thread of this task, or is this thread, is EOWNERDEAD; MACH_PORT_DEAD
   // (ESRCH) only leaves the wait without an owner.
@@ -4151,6 +4164,13 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
     owner_dead = name != 0xFFFFFFFFu && (!key || key == th->thread_port_key);
   }
   UlockWaiter* me = nullptr;
+  // Counted before the value is looked at, as the waker looks here after it has changed the value: one
+  // of the two sees the other.
+  struct Waiting {
+    std::atomic<uint32_t>& n;
+    explicit Waiting(uint64_t at) : n(ulock_waiting(at)) { n.fetch_add(1, std::memory_order_seq_cst); }
+    ~Waiting() { n.fetch_sub(1, std::memory_order_relaxed); }
+  } waiting(addr);
   {
     Hold h(g_ulock_waiters_lock);
     int others;
@@ -4216,6 +4236,8 @@ Sys do_ulock_wake(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t wake_valu
     return ulock_result(op, r ? 0 : target ? d::EALREADY_ : own ? 0 : d::ENOENT_);
   }
 
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (!ulock_waiting(addr).load(std::memory_order_relaxed)) return ulock_result(op, d::ENOENT_);
   Hold h(g_ulock_waiters_lock);
   int waiting;
   if (!ulock_queue(addr, type, &waiting)) return ulock_result(op, d::EDOM_);
@@ -6549,8 +6571,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
         memcpy(&threads::g_reg.mach_thread_self_offset, data + 32, 4);
         // An app's main thread draws its frames: the GPU's host gives it the frame's
-        // performance hint (gpu.h).
-        if (app) gpu::frame_thread();
+        // performance hint (gpu.h). Cold-launching foreground apps already registered in
+        // exec_image_impl before dyld ran.
+        if (app && !proc::frame_thread_sent()) gpu::frame_thread();
       }
       threads::registered();
       // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT |

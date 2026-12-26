@@ -1,0 +1,343 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The registry of numbers on the host links (docs/contracts/links.md, L11): record magics,
+# GPU link operations and panel sensor numbers. A number is allocated here before it is
+# used in a source file. tests/host/test_link_numbers.py checks the sources against this
+# file, so a number that is not here, or that means two things, fails the build.
+#
+# Why: a fork and this tree each added to the same number spaces and gave GPU link
+# operations 15 to 17 and panel sensors 6 to 8 different meanings. A host of one then cannot
+# be used with an ikernel of the other.
+#
+# To add a number: add its line here in the same pull request as the code. To carry a
+# number that is not (yet) accepted here, as a fork or an experiment does, take it from the
+# private range of its space below. Private numbers are never listed in this file and never
+# collide with it; one moves into the shared range when its record is accepted here.
+
+[policy]
+# A magic is four ASCII characters, sent as a little-endian u32 ('IDFB' is 0x42464449).
+# Shared magics begin with "ID". Private ones begin with "IX".
+magic_prefix = "ID"
+private_magic_prefix = "IX"
+# Magics that mean different things on different links, from before this registry. No more
+# are added: a new magic is unique across all links.
+legacy_shared_magics = ["IDPT", "IDTM", "IDTS"]
+# GPU link operations (kernel/gpu_link.h, enum Op): shared below, private within.
+gpu_op_private = [0x1000, 0x1fff]
+# Panel sensor numbers ('IDSR' and 'IDSN', kernel/hostlink.h, enum Sensor).
+sensor_private = [128, 255]
+
+# dir: "out" is from ikernel to the host, "in" from the host to ikernel. On the display
+# link, whose ends are the GPU host and the program that shows its frames, "out" is from the
+# GPU host.
+
+# The panel link (kernel/hostlink.h).
+[[magic]]
+tag = "IDFB"
+link = "panel"
+dir = "out"
+what = "a frame"
+[[magic]]
+tag = "IDPW"
+link = "panel"
+dir = "out"
+what = "the panel's power, refresh rate and brightness"
+[[magic]]
+tag = "IDSR"
+link = "panel"
+dir = "out"
+what = "a sensor's rate"
+[[magic]]
+tag = "IDCB"
+link = "panel"
+dir = "out"
+what = "a hardware cursor image"
+[[magic]]
+tag = "IDCP"
+link = "panel"
+dir = "out"
+what = "a hardware cursor position"
+[[magic]]
+tag = "IDCX"
+link = "panel"
+dir = "out"
+what = "the display's colour matrix"
+[[magic]]
+tag = "IDKL"
+link = "panel"
+dir = "out"
+what = "keyboard LEDs"
+[[magic]]
+tag = "IDGL"
+link = "panel"
+dir = "out"
+what = "a controller's player LEDs"
+[[magic]]
+tag = "IDGC"
+link = "panel"
+dir = "out"
+what = "a controller's RGB light"
+[[magic]]
+tag = "IDGE"
+link = "panel"
+dir = "out"
+what = "a controller's motion on or off"
+[[magic]]
+tag = "IDGV"
+link = "panel"
+dir = "out"
+what = "a controller's vibration"
+[[magic]]
+tag = "IDTS"
+link = "panel"
+dir = "both"
+what = "a clock sample, and the request for one"
+[[magic]]
+tag = "IDTC"
+link = "panel"
+dir = "in"
+what = "a touch"
+[[magic]]
+tag = "IDTP"
+link = "panel"
+dir = "in"
+what = "a trackpad contact"
+[[magic]]
+tag = "IDTM"
+link = "panel"
+dir = "in"
+what = "the time of the samples that follow"
+[[magic]]
+tag = "IDKY"
+link = "panel"
+dir = "in"
+what = "a device button"
+[[magic]]
+tag = "IDKB"
+link = "panel"
+dir = "in"
+what = "a keyboard attached or detached"
+[[magic]]
+tag = "IDKK"
+link = "panel"
+dir = "in"
+what = "a keyboard key"
+[[magic]]
+tag = "IDMD"
+link = "panel"
+dir = "in"
+what = "a mouse attached or detached"
+[[magic]]
+tag = "IDMR"
+link = "panel"
+dir = "in"
+what = "a mouse report"
+[[magic]]
+tag = "IDGD"
+link = "panel"
+dir = "in"
+what = "a controller attached or detached"
+[[magic]]
+tag = "IDGP"
+link = "panel"
+dir = "in"
+what = "a controller's state"
+[[magic]]
+tag = "IDGS"
+link = "panel"
+dir = "in"
+what = "a controller's motion sample"
+[[magic]]
+tag = "IDGT"
+link = "panel"
+dir = "in"
+what = "a controller's touchpad"
+[[magic]]
+tag = "IDPA"
+link = "panel"
+dir = "in"
+what = "a stylus pose"
+[[magic]]
+tag = "IDPN"
+link = "panel"
+dir = "in"
+what = "a stylus report"
+[[magic]]
+tag = "IDPT"
+link = "panel"
+dir = "in"
+what = "a pointer event"
+[[magic]]
+tag = "IDCR"
+link = "panel"
+dir = "in"
+what = "a wheel's turn"
+[[magic]]
+tag = "IDSN"
+link = "panel"
+dir = "in"
+what = "a sensor sample"
+[[magic]]
+tag = "IDDM"
+link = "panel"
+dir = "in"
+what = "a device motion sample"
+[[magic]]
+tag = "IDCM"
+link = "panel"
+dir = "in"
+what = "a compass device motion sample"
+[[magic]]
+tag = "IDNP"
+link = "panel"
+dir = "in"
+what = "which pictures the client takes"
+[[magic]]
+tag = "IDCU"
+link = "panel"
+dir = "in"
+what = "cursor packets opt-in"
+[[magic]]
+tag = "IDCO"
+link = "panel"
+dir = "in"
+what = "colour matrix opt-in"
+
+# The audio and volume links (kernel/hostlink.h).
+[[magic]]
+tag = "IDAU"
+link = "audio"
+dir = "out"
+what = "the format of the samples that follow"
+[[magic]]
+tag = "IDVL"
+link = "volume"
+dir = "out"
+what = "iOS's volume"
+[[magic]]
+tag = "IDVR"
+link = "volume"
+dir = "out"
+what = "the volume kept while the host was away"
+
+# The battery link (kernel/hostlink.h, battery.h, sensors.h, cellular.h).
+[[magic]]
+tag = "IDBT"
+link = "battery"
+dir = "in"
+what = "a battery reading"
+[[magic]]
+tag = "IDLC"
+link = "battery"
+dir = "in"
+what = "a location fix"
+[[magic]]
+tag = "IDCL"
+link = "battery"
+dir = "in"
+what = "the SIM cards' state"
+
+# The torch link (kernel/torch.h).
+[[magic]]
+tag = "IDTS"
+link = "torch"
+dir = "in"
+what = "the torch's status"
+[[magic]]
+tag = "IDTR"
+link = "torch"
+dir = "out"
+what = "a torch request"
+
+# The Wi-Fi link (kernel/wifi.h).
+[[magic]]
+tag = "IDWF"
+link = "wifi"
+dir = "in"
+what = "Wi-Fi state"
+[[magic]]
+tag = "IDWS"
+link = "wifi"
+dir = "in"
+what = "a scan table"
+[[magic]]
+tag = "IDWC"
+link = "wifi"
+dir = "out"
+what = "a command for the host's Wi-Fi"
+
+# The display link (kernel/display_link.h).
+[[magic]]
+tag = "IDBF"
+link = "display"
+dir = "out"
+what = "a buffer"
+[[magic]]
+tag = "IDFR"
+link = "display"
+dir = "out"
+what = "a frame"
+[[magic]]
+tag = "IDTM"
+link = "display"
+dir = "out"
+what = "the time a frame is for"
+[[magic]]
+tag = "IDRL"
+link = "display"
+dir = "in"
+what = "a frame released"
+[[magic]]
+tag = "IDSH"
+link = "display"
+dir = "in"
+what = "whether the frames are shown, and the protocol version"
+[[magic]]
+tag = "IDRR"
+link = "display"
+dir = "in"
+what = "the screen's refresh period"
+[[magic]]
+tag = "IDSL"
+link = "display"
+dir = "in"
+what = "a frame's deadline slack"
+[[magic]]
+tag = "IDPT"
+link = "display"
+dir = "in"
+what = "when a frame was on the glass"
+
+# GPU link operations (kernel/gpu_link.h, enum Op).
+[gpu_op]
+kHello = 1
+kOpen = 2
+kAttach = 3
+kMethod = 4
+kEventPort = 5
+kEventExport = 6
+kEventImport = 7
+kEventUnname = 8
+kEventWait = 9
+kEventSignal = 10
+kPresent = 11
+kSurfaceRam = 12
+kSurfaceLock = 13
+kSurfaceGone = 14
+kSwap = 15
+kShown = 16
+kFrameThread = 17
+kSurfacePoll = 18
+kSurfaceClientGone = 19
+kSurfacePublish = 20
+
+# Panel sensor numbers (kernel/hostlink.h, enum Sensor).
+[sensor]
+kAccelerometer = 1
+kGyro = 2
+kMagnetometer = 3
+kDeviceMotion = 4
+kOrientation = 5
+kAmbientLight = 6
+kCompassMotion = 7
+kLocation = 8

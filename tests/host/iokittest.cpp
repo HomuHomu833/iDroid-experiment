@@ -238,7 +238,7 @@ int shown(int*, Shown* out, int max, uint32_t, unsigned) {
   }
   return n;
 }
-void frame_thread(bool) {}
+bool frame_thread(bool, bool) { return false; }
 }  // namespace gpu
 
 static int g_changed_calls = 0;

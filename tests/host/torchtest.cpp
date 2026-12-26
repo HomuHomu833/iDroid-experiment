@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdarg>
@@ -63,6 +64,15 @@ void report(const Report&) {}
 namespace sensors {
 void report_location(const Report&) {}
 }  // namespace sensors
+namespace proc {
+static std::atomic<int> g_panel_visible_calls{0};
+static std::atomic<int> g_panel_visible_last{-1};
+void set_panel_visible(bool visible) {
+  g_panel_visible_last.store(visible ? 1 : 0, std::memory_order_release);
+  g_panel_visible_calls.fetch_add(1, std::memory_order_acq_rel);
+}
+void notify_panel_resume(pid_t) {}
+}  // namespace proc
 }  // namespace idroid
 
 using namespace idroid;
@@ -539,7 +549,10 @@ static void test_panel_cursor_protocol() {
   hostlink::cursor_image(2, 2, c_rgba);
   hostlink::cursor_pos(10, 20, 2, 2, 1920, 1080, true);
 
-  // Client A omits 'IDCU' (simulates tools/panel.py): must receive IDPW and IDFB, never IDCB/IDCP.
+  // Client A omits 'IDCU' (simulates tools/panel.py): must receive IDPW and IDFB, never IDCB/IDCP,
+  // and must not register as a persistent display panel for visibility tracking.
+  proc::g_panel_visible_calls.store(0, std::memory_order_relaxed);
+  proc::g_panel_visible_last.store(-1, std::memory_order_relaxed);
   int fd_a = connect_loopback(port);
   check(fd_a >= 0, "Client A connected to hostlink");
   if (fd_a >= 0) {
@@ -555,6 +568,9 @@ static void test_panel_cursor_protocol() {
     check(poll(&pfd, 1, 60) == 0, "Client A without IDCU never receives IDCB/IDCP");
     close(fd_a);
   }
+  usleep(20000);
+  check(proc::g_panel_visible_calls.load(std::memory_order_acquire) == 0,
+        "non-IDCU client does not toggle panel visibility");
 
   // Client B sends 'IDCU' opt-in and verifies IDCB, IDCP, and immediate wakeup during scanout gap.
   int fd_b = connect_loopback(port);
@@ -616,8 +632,31 @@ static void test_panel_cursor_protocol() {
     int16_t wx = static_cast<int16_t>(hdr[1] & 0xFFFFu);
     int16_t wy = static_cast<int16_t>((hdr[1] >> 16) & 0xFFFFu);
     check(wx == 42 && wy == 84 && elapsed < 25, "IDCP woke immediately during scanout gap");
+    check(proc::g_panel_visible_calls.load(std::memory_order_acquire) == 1 &&
+              proc::g_panel_visible_last.load(std::memory_order_acquire) == 1,
+          "IDCU persistent panel marks panel visible");
     close(fd_b);
+    for (int i = 0; i < 100 && proc::g_panel_visible_calls.load(std::memory_order_acquire) < 2; ++i)
+      usleep(5000);
+    check(proc::g_panel_visible_calls.load(std::memory_order_acquire) == 2 &&
+              proc::g_panel_visible_last.load(std::memory_order_acquire) == 0,
+          "disconnecting persistent panel marks panel hidden");
   }
+
+  // Short-lived connect/close health probes (Kernel.panelAnswers) and IDNP-only companion clients
+  // must not mark the panel visible again.
+  int probe = connect_loopback(port);
+  if (probe >= 0) close(probe);
+  int companion = connect_loopback(port);
+  if (companion >= 0) {
+    uint32_t np[5] = {0x504e4449u, 1u, 0u, 0u, 0u};
+    (void)send(companion, np, sizeof np, 0);
+    close(companion);
+  }
+  usleep(30000);
+  check(proc::g_panel_visible_calls.load(std::memory_order_acquire) == 2 &&
+            proc::g_panel_visible_last.load(std::memory_order_acquire) == 0,
+        "socket probes and IDNP-only clients never toggle panel visibility");
 
   hostlink::set_scanout(nullptr, nullptr);
 }

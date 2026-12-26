@@ -13,6 +13,7 @@ import java.util.Arrays;
 public final class CompanionRemoteTest {
     private static final int POWER = 0x57504449, CLOCK = 0x53544449;
     private static final int FRAME = 0x42464449, RATE = 0x52534449;
+    private static final int NEWER = 0x5A5A4449;  // "IDZZ": a record no build knows
     private static int count;
 
     private static void check(boolean condition) {
@@ -75,7 +76,14 @@ public final class CompanionRemoteTest {
             run(usage, 1, true, false, records(POWER, 0, 60, 0, CLOCK, 1, 0, 0, POWER, 1, 60, 0));
             run(usage, 1, true, false, records(POWER, 0, 60, 0, RATE, 2, 1, 0, FRAME, 2, 1, 0,
                     CLOCK, 0, POWER, 1, 60, 0, CLOCK, 3, 1, 0));
+            // A record of a newer ikernel's is passed over. Bytes that are no record are not.
+            run(usage, 1, true, false, records(POWER, 0, 60, 0, NEWER, 1, 2, 3, CLOCK, 1, 0, 0, POWER, 1, 60, 0));
+            run(usage, -1, true, false, records(POWER, 1, 60, 0, 0x12345678, 0, 0, 0, CLOCK, 1, 0, 0));
         }
+        count++;
+        check(PanelLink.linkMagic(NEWER) && PanelLink.linkMagic(POWER) && PanelLink.linkMagic(0x30584449));
+        check(!PanelLink.linkMagic(0) && !PanelLink.linkMagic(-1) && !PanelLink.linkMagic(0x12345678));
+        check(!PanelLink.linkMagic(0x6D644449) && !PanelLink.linkMagic(0x4D444458) && !PanelLink.linkMagic(0x20444449));
         System.out.println(count + " panel protocol cases passed");
     }
 }

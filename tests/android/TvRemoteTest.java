@@ -401,6 +401,43 @@ public final class TvRemoteTest {
         check(TvRemote.key(KeyEvent.KEYCODE_ESCAPE), 0x70029);
         check(TvRemote.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE), 0xc00cd);
         check(TvRemote.key(KeyEvent.KEYCODE_VOLUME_UP), 0);
+        // Single-finger drag past slop followed by a second finger must not trigger Back or arm Home.
+        samples.clear();
+        keys.clear();
+        check(remote.touch(MotionEvent.ACTION_DOWN, 200, 0, 1, 100, 100, 0, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_MOVE, 201, 0, 1, 116, 100, 20, 500, sink, keySink), 0);
+        check(remote.holdStage(), TvRemote.HOLD_NONE);
+        check(samples.size(), 2);
+        check(samples.get(1).phase, TvRemote.MOVE_PHASE);
+        check(remote.touch(MotionEvent.ACTION_POINTER_DOWN, 202, 1, 2, 220, 100, 40, 500, sink, keySink), 0);
+        check(samples.get(2).phase, TvRemote.CANCEL_PHASE);
+        check(remote.holdStage(), TvRemote.HOLD_NONE);
+        check(remote.touch(MotionEvent.ACTION_POINTER_UP, 203, 1, 2, 220, 100, 80, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_UP, 204, 0, 1, 116, 100, 100, 500, sink, keySink), 0);
+        check(keys.size(), 0);
+
+        // Single-finger drag within homeFingerSlop followed by two extra fingers must not trigger Home.
+        samples.clear();
+        keys.clear();
+        check(remote.touch(MotionEvent.ACTION_DOWN, 210, 0, 1, 100, 100, 0, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_MOVE, 211, 0, 1, 130, 100, 20, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_POINTER_DOWN, 212, 1, 2, 220, 100, 40, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_POINTER_DOWN, 213, 2, 3, 320, 100, 50, 500, sink, keySink), 0);
+        check(remote.holdStage(), TvRemote.HOLD_NONE);
+        check(remote.touch(MotionEvent.ACTION_POINTER_UP, 214, 2, 3, 320, 100, 80, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_POINTER_UP, 215, 1, 2, 220, 100, 90, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_UP, 216, 0, 1, 130, 100, 110, 500, sink, keySink), 0);
+        check(keys.size(), 0);
+
+        // Sub-slop movement before a second finger lands still arms Home and triggers Back on quick lift.
+        samples.clear();
+        check(remote.touch(MotionEvent.ACTION_DOWN, 220, 0, 1, 100, 100, 0, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_MOVE, 221, 0, 1, 104, 100, 10, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_POINTER_DOWN, 222, 1, 2, 200, 100, 20, 500, sink, keySink), 0);
+        check(remote.holdStage(), TvRemote.HOLD_ARM_HOME);
+        check(remote.touch(MotionEvent.ACTION_POINTER_UP, 223, 1, 2, 200, 100, 50, 500, sink, keySink), 0);
+        check(remote.touch(MotionEvent.ACTION_UP, 224, 0, 1, 104, 100, 70, 500, sink, keySink), TvRemote.BACK);
+
         System.out.println("TV remote: OK");
     }
 }

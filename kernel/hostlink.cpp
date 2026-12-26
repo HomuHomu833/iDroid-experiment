@@ -41,7 +41,9 @@
 #include "panel_reader.h"
 #include "pointer_pacer.h"
 #include "pidfd.h"
+#include "proc.h"
 #include "shm.h"
+#include "swap_warm.h"
 #include "torch.h"
 #include "wifi.h"
 
@@ -178,9 +180,12 @@ struct PanelClient {
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
   bool wants_cursor = false;  // opted into 'IDCB'/'IDCP' via 'IDCU' (under g_lock)
   bool wants_color = false;  // opted into 'IDCX' via 'IDCO' (under g_lock)
+  bool counted_visible = false;  // persistent display panel registered via IDCU/IDCO (under g_lock)
 };
 std::atomic<InputSink> g_sink{nullptr};
 std::atomic<bool> g_started{false};
+bool panel_client_enter_locked();
+void start_panel_resume_warm();
 
 bool write_all(int fd, const void* p, size_t n) {
   const uint8_t* b = static_cast<const uint8_t*>(p);
@@ -236,6 +241,7 @@ void* touch_main(void* arg) {
   };
   uint64_t at = 0;  // when the client's touches happened, as it last said
   float pen_pressure = 0.f, pen_altitude = 0.f, pen_azimuth = 0.f;
+  bool skipped = false;  // an unknown record was passed over
   while (const uint8_t* pkt = reader.next(receive)) {
     uint32_t magic, w[4];
     memcpy(&magic, pkt, 4);
@@ -356,16 +362,34 @@ void* touch_main(void* arg) {
       pthread_mutex_unlock(&g_lock);
       continue;
     } else if (magic == kCursorOptInMagic) {
+      bool should_warm = false;
       pthread_mutex_lock(&g_lock);
       client->wants_cursor = w[0] != 0;
+      if (w[0] != 0 && !client->counted_visible) {
+        client->counted_visible = true;
+        should_warm = panel_client_enter_locked();
+      }
       pthread_cond_broadcast(&g_cond);
       pthread_mutex_unlock(&g_lock);
+      if (should_warm) start_panel_resume_warm();
       continue;
     } else if (magic == kColorOptInMagic) {
+      bool should_warm = false;
       pthread_mutex_lock(&g_lock);
       client->wants_color = w[0] != 0;
+      if (w[0] != 0 && !client->counted_visible) {
+        client->counted_visible = true;
+        should_warm = panel_client_enter_locked();
+      }
       pthread_cond_broadcast(&g_cond);
       pthread_mutex_unlock(&g_lock);
+      if (should_warm) start_panel_resume_warm();
+      continue;
+    } else if (link_magic(magic)) {
+      // A record of a newer client's. Said once a connection: a client that sends one sends many.
+      if (!skipped) logf("ikernel: panel link: skipping records this ikernel does not know (%.4s)",
+                         reinterpret_cast<const char*>(pkt));
+      skipped = true;
       continue;
     } else {
       break;
@@ -471,6 +495,72 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
   *height = p.height;
   uint64_t hash = h0 ^ (h1 * 0x9e3779b97f4a7c15ull) ^ (h2 * 0xbf58476d1ce4e5b9ull) ^ (h3 * 0x94d049bb133111ebull);
   return hash ? hash : 1;
+}
+
+// Warm backboardd's swapped-out pages when the panel reconnects after being away in the
+// background (>= 3 s), cancelling immediately if the panel disconnects again.
+uint32_t g_panel_clients = 0;
+uint64_t g_panel_idle_since_us = 0;
+uint64_t g_panel_last_warm_us = 0;
+std::atomic<bool> g_panel_warm_running{false};
+std::atomic<bool> g_panel_warm_cancel{false};
+
+void* panel_resume_warm_main(void*) {
+  (void)setpriority(PRIO_PROCESS, 0, 2);
+  const auto t0 = now_us();
+  idroid::swap_warm::Config cfg;
+  cfg.max_warm_bytes = 128ULL << 20;
+  const auto st = idroid::swap_warm::warm_swapped_pages(cfg, &g_panel_warm_cancel);
+  const bool cancelled = st.cancelled || g_panel_warm_cancel.load(std::memory_order_relaxed);
+  if (!cancelled) {
+    pthread_mutex_lock(&g_lock);
+    g_panel_last_warm_us = now_us();
+    pthread_mutex_unlock(&g_lock);
+  }
+  if (st.bytes_advised > 0) {
+    const uint64_t ms = (now_us() - t0) / 1000;
+    logf("ikernel: panel resume warm%s: %.1f MiB swap populated in %llu ms",
+         cancelled ? " (cancelled)" : "",
+         static_cast<double>(st.bytes_advised) / (1024.0 * 1024.0),
+         static_cast<unsigned long long>(ms));
+  }
+  g_panel_warm_running.store(false, std::memory_order_release);
+  return nullptr;
+}
+
+void start_panel_resume_warm() {
+  proc::notify_panel_resume(getpid());
+  pthread_t warm_t;
+  if (create_host_thread(&warm_t, nullptr, panel_resume_warm_main, nullptr) == 0) {
+    pthread_detach(warm_t);
+  } else {
+    g_panel_warm_running.store(false, std::memory_order_release);
+  }
+}
+
+bool panel_client_enter_locked() {
+  constexpr uint64_t kMinHiddenUs = 3000000ULL;
+  constexpr uint64_t kCooldownUs = 10000000ULL;
+  const uint64_t now = now_us();
+  const bool was_zero = (g_panel_clients == 0);
+  if (was_zero) proc::set_panel_visible(true);
+  if (g_panel_clients++ == 0 && g_panel_idle_since_us != 0 &&
+      now >= g_panel_idle_since_us && (now - g_panel_idle_since_us) >= kMinHiddenUs &&
+      (g_panel_last_warm_us == 0 || (now >= g_panel_last_warm_us && (now - g_panel_last_warm_us) >= kCooldownUs))) {
+    if (!g_panel_warm_running.exchange(true, std::memory_order_acq_rel)) {
+      g_panel_warm_cancel.store(false, std::memory_order_relaxed);
+      return true;
+    }
+  }
+  return false;
+}
+
+void panel_client_leave() {
+  if (g_panel_clients > 0 && --g_panel_clients == 0) {
+    g_panel_idle_since_us = now_us();
+    g_panel_warm_cancel.store(true, std::memory_order_relaxed);
+    proc::set_panel_visible(false);
+  }
 }
 
 // One client, on a thread of its own: it gets the picture as it is now, then every change of
@@ -669,6 +759,12 @@ void* serve_client(void* arg) {
   }
   shutdown(fd, SHUT_RDWR);
   pthread_join(reader, nullptr);
+  pthread_mutex_lock(&g_lock);
+  if (client.counted_visible) {
+    client.counted_visible = false;
+    panel_client_leave();
+  }
+  pthread_mutex_unlock(&g_lock);
   close(fd);
   return nullptr;
 }

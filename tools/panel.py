@@ -53,10 +53,20 @@ def recv_exact(s, n):
 MAX_FRAME_BYTES = 64 << 20
 
 
+def link_magic(magic):
+    """True for a magic as the links' records have them: 'I', then three of A-Z and 0-9."""
+    tag = struct.pack("<I", magic)
+    return tag[:1] == b"I" and all(65 <= c <= 90 or 48 <= c <= 57 for c in tag[1:])
+
+
 def read_message(s):
-    """Read frames and power, skipping peripheral requests this viewer cannot serve."""
+    """Read frames and power, skipping what this viewer does not serve or does not know.
+
+    A record of a newer ikernel's is 16 bytes to pass over: one with bytes after them is sent
+    only to a client that asked for it.
+    """
     magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
-    while magic in (SENSOR_RATE, KEYBOARD_LEDS, GAMEPAD_LIGHTS, GAMEPAD_MOTOR, GAMEPAD_COLOR, GAMEPAD_ENABLE):
+    while magic not in (POWER, FRAME) and link_magic(magic):
         magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
     if magic == POWER:
         return "power", bool(a)

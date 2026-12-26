@@ -124,18 +124,43 @@ class Output(unittest.TestCase):
 
 
 class Check(unittest.TestCase):
+    ADS = ('<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'
+           f'?client=ca-{site.ADSENSE}" crossorigin="anonymous"></script>')
+
+    def page(self, out, body, head=None):
+        (out / "index.html").write_text(
+            '<!doctype html><html lang="en" data-lang="en"><head><title>T</title>'
+            f'{self.ADS if head is None else head}</head><body>{body}</body></html>', encoding="utf-8")
+
+    def sellers(self, out, account):
+        (out / "ads.txt").write_text(f"google.com, {account}, DIRECT, f08c47fec0942fa0\n")
+
     def test_check_ignores_data_class_and_reads_single_quotes(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
-            page = out / "index.html"
-            page.write_text(
-                '<!doctype html><html lang="en" data-lang="en"><head><title>T</title></head>'
-                '<body><div data-class="zh">keep</div></body></html>', encoding="utf-8")
+            self.sellers(out, site.ADSENSE)
+            self.page(out, '<div data-class="zh">keep</div>')
             site.check(out)
-            page.write_text(
-                '<!doctype html><html lang="en" data-lang="en"><head><title>T</title></head>'
-                '<body><span class=\'zh\'>中文</span></body></html>', encoding="utf-8")
+            self.page(out, "<span class='zh'>中文</span>")
             with self.assertRaises(SystemExit):
+                site.check(out)
+
+    def test_a_page_without_the_ad_script_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            self.sellers(out, site.ADSENSE)
+            self.page(out, "<p>text</p>", head="")
+            with self.assertRaisesRegex(SystemExit, "/index.html: no AdSense script"):
+                site.check(out)
+
+    def test_an_account_that_ads_txt_does_not_list_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            self.page(out, "<p>text</p>")
+            with self.assertRaisesRegex(SystemExit, "/ads.txt: .* is not a seller"):
+                site.check(out)
+            self.sellers(out, "pub-0000000000000000")
+            with self.assertRaisesRegex(SystemExit, "/ads.txt: .* is not a seller"):
                 site.check(out)
 
 

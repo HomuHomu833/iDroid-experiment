@@ -33,6 +33,7 @@ PREBUILT_TESTS="
   keygrabtest
   locktest
   logtest
+  memwarmtest
   objectlisttest
   pathtest
   proclifecycle
@@ -117,6 +118,7 @@ HOST_TESTS="
   vulkanadapttest
   vulkanshimtest
   gpuperftest
+  memwarmtest
   cputopotest
   iosurfacetest
   surfaceexittest
@@ -315,6 +317,7 @@ if [ -x "$CXX" ]; then
   spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
     tests/host/vulkanshimtest.c -o build/host/vulkanshimtest
   link_test gpuperftest    tests/host/gpuperftest.cpp
+  link_test memwarmtest    tests/host/memwarmtest.cpp
   link_test cputopotest    tests/host/cputopotest.cpp
   link_test iosurfacetest  tests/host/iosurfacetest.cpp "$OBJ/iosurface.o"
   link_test surfaceexittest -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/surfaceexittest.cpp "$OBJ/iosurface.o" "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_sem.o"
@@ -560,6 +563,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/gpuperftest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/gpuperftest.cpp -o build/host/gpuperftest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/memwarmtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/memwarmtest.cpp -o build/host/memwarmtest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/cputopotest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \

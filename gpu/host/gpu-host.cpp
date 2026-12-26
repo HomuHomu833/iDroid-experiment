@@ -97,6 +97,7 @@
 #include "RgfxUserClientABI.hpp"
 
 #include "gpu_link.h"
+#include "mem_warm.hpp"
 
 #include "control_wait.hpp"
 #include "display_events.hpp"
@@ -355,6 +356,7 @@ struct SurfaceBlock {
   bool releasing = false;               // its BLOCK_RELEASE is not answered yet
   uint64_t cpu_gen = 0;                 // advances on CPU write locks and publications
   bool syncing = false;                 // a CPU lock of it is making its pages current
+  int warm_pins = 0;                    // active resume-warm scans deferring retirement/hole-punch
   bool written = false;                 // a command buffer wrote it since the pages were last made current
   SurfaceWrites::List writes;  // (queue, seqno) of the buffers that write it, not retired
 };
@@ -427,6 +429,11 @@ class Host {
           [](void* ctx, uint64_t name) {
             return static_cast<Host*>(ctx)->display_event_admit(name);
           });
+      display_out_->set_showing_callback(
+          [](void* ctx, bool showing) {
+            static_cast<Host*>(ctx)->warm_.on_visibility(showing);
+          },
+          this);
     }
     RvgMemoryRange ram_range = {};
     RvgMemoryMap ram_map = {&ram_range, 1};
@@ -443,6 +450,7 @@ class Host {
         if (ram_fd_ >= 0) close(ram_fd_);
         ram_fd_ = -1;
       } else {
+        ram_base_ = at;
         ram_size_ = surface_ram_bytes;
         ram_range.physical_address = kSurfaceRamBase;
         ram_range.physical_length = surface_ram_bytes;
@@ -543,6 +551,21 @@ class Host {
         surfaces_in_place_ ? "in place, cached" : "copied", (unsigned long long)(ram_size_ >> 20),
         info.version == RGFX_DEVICE_INFO_VERSION ? info.min_linear_alignment_bgra8 : 0);
     apply_placement();
+    MemWarm::SurfaceProvider surface_provider{};
+    surface_provider.ctx = this;
+    surface_provider.snapshot = [](void* ctx, int* fd, uint64_t* base, uint64_t* size,
+                                   std::vector<idroid::swap_warm::MemfdRange>* out) {
+      return static_cast<Host*>(ctx)->snapshot_live_surfaces(fd, base, size, out);
+    };
+    surface_provider.pin = [](const idroid::swap_warm::MemfdRange& r, void* ctx) {
+      return static_cast<Host*>(ctx)->pin_surface_for_warm(r.id, r.serial);
+    };
+    surface_provider.unpin = [](const idroid::swap_warm::MemfdRange& r, void* ctx) {
+      static_cast<Host*>(ctx)->unpin_surface_for_warm(r.id, r.serial);
+    };
+    warm_.set_surface_provider(surface_provider);
+    warm_.start();
+    warm_.trigger_start();
     return true;
   }
 
@@ -825,10 +848,12 @@ class Host {
         case gpulink::kSurfaceGone:
           rp.result = surface_gone(fd, static_cast<uint32_t>(rq.in[0]));
           break;
-        case gpulink::kFrameThread:
+        case gpulink::kFrameThread: {
+          const uint64_t kind = rq.scalars_in > 1 ? rq.in[1] : 0;
           rp.result = frame_thread(fd, rq.scalars_in ? static_cast<int32_t>(rq.in[0]) : 0,
-                                   rq.scalars_in > 1 && rq.in[1] == 1);
+                                   kind == 1, kind == 2);
           break;
+        }
         case gpulink::kEventExport:
         case gpulink::kEventImport:
         case gpulink::kMethod:
@@ -1558,15 +1583,16 @@ class Host {
   }
 
   // A thread of iOS's that carries the frame (kFrameThread), the caller's own, `compositor`
-  // where it gives the compositor's swaps: it joins the frame hint (frame_hint.hpp).
-  int32_t frame_thread(int fd, int32_t tid, bool compositor) {
+  // where it gives the compositor's swaps and `launch` where a foreground app is starting cold:
+  // it joins the frame hint (frame_hint.hpp).
+  int32_t frame_thread(int fd, int32_t tid, bool compositor, bool launch = false) {
     ucred cred = {};
     socklen_t len = sizeof cred;
     char task[64];
     if (tid <= 0 || getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return kIOReturnBadArgument;
     snprintf(task, sizeof task, "/proc/%d/task/%d", cred.pid, tid);
     if (access(task, F_OK) != 0) return kIOReturnBadArgument;
-    if (g_frame_hint) frame_hint_.add_guest(tid, compositor);
+    if (g_frame_hint) frame_hint_.add_guest(tid, compositor, launch);
     return kIOReturnSuccess;
   }
 
@@ -3490,8 +3516,8 @@ class Host {
     b.releasing = true;
     const uint32_t surface = b.surface;
     const uint64_t offset = b.offset;
-    // Wait for any in-flight CPU lock sync before releasing and reclaiming the block.
-    while (b.syncing) surface_changed_.wait(hold);
+    // Wait for any in-flight CPU lock sync or resume-warm pin before releasing and reclaiming.
+    while (b.syncing || b.warm_pins > 0) surface_changed_.wait(hold);
     hold.unlock();
     surface_release(c, surface, offset);
   }
@@ -3549,7 +3575,7 @@ class Host {
         ++it;
         continue;
       }
-      if (b.syncing) {  // (a CPU lock makes the pages current: after it)
+      if (b.syncing || b.warm_pins > 0) {  // (a CPU lock or resume-warm pin is using the pages: after it)
         ++surface_retire_waiters_;
         surface_changed_.wait(hold);
         --surface_retire_waiters_;
@@ -4036,6 +4062,7 @@ class Host {
          0, nullptr, &seqno, [] { return false; });
     presents_[seqno] = surface;
     shown_surface_ = surface;
+    shown_surface_hint_.store(surface, std::memory_order_relaxed);
     shown_seqno_ = seqno;
     return seqno;
   }
@@ -4179,7 +4206,67 @@ class Host {
   std::atomic<uint64_t> display_complete_{0};  // its completion ring's offset, 0 for none
   uint64_t display_consumed_ = 0;              // the service thread's count of that ring
 
+  bool snapshot_live_surfaces(int* fd, uint64_t* base, uint64_t* size,
+                              std::vector<idroid::swap_warm::MemfdRange>* out) {
+    if (!surfaces_in_place_ || ram_fd_ < 0 || !ram_base_ || !ram_size_ || !out) return false;
+    *fd = ram_fd_;
+    *base = reinterpret_cast<uint64_t>(ram_base_);
+    *size = ram_size_;
+    const uint32_t shown = shown_surface_hint_.load(std::memory_order_relaxed);
+    struct Entry {
+      uint32_t id;
+      uint64_t serial;
+      uint64_t off;
+      uint64_t len;
+    };
+    std::vector<Entry> live;
+    {
+      std::lock_guard<std::mutex> hold(surface_lock_);
+      live.reserve(surfaces_.size());
+      for (const auto& [id, b] : surfaces_) {
+        if (b.making || b.releasing || b.holds.empty() || !b.length) continue;
+        if (b.ram_offset >= ram_size_ || b.length > ram_size_ - b.ram_offset) continue;
+        live.push_back({id, b.serial, b.ram_offset, b.length});
+      }
+    }
+    if (live.empty()) return false;
+    // Presented surface first, then most recently created live surfaces.
+    std::sort(live.begin(), live.end(), [shown](const Entry& a, const Entry& b) {
+      const bool a_shown = (a.id == shown);
+      const bool b_shown = (b.id == shown);
+      if (a_shown != b_shown) return a_shown;
+      return a.serial > b.serial;
+    });
+    out->clear();
+    out->reserve(live.size());
+    for (const auto& e : live) out->push_back({e.off, e.len, e.id, e.serial});
+    return true;
+  }
+
+  bool pin_surface_for_warm(uint32_t id, uint64_t serial) {
+    std::lock_guard<std::mutex> hold(surface_lock_);
+    auto it = surfaces_.find(id);
+    if (it == surfaces_.end()) return false;
+    SurfaceBlock& b = it->second;
+    if (b.making || b.releasing || b.holds.empty() || b.serial != serial) return false;
+    ++b.warm_pins;
+    return true;
+  }
+
+  void unpin_surface_for_warm(uint32_t id, uint64_t serial) {
+    bool notify = false;
+    {
+      std::lock_guard<std::mutex> hold(surface_lock_);
+      auto it = surfaces_.find(id);
+      if (it != surfaces_.end() && it->second.serial == serial && it->second.warm_pins > 0) {
+        if (--it->second.warm_pins == 0) notify = true;
+      }
+    }
+    if (notify) surface_changed_.notify_all();
+  }
+
   int ram_fd_ = -1;        // the surface RAM's file
+  void* ram_base_ = nullptr;  // its permanent mmap in gpu-host
   uint64_t ram_size_ = 0;  // its bytes, 0 for none
   bool surfaces_in_place_ = false;
   std::mutex surface_lock_;  // all below; before lock_, and held over no wait for the device
@@ -4211,6 +4298,7 @@ class Host {
   std::map<uint64_t, uint32_t> presents_;  // the presents not yet answered: seqno -> surface
   uint32_t refused_surface_ = 0;
   uint32_t shown_surface_ = 0;  // the last asked for, 0 for none
+  std::atomic<uint32_t> shown_surface_hint_{0};  // lock-free hint for MemWarm surface priority
   uint64_t shown_seqno_ = 0;
   uint64_t shown_block_ = 0;    // its in-place block's offset, 0 if unknown
   uint32_t presents_refused_ = 0;
@@ -4218,6 +4306,7 @@ class Host {
   std::mutex size_cache_lock_;
   std::unordered_map<SizeDescKey, RgfxSizeAndAlign, SizeDescHash> size_cache_cur_, size_cache_prev_;
   GpuPerf perf_{say};
+  MemWarm warm_{say};
   const int placement_fd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   PeerWatcher peers_;
 };

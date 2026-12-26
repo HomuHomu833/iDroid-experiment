@@ -88,8 +88,13 @@
     <string name="phantom_adb_note">App 读不到 ADB 设置的限制。重启手机后设置可能失效；如果重启后 iOS 被结束，请再运行一次。</string>
     <string name="battery_item">电池优化</string>
     <string name="battery_off">已对 iDroid 关闭</string>
-    <string name="battery_on">开启中：Android 可能在后台结束下载或 iOS</string>
+    <string name="battery_on">开启中：可能导致卡顿、切回缓慢，或切后台后重启 iOS</string>
     <string name="battery_allow">允许后台运行</string>
+    <string name="battery_warn_title">电池优化可能导致卡顿</string>
+    <string name="battery_warn_body">iDroid 的电池优化尚未关闭。Android 可能会限制性能并压榨后台内存，导致切回时严重卡顿、响应缓慢，甚至冻结或直接重启 iOS（丢失未保存的应用状态），也可能中断固件下载。</string>
+    <string name="battery_skip_confirm">仍然继续</string>
+    <string name="battery_dont_ask">不再提醒</string>
+    <string name="battery_settings_banner_detail">点按关闭电池优化，避免切回卡顿、响应缓慢或 iOS 被杀重启。</string>
     <string name="vendor_hint">部分手机（小米、华为、OPPO、vivo 等）还需要在系统的应用设置中允许 iDroid 自启动和后台运行。</string>
 
     <string name="firmware_title">iOS 固件</string>

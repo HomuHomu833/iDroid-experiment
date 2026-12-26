@@ -499,27 +499,11 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           *out = (mflags & ~0x83u) || (mflags & (mflags - 1)) || (mflags == 0x80 && !ios) ? Sys::fail(d::EINVAL_)
                                                                                          : Sys::ok(0);
           return true;
-        case 2: {  // SET_PRIORITY_PROPERTIES: memorystatus_priority_properties {int32 priority; uint64 user_data}
-          uint8_t props[16] = {};
-          if (!target || !a[3] || a[4] != sizeof props || (mflags & ~1u)) {
-            *out = Sys::fail(d::EINVAL_);
-            return true;
-          }
-          if (!copy_in(props, a[3], sizeof props)) { *out = Sys::fail(d::EFAULT_); return true; }
-          uint32_t state = 0;
-          if (!proc::memstat_state(target, 0, 0, &state)) { *out = Sys::fail(d::ESRCH_); return true; }
-          // MEMORYSTATUS_SET_PRIORITY_ASSERTION is for a managed process.
-          if ((mflags & 1) && !(state & proc::kMemstatManaged)) { *out = Sys::fail(d::EPERM_); return true; }
-          int32_t priority;
-          uint64_t user_data;
-          memcpy(&priority, props, 4);
-          memcpy(&user_data, props + 8, 8);
-          const int32_t pid = static_cast<int32_t>(a[1]);
-          ILOG(kTrap, "  memorystatus_control set priority %d pid %d", priority, pid);
-          const int e = proc::set_jetsam_priority(pid, priority, user_data);
-          *out = e ? Sys::fail(e) : Sys::ok(0);
+        case 2:                    // SET_PRIORITY_PROPERTIES
+        case 14: case 15:          // ELEVATED_INACTIVEJETSAMPRIORITY_ENABLE, _DISABLE
+        case 16: case 17:          // SET_PROCESS_IS_MANAGED, GET_PROCESS_IS_MANAGED
+          *out = proc::memorystatus_control(cmd, target, mflags, a[3], a[4]);
           return true;
-        }
         case 8: {  // GET_MEMLIMIT_PROPERTIES: memorystatus_memlimit_properties{,2}_t
           const int32_t pid = static_cast<int32_t>(a[1]);
           int32_t props[6] = {};
@@ -581,34 +565,6 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           const uint64_t limit = limits[2] ? static_cast<uint64_t>(limits[2]) << 20 : mig::task_limit_bytes();
           const uint64_t excess = m.footprint() > limit ? m.footprint() - limit : 0;
           *out = copy_out(a[3], &excess, 8) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
-          return true;
-        }
-        case 14: case 15: {  // ELEVATED_INACTIVEJETSAMPRIORITY_ENABLE, _DISABLE
-          if (!target) { *out = Sys::fail(d::EINVAL_); return true; }
-          const bool on = cmd == 14;
-          uint32_t was = 0;
-          int32_t priority = 0;
-          if (!proc::memstat_state(target, on ? 0 : proc::kMemstatElevated, on ? proc::kMemstatElevated : 0, &was,
-                                   &priority)) {
-            *out = Sys::fail(d::ESRCH_);
-            return true;
-          }
-          // With a flag the change is made now: up to JETSAM_PRIORITY_ELEVATED_INACTIVE (40), or
-          // from it to idle.
-          if (mflags && on != !!(was & proc::kMemstatElevated)) {
-            if (on ? priority < 40 : priority == 40) proc::move_jetsam_priority(target, on ? 40 : 0);
-          }
-          *out = Sys::ok(0);
-          return true;
-        }
-        case 16:    // SET_PROCESS_IS_MANAGED, which lets it be frozen
-        case 17: {  // GET_PROCESS_IS_MANAGED
-          if (!target) { *out = Sys::fail(d::EINVAL_); return true; }
-          uint32_t was = 0;
-          const uint32_t set = cmd == 16 && mflags == 1 ? proc::kMemstatManaged | proc::kMemstatFreezable : 0;
-          const uint32_t clear = cmd == 16 && mflags != 1 ? +proc::kMemstatManaged : 0;
-          if (!proc::memstat_state(target, clear, set, &was)) *out = Sys::fail(d::ESRCH_);
-          else *out = Sys::ok(cmd == 17 && (was & proc::kMemstatManaged));
           return true;
         }
         case 18:    // SET_PROCESS_IS_FREEZABLE
@@ -695,10 +651,8 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           for (const Entry& e : list)
             good = good && (priorities ? e.priority >= -2 && e.priority <= 210 : e.use_probability <= 1);
           if (!good) { *out = Sys::fail(d::EINVAL_); return true; }
-          // A process that is not there is passed over. The probabilities only order kills.
-          for (const Entry& e : list)
-            if (priorities && e.pid > 0) proc::move_jetsam_priority(e.pid, e.priority);
-          *out = Sys::ok(0);
+          // The probabilities only order kills.
+          *out = priorities ? proc::memorystatus_control(cmd, target, mflags, a[3], a[4]) : Sys::ok(0);
           return true;
         }
         // The rest are a development kernel's: SET_TESTING_PID 23, INCREASE_JETSAM_TASK_LIMIT 22,

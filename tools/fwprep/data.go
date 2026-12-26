@@ -117,15 +117,16 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 	if err := os.MkdirAll(managed, 0o755); err != nil {
 		return err
 	}
+	disableHomeDoublePress := !isWatch(root) && !isTV(root)
 	if islandFill == "keep" {
 		if _, err := os.Lstat(filepath.Join(root, springBoardManagedRelPath)); !os.IsNotExist(err) {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "fwprep: cannot stat SpringBoard managed preferences: %v\n", err)
 			}
-		} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, boolPtr(false)); err != nil {
+		} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, boolPtr(false), disableHomeDoublePress); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot update SpringBoard managed preferences: %v\n", err)
 		}
-	} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, boolPtr(islandFill == "yes" && !isWatch(root))); err != nil {
+	} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, boolPtr(islandFill == "yes" && !isWatch(root)), disableHomeDoublePress); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot update SpringBoard managed preferences: %v\n", err)
 	}
 	if err := seedManagedGlobalPrefs(root, isWatch(root)); err != nil {
@@ -722,6 +723,7 @@ func clearSetAside(root string) {
 const (
 	springBoardManagedRelPath = "private/var/Managed Preferences/mobile/com.apple.springboard.plist"
 	islandFillKey             = "SBAlwaysRenderSystemApertureFillOnGPU"
+	disableHomeDoublePressKey = "SBDisableHomeButtonDoublePress"
 )
 
 var guestMetaXattrs = [...]string{"user.idroid.mode", "user.idroid.owner"}
@@ -744,7 +746,7 @@ func readGuestMetaXattrs(fd int) map[string][]byte {
 
 // syncSpringBoardIslandFill updates SBAlwaysRenderSystemApertureFillOnGPU for `fwprep job`.
 func syncSpringBoardIslandFill(root string, fill bool) error {
-	return syncSpringBoardManagedPrefs(root, false, false, &fill)
+	return syncSpringBoardManagedPrefs(root, false, false, &fill, false)
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -755,10 +757,13 @@ func boolPtr(b bool) *bool { return &b }
 // SBDontLockEver tracks !lockscreen and we retire the legacy plain clock override.
 // Island-only jobs recover SBDontLockEver for missing, empty or fill-only files left
 // by an earlier build so existing app roots do not stay on the Lock Screen.
+// When disableHomeDoublePress is true, SBDisableHomeButtonDoublePress is enabled so
+// SpringBoard triggers single Home presses immediately instead of waiting 300 ms for a
+// second press.
 // Corrupt, symlinked, or non-dictionary files are left untouched and reported.
 // A nil fill leaves the Dynamic Island key as it is, so changing only the
 // lock-screen preference does not clear it.
-func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fill *bool) error {
+func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fill *bool, disableHomeDoublePress bool) error {
 	path := filepath.Join(root, springBoardManagedRelPath)
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -766,11 +771,18 @@ func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fi
 			return err
 		}
 		doc := map[string]any{}
-		if !setLockscreen || !lockscreen {
+		if setLockscreen {
+			if !lockscreen {
+				doc["SBDontLockEver"] = true
+			}
+		} else if fill != nil {
 			doc["SBDontLockEver"] = true
 		}
 		if fill != nil && *fill {
 			doc[islandFillKey] = true
+		}
+		if disableHomeDoublePress {
+			doc[disableHomeDoublePressKey] = true
 		}
 		if len(doc) == 0 {
 			return nil
@@ -833,7 +845,7 @@ func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fi
 			doc["SBDontLockEver"] = true
 			changed = true
 		}
-	} else if len(doc) == 0 || (len(doc) == 1 && hasFill) {
+	} else if fill != nil && (len(doc) == 0 || (len(doc) == 1 && hasFill)) {
 		// Earlier builds overwrote this plist with only SBAlwaysRenderSystemApertureFillOnGPU.
 		doc["SBDontLockEver"] = true
 		changed = true
@@ -846,6 +858,12 @@ func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fi
 	} else if fill != nil && hasFill {
 		delete(doc, islandFillKey)
 		changed = true
+	}
+	if disableHomeDoublePress {
+		if v, ok := doc[disableHomeDoublePressKey].(bool); !ok || !v {
+			doc[disableHomeDoublePressKey] = true
+			changed = true
+		}
 	}
 	if !changed {
 		return nil

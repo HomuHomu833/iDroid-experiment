@@ -85,8 +85,13 @@
     <string name="phantom_adb_note">App 讀不到 ADB 設定的限制。重啟手機後設定可能失效；如果重啟後 iOS 被結束，請再執行一次。</string>
     <string name="battery_item">電池最佳化</string>
     <string name="battery_off">已對 iDroid 關閉</string>
-    <string name="battery_on">開啟中：Android 可能在後臺結束下載或 iOS</string>
+    <string name="battery_on">開啟中：可能導致卡頓、切回緩慢，或切到後臺後重啟 iOS</string>
     <string name="battery_allow">允許後臺執行</string>
+    <string name="battery_warn_title">電池最佳化可能導致卡頓</string>
+    <string name="battery_warn_body">iDroid 的電池最佳化尚未關閉。Android 可能會限制效能並壓縮後臺記憶體，導致切回時嚴重卡頓、回應緩慢，甚至凍結或直接重啟 iOS（遺失未儲存的 App 狀態），也可能中斷韌體下載。</string>
+    <string name="battery_skip_confirm">仍然繼續</string>
+    <string name="battery_dont_ask">不再提醒</string>
+    <string name="battery_settings_banner_detail">點按關閉電池最佳化，避免切回卡頓、回應緩慢或 iOS 被結束重啟。</string>
     <string name="vendor_hint">部分手機（小米、華為、OPPO、vivo 等）還需要在系統的應用設定中允許 iDroid 自啟動和後臺執行。</string>
 
     <string name="firmware_title">iOS 韌體</string>

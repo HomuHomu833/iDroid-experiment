@@ -1150,22 +1150,18 @@ func jobCmd(args []string) (result error) {
 	if err := seedWatchRestore(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot initialize watch restore status: %v\n", err)
 	}
-	if !isWatch(*root) && (*islandFill != "" || *lockscreen != "") {
-		// One write for both keys, so neither sync undoes the other. An empty
-		// -lockscreen keeps the recovery behaviour (SBDontLockEver restored where an
-		// earlier build left the plist without it); an empty -island-fill leaves the
-		// Dynamic Island key as it is.
-		var err error
-		if *lockscreen != "" {
-			var fill *bool
-			if *islandFill != "" {
-				fill = boolPtr(*islandFill == "yes")
-			}
-			err = syncSpringBoardManagedPrefs(*root, true, *lockscreen == "yes", fill)
-		} else {
-			err = syncSpringBoardIslandFill(*root, *islandFill == "yes")
+	if !isWatch(*root) && !isTV(*root) {
+		// One write for SpringBoard managed preferences, so neither sync undoes the
+		// other. An empty -lockscreen with -island-fill keeps the recovery behaviour
+		// (SBDontLockEver restored where an earlier build left the plist without it);
+		// an empty -island-fill leaves the Dynamic Island key as it is. Always ensure
+		// SBDisableHomeButtonDoublePress so virtual Home presses do not wait 300 ms
+		// for a double-press timeout.
+		var fill *bool
+		if *islandFill != "" {
+			fill = boolPtr(*islandFill == "yes")
 		}
-		if err != nil {
+		if err := syncSpringBoardManagedPrefs(*root, *lockscreen != "", *lockscreen == "yes", fill, true); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set SpringBoard preferences: %v\n", err)
 		}
 	}

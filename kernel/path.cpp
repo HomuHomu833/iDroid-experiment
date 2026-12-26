@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
 #include <cstdlib>
@@ -70,11 +71,19 @@ struct alignas(64) SysCacheSlot {
   uint8_t kind{0};  // 1 = dir, 2 = symlink
   uint16_t klen{0};
   uint16_t tlen{0};
+  uint32_t gen{0};
   uint64_t hash{0};
   char key[256];
   char target[256];
 };
 SysCacheSlot g_sys_cache[kSysCacheSlots];
+std::atomic<uint32_t> g_local_sys_cache_gen{1};
+std::atomic<uint32_t>* g_sys_cache_gen = &g_local_sys_cache_gen;
+void* g_sys_cache_gen_map = nullptr;
+
+inline uint32_t current_sys_cache_gen() {
+  return g_sys_cache_gen->load(std::memory_order_acquire);
+}
 
 uint64_t fnv1a(const char* s, size_t n) {
   uint64_t h = 14695981039346656037ull;
@@ -92,8 +101,8 @@ bool has_prefix(const char* s, size_t len, const char* p, size_t plen) {
 bool is_cacheable_system_prefix(const char* guest, size_t len) {
   if (len < 4 || len >= 256 || guest[0] != '/') return false;
   if (has_prefix(guest, len, "/System", 7)) {
-    // is_macos_sealed_guest_path already excludes the writable mounts.
     if (has_prefix(guest, len, "/System/Library/Caches", 22)) return false;
+    if (has_prefix(guest, len, "/System/Volumes", 15)) return false;
     return true;
   }
   if (has_prefix(guest, len, "/usr", 4)) {
@@ -103,12 +112,18 @@ bool is_cacheable_system_prefix(const char* guest, size_t len) {
   return has_prefix(guest, len, "/bin", 4) || has_prefix(guest, len, "/sbin", 5);
 }
 
-bool sys_cache_lookup(const char* key, size_t klen, uint64_t h, uint8_t* kind_out,
+bool is_cacheable_system_path(const char* guest, size_t len) {
+  if (!is_cacheable_system_prefix(guest, len)) return false;
+  return !darwin::g_macos_ssv || darwin::is_macos_sealed_guest_path(guest);
+}
+
+bool sys_cache_lookup(const char* key, size_t klen, uint64_t h, uint32_t gen, uint8_t* kind_out,
                       char* target_out, size_t* tlen_out) {
   SysCacheSlot& slot = g_sys_cache[h & (kSysCacheSlots - 1)];
   if (slot.busy.test_and_set(std::memory_order_acquire)) return false;
   bool hit = false;
-  if (slot.valid && slot.hash == h && slot.klen == klen && memcmp(slot.key, key, klen) == 0) {
+  if (slot.valid && slot.gen == gen && slot.hash == h && slot.klen == klen &&
+      memcmp(slot.key, key, klen) == 0) {
     if (slot.kind == 1) {
       *kind_out = 1;
       hit = true;
@@ -123,12 +138,13 @@ bool sys_cache_lookup(const char* key, size_t klen, uint64_t h, uint8_t* kind_ou
   return hit;
 }
 
-void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint8_t kind,
+void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint32_t gen, uint8_t kind,
                       const char* target, size_t tlen) {
   if (klen >= 256 || (kind == 2 && tlen >= 256)) return;
   SysCacheSlot& slot = g_sys_cache[h & (kSysCacheSlots - 1)];
   if (slot.busy.test_and_set(std::memory_order_acquire)) return;
   slot.valid = false;
+  slot.gen = gen;
   slot.hash = h;
   slot.klen = static_cast<uint16_t>(klen);
   slot.kind = kind;
@@ -154,7 +170,71 @@ void set_root(const char* r_in) {
   memcpy(g_root, r, g_root_len);
   g_root[g_root_len] = 0;
   if (!g_shm[0]) snprintf(g_shm, sizeof g_shm, "%s/../.ikernel-shm", g_root);
+  if (g_sys_cache_gen_map) {
+    g_sys_cache_gen = &g_local_sys_cache_gen;
+    munmap(g_sys_cache_gen_map, 4096);
+    g_sys_cache_gen_map = nullptr;
+  }
   for (SysCacheSlot& slot : g_sys_cache) slot.valid = false;
+  invalidate_sys_cache();
+}
+
+void init_shared_cache_gen(std::atomic<uint32_t>* shared_gen) {
+  if (!shared_gen) return;
+  uint32_t zero = 0;
+  shared_gen->compare_exchange_strong(zero, 1u, std::memory_order_acq_rel, std::memory_order_acquire);
+  g_sys_cache_gen = shared_gen;
+}
+
+bool init_root_cache_gen(std::atomic<uint32_t>* fallback_gen) {
+  if (g_sys_cache_gen_map) {
+    g_sys_cache_gen = &g_local_sys_cache_gen;
+    munmap(g_sys_cache_gen_map, 4096);
+    g_sys_cache_gen_map = nullptr;
+  }
+  if (g_root_len > 1) {
+    const char* slash = strrchr(g_root, '/');
+    if (slash && slash > g_root) {
+      const size_t plen = static_cast<size_t>(slash - g_root);
+      const uint64_t rh = fnv1a(g_root, g_root_len);
+      char gen_path[kMax + 64];
+      if (plen + 40 < sizeof gen_path) {
+        snprintf(gen_path, sizeof gen_path, "%.*s/.ikernel-pathgen-%016llx",
+                 static_cast<int>(plen), g_root, static_cast<unsigned long long>(rh));
+        int fd = open(gen_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+          struct stat st{};
+          bool sized = fstat(fd, &st) == 0;
+          if (sized && st.st_size < 4096) {
+            uint32_t z = 0;
+            sized = pwrite(fd, &z, sizeof z, 4092) == static_cast<ssize_t>(sizeof z);
+          }
+          void* map = sized ? mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+          close(fd);
+          if (map != MAP_FAILED) {
+            g_sys_cache_gen_map = map;
+            init_shared_cache_gen(reinterpret_cast<std::atomic<uint32_t>*>(map));
+            return true;
+          }
+        }
+      }
+    }
+  }
+  init_shared_cache_gen(fallback_gen);
+  return false;
+}
+
+void invalidate_sys_cache() {
+  uint32_t next = g_sys_cache_gen->fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (next == 0) g_sys_cache_gen->fetch_add(1, std::memory_order_acq_rel);
+}
+
+void maybe_invalidate_sys_cache_host(const char* host_path) {
+  if (darwin::g_macos_ssv || !host_path) return;
+  char guest[kMax];
+  if (strip_root(host_path, guest) && is_cacheable_system_prefix(guest, strlen(guest))) {
+    invalidate_sys_cache();
+  }
 }
 
 const char* root() { return g_root; }
@@ -313,15 +393,18 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     pos = end;
     if (last && !follow_last) break;
     // A lookup that may pass through no link is left to the walk below, which answers it.
-    const bool cacheable = !prefixed && !no_link_anywhere && darwin::is_macos_sealed_guest_path(out) &&
-                           is_cacheable_system_prefix(out, olen);
+    const bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
     uint64_t ch = 0;
+    uint32_t cgen = 0;
     ssize_t ln = 0;
     if (cacheable) {
       ch = fnv1a(out, olen);
+      // Sample generation before any lookup or lstat so a concurrent mutation that bumps
+      // the generation invalidates an in-flight insertion rather than publishing stale state.
+      cgen = current_sys_cache_gen();
       uint8_t ckind = 0;
       size_t clen = 0;
-      if (sys_cache_lookup(out, olen, ch, &ckind, link, &clen)) {
+      if (sys_cache_lookup(out, olen, ch, cgen, &ckind, link, &clen)) {
         if (ckind == 1 && (!last || !st_out)) continue;
         if (ckind == 2) {
           ln = static_cast<ssize_t>(clen);
@@ -367,7 +450,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       continue;
     }
     if (!S_ISLNK(st.st_mode)) {
-      if (cacheable && S_ISDIR(st.st_mode)) sys_cache_insert(out, olen, ch, 1, nullptr, 0);
+      if (cacheable && S_ISDIR(st.st_mode)) sys_cache_insert(out, olen, ch, cgen, 1, nullptr, 0);
       if (last && follow_last && st_out && have_st) {
         *st_out = st;
         *have_st = true;
@@ -388,7 +471,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     ln = readlink(tmp, link, sizeof link - 1);
     if (ln <= 0) continue;
     link[ln] = 0;
-    if (cacheable) sys_cache_insert(out, olen, ch, 2, link, static_cast<size_t>(ln));
+    if (cacheable) sys_cache_insert(out, olen, ch, cgen, 2, link, static_cast<size_t>(ln));
     goto do_rewrite;
   follow_link:
     if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
@@ -445,9 +528,12 @@ int fd_guest_path(int fd, char* out, char* sealed_host) {
   if (!rooted) strcpy(out, host);
   if (sealed_host) {
     // The kernel's path to an open directory is already canonical. Keep
-    // mutable paths, virtual devices and unlinked directories on the walk.
-    if (rooted && darwin::is_macos_sealed_guest_path(out) &&
-        is_cacheable_system_prefix(out, strlen(out)) && !std::string_view(host).ends_with(" (deleted)"))
+    // mutable paths, virtual devices, unlinked directories, and non-directory
+    // descriptors (such as O_SYMLINK / O_PATH|O_NOFOLLOW links) on the walk.
+    struct stat st{};
+    if (rooted && is_cacheable_system_path(out, strlen(out)) &&
+        !std::string_view(host).ends_with(" (deleted)") &&
+        fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
       memcpy(sealed_host, host, n + 1);
     else
       sealed_host[0] = 0;

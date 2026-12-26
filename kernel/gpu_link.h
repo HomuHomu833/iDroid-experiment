@@ -118,7 +118,9 @@ enum Op : uint32_t {
 
   // The calling process's thread in[0] (a host thread id) carries iOS's frames: the
   // compositor's render thread, or the main thread of a process spawned as an app. in[1] is 1
-  // for the first, the thread that gives the compositor's swaps, and 0 or absent for an app's.
+  // for the first, the thread that gives the compositor's swaps, 2 for a foreground app's
+  // main thread starting cold (admit to the guest hint session and request ADPF headroom at
+  // once; older hosts treat it as 0), and 0 or absent for any other app thread.
   // The host puts it under the frame's performance hint with the threads of its own that carry
   // the frame, the compositor's before the apps' where the hint takes fewer threads than there
   // are (gpu/host/frame_hint.hpp). kIOReturnBadArgument where the thread is not the caller's.

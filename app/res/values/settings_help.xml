@@ -9,4 +9,5 @@
     <string name="settings_logs_help">Tap Share logs to create a ZIP file on this device and choose where to share it. The file may contain device details, file names and crash reports. Check for personal information before posting it publicly. The ZIP may include the last 64 KiB of the previous boot log.</string>
     <string name="rebuild_icons">Rebuild app icons</string>
     <string name="rebuild_icons_detail">For blank or incorrect icons. On the next full GPU startup, the system clears its icon cache and redraws icons on the CPU once. Allow several minutes. Apps and their data are kept.</string>
+    <string name="battery_help">Turning off battery optimization prevents Android from throttling performance, aggressively reclaiming memory, or killing the guest when you switch apps or lock the screen, reducing stuttering and unexpected restarts. On Xiaomi, Huawei, OPPO, vivo and similar phones, also allow auto-start and unrestricted background activity in system app settings.</string>
 </resources>

@@ -324,6 +324,7 @@ final class TvRemote {
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (heldKey != 0 || homeArmed) break;
+                if (moved) multiExceeded = true;
                 cancelTouch(timeNs, touchSink);
                 if (maxPointers > 0) {
                     recordDown(pointerId, px, py);

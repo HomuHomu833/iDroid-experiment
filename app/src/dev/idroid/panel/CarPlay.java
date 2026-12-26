@@ -55,7 +55,7 @@ final class CarPlay {
     private String lastReadySsid;
     private boolean lastReadyHidden;
     private LocalSocket bound;
-    private LocalServerSocket server;
+    private volatile LocalServerSocket server;
 
     static final class Link {
         final Network network;
@@ -668,58 +668,82 @@ final class CarPlay {
         } catch (ErrnoException e) {
             if (e.errno != OsConstants.ENOENT) throw new IOException(e);
         }
-        bound = new LocalSocket(LocalSocket.SOCKET_STREAM);
+        LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_STREAM);
+        LocalServerSocket listener;
         try {
-            bound.bind(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
-            LocalServerSocket listener = new LocalServerSocket(bound.getFileDescriptor());
-            server = listener;
-            new Thread(() -> serve(listener), "carplay-bind").start();
-            return true;
+            socket.bind(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
+            listener = new LocalServerSocket(socket.getFileDescriptor());
         } catch (IOException | RuntimeException e) {
-            closeServer();
+            try { socket.close(); } catch (IOException ignored) { }
             throw e;
         }
+        bound = socket;
+        server = listener;
+        try {
+            new Thread(() -> serve(socket, listener), "carplay-bind").start();
+        } catch (RuntimeException e) {
+            server = null;
+            bound = null;
+            try { listener.close(); } catch (IOException ignored) { }
+            try { socket.close(); } catch (IOException ignored) { }
+            throw e;
+        }
+        return true;
     }
 
     private synchronized void closeServer() {
-        if (server != null) try { server.close(); } catch (IOException ignored) { }
-        if (bound != null) try { bound.close(); } catch (IOException ignored) { }
+        // Wake a blocked accept() on the listening descriptor; the listener thread owns close().
+        if (bound != null) {
+            try { Os.shutdown(bound.getFileDescriptor(), OsConstants.SHUT_RDWR); }
+            catch (ErrnoException ignored) { }
+        }
         server = null;
         bound = null;
     }
 
-    private void serve(LocalServerSocket listener) {
-        while (current == this) {
-            LocalSocket client;
-            try { client = listener.accept(); } catch (IOException closed) { return; }
-            try (LocalSocket owned = client) {
-                if (owned.getPeerCredentials().getUid() != android.os.Process.myUid()) continue;
-                owned.setSoTimeout(500);
-                DataInputStream input = new DataInputStream(new LocalSocketInput(owned.getInputStream()));
-                int op = input.read();
-                FileDescriptor[] fds = owned.getAncillaryFileDescriptors();
-                boolean ok = false;
-                try {
-                    if (op == 'B' && fds != null && fds.length == 1) {
-                        int id = Integer.reverseBytes(input.readInt());
-                        Link selected = route();
-                        if (current == this && selected != null && selected.session == id
-                                && OsConstants.S_ISSOCK(Os.fstat(fds[0]).st_mode)) {
-                            selected.network.bindSocket(fds[0]);
-                            Link now = route();
-                            ok = current == this && now != null && id == now.session
-                                    && selected.network.equals(now.network);
+    private void serve(LocalSocket socket, LocalServerSocket listener) {
+        try {
+            while (current == this && server == listener) {
+                LocalSocket client;
+                try { client = listener.accept(); } catch (IOException closed) { return; }
+                try (LocalSocket owned = client) {
+                    if (owned.getPeerCredentials().getUid() != android.os.Process.myUid()) continue;
+                    owned.setSoTimeout(500);
+                    DataInputStream input = new DataInputStream(new LocalSocketInput(owned.getInputStream()));
+                    int op = input.read();
+                    FileDescriptor[] fds = owned.getAncillaryFileDescriptors();
+                    boolean ok = false;
+                    try {
+                        if (op == 'B' && fds != null && fds.length == 1) {
+                            int id = Integer.reverseBytes(input.readInt());
+                            Link selected = route();
+                            if (current == this && selected != null && selected.session == id
+                                    && OsConstants.S_ISSOCK(Os.fstat(fds[0]).st_mode)) {
+                                selected.network.bindSocket(fds[0]);
+                                Link now = route();
+                                ok = current == this && now != null && id == now.session
+                                        && selected.network.equals(now.network);
+                            }
+                        }
+                    } catch (IOException | ErrnoException | RuntimeException unavailable) {
+                        ok = false;
+                    } finally {
+                        if (fds != null) for (FileDescriptor fd : fds) {
+                            if (fd != null) try { Os.close(fd); } catch (ErrnoException ignored) { }
                         }
                     }
-                } catch (IOException | ErrnoException | RuntimeException unavailable) {
-                    ok = false;
-                } finally {
-                    if (fds != null) for (FileDescriptor fd : fds) {
-                        if (fd != null) try { Os.close(fd); } catch (ErrnoException ignored) { }
-                    }
+                    owned.getOutputStream().write(ok ? '1' : '0');
+                } catch (IOException | RuntimeException ignored) { }
+            }
+        } finally {
+            synchronized (this) {
+                if (server == listener) {
+                    server = null;
+                    bound = null;
                 }
-                owned.getOutputStream().write(ok ? '1' : '0');
-            } catch (IOException | RuntimeException ignored) { }
+            }
+            try { listener.close(); } catch (IOException ignored) { }
+            try { socket.close(); } catch (IOException ignored) { }
         }
     }
 }

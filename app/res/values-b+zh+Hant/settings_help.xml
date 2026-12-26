@@ -9,4 +9,5 @@
     <string name="settings_mac_resolution_help">限制 macOS 在本機內建螢幕上的渲染解析度，同時維持寬高比。外接顯示器與電腦桌面模式不受影響。調低解析度可減輕高解析度平板與中階 GPU 的 GPU 與記憶體負擔。變更會在下次啟動 macOS 時生效。</string>
     <string name="rebuild_icons">重建 App 圖示</string>
     <string name="rebuild_icons_detail">圖示空白或錯亂時使用。下次以完整 GPU 模式啟動時，系統會清除圖示快取並使用 CPU 重繪圖示，僅執行一次。請等待幾分鐘。App 和資料都會保留。</string>
+    <string name="battery_help">關閉電池最佳化可避免 Android 在切到後臺或鎖定螢幕時限制效能、過度回收記憶體或結束客體系統，減少切回卡頓、回應緩慢和意外重啟，並保持韌體下載不斷。小米、華為、OPPO、vivo 等機型還需在系統應用設定中允許自啟動和無限制後臺執行。</string>
 </resources>

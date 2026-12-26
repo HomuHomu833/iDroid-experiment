@@ -6,6 +6,12 @@ Developer and technical documentation for iDroid.
 
 - [Architecture & layout](architecture.md) — how `ikernel`, the Android app, firmware
   preparation (`fwprep`), and the panel/audio links work, plus the full repository layout.
+- [Layered architecture](layers.md) — the layers that let iDroid run on hosts other than
+  Android (substrate, `ikernel` core, device model, host links, host backend), what is
+  replaceable in each, and the contracts between them:
+  [substrate](contracts/substrate.md) (what `ikernel` requires of Linux),
+  [platform interface](contracts/platform.md) (the split inside `ikernel`),
+  [host links](contracts/links.md) and the [GPU pipeline](contracts/gpu.md).
 - [Building & staging](building.md) — build toolchains, building every component, deploying
   from a computer (`scripts/demo.sh`), and host-side `work/` firmware paths.
 - [Development & debugging](development.md) — `IDROID_TARGET` (`shell`, `app` or

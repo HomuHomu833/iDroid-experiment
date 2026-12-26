@@ -73,7 +73,7 @@ public final class SettingsActivity extends Activity {
     private String hint;       // a choice just made, said under the card it belongs to
     private boolean showDesktopSetup;
     private boolean resumedOnce;
-    private boolean micEnabled, cellularGranted;
+    private boolean micEnabled, cellularGranted, shownBattery;
     private boolean restartingMac;
     private android.animation.ValueAnimator revealAnim;
     private View revealTarget;
@@ -90,7 +90,7 @@ public final class SettingsActivity extends Activity {
     private Dialogs.Modal crashes;
     private static final int REQUEST_LAN = 37;
     private static final String LAN = android.Manifest.permission.ACCESS_LOCAL_NETWORK;
-    private TextView lanDetail, locationDetail;
+    private TextView lanDetail, locationDetail, batteryDetail;
     private DisplayManager displayManager;
     private android.content.SharedPreferences panelPrefs;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener panelPrefListener =
@@ -193,6 +193,9 @@ public final class SettingsActivity extends Activity {
         }
         if (lanDetail != null) lanDetail.setText(lanSummary());
         if (locationDetail != null) locationDetail.setText(locationSummary());
+        boolean batteryNow = Setup.batteryUnrestricted(this);
+        if (batteryDetail != null) batteryDetail.setText(batteryDetailText());
+        if (resumedOnce && page == Page.MAIN && batteryNow != shownBattery) render();
         // An async operation started by another instance may have finished while this one
         // was covered (or may finish while this one is active). Adopt state and deliver any
         // one-time result once on this resumed page.
@@ -516,7 +519,7 @@ public final class SettingsActivity extends Activity {
                 : Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setPadding(dp(8), 0, 0, 0);
         if (back != null) back.setVisibility(page == Page.MAIN ? View.GONE : View.VISIBLE);
-        locationDetail = lanDetail = null;
+        locationDetail = lanDetail = batteryDetail = null;
         updateDetail = logsDetail = desktopDetail = macTouchDetail = null;
         homeSearchInput = null;
         rebuildIcons = null;
@@ -574,7 +577,7 @@ public final class SettingsActivity extends Activity {
         switch (p) {
             case CONTROLS: return current.ios() || current == Device.MAC;
             case APPS: return current.supportsIpa() || current == Device.MAC;
-            case HARDWARE: return current.ios() || Build.VERSION.SDK_INT >= 37;
+            case HARDWARE: return true;
             case MAC_DESKTOP: return current == Device.MAC;
             default: return true;
         }
@@ -588,6 +591,14 @@ public final class SettingsActivity extends Activity {
         Device current = Device.current(this);
         // v0.1 minimalist category rows: monochrome icons on a flat card; red only for shutdown.
         final int neutral = ui.textSecondary, destructive = ui.error;
+        shownBattery = Setup.batteryUnrestricted(this);
+        if (BatteryPrompt.showSettingsBanner(shownBattery)) {
+            LinearLayout banner = group(null);
+            ui.leadingRow(banner, R.drawable.ic_ui_warning, ui.warn,
+                    getString(R.string.battery_warn_title),
+                    current.words(getString(R.string.battery_settings_banner_detail)).toString(),
+                    null, v -> Setup.requestBatteryUnrestricted(this));
+        }
         LinearLayout g = group(null);
         ui.leadingRow(g, R.drawable.ic_ui_home_device, neutral,
                 getString(R.string.settings_device),
@@ -890,6 +901,7 @@ public final class SettingsActivity extends Activity {
         else if (titleRes == R.string.settings_shutdown_all)
             summaryRes = R.string.settings_shutdown_all_detail;
         else if (titleRes == R.string.stop_on_remove) summaryRes = R.string.stop_on_remove_detail;
+        else if (titleRes == R.string.battery_item) summaryRes = batterySummary();
         return summaryRes;
     }
 
@@ -1307,6 +1319,9 @@ public final class SettingsActivity extends Activity {
                         "local network permission lan 局域网 本地网络 权限", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
             }
+            indexSetting(R.string.battery_item,
+                    "battery optimization background unrestricted whitelist doze kill 电池 优化 后台 运行 白名单 无限制 杀后台",
+                    Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
         }
 
         // LANGUAGE
@@ -1961,6 +1976,17 @@ public final class SettingsActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 37) {
             lanDetail = row(g, getString(R.string.net_lan), getString(lanSummary()), v -> manageLan());
         }
+        shownBattery = Setup.batteryUnrestricted(this);
+        batteryDetail = ui.row(g, getString(R.string.battery_item), batteryDetailText(),
+                R.string.battery_help, v -> Setup.requestBatteryUnrestricted(this));
+    }
+
+    private int batterySummary() {
+        return Setup.batteryUnrestricted(this) ? R.string.battery_off : R.string.battery_on;
+    }
+
+    private String batteryDetailText() {
+        return Device.current(this).words(getString(batterySummary())).toString();
     }
 
     private void language() {

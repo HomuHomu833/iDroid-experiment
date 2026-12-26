@@ -154,9 +154,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (!rim.cancel(finger))
                 link.touch(nanos, finger, PanelLink.CANCEL, x, y, touchMode != MacTouchMode.TOUCHSCREEN);
         }
-        @Override void scheduleBackStep(boolean start) {
+        @Override void scheduleBackStep(long delayMs) {
             removeCallbacks(this);
-            if (start) postDelayed(this, BACK_END_STEP_MS);
+            if (delayMs > 0) postDelayed(this, delayMs);
         }
     };
     /** A finger down in a rim's band: a swipe in over the edge or a tap where it is (RimTouch, #2525). Main thread. */
@@ -2289,6 +2289,37 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     /**
+     * A right-edge back gesture mapped to iOS's interactive bottom-edge Home swipe (API 34+).
+     * {@code touchX} is in this view's coordinates (or {@code Float.NaN} when absent).
+     */
+    boolean homeStart(float touchX, float progress) {
+        if (!showsIos()) return false;
+        endFling();
+        if (!mac && !watch && DisplayLink.LOADED && Build.VERSION.SDK_INT >= 31) {
+            DisplayLink.press(this, !saverOn && hasWindowFocus() ? requestedHz : 0);
+        }
+        long now = SystemClock.uptimeMillis() * 1000000L;
+        reconcileStaleStylus(now, false);
+        return slots.homeStart(now, homeLift(touchX, progress));
+    }
+
+    /** Updates the interactive bottom-edge Home swipe as Android reports right-edge progress. */
+    void homeMove(float touchX, float progress) {
+        if (!mac && !watch && DisplayLink.LOADED && Build.VERSION.SDK_INT >= 31
+                && !saverOn && requestedHz >= 90 && hasWindowFocus()) {
+            DisplayLink.drag(this, requestedHz);
+        }
+        slots.homeMove(homeLift(touchX, progress));
+    }
+
+    private float homeLift(float touchX, float progress) {
+        int vw = getWidth(), vh = getHeight();
+        float h;
+        synchronized (lock) { h = screen.height() > 0f ? screen.height() : vh; }
+        return TouchSlots.homeLift(touchX, vw, h, progress);
+    }
+
+    /**
      * The gesture ends: committed, the finger flicks on past halfway (whatever Android
      * decided, iOS decides again from where the finger leaves and how fast); cancelled, it
      * goes back to the edge, and the page with it.
@@ -2328,8 +2359,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             tvPress(TvRemote.HOME);
             return;
         }
-        link.key(PanelLink.USAGE_HOME, true);
-        link.key(PanelLink.USAGE_HOME, false);
+        if (!mac && !watch && DisplayLink.LOADED && Build.VERSION.SDK_INT >= 31) {
+            DisplayLink.press(this, !saverOn && hasWindowFocus() ? requestedHz : 0);
+        }
+        link.keyPair(PanelLink.PAGE_CONSUMER, PanelLink.USAGE_HOME, true, PanelLink.USAGE_HOME, false);
     }
 
     /** iOS is on the panel, to take a back gesture. */

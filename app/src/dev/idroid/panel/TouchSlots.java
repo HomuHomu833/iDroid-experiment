@@ -21,10 +21,27 @@ abstract class TouchSlots implements Runnable {
     static final int BACK_END_STEPS = 4;
     static final long BACK_END_STEP_MS = 12;
 
-    /** A finger slot held by the synthetic back swipe, not by a pointer. */
+    /** Bottom-edge Home gesture mapped from an Android right-edge swipe (API 34+). */
+    static final float HOME_CENTER_X = 0.5f;
+    /** Initial upward nudge from the bottom rim so iOS's fluid Home recognizer wakes immediately. */
+    static final float HOME_START_LIFT = 0.025f;
+    /** Maximum upward lift while dragging so the final commit flick always has room to accelerate. */
+    static final float HOME_MAX_DRAG_LIFT = 0.65f;
+    /** Minimum upward travel during the final commit flick so SpringBoard sees clear upward velocity. */
+    static final float HOME_COMMIT_MIN_TRAVEL = 0.15f;
+    /** Highest Y (0 = top, 1 = bottom) reached by a committed Home flick at least. */
+    static final float HOME_COMMIT_Y = 0.65f;
+    static final int HOME_END_STEPS = 3;
+    static final long HOME_END_STEP_MS = 10;
+    /** Physical inward-travel multiplier relative to panel height, and BackEvent progress fallback. */
+    static final float HOME_SWIPE_GAIN = 1.4f;
+    static final float HOME_PROGRESS_LIFT = 0.35f;
+
+    /** A finger slot held by the synthetic back/Home swipe, not by a pointer. */
     private static final int SYNTHETIC = -2;
     /** Android MotionEvent pointer IDs are 0..31; app-switcher swipes allocate above them. */
     private static final int FIRST_SWITCHER_ID = 32;
+    private static final int MODE_NONE = 0, MODE_BACK_LEFT = 1, MODE_BACK_RIGHT = 2, MODE_HOME = 3;
 
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
     /** Where each finger last was on the panel (0..1 each way), for a cancel that no event brings. */
@@ -32,9 +49,9 @@ abstract class TouchSlots implements Runnable {
     final float[] fingerY = new float[MAX_FINGERS];
 
     private int backFinger = -1;
-    private int backStep;  // 0 while following; 1..BACK_END_STEPS while animating to completion
-    private boolean backFromRight;
-    private float backX, backY, backFromX, backToX;
+    private int backStep;  // 0 while following; 1..steps while animating to completion
+    private int backMode = MODE_NONE;
+    private float backX, backY, backFromX, backToX, backFromY, backToY;
     private int switcherPointer = FIRST_SWITCHER_ID;
 
     TouchSlots() {
@@ -47,8 +64,26 @@ abstract class TouchSlots implements Runnable {
     /** Cancels an active non-synthetic finger (including any held {@link RimTouch} contact). */
     abstract void cancelFinger(long nanos, int finger, float x, float y);
 
-    /** Starts (true) or cancels (false) the next {@link #BACK_END_STEP_MS} step timer. */
-    abstract void scheduleBackStep(boolean start);
+    /** Schedules the next step timer after {@code delayMs} (> 0), or cancels it ({@code <= 0}). */
+    abstract void scheduleBackStep(long delayMs);
+
+    /**
+     * Converts inward horizontal drag from Android's right edge into normalized upward lift
+     * (0..{@link #HOME_MAX_DRAG_LIFT}) for an interactive bottom-edge Home swipe. Uses physical
+     * inward pixel travel relative to panel height (including pillarboxed layouts where the view
+     * is wider than the panel), falling back to Android's {@code BackEvent.getProgress()} when
+     * touch coordinates are absent.
+     */
+    static float homeLift(float touchX, int viewWidth, float panelHeight, float progress) {
+        float lift;
+        if (viewWidth > 0 && panelHeight > 0f && Float.isFinite(touchX)) {
+            float dx = Math.max(0f, viewWidth - touchX);
+            lift = (dx / panelHeight) * HOME_SWIPE_GAIN;
+        } else {
+            lift = Float.isFinite(progress) ? Math.max(0f, progress) * HOME_PROGRESS_LIFT : 0f;
+        }
+        return Math.max(0f, Math.min(HOME_MAX_DRAG_LIFT, lift));
+    }
 
     int fingerOf(int pointerId, boolean assign) {
         for (int f = 0; f < MAX_FINGERS; ++f) {
@@ -149,10 +184,11 @@ abstract class TouchSlots implements Runnable {
 
     /** Clears all slot and timer state across a panel-link connection boundary. */
     void reset() {
-        scheduleBackStep(false);
+        scheduleBackStep(0);
         Arrays.fill(pointerOfFinger, -1);
         backFinger = -1;
         backStep = 0;
+        backMode = MODE_NONE;
     }
 
     /**
@@ -167,7 +203,7 @@ abstract class TouchSlots implements Runnable {
         if (f < 0) return true;  // every finger slot is genuinely occupied
         backFinger = f;
         backStep = 0;
-        backFromRight = fromRight;
+        backMode = fromRight ? MODE_BACK_RIGHT : MODE_BACK_LEFT;
         backX = fromRight ? 1f : 0f;
         backY = clamp01(y);
         backTouch(f, DOWN, backX, backY);
@@ -176,20 +212,66 @@ abstract class TouchSlots implements Runnable {
     }
 
     void backMove(float x, float y) {
-        if (!backHeld() || backStep != 0) return;
+        if (!backHeld() || backStep != 0 || backMode == MODE_HOME) return;
         backX = clamp01(x);
         backY = clamp01(y);
         backTouch(backFinger, MOVE, backX, backY);
     }
 
+    /**
+     * Starts an interactive bottom-edge Home swipe (mapped from an Android right-edge back
+     * gesture). Drops the synthetic finger at the bottom rim so ikernel tags it as an edge
+     * touch ({@code kFromEdgeTip}), then nudges it up by at least {@link #HOME_START_LIFT} so
+     * SpringBoard's fluid Home recognizer engages immediately.
+     */
+    boolean homeStart(long nanos, float lift) {
+        onPrimaryDown(nanos);
+        int f = fingerOf(SYNTHETIC, true);
+        if (f < 0) return true;  // every finger slot is genuinely occupied
+        backFinger = f;
+        backStep = 0;
+        backMode = MODE_HOME;
+        backX = HOME_CENTER_X;
+        backY = 1f;
+        backTouch(f, DOWN, backX, backY);
+        homeMove(Math.max(HOME_START_LIFT, lift));
+        return true;
+    }
+
+    /** Updates the interactive bottom-edge Home swipe; {@code lift} is normalized height from bottom. */
+    void homeMove(float lift) {
+        if (!backHeld() || backStep != 0 || backMode != MODE_HOME) return;
+        float clamped = Math.max(0f, Math.min(HOME_MAX_DRAG_LIFT, lift));
+        backX = HOME_CENTER_X;
+        backY = 1f - clamped;
+        backTouch(backFinger, MOVE, backX, backY);
+    }
+
     void backEnd(boolean commit) {
         if (!backHeld() || backStep != 0) return;
+        if (backMode == MODE_HOME) {
+            backFromX = backToX = HOME_CENTER_X;
+            backFromY = backY;
+            if (commit) {
+                backToY = Math.max(0.05f, Math.min(backY - HOME_COMMIT_MIN_TRAVEL, HOME_COMMIT_Y));
+            } else {
+                backToY = 1f;
+                if (backFromY >= 0.98f) {
+                    completeBack(HOME_CENTER_X, 1f);
+                    return;
+                }
+            }
+            backStep = 1;
+            scheduleBackStep(HOME_END_STEP_MS);
+            return;
+        }
         backFromX = backX;
-        backToX = backFromRight
+        backToX = backMode == MODE_BACK_RIGHT
                 ? (commit ? Math.min(backX, 1f - BACK_COMMIT_X) : 1f)
                 : (commit ? Math.max(backX, BACK_COMMIT_X) : 0f);
+        backFromY = backToY = backY;
         backStep = 1;
-        scheduleBackStep(true);
+        scheduleBackStep(BACK_END_STEP_MS);
     }
 
     @Override
@@ -198,26 +280,27 @@ abstract class TouchSlots implements Runnable {
             backStep = 0;
             return;
         }
+        int steps = backMode == MODE_HOME ? HOME_END_STEPS : BACK_END_STEPS;
+        long delay = backMode == MODE_HOME ? HOME_END_STEP_MS : BACK_END_STEP_MS;
         int f = backFinger;
         int step = backStep;
-        backX = backFromX + (backToX - backFromX) * step / BACK_END_STEPS;
-        backTouch(f, MOVE, backX, backY);
-        if (step >= BACK_END_STEPS) {
-            backStep = 0;
-            backFinger = -1;
-            pointerOfFinger[f] = -1;
-            backTouch(f, UP, backX, backY);
+        backX = backFromX + (backToX - backFromX) * step / steps;
+        backY = backFromY + (backToY - backFromY) * step / steps;
+        if (step >= steps) {
+            completeBack(backToX, backToY);
         } else {
+            backTouch(f, MOVE, backX, backY);
             backStep = step + 1;
-            scheduleBackStep(true);
+            scheduleBackStep(delay);
         }
     }
 
     private void cancelActiveBack() {
-        scheduleBackStep(false);
+        scheduleBackStep(0);
         int f = backFinger;
         backFinger = -1;
         backStep = 0;
+        backMode = MODE_NONE;
         if (f >= 0 && f < MAX_FINGERS && pointerOfFinger[f] == SYNTHETIC) {
             pointerOfFinger[f] = -1;
             backTouch(f, CANCEL, backX, backY);
@@ -225,24 +308,34 @@ abstract class TouchSlots implements Runnable {
     }
 
     private void finishBackNow() {
-        scheduleBackStep(false);
+        scheduleBackStep(0);
         if (!backHeld() || backStep <= 0) {
             backStep = 0;
             return;
         }
+        completeBack(backToX, backToY);
+    }
+
+    private void completeBack(float x, float y) {
+        scheduleBackStep(0);
         int f = backFinger;
         backStep = 0;
         backFinger = -1;
-        pointerOfFinger[f] = -1;
-        backX = backToX;
-        backTouch(f, MOVE, backX, backY);
-        backTouch(f, UP, backX, backY);
+        backMode = MODE_NONE;
+        if (f >= 0 && f < MAX_FINGERS && pointerOfFinger[f] == SYNTHETIC) {
+            pointerOfFinger[f] = -1;
+            backX = x;
+            backY = y;
+            backTouch(f, MOVE, backX, backY);
+            backTouch(f, UP, backX, backY);
+        }
     }
 
     private boolean backHeld() {
         if (backFinger >= 0 && pointerOfFinger[backFinger] != SYNTHETIC) {
             backFinger = -1;
             backStep = 0;
+            backMode = MODE_NONE;
         }
         return backFinger >= 0;
     }

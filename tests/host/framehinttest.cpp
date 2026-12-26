@@ -2284,6 +2284,147 @@ void test_no_import_workers_and_fresh_other_priority() {
   }
 }
 
+void test_guest_cold_launch_boost() {
+  constexpr int64_t ms = 1000000;
+  constexpr int64_t period = 8333333;           // 120 Hz
+  constexpr int64_t target = (period * 3) / 4;  // 6.25 ms
+
+  // 1) Immediate admission, workload increase, boosted report, bridge floor, and fast
+  //    50 ms GuestWork promotion even with 20 idle apps ahead in the roster.
+  {
+    Fake fake;
+    g = &fake;
+    fake.threads = {101};
+    fake.guests = {{500, "SpringBoard"}, {501, "backboardd"}};
+    for (int32_t tid = 502; tid < 522; ++tid) {
+      fake.guests[tid] = "Idle" + std::to_string(tid);
+      fake.runtime[tid] = 0;
+    }
+    auto seams = test_seams();
+    seams.guest_runtime = seam_runtime;
+    FrameHint hint(seam_say, seams, &fake);
+    hint.add_guest(500);
+    hint.add_guest(501, true);
+    for (int32_t tid = 502; tid < 522; ++tid) hint.add_guest(tid);
+
+    // Pre-first-frame launch flag must not create a session or notify prematurely.
+    fake.guests[599] = "EarlyApp";
+    fake.runtime[599] = 0;
+    hint.add_guest(599, false, true);
+    check(fake.creates == 0 && fake.workload_increases.empty() && fake.reports.empty(),
+          "cold-launch flag before first frame does not create sessions prematurely");
+
+    fake.now = 1000 * ms;
+    hint.report(1 * ms, period);
+    fake.workload_increases.clear();
+    fake.reports.clear();
+    fake.set_to.clear();
+    fake.runtime_reads.clear();
+
+    // Launch a foreground app while the screen is static (no report() yet).
+    fake.guests[600] = "Preferences";
+    fake.runtime[600] = 100 * ms;
+    fake.now += 5 * ms;
+    hint.add_guest(600, false, true);
+
+    check(fake.set_to.size() == 1 &&
+              std::binary_search(fake.set_to.back().begin(), fake.set_to.back().end(), 600),
+          "cold-launching app joins guest ADPF session immediately without waiting for next frame");
+    check(fake.workload_increases.size() == 2 &&
+              fake.workload_increases[0].name == "idroid-launch" &&
+              fake.workload_increases[0].cpu && fake.workload_increases[0].gpu &&
+              fake.workload_increases[1].name == "idroid-launch",
+          "cold launch fires idroid-launch workload increase on both guest and host sessions");
+    check(fake.reports.size() == 1 && fake.reports.back() == target * 2,
+          "cold launch immediately reports boosted duration to guest session");
+
+    // During the initial 50 ms scan window, short compositor zoom swaps keep the host at 1 ms
+    // while bridging the guest session at target * 2 so PowerHAL does not drop headroom early.
+    bool bridge_ok = true;
+    bool bounded = true;
+    for (int i = 0; i < 5; ++i) {
+      fake.now += period;
+      fake.runtime[600] += 7500000;  // 7.5 ms CPU work per 8.33 ms frame (~90%)
+      const size_t reads_before = fake.runtime_reads.size();
+      hint.report(1 * ms, period);
+      bounded &= fake.runtime_reads.size() - reads_before <= 2;
+      const int64_t host_ns = fake.reports[fake.reports.size() - 2];
+      const int64_t guest_ns = fake.reports.back();
+      bridge_ok &= (host_ns == 1 * ms && guest_ns == target * 2);
+    }
+    check(bridge_ok && bounded,
+          "launch floor bridges short zoom frames on guest session only while bounding schedstat reads");
+
+    // Frame 6 (50 ms elapsed): GuestWork scans tid 600 immediately despite 20+ idle apps and
+    // promotes it; frame 7 (58.3 ms) hands off from the synthetic floor to real measured 7.5 ms CPU.
+    fake.now += period;
+    fake.runtime[600] += 7500000;
+    hint.report(1 * ms, period);  // 50 ms: scans & selects tid 600
+    fake.now += period;
+    fake.runtime[600] += 7500000;
+    hint.report(1 * ms, period);  // 58.3 ms: reports real 7.5 ms CPU, clears floor
+    check(fake.reports[fake.reports.size() - 2] == 1 * ms && fake.reports.back() == 7500000,
+          "busy cold-launching app promotes within ~58 ms and switches from floor to measured CPU");
+
+    // Cooldown prevents burst launch notifications within 100 ms, while still admitting the TID.
+    fake.workload_increases.clear();
+    fake.reports.clear();
+    fake.guests[601] = "BurstApp";
+    fake.runtime[601] = 0;
+    fake.now += 10 * ms;
+    hint.add_guest(601, false, true);
+    check(std::binary_search(fake.set_to.back().begin(), fake.set_to.back().end(), 601) &&
+              fake.workload_increases.empty() && fake.reports.empty(),
+          "burst launch within cooldown still admits TID without spamming ADPF notifications");
+
+    // Shell (SpringBoard) and compositor threads never trigger cold-launch boost.
+    fake.now += 200 * ms;
+    fake.guests[602] = "SpringBoard";
+    fake.guests[603] = "WindowServer";
+    hint.add_guest(602, false, true);
+    hint.add_guest(603, true, true);
+    check(fake.workload_increases.empty() && fake.reports.empty(),
+          "SpringBoard and compositor registrations do not trigger cold-launch boost");
+
+    // An idle launching app expires its bridge floor at 100 ms and does not keep guest reports high.
+    fake.guests[604] = "IdleLaunch";
+    fake.runtime[604] = 0;
+    fake.runtime[600] = 0;  // previous app stops burning CPU
+    // Age out previous active app first.
+    for (int i = 0; i < 70; ++i) {
+      fake.now += 10 * ms;
+      hint.report(1 * ms, period);
+    }
+    fake.workload_increases.clear();
+    fake.reports.clear();
+    hint.add_guest(604, false, true);
+    check(fake.workload_increases.size() == 2 && fake.reports.back() == target * 2,
+          "subsequent app launch after cooldown boosts immediately");
+    fake.now += 110 * ms;
+    hint.report(1 * ms, period);
+    check(fake.reports.back() == 1 * ms,
+          "idle launching app drops launch floor cleanly after 100 ms");
+  }
+
+  // 2) Unsupported HAL stays silent on launch flag.
+  {
+    Fake fake;
+    g = &fake;
+    fake.rate = -1;
+    fake.refuse_above = 0;
+    fake.threads = {101};
+    fake.guests = {{500, "SpringBoard"}};
+    FrameHint hint(seam_say, test_seams(), &fake);
+    hint.add_guest(500);
+    second(hint);
+    const int creates = fake.creates;
+    fake.guests[501] = "Preferences";
+    hint.add_guest(501, false, true);
+    check(fake.creates == creates && fake.workload_increases.empty(),
+          "cold-launch flag is a no-op when power HAL has no hint sessions");
+  }
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -2329,6 +2470,7 @@ int main() {
   test_guest_reprunes_on_transient_exit();
   test_live_proc_drops_vanished_host_tid();
   test_no_import_workers_and_fresh_other_priority();
+  test_guest_cold_launch_boost();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

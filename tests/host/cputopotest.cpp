@@ -4,9 +4,11 @@
 //   scripts/test-host.sh
 #include <cstdio>
 #include <initializer_list>
+#include <thread>
 
 #include "../../kernel/cpu_topo.h"
 #include "../../kernel/home_cores.h"
+#include "../../kernel/launch_boost.h"
 
 namespace idroid {
 void logf(const char*, ...) {}
@@ -14,6 +16,7 @@ void logf(const char*, ...) {}
 
 namespace cpu_topo = idroid::cpu_topo;
 namespace home_cores = idroid::home_cores;
+namespace launch_boost = idroid::launch_boost;
 
 static int failures;
 
@@ -481,6 +484,176 @@ int main() {
     uint32_t cpus = 0;
     for (uint32_t n = 13; n < 21; ++n) cpus |= 1u << cpu_topo::thread_cpu(hom, n);
     check(cpus == 0xFF && cpu_topo::thread_cpu(het, UINT32_MAX) < 8, "one cluster: every CPU in turn");
+  }
+
+  // 10. Cold-launch main-thread fast-core placement (launch_boost.h)
+  {
+    check(launch_boost::should_boost("/Applications/Preferences.app/Preferences", true),
+          "launch_boost accepts system UI app");
+    check(launch_boost::should_boost("/var/containers/Bundle/Application/1234/Demo.app/Demo", true),
+          "launch_boost accepts user-installed app");
+    check(!launch_boost::should_boost("/Applications/Preferences.app/Preferences", false),
+          "launch_boost rejects non-app process type");
+    check(!launch_boost::should_boost("/System/Library/CoreServices/SpringBoard.app/SpringBoard", true),
+          "launch_boost excludes SpringBoard / CoreServices");
+    check(!launch_boost::should_boost("/Applications/PosterBoard.app/PosterBoard", true) &&
+              !launch_boost::should_boost("/Applications/Spotlight.app/Spotlight", true) &&
+              !launch_boost::should_boost("/Applications/InputUI.app/InputUI", true) &&
+              !launch_boost::should_boost(
+                  "/Applications/WidgetRenderer_Default.app/WidgetRenderer_Default", true) &&
+              !launch_boost::should_boost("/Applications/MomentsUIService.app/MomentsUIService", true) &&
+              !launch_boost::should_boost("/Applications/AAUIViewService.app/AAUIViewService", true) &&
+              !launch_boost::should_boost(
+                  "/Applications/SystemVoiceAssistant.app/SystemVoiceAssistant", true) &&
+              !launch_boost::should_boost(
+                  "/System/Library/PrivateFrameworks/Foo.framework/Helper.app/Helper", true),
+          "launch_boost excludes persistent shells, widget renderers, and background UI services");
+    check(!launch_boost::should_boost(
+              "/System/Library/ExtensionKit/Extensions/Widget.appex/Widget", true) &&
+              !launch_boost::should_boost(
+                  "/Applications/Maps.app/PlugIns/GeneralMapsWidget.appex/GeneralMapsWidget", true),
+          "launch_boost excludes .appex extensions");
+    check(!launch_boost::should_boost(nullptr, true) && !launch_boost::should_boost("", true),
+          "launch_boost rejects null or empty paths");
+
+    struct FakeAff {
+      int64_t now = 1000000000LL;
+      cpu_set_t mask{};
+      int set_calls = 0;
+    };
+    static FakeAff fake;
+    auto set_mask = [](std::initializer_list<int> cpus) {
+      cpu_set_t s{};
+      CPU_ZERO(&s);
+      for (int c : cpus) CPU_SET(c, &s);
+      return s;
+    };
+    const launch_boost::Seams saved_seams = launch_boost::seams();
+    launch_boost::seams().now_ns = []() { return fake.now; };
+    launch_boost::seams().getaffinity = [](pid_t, size_t, cpu_set_t* m) {
+      *m = fake.mask;
+      return 0;
+    };
+    launch_boost::seams().setaffinity = [](pid_t, size_t, const cpu_set_t* m) {
+      fake.mask = *m;
+      ++fake.set_calls;
+      return 0;
+    };
+
+    const cpu_topo::Policy sm8850_p[] = {
+        make_policy(3628800, "0-5"),
+        make_policy(4608000, "6-7"),
+    };
+    const cpu_topo::Info sm8850 = cpu_topo::classify(8, sm8850_p, 2);
+    const cpu_topo::Info hom = cpu_topo::classify(8, nullptr, 0);
+
+    // Homogeneous or already-restricted affinity is a no-op (respects --p-cores / --e-cores).
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.set_calls = 0;
+    check(!launch_boost::begin_with(hom) && !launch_boost::active() && fake.set_calls == 0,
+          "launch_boost no-op on homogeneous topology");
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5});  // --e-cores
+    check(!launch_boost::begin_with(sm8850) && !launch_boost::active() && fake.set_calls == 0,
+          "launch_boost respects --e-cores restriction");
+    fake.mask = set_mask({6, 7});  // --p-cores
+    check(!launch_boost::begin_with(sm8850) && !launch_boost::active() && fake.set_calls == 0,
+          "launch_boost respects --p-cores restriction");
+
+    // Active placement pins to P-cores, CloneGuard temporarily restores for children and
+    // re-applies on parent, fork child stays unboosted, and tick() expires at deadline.
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.now = 1000000000LL;
+    check(launch_boost::begin_with(sm8850) && launch_boost::active() &&
+              has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost pins launching main thread to fast P-cores");
+
+    {
+      launch_boost::CloneGuard guard;
+      check(has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+            "CloneGuard restores full affinity while cloning thread or process");
+    }
+    check(launch_boost::active() && has_exact_cpus(fake.mask, {6, 7}),
+          "CloneGuard re-applies fast-core placement on parent before deadline");
+
+    fake.now += launch_boost::kLimitNs - 1;
+    launch_boost::tick();
+    check(launch_boost::active() && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost stays active until deadline");
+    fake.now += 1;
+    launch_boost::tick();
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "launch_boost restores original affinity on deadline expiry");
+
+    // CloneGuard expiring mid-clone leaves parent on saved mask.
+    fake.now = 5000000000LL;
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost re-arms cleanly");
+    {
+      launch_boost::CloneGuard guard;
+      fake.now += launch_boost::kLimitNs;
+    }
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "CloneGuard does not re-apply placement after deadline passed");
+
+    // fork() child calls after_fork(true) and does not inherit boost.
+    fake.now = 9000000000LL;
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost active before fork");
+    {
+      launch_boost::CloneGuard guard;
+      guard.after_fork(true);
+    }
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "fork child clears launch_boost state and keeps full affinity");
+
+    // Intervening external cpuset change is preserved by both CloneGuard and end().
+    fake.now = 12000000000LL;
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost active before external cpuset change");
+    fake.mask = set_mask({0, 1, 2, 3});  // external Android background cpuset change
+    const int sets_before = fake.set_calls;
+    launch_boost::end();
+    check(!launch_boost::active() && fake.set_calls == sets_before &&
+              has_exact_cpus(fake.mask, {0, 1, 2, 3}),
+          "launch_boost::end preserves intervening external affinity change");
+
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    check(launch_boost::begin_with(sm8850), "launch_boost re-armed for CloneGuard external test");
+    fake.mask = set_mask({0, 1, 2, 3});
+    const int sets_before_clone = fake.set_calls;
+    {
+      launch_boost::CloneGuard guard;
+    }
+    check(!launch_boost::active() && fake.set_calls == sets_before_clone &&
+              has_exact_cpus(fake.mask, {0, 1, 2, 3}),
+          "CloneGuard preserves intervening external affinity change and ends cleanly");
+
+    launch_boost::seams() = saved_seams;
+
+    // Live kernel affinity test on heterogeneous hosts (e.g. pudding SM8850).
+    cpu_set_t orig{};
+    cpu_set_t live_fast{};
+    if (sched_getaffinity(0, sizeof orig, &orig) == 0 &&
+        home_cores::choose(cpu_topo::info(), orig, &live_fast)) {
+      check(launch_boost::begin("/Applications/Preferences.app/Preferences", true),
+            "live launch_boost activates on heterogeneous host");
+      cpu_set_t cur{};
+      check(sched_getaffinity(0, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, &live_fast),
+            "live main thread affinity matches p_mask");
+      cpu_set_t child_mask{};
+      {
+        launch_boost::CloneGuard guard;
+        std::thread worker([&] { sched_getaffinity(0, sizeof child_mask, &child_mask); });
+        worker.join();
+      }
+      check(CPU_EQUAL(&child_mask, &orig), "live spawned worker thread inherits full original mask");
+      check(sched_getaffinity(0, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, &live_fast),
+            "live main thread resumes p_mask after worker spawn");
+      launch_boost::end();
+      check(!launch_boost::active() && sched_getaffinity(0, sizeof cur, &cur) == 0 &&
+                CPU_EQUAL(&cur, &orig),
+            "live launch_boost::end restores exact original affinity");
+    }
   }
 
   printf("cputopotest: %s\n", failures == 0 ? "PASS" : "FAIL");

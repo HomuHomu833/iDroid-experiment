@@ -118,7 +118,8 @@ final class CompanionRemote {
                         checkDeadline(start);
                         in.readFully(scratch, 0, Math.min(left, scratch.length));
                     }
-                } else if (magic != PanelLink.SENSOR_RATE) {
+                } else if (!PanelLink.linkMagic(magic)) {
+                    // A record this app does not know is passed over, as PanelLink's reader does.
                     throw new IOException("Unexpected panel record");
                 }
                 // A sleeping peer can wake after it has acknowledged the key.

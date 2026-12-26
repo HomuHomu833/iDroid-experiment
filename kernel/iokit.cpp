@@ -5356,7 +5356,10 @@ void panel_key(uint32_t key, bool down) {
                       ? hid_service_for(kUsagePageGenericDesktop, kUsageKeyboard)
                       : nullptr;
   if (!d) d = hid_service_for(kUsagePageConsumer, kUsageConsumerControl);
-  if (d) enqueue_key(*d, page, usage, down);
+  if (d) {
+    if (page == kUsagePageConsumer && usage == 0x40 && !down) home_cores::begin();
+    enqueue_key(*d, page, usage, down);
+  }
 }
 
 void input_from_host(const hostlink::Input& in) {

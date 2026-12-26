@@ -541,6 +541,15 @@ inline bool parse_descriptor(std::string_view descriptor, TouchLayout* out) {
     return &reports[report_count++];
   };
 
+  auto bind_report_id = [&](uint8_t id) {
+    if (!have_touch_report_id) {
+      touch_report_id = id;
+      have_touch_report_id = true;
+      return true;
+    }
+    return touch_report_id == id;
+  };
+
   size_t pos = 0;
   while (pos < descriptor.size()) {
     HidShortItem item{};
@@ -624,30 +633,38 @@ inline bool parse_descriptor(std::string_view descriptor, TouchLayout* out) {
 
             if (page == 0x0du && usage == 0x54u) {  // Contact Count
               if (g.report_size <= 16u) {
-                layout.contact_count = {boff, static_cast<uint8_t>(g.report_size), lmin, lmax, true};
+                if (!bind_report_id(g.report_id)) return false;
+                if (!layout.contact_count.present) {
+                  layout.contact_count = {boff, static_cast<uint8_t>(g.report_size), lmin, lmax, true};
+                }
               }
             } else if (cur_slot >= 0) {
               TouchSlotLayout& sl = layout.slots[cur_slot];
               TouchField f{boff, static_cast<uint8_t>(g.report_size), lmin, lmax, true};
               if (page == 0x0du && (usage == 0x38u || usage == 0x51u)) {
-                if (g.report_size <= 16u && !sl.slot.present) sl.slot = f;
+                if (g.report_size <= 16u && !sl.slot.present) {
+                  if (!bind_report_id(g.report_id)) return false;
+                  sl.slot = f;
+                }
               } else if ((page == 0x0du && (usage == 0x42u || usage == 0x33u)) ||
                          (page == 0x09u && usage == 0x01u)) {
-                if (g.report_size <= 8u && lmax > lmin && !sl.tip.present) sl.tip = f;
+                if (g.report_size <= 8u && lmax > lmin && !sl.tip.present) {
+                  if (!bind_report_id(g.report_id)) return false;
+                  sl.tip = f;
+                }
               } else if (page == 0x0du && usage == 0x32u) {
-                if (g.report_size <= 8u && !sl.in_range.present) sl.in_range = f;
+                if (g.report_size <= 8u && !sl.in_range.present) {
+                  if (!bind_report_id(g.report_id)) return false;
+                  sl.in_range = f;
+                }
               } else if (page == 0x01u && usage == 0x30u) {
                 if (g.report_size >= 1u && g.report_size <= 32u && lmax > lmin && !sl.x.present) {
+                  if (!bind_report_id(g.report_id)) return false;
                   sl.x = f;
-                  if (!have_touch_report_id) {
-                    touch_report_id = g.report_id;
-                    have_touch_report_id = true;
-                  } else if (touch_report_id != g.report_id) {
-                    return false;
-                  }
                 }
               } else if (page == 0x01u && usage == 0x31u) {
                 if (g.report_size >= 1u && g.report_size <= 32u && lmax > lmin && !sl.y.present) {
+                  if (!bind_report_id(g.report_id)) return false;
                   sl.y = f;
                 }
               }
@@ -666,13 +683,13 @@ inline bool parse_descriptor(std::string_view descriptor, TouchLayout* out) {
 
   if (depth != 0 || sp != 0 || !saw_touchscreen || !have_touch_report_id || dangling_after_close) return false;
   if (layout.slot_count == 0) return false;
-  int32_t span_x = 0, span_y = 0;
+  int64_t span_x = 0, span_y = 0;
   bool first_has_slot = false;
   for (uint8_t i = 0; i < layout.slot_count; ++i) {
     const TouchSlotLayout& sl = layout.slots[i];
     if (!sl.tip.present || !sl.x.present || !sl.y.present) return false;
-    int32_t sx = sl.x.logical_max - sl.x.logical_min;
-    int32_t sy = sl.y.logical_max - sl.y.logical_min;
+    int64_t sx = static_cast<int64_t>(sl.x.logical_max) - sl.x.logical_min;
+    int64_t sy = static_cast<int64_t>(sl.y.logical_max) - sl.y.logical_min;
     if (sx <= 0 || sy <= 0) return false;
     if (i == 0) {
       span_x = sx;
@@ -867,12 +884,12 @@ struct TouchTracker {
     for (uint32_t i = 0; i < nslots; ++i) {
       const TouchSlotLayout& sl = layout.slots[i];
       bool down = read_tip(sl);
-      int32_t raw_x = (sl.x.logical_min < 0)
-                          ? read_sbits(payload, payload_len, sl.x.bit_offset, sl.x.bit_size)
-                          : static_cast<int32_t>(read_ubits(payload, payload_len, sl.x.bit_offset, sl.x.bit_size));
-      int32_t raw_y = (sl.y.logical_min < 0)
-                          ? read_sbits(payload, payload_len, sl.y.bit_offset, sl.y.bit_size)
-                          : static_cast<int32_t>(read_ubits(payload, payload_len, sl.y.bit_offset, sl.y.bit_size));
+      int64_t raw_x = (sl.x.logical_min < 0)
+                          ? static_cast<int64_t>(read_sbits(payload, payload_len, sl.x.bit_offset, sl.x.bit_size))
+                          : static_cast<int64_t>(read_ubits(payload, payload_len, sl.x.bit_offset, sl.x.bit_size));
+      int64_t raw_y = (sl.y.logical_min < 0)
+                          ? static_cast<int64_t>(read_sbits(payload, payload_len, sl.y.bit_offset, sl.y.bit_size))
+                          : static_cast<int64_t>(read_ubits(payload, payload_len, sl.y.bit_offset, sl.y.bit_size));
 
       if (raw_x < sl.x.logical_min) raw_x = sl.x.logical_min;
       if (raw_x > sl.x.logical_max) raw_x = sl.x.logical_max;
@@ -880,9 +897,9 @@ struct TouchTracker {
       if (raw_y > sl.y.logical_max) raw_y = sl.y.logical_max;
 
       float fx = static_cast<float>(raw_x - sl.x.logical_min) /
-                 static_cast<float>(sl.x.logical_max - sl.x.logical_min);
+                 static_cast<float>(static_cast<int64_t>(sl.x.logical_max) - sl.x.logical_min);
       float fy = static_cast<float>(raw_y - sl.y.logical_min) /
-                 static_cast<float>(sl.y.logical_max - sl.y.logical_min);
+                 static_cast<float>(static_cast<int64_t>(sl.y.logical_max) - sl.y.logical_min);
 
       if (sl.slot.present) {
         uint32_t cid = read_ubits(payload, payload_len, sl.slot.bit_offset, sl.slot.bit_size);
@@ -1020,7 +1037,7 @@ struct ButtonArrayGroup {
 
   uint16_t map_selector(int32_t raw) const {
     if (raw < logical_min || raw > logical_max) return 0;
-    uint32_t idx = static_cast<uint32_t>(raw - logical_min);
+    uint64_t idx = static_cast<uint64_t>(static_cast<int64_t>(raw) - logical_min);
     uint16_t usage = 0;
     if (is_range) {
       if (idx > static_cast<uint32_t>(usage_max - usage_min)) return 0;
@@ -1157,7 +1174,7 @@ inline bool parse_button_descriptor(std::string_view descriptor, ButtonLayout* o
                                page == 0x01u && usage == 0x39u);
             bool accept_axis = (!is_rel && g.report_size >= 2u && g.report_size <= 16u &&
                                 lmin < lmax &&
-                                ((lmin < 0 && lmax > 0) || (lmax - lmin) <= 255) &&
+                                ((lmin < 0 && lmax > 0) || static_cast<int64_t>(lmax) - lmin <= 255) &&
                                 page == 0x01u && (usage == 0x30u || usage == 0x31u));
             if ((accept_button || accept_dial || accept_hat || accept_axis) &&
                 layout.field_count < ButtonLayout::kMaxFields) {
@@ -1310,15 +1327,16 @@ inline bool decode_button_report_ex(const ButtonLayout& layout, ButtonState& sta
       continue;
     }
     if (f.is_hat) {
-      int32_t raw = static_cast<int32_t>(read_ubits(payload, payload_len, f.bit_offset, f.bit_size));
+      int64_t raw = static_cast<int64_t>(read_ubits(payload, payload_len, f.bit_offset, f.bit_size));
       uint8_t dir = 0;
-      int32_t v = raw - f.logical_min;
-      if (f.logical_max - f.logical_min == 7 && v >= 0 && v <= 7) {
+      int64_t span = static_cast<int64_t>(f.logical_max) - f.logical_min;
+      int64_t v = raw - f.logical_min;
+      if (span == 7 && v >= 0 && v <= 7) {
         if (v == 0 || v == 1 || v == 7) dir |= 1u;  // Up
         if (v == 3 || v == 4 || v == 5) dir |= 2u;  // Down
         if (v == 1 || v == 2 || v == 3) dir |= 4u;  // Right
         if (v == 5 || v == 6 || v == 7) dir |= 8u;  // Left
-      } else if (f.logical_max - f.logical_min == 3 && v >= 0 && v <= 3) {
+      } else if (span == 3 && v >= 0 && v <= 3) {
         if (v == 0) dir = 1u;
         else if (v == 1) dir = 4u;
         else if (v == 2) dir = 2u;
@@ -1336,19 +1354,19 @@ inline bool decode_button_report_ex(const ButtonLayout& layout, ButtonState& sta
     }
     if (f.is_axis) {
       saw_axis = true;
-      int32_t raw = (f.logical_min < 0)
-                        ? read_sbits(payload, payload_len, f.bit_offset, f.bit_size)
-                        : static_cast<int32_t>(read_ubits(payload, payload_len, f.bit_offset, f.bit_size));
-      int32_t span = f.logical_max - f.logical_min;
-      int32_t neg_thresh, pos_thresh;
+      int64_t raw = (f.logical_min < 0)
+                        ? static_cast<int64_t>(read_sbits(payload, payload_len, f.bit_offset, f.bit_size))
+                        : static_cast<int64_t>(read_ubits(payload, payload_len, f.bit_offset, f.bit_size));
+      int64_t span = static_cast<int64_t>(f.logical_max) - f.logical_min;
+      int64_t neg_thresh, pos_thresh;
       if (f.logical_min < 0 && f.logical_max > 0) {
-        int32_t neg_mag = -f.logical_min;
-        int32_t pos_mag = f.logical_max;
+        int64_t neg_mag = -static_cast<int64_t>(f.logical_min);
+        int64_t pos_mag = f.logical_max;
         neg_thresh = (neg_mag >= 16) ? -(neg_mag / 8) : -1;
         pos_thresh = (pos_mag >= 16) ? (pos_mag / 8) : 1;
       } else {
-        neg_thresh = f.logical_min + span / 4;
-        pos_thresh = f.logical_max - span / 4;
+        neg_thresh = static_cast<int64_t>(f.logical_min) + span / 4;
+        pos_thresh = static_cast<int64_t>(f.logical_max) - span / 4;
       }
       if (f.usage == 0x30u) {  // X: Left (-X, bit 3) / Right (+X, bit 2)
         next_axis_mask &= static_cast<uint8_t>(~(4u | 8u));

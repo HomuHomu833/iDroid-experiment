@@ -95,8 +95,14 @@ int main(void) {
   p.priority = 21;
   ms(2, me, 0, &p, 16);
   check("ELEVATED_INACTIVEJETSAMPRIORITY now", ms(14, me, 1, NULL, 0) == 0 && band(me) == 40);
-  check("and back to idle", ms(15, me, 1, NULL, 0) == 0 && band(me) == 0);
-  check("without the flag the band stays", ms(14, me, 0, NULL, 0) == 0 && band(me) == 0 && ms(15, me, 0, NULL, 0) == 0);
+  // memstat_update_priority_locked: idle is for a clean idle-exit daemon, or a managed process without
+  // assertions; another is JETSAM_PRIORITY_BACKGROUND.
+  check("and back, to the background", ms(15, me, 1, NULL, 0) == 0 && band(me) == 30);
+  check("without the flag the band stays", ms(14, me, 0, NULL, 0) == 0 && band(me) == 30 && ms(15, me, 0, NULL, 0) == 0);
+  p.priority = 0;
+  check("idle where it is managed", ms(16, me, 1, NULL, 0) == 0 && ms(2, me, 1, &p, 16) == 0 && band(me) == 0 &&
+                                        ms(16, me, 0, NULL, 0) == 0);
+  check("launchd's band is its own", fails(ms(2, 1, 0, &p, 16), EPERM) || errno == ESRCH || me == 1);
 
   struct group g[2] = {{1, me, 180, 0, 0, {0}}, {1, none, 100, 0, 0, {0}}};
   check("GRP_SET_PRIORITY passes over who is not there", ms(100, 0, 8, g, sizeof g) == 0 && band(me) == 180);

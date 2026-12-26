@@ -361,6 +361,16 @@ int main() {
                   sp.jetsam_flags == 0 && sp.priority == 0 && sp.darwin_role == 0);
         memset(fa_bytes + 32, 0, 60);
       }
+      const int16_t jflags = static_cast<int16_t>(0x8030);  // POSIX_SPAWN_JETSAM_SET | RELAUNCH_HIGH
+      const int32_t jprio = 90;
+      memcpy(fa_bytes + 64, &jflags, sizeof jflags);
+      memcpy(fa_bytes + 68, &jprio, sizeof jprio);
+      proc::SpawnPolicy got{};
+      check("spawn attr ending before psa_darwin_role leaves the jetsam fields zero",
+            proc::read_spawn_attr(fa_addr, 88, attr_buf, proc_type, &got) == 0 && got.jetsam_flags == 0 &&
+                got.priority == 0);
+      check("jetsam fields crossing the guard page return EFAULT",
+            proc::read_spawn_attr(guard_addr - 68, 92, attr_buf, proc_type, &got) == darwin::EFAULT_);
       auto set_hdr = [&](int count) {
         memset(fa_bytes, 0, vm::kPage);
         memcpy(fa_bytes, &count, 4);

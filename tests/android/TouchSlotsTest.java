@@ -6,7 +6,7 @@ import java.util.Locale;
 
 /** Verifies finger slot self-healing and synthetic edge-back swipe lifecycle in {@link TouchSlots}. */
 public final class TouchSlotsTest extends TouchSlots {
-    private boolean timer;
+    private long timerDelay;
     private String events = "";
 
     @Override
@@ -21,20 +21,21 @@ public final class TouchSlotsTest extends TouchSlots {
     }
 
     @Override
-    void scheduleBackStep(boolean start) {
-        timer = start;
+    void scheduleBackStep(long delayMs) {
+        timerDelay = delayMs > 0 ? delayMs : 0;
     }
 
     private void tick() {
-        if (!timer) throw new AssertionError("expected active back-end timer");
-        timer = false;
+        if (timerDelay <= 0) throw new AssertionError("expected active back-end timer");
+        timerDelay = 0;
         run();
     }
 
     private void expect(String expected, boolean expectedTimer) {
-        if (!events.equals(expected) || timer != expectedTimer) {
+        boolean hasTimer = timerDelay > 0;
+        if (!events.equals(expected) || hasTimer != expectedTimer) {
             throw new AssertionError("expected '" + expected + "' timer=" + expectedTimer
-                    + ", got '" + events + "' timer=" + timer);
+                    + ", got '" + events + "' timer=" + hasTimer);
         }
         events = "";
     }
@@ -182,6 +183,68 @@ public final class TouchSlotsTest extends TouchSlots {
         if (!isEmpty()) throw new AssertionError("detach must flush ending back and free slot");
     }
 
+    private void testHomeSwipeCommitCancelAndHealing() {
+        // Bottom-edge Home swipe starts at (0.50, 1.00) with at least HOME_START_LIFT, tracks
+        // upward progress interactively, and flicks cleanly past HOME_COMMIT_Y over 3 steps.
+        if (!homeStart(1000L, 0.0f)) throw new AssertionError("homeStart");
+        if (!alone(0)) throw new AssertionError("synthetic home finger must be alone");
+        homeMove(0.11f);
+        expect("bd0:0.50,1.00 bm0:0.50,0.98 bm0:0.50,0.89 ", false);
+        backEnd(true);
+        if (timerDelay != HOME_END_STEP_MS) throw new AssertionError("expected HOME_END_STEP_MS, got " + timerDelay);
+        expect("", true);
+        tick();
+        tick();
+        tick();
+        expect("bm0:0.50,0.81 bm0:0.50,0.73 bm0:0.50,0.65 bu0:0.50,0.65 ", false);
+        if (!isEmpty()) throw new AssertionError("slots must be empty after home commit");
+
+        // Deep drag (> 0.35 lift) still gets at least HOME_COMMIT_MIN_TRAVEL upward flick on commit.
+        homeStart(1050L, 0.40f);
+        homeMove(0.50f);
+        expect("bd0:0.50,1.00 bm0:0.50,0.60 bm0:0.50,0.50 ", false);
+        backEnd(true);
+        for (int i = 0; i < HOME_END_STEPS; ++i) tick();
+        expect("bm0:0.50,0.45 bm0:0.50,0.40 bm0:0.50,0.35 bu0:0.50,0.35 ", false);
+        if (!isEmpty()) throw new AssertionError("slots must be empty after deep home commit");
+
+        // Cancel from mid-drag animates back down to the bottom edge (1.00) and lifts.
+        homeStart(1100L, 0.21f);
+        expect("bd0:0.50,1.00 bm0:0.50,0.79 ", false);
+        backEnd(false);
+        for (int i = 0; i < HOME_END_STEPS; ++i) tick();
+        expect("bm0:0.50,0.86 bm0:0.50,0.93 bm0:0.50,1.00 bu0:0.50,1.00 ", false);
+        if (!isEmpty()) throw new AssertionError("slots must be empty after home cancel");
+
+        // Cancel when already dragged back to the edge finishes immediately without waiting for timers.
+        homeStart(1150L, 0.10f);
+        homeMove(0.01f);
+        events = "";
+        backEnd(false);
+        expect("bm0:0.50,1.00 bu0:0.50,1.00 ", false);
+        if (!isEmpty()) throw new AssertionError("immediate cancel at rim must free slot");
+
+        // A physical touch arriving mid-flick flushes the Home gesture to its target Y before touching down.
+        homeStart(1200L, 0.20f);
+        events = "";
+        backEnd(true);
+        tick();
+        events = "";
+        onPrimaryDown(1250L);
+        expect("bm0:0.50,0.65 bu0:0.50,0.65 ", false);
+        if (!isEmpty()) throw new AssertionError("onPrimaryDown must flush ending home flick");
+
+        // homeLift maps inward horizontal pixel travel (including pillarboxed views) and falls back to progress.
+        float portraitLift = homeLift(1170f - 255f, 1170, 2550f, 0f);
+        if (Math.abs(portraitLift - 0.14f) > 0.001f) throw new AssertionError("portraitLift=" + portraitLift);
+        float pillarboxLift = homeLift(2550f - 117f, 2550, 1170f, 0f);
+        if (Math.abs(pillarboxLift - 0.14f) > 0.001f) throw new AssertionError("pillarboxLift=" + pillarboxLift);
+        float clampedLift = homeLift(0f, 2550, 1170f, 1f);
+        if (Math.abs(clampedLift - HOME_MAX_DRAG_LIFT) > 0.001f) throw new AssertionError("clampedLift=" + clampedLift);
+        float fallbackLift = homeLift(Float.NaN, 1170, 2550f, 0.5f);
+        if (Math.abs(fallbackLift - 0.5f * HOME_PROGRESS_LIFT) > 0.001f) throw new AssertionError("fallbackLift=" + fallbackLift);
+    }
+
     public static void main(String[] args) {
         TouchSlotsTest t = new TouchSlotsTest();
         t.testNormalCommitAndCancel();
@@ -189,6 +252,7 @@ public final class TouchSlotsTest extends TouchSlots {
         t.testAbandonedOnBackStartedSelfHeals();
         t.testOrphanedMultiTouchSlotSelfHeals();
         t.testDetachFlushesEndingBack();
+        t.testHomeSwipeCommitCancelAndHealing();
         System.out.println("TouchSlotsTest: ok");
     }
 }

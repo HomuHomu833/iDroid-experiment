@@ -357,6 +357,16 @@ final class PanelLink {
                 : devicePacket(MOUSE_DEVICE, slot, device.vendor, device.product, device.flags(), device.uuid, device.name));
     }
 
+    /** A magic as the links' records have them: 'I', then three of A-Z and 0-9 (kernel/panel_reader.h). */
+    static boolean linkMagic(int magic) {
+        if ((magic & 0xFF) != 'I') return false;
+        for (int shift = 8; shift < 32; shift += 8) {
+            int c = (magic >>> shift) & 0xFF;
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
+        }
+        return true;
+    }
+
     private static ByteBuffer devicePacket(int magic, int slot, int vendor, int product, int flags, String uuid, String name) {
         ByteBuffer b = ByteBuffer.allocate(188).order(ByteOrder.LITTLE_ENDIAN).putInt(magic).putInt(slot);
         if (name != null) {
@@ -530,9 +540,12 @@ final class PanelLink {
                         int panelH = (c >>> 16) & 0x7FFF;
                         boolean visible = (c & 0x80000000) != 0;
                         listener.onCursorPos(x, y, w, hPx, panelW, panelH, visible);
-                    } else {
+                    } else if (magic == FRAME || magic == CURSOR_IMAGE || !linkMagic(magic)) {
+                        // No record, or a picture of a size that is none: its pixels may follow.
                         throw new IOException("unexpected message " + Integer.toHexString(magic));
                     }
+                    // Else a record of a newer ikernel's: its 16 bytes are passed over. One
+                    // with bytes after them is sent only to a client that asked for it.
                 }
             } catch (IOException e) {
                 // Not running yet, or gone: try again.

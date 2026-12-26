@@ -145,6 +145,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a);
 // keeps from the process before it, as XNU keeps a task's. XNU starts such a process's main
 // thread at user-interactive QoS; a daemon's at the legacy class.
 bool spawned_as_app();
+// True once exec_image_impl has already registered the launching app's main thread with gpu-host.
+bool frame_thread_sent();
 trap::Sys execve(trap::Ctx& c, const uint64_t* a);
 // execve() of `path` (a guest path) with `argv` from the kernel, from within any trap: the
 // process becomes that program, with a plain environment (PATH) and the added strings
@@ -214,6 +216,98 @@ struct DirtyState {
 };
 // proc_info(PROC_INFO_CALL_DIRTYCONTROL).
 trap::Sys dirty_control(int32_t pid, int flavor, uint32_t arg);
+// Per-process jetsam / memorystatus state set by posix_spawnattr_setjetsam_ext /
+// posix_spawnattr_set_jetsam_ttr_np and memorystatus_control() (XNU bsd/sys/kern_memorystatus.h
+// and bsd/sys/spawn_internal.h).
+struct MemoryStatus {
+  // Priority bands (XNU bsd/sys/kern_memorystatus.h).
+  static constexpr int32_t kPrioIdleHead = -2;
+  static constexpr int32_t kPrioDefaultAlias = -1;
+  static constexpr int32_t kPrioIdle = 0;
+  static constexpr int32_t kPrioAgingBand2 = 20;
+  static constexpr int32_t kPrioBackground = 30;
+  static constexpr int32_t kPrioElevatedInactive = 40;
+  static constexpr int32_t kPrioDriverApple = 150;
+  static constexpr int32_t kPrioDefault = 180;
+  static constexpr int32_t kPrioMax = 210;
+
+  // Relaunch behavior (XNU bsd/sys/kern_memorystatus.h: P_MEMSTAT_RELAUNCH_*).
+  static constexpr uint8_t kRelaunchUnknown = 0;
+  static constexpr uint8_t kRelaunchLow = 1;
+  static constexpr uint8_t kRelaunchMed = 2;
+  static constexpr uint8_t kRelaunchHigh = 4;
+
+  // State bits.
+  static constexpr uint32_t kManaged = 1u << 0;            // P_MEMSTAT_MANAGED
+  static constexpr uint32_t kPriorityUpdated = 1u << 1;    // P_MEMSTAT_PRIORITYUPDATED
+  static constexpr uint32_t kPriorityAssertion = 1u << 2;  // P_MEMSTAT_PRIORITY_ASSERTION
+  static constexpr uint32_t kElevatedInactive = 1u << 3;   // P_MEMSTAT_USE_ELEVATED_INACTIVE_BAND
+  static constexpr uint32_t kEffectiveInit = 1u << 4;      // effective_priority initialized
+
+  // posix_spawnattr psa_jetsam_flags bits (XNU bsd/sys/spawn_internal.h).
+  static constexpr uint16_t kSpawnJetsamSet = 0x8000;
+  static constexpr uint16_t kSpawnJetsamUseEffective = 0x0001;
+  static constexpr uint16_t kSpawnRelaunchMask = 0x0030;
+  static constexpr uint16_t kSpawnRelaunchLow = 0x0010;
+  static constexpr uint16_t kSpawnRelaunchMed = 0x0020;
+  static constexpr uint16_t kSpawnRelaunchHigh = 0x0030;
+
+  // memorystatus_control() command and flag values (XNU bsd/sys/kern_memorystatus.h).
+  static constexpr uint32_t kCmdGetPriorityList = 1;
+  static constexpr uint32_t kCmdSetPriorityProperties = 2;
+  static constexpr uint32_t kCmdGetJetsamSnapshot = 3;
+  static constexpr uint32_t kCmdElevatedInactiveEnable = 14;
+  static constexpr uint32_t kCmdElevatedInactiveDisable = 15;
+  static constexpr uint32_t kCmdSetProcessIsManaged = 16;
+  static constexpr uint32_t kCmdGetProcessIsManaged = 17;
+  static constexpr uint32_t kCmdGrpSetProperties = 100;
+  static constexpr uint32_t kFlagSetPriorityAssertion = 0x1;
+  static constexpr uint32_t kFlagGrpSetPriority = 0x8;
+
+  int32_t requested_priority;
+  int32_t effective_priority;
+  int32_t assertion_priority;
+  int64_t idle_since_ns;  // steady_clock ns when effective_priority last entered kPrioIdle
+  uint64_t user_data;
+  uint32_t state;
+  uint8_t relaunch_flags;
+
+  bool managed() const { return (state & kManaged) != 0; }
+  bool has_assertion() const {
+    return (state & kPriorityAssertion) != 0 && assertion_priority > kPrioIdle;
+  }
+  bool elevated_inactive() const { return (state & kElevatedInactive) != 0; }
+  int32_t effective_requested_priority() const {
+    return (state & kPriorityUpdated) ? requested_priority : kPrioDefault;
+  }
+  int32_t current_effective_priority() const {
+    return (state & kEffectiveInit) ? effective_priority : kPrioDefault;
+  }
+  bool in_idle_band() const {
+    return !(state & kEffectiveInit) || effective_priority == kPrioIdle;
+  }
+  // XNU's long-idle reaper default mask is P_MEMSTAT_RELAUNCH_LOW | UNKNOWN
+  // (kern_memorystatus.c: MEMORYSTATUS_REAPER_REAP_RELAUNCH_MASK_DEFAULT).
+  bool relaunch_reapable() const {
+    return relaunch_flags == kRelaunchUnknown || relaunch_flags == kRelaunchLow;
+  }
+
+  static bool normalize_priority(int32_t in, int32_t& out);
+  void apply_effective(int32_t target, const DirtyState& dirty, int64_t now_ns,
+                       bool allow_elevated = true);
+  int set_priority(int32_t priority, uint64_t data, bool is_assertion, const DirtyState& dirty,
+                   int64_t now_ns, bool is_effective = false);
+  void on_dirty_transition(const DirtyState& dirty, int64_t now_ns);
+  void set_managed(bool on);
+  void set_elevated_inactive(bool on, bool effective_now, const DirtyState& dirty, int64_t now_ns);
+  void apply_spawn(uint16_t jetsam_flags, int32_t priority, uint32_t proc_type,
+                   const DirtyState& dirty, int64_t now_ns);
+};
+// The commands of memorystatus_control that change a process's band, its assertion or who manages it:
+// SET_PRIORITY_PROPERTIES, ELEVATED_INACTIVEJETSAMPRIORITY_*, {SET,GET}_PROCESS_IS_MANAGED and
+// GRP_SET_PROPERTIES with priorities. bsd_misc.cpp answers the others.
+trap::Sys memorystatus_control(uint32_t cmd, int32_t pid, uint32_t flags, uint64_t buffer,
+                               uint64_t buffersize);
 trap::Sys getppid();
 // The canonical guest path of a process's executable (false: no such process).
 bool path_of(int32_t pid, char* out, size_t cap);
@@ -279,11 +373,6 @@ void set_memorystatus_pressure(uint32_t level);
 void fs_changed(bool mounted);
 void fs_changes(uint32_t* mounts, uint32_t* unmounts);
 bool host_mem_available_bytes(uint64_t* out);
-// memorystatus_control(SET_PRIORITY_PROPERTIES): the jetsam priority runningboardd gives `pid`
-// (0, or below 0, for the caller) and its user data. ESRCH where there is no such process,
-// EINVAL for a band XNU refuses.
-int set_jetsam_priority(int32_t pid, int32_t priority, uint64_t user_data);
-int move_jetsam_priority(int32_t pid, int32_t priority);  // the same, its user data kept
 // memorystatus_control's reads (XNU bsd/sys/kern_memorystatus.h): a memorystatus_priority_entry_t
 // for `pid`, or for each live process when it is 0 (at most `cap` written; returns how many
 // there are, or -1 if there is no `pid`), with a limit of 0 for the default one.
@@ -301,8 +390,8 @@ bool memlimits_of(int32_t pid, int32_t out[4]);
 bool set_memlimits(int32_t pid, int32_t active, int32_t inactive, bool active_fatal, bool inactive_fatal);
 // The P_MEMSTAT_* states memorystatus_control keeps for a process, as this kernel numbers them:
 // `clear`ed, then `set`. The state before in `was`; false if there is no live `pid`.
-enum : uint32_t { kMemstatManaged = 0x4, kMemstatFreezable = 0x8, kMemstatElevated = 0x10 };
-bool memstat_state(int32_t pid, uint32_t clear, uint32_t set, uint32_t* was, int32_t* priority = nullptr);
+enum : uint32_t { kMemstatFreezable = 0x8 };
+bool memstat_state(int32_t pid, uint32_t clear, uint32_t set, uint32_t* was);
 // memorystatus_aggressive_jetsam_lenient: read, or exchanged for `set` (0 or 1).
 bool jetsam_lenient(int set = -1);
 // The phys_footprint ledger's limit of `pid` in MB (-1: none), exchanged. shortcut: kept and
@@ -352,6 +441,78 @@ bool host_tight(long total_kb, long avail_kb, long free_kb, long swap_total_kb, 
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
                 int early_appex);
+// Policy derived from host ZRAM/swap pressure and panel background duration:
+// keeps memory footprint bounded before OEM reclaimers (e.g. HyperOS mimd) push core
+// processes (gpu-host, backboardd, SpringBoard) into swap.
+struct SwapPressurePolicy {
+  int keep_suspended_apps = -1;  // -1: do not shed suspended apps; >=0: keep N most-recent LRU
+  int64_t min_suspended_ns = 0;  // minimum continuous suspension age before shedding an app
+  bool shed_idle_daemons = false;  // shed clean non-core idle daemons even above severe_pct
+  int early_appex_limit = 16;      // tighter cap on early-shed extensions under swap/background pressure
+  int swap_budget = 0;             // per-tick cap for swap/background shedding
+  bool elevated_pressure = false;  // report vm.memory_pressure=1 so guest frameworks trim caches
+};
+SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
+                                        long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
+                                        int live_procs = 0);
+// True when a process is a user/system .app suspended in the background via pid_suspend long
+// enough to be safely jetsam'd (never foreground/active apps, never SpringBoard/PosterBoard/
+// InputUI/Spotlight or CoreServices).
+bool is_sheddable_suspended_app(const char* path, bool held, int64_t held_since_ns,
+                                int64_t now_ns, int64_t min_suspended_ns);
+// True when a non-core daemon is eligible for early (above-severe) swap-pressure shedding:
+// requires established dirty tracking, completed launch, the clean-idle aging window, and no
+// RunningBoard priority assertion or elevated inactive band.
+bool is_early_shed_idle_daemon(const char* path, const DirtyState& dirty, int64_t now_ns,
+                               const MemoryStatus& memstat = {});
+// Proactive XNU-style idle-exit policy for daemons and restartable extensions that opted into
+// PROC_DIRTY_ALLOWS_IDLE_EXIT (DirtyState::kIdleExit): reaps clean, long-idle processes even
+// before host memory drops to severe levels, keeping resident process count and ZRAM growth
+// bounded while preserving on-demand XPC respawn via launchd. Disabled on macOS (matching XNU).
+struct IdleExitPolicy {
+  int64_t min_idle_ns = 0;  // minimum clean-idle age (doubled when kDefer/kDeferAlways)
+  int budget = 0;           // per-tick cap, independent of orig_budget and swap_budget
+};
+IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int live_procs,
+                                bool is_mac);
+bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const MemoryStatus& memstat,
+                           int64_t now_ns, int64_t min_idle_ns, bool allow_early_appex = true);
+// True when a RunningBoard-managed .appex extension (which does not use DirtyState::kIdleExit)
+// has been suspended via pid_suspend and explicitly demoted into JETSAM_PRIORITY_IDLE with no
+// active assertion for at least min_idle_ns.
+bool is_reapable_idle_managed_appex(const char* path, const DirtyState& dirty,
+                                    const MemoryStatus& memstat, bool held, int64_t held_since_ns,
+                                    int64_t now_ns, int64_t min_idle_ns);
+// Tracks paths reaped by proactive kIdleExit so daemons immediately respawned by a live XPC
+// client are detected as client-pinned and never churned in a respawn loop, while truly
+// one-shot daemons remain reapable if started again much later.
+class IdleExitHistory {
+ public:
+  static constexpr int64_t kFastRespawnNs = 300000000000LL;  // 5 minutes
+  bool may_reap(const char* path, int64_t clean_at_ns);
+  void reaped(const char* path, int64_t now_ns);
+
+ private:
+  static constexpr int kCap = 256;
+  struct Entry {
+    uint64_t hash;  // 0: free
+    int64_t last_reap_ns;
+    bool pinned;
+  };
+  static uint64_t hash(const char* path);
+  Entry entries_[kCap] = {};
+};
+// Notify jetsam whether the Android panel is currently attached/visible.
+void set_panel_visible(bool visible);
+// Notify resident shell UI processes (e.g. SpringBoard) that the display panel resumed after
+// being hidden in the background so they can asynchronously warm their swapped-out pages.
+// `skip_host_pid` excludes the calling process when it already runs a local panel warm pass.
+void notify_panel_resume(pid_t skip_host_pid = 0);
+// Whether `path` is a persistent system UI shell that runs a sleeping resume-warm watcher.
+bool is_resume_warm_shell(const char* path);
+// Pure gate for the sleeping shell resume-warm watcher after shm::wait_raw returns.
+bool should_run_shell_resume_warm(uint32_t seen_gen, uint32_t cur_gen, bool hidden,
+                                  pid_t skip_host_pid, pid_t self_host_pid);
 // What was shed, by path, so that one iOS starts again at once is not killed in a loop. The
 // extension that draws the wallpaper is in use while it shows: shed, it comes straight back, and
 // killing it every 20 s for as long as memory stays low costs its whole launch each time and

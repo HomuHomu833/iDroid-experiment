@@ -328,13 +328,10 @@ class FrameHint {
     // for a placement scan's snapshot, and theirs are not read again at each of those frames.
     if (guests_changed_ || guests_at_ < 0 || now - guests_at_ >= kThreadRefreshNs) {
       update_guests(now);
-      if (seams_.guest_runtime) {
-        std::vector<int32_t> apps;
-        for (const auto& g : guests_)
-          if (!g.compositor && !is_shell_guest(g.comm) &&
-              std::binary_search(guest_tids_.begin(), guest_tids_.end(), g.tid))
-            apps.push_back(g.tid);
-        guest_work_.members(apps);
+      sync_guest_work();
+      if (launch_tid_ && !std::binary_search(guest_tids_.begin(), guest_tids_.end(), launch_tid_)) {
+        launch_tid_ = 0;
+        launch_floor_until_ = 0;
       }
     }
     if (!session_ && !guest_session_) return;
@@ -365,13 +362,22 @@ class FrameHint {
       return seams_.report(session, duration);
     };
     int64_t guest_ns = reported_ns;
+    int64_t cpu = 0;
     if (guest_session_ && seams_.guest_runtime) {
-      const int64_t cpu = guest_work_.sample(now, period_ns, seams_.guest_runtime);
+      cpu = guest_work_.sample(now, period_ns, seams_.guest_runtime);
       if (drawn && !resume && cpu > 0) {
         guest_ns = std::max(guest_ns, cpu);
         ++guest_samples_;
         guest_cpu_ns_ += cpu;
         if (cpu > reported_ns) ++guest_bounds_;
+      }
+    }
+    if (guest_session_ && launch_floor_until_ > 0) {
+      if (now >= launch_floor_until_ || (drawn && cpu > 0 && guest_work_.active_id() == launch_tid_)) {
+        launch_floor_until_ = 0;
+        launch_tid_ = 0;
+      } else {
+        guest_ns = std::max(guest_ns, effective_target * 2);
       }
     }
     send(session_, reported_ns);
@@ -380,13 +386,15 @@ class FrameHint {
   }
 
   // A thread of iOS's that carries the frame (kFrameThread), `compositor` where it is the one
-  // that gives the compositor's swaps: it joins the guest's session at the next frame reported.
+  // that gives the compositor's swaps: it joins the guest's session at the next frame reported,
+  // or immediately when `launch` marks a foreground app starting cold (so ADPF boosts clocks
+  // before the next compositor frame or during a static splash screen).
   // Named threads are kept for as long as they stand, kMaxGuests of them at most: past that the
   // app's named longest ago goes, and never the compositor's (named once) or the newest
   // SpringBoard thread. A thread named again as what it is keeps its place, and the compositor's
   // stays the compositor's; an app's thread named the compositor's is that from then on, before
   // the apps' in rank.
-  void add_guest(int32_t tid, bool compositor = false) {
+  void add_guest(int32_t tid, bool compositor = false, bool launch = false) {
     char comm[64] = {};
     std::lock_guard<std::mutex> hold(lock_);
     if (!seams_.guest_comm(tid, comm)) return;
@@ -415,12 +423,39 @@ class FrameHint {
       guests_.erase(app != guests_.end() ? app : guests_.begin());
     }
     guests_changed_ = true;
+
+    if (!launch || compositor || unsupported_ || threads_at_ < 0 || !manager_ || is_shell_guest(comm)) return;
+    const int64_t now = seams_.now();
+    update_guests(now);
+    sync_guest_work();
+    if (!guest_session_ || !std::binary_search(guest_tids_.begin(), guest_tids_.end(), tid)) return;
+    if (seams_.guest_runtime) guest_work_.prioritize(tid, now, seams_.guest_runtime);
+    if (last_launch_boost_at_ >= 0 && now >= last_launch_boost_at_ &&
+        now - last_launch_boost_at_ < kLaunchBoostCooldownNs)
+      return;
+    last_launch_boost_at_ = now;
+    launch_tid_ = tid;
+    launch_floor_until_ = now + kLaunchFloorNs;
+    const int64_t boost_target = guest_target_ns_     ? guest_target_ns_
+                                 : target_ns_         ? target_ns_
+                                 : initial_target_ns_ ? initial_target_ns_
+                                                      : kSecondNs / 60;
+    const int64_t boost_ns = boost_target * 2;
+    if (seams_.notify_workload_increase) {
+      seams_.notify_workload_increase(guest_session_, true, true, "idroid-launch");
+      if (session_) seams_.notify_workload_increase(session_, true, true, "idroid-launch");
+    }
+    if (seams_.report(guest_session_, boost_ns) && seams_.guest_runtime) ++guest_errors_;
   }
 
  private:
   static constexpr int64_t kSecondNs = 1000000000;
   static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
   static constexpr int64_t kIdleGapNs = 250000000;
+  static constexpr int64_t kLaunchBoostCooldownNs = 100000000;
+  // Bridge the initial 50 ms GuestWork scan + one frame pair so short compositor swaps
+  // during SpringBoard's zoom animation do not immediately pull ADPF headroom back down.
+  static constexpr int64_t kLaunchFloorNs = 100000000;
   static constexpr size_t kTimes = 256;  // the frames of a second the summary's median is of
   // The most ids a session is ever handed (see the header): below MediaTek's `>= 32` check and
   // within the 128-byte (32-id) vendor field.
@@ -978,6 +1013,16 @@ class FrameHint {
     return true;
   }
 
+  void sync_guest_work() {
+    if (!seams_.guest_runtime) return;
+    std::vector<int32_t> apps;
+    for (const auto& g : guests_)
+      if (!g.compositor && !is_shell_guest(g.comm) &&
+          std::binary_search(guest_tids_.begin(), guest_tids_.end(), g.tid))
+        apps.push_back(g.tid);
+    guest_work_.members(apps);
+  }
+
   // The guest's session over the threads iOS named that still stand (add_guest). Like the
   // host's it is asked for only when those threads change, whatever came of asking the last
   // time, and here when their rank does: a session of fewer than all takes other threads once
@@ -1100,6 +1145,9 @@ class FrameHint {
   GuestWork guest_work_;
   int64_t guest_cpu_ns_ = 0;
   unsigned guest_samples_ = 0, guest_bounds_ = 0, guest_errors_ = 0;
+  int64_t last_launch_boost_at_ = -1;
+  int64_t launch_floor_until_ = 0;
+  int32_t launch_tid_ = 0;
   std::vector<int32_t> all_;   // this process's, as last read
   int32_t reporter_ = 0;  // last reporter observed at the normal scan interval
   std::vector<Thread> pending_;

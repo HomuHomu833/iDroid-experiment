@@ -394,7 +394,12 @@ class GpuPerf {
     return false;
   }
 
-  static constexpr int kCompileNice = 4;
+  // On-demand shader compile workers (rvg-compile-*) answer synchronous pipeline-create calls
+  // that block foreground iOS app main threads on cold start and app launch. Keep them at normal
+  // priority (nice 0, unpinned) so frame threads (-8) and guest UI threads (-4) still take
+  // precedence, while background daemons (nice 0) and WALT do not starve synchronous compiles.
+  // True background precompile (reims-vgpu.precompile) lowers itself to nice +10 separately.
+  static constexpr int kCompileNice = 0;
 
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
   // thread's comm to 15 bytes, and the background compile pool shares the window thread's prefix.
@@ -404,8 +409,9 @@ class GpuPerf {
            kind == FrameHint::ThreadKind::kVgpu || comm.compare(0, 11, "gpu-client-") == 0;
   }
 
-  // Whether `comm` is a background shader compile pool thread: lowered to nice +4 without P-core
-  // pinning so shader compiles yield CPU and prime cores to frame and compositor threads.
+  // Whether `comm` is a shader compile pool thread: kept at kCompileNice (nice 0) without P-core
+  // pinning so frame threads (-8) and guest UI (-4) preempt it without starving synchronous
+  // foreground pipeline creation behind nice 0 background daemons.
   // Match only the post-rename `rvg-compile-` prefix; `reims-vgpu.grap` is shared by frame
   // workers (control, ring, queue, lane, surface) before their `rvg-*` rename and stays untouched.
   static bool is_compile_thread(const std::string& comm) {

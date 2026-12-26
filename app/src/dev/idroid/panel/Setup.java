@@ -2,9 +2,12 @@
 
 package dev.idroid.panel;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.StatFs;
@@ -28,7 +31,8 @@ import java.util.Locale;
  */
 final class Setup {
     private static final String PREFS = "setup";
-    private static final String DONE = "done", PHANTOM_ADB = "phantom-adb";
+    private static final String DONE = "done", PHANTOM_ADB = "phantom-adb",
+            BATTERY_PROMPT_DISMISSED = "battery-prompt-dismissed";
 
     /**
      * Free storage the whole installation needs, measured where the firmware goes: the
@@ -289,6 +293,39 @@ final class Setup {
 
     static boolean batteryUnrestricted(Context c) {
         return c.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName());
+    }
+
+    /** Opens Android's battery-optimization exemption dialog, falling back to its settings list. */
+    static void requestBatteryUnrestricted(Activity a) {
+        try {
+            a.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + a.getPackageName())));
+            return;
+        } catch (RuntimeException ignored) { }
+        try {
+            a.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            return;
+        } catch (RuntimeException ignored) { }
+        try {
+            a.startActivity(new Intent(Settings.ACTION_SETTINGS));
+        } catch (RuntimeException ignored) { }
+    }
+
+    static boolean shouldPromptBatteryOnLaunch(Context c) {
+        SharedPreferences p = prefs(c);
+        boolean unrestricted = batteryUnrestricted(c);
+        boolean dismissed = p.getBoolean(BATTERY_PROMPT_DISMISSED, false);
+        boolean setupByScript = new File(Kernel.home(c), "setup-by-script").exists();
+        BatteryPrompt.LaunchDecision decision = BatteryPrompt.onLaunch(
+                unrestricted, dismissed, setupByScript, WatchActivity.companion);
+        if (decision.clearDismissed) {
+            p.edit().remove(BATTERY_PROMPT_DISMISSED).apply();
+        }
+        return decision.showPrompt;
+    }
+
+    static void dismissBatteryPrompt(Context c) {
+        prefs(c).edit().putBoolean(BATTERY_PROMPT_DISMISSED, true).apply();
     }
 
     private static String property(String name) {

@@ -120,9 +120,10 @@ using Shown = gpulink::Shown;
 // kShown).
 int shown(int* link, Shown* out, int max, uint32_t timeout_ms, unsigned feedback);
 // The calling thread carries iOS's frames (the compositor's render thread, `compositor`, or
-// an app's main thread): the host gives it the frame's performance hint (kernel/gpu_link.h's
-// kFrameThread). Nothing where there is no host.
-void frame_thread(bool compositor = false);
+// an app's main thread; `launch` requests immediate ADPF headroom for a cold-launching app):
+// the host gives it the frame's performance hint (kernel/gpu_link.h's kFrameThread). Returns
+// true when the host accepted the registration, false where there is no host or the RPC failed.
+bool frame_thread(bool compositor = false, bool launch = false);
 
 // The single-layer case with no outstanding release from the previous swap. `swap` and
 // `not_before_ns` as present_surface's.

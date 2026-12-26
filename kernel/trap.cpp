@@ -12,6 +12,7 @@
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
+#include "launch_boost.h"
 #include "leases.h"
 #include "log.h"
 #include "signals.h"
@@ -63,6 +64,7 @@ static void call(ucontext_t* uc) {
   // Looking at the clock costs a third of the shortest traps: each thread does it at its first
   // one and then at every 16th.
   if (c.th && (c.th->traps++ & 15) == 0) commpage::quiescent_tick();
+  if (__builtin_expect(launch_boost::active(), 0)) launch_boost::tick();
   uint64_t* x = c.x();
   uint64_t num = x[16];
   // The ARM time traps use a 32-bit call number in w16. The guest never sleeps.

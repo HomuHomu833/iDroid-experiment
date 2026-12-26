@@ -78,28 +78,83 @@ class GuestWork {
     apps_.swap(next);
     cursor_ = resume;
     if (std::find(ids.begin(), ids.end(), active_) == ids.end()) select(0);
+    if (launch_id_ && std::find(ids.begin(), ids.end(), launch_id_) == ids.end()) {
+      launch_id_ = 0;
+      launch_until_ = -1;
+    }
   }
 
   void forget(int32_t id) {
     for (Counter& c : apps_)
       if (c.id == id) c = Counter{id};
     if (active_ == id) select(0);
+    if (launch_id_ == id) {
+      launch_id_ = 0;
+      launch_until_ = -1;
+    }
+  }
+
+  int32_t active_id() const { return active_; }
+
+  // Seed a newly launching app's baseline immediately so its cold-launch CPU
+  // work can promote it to `active_` after kLaunchScanNs (50 ms) instead of
+  // waiting a full round-robin scan across idle apps and kScanNs (500 ms).
+  void prioritize(int32_t id, int64_t now, Read read_ns) {
+    for (Counter& c : apps_) {
+      if (c.id != id) continue;
+      c.load = 0;
+      launch_id_ = id;
+      launch_until_ = now + kLaunchWindowNs;
+      if (read_ns) {
+        uint64_t count = 0;
+        const bool valid = read_ns(c.id, &count, active_ == c.id ? &fd_ : nullptr);
+        c.ns = count;
+        c.at = now;
+        c.valid = valid;
+      } else {
+        c.ns = 0;
+        c.at = -1;
+        c.valid = false;
+      }
+      return;
+    }
   }
 
   // Sample at most one other candidate per report, even after an app
   // switch. A changed thread, missing count or long gap needs a fresh pair.
   int64_t sample(int64_t now, int64_t period, Read read_ns) {
     if (apps_.empty()) return 0;
-    Counter& scan = apps_[cursor_];
-    cursor_ = (cursor_ + 1) % apps_.size();
-    const bool due = scan.at < 0 || now - scan.at >= kScanNs;
+    Counter* target = nullptr;
+    int64_t min_dt = kScanNs;
+    if (launch_id_) {
+      if (now > launch_until_ || active_ == launch_id_) {
+        launch_id_ = 0;
+        launch_until_ = -1;
+      } else {
+        for (Counter& c : apps_) {
+          if (c.id == launch_id_) {
+            if (c.at < 0 || now - c.at >= kLaunchScanNs) {
+              target = &c;
+              min_dt = kLaunchScanNs;
+            }
+            break;
+          }
+        }
+      }
+    }
+    if (!target) {
+      target = &apps_[cursor_];
+      cursor_ = (cursor_ + 1) % apps_.size();
+    }
+    Counter& scan = *target;
+    const bool due = scan.at < 0 || now - scan.at >= min_dt;
     uint64_t count = 0;
     bool valid = false;
     if (due) {
       valid = read_ns(scan.id, &count, active_ == scan.id ? &fd_ : nullptr);
       const int64_t dt = now - scan.at;
       scan.load = 0;
-      if (valid && scan.valid && count >= scan.ns && dt >= kScanNs && dt <= kStaleNs) {
+      if (valid && scan.valid && count >= scan.ns && dt >= min_dt && dt <= kStaleNs) {
         const uint64_t busy = count - scan.ns;
         if (busy <= uint64_t(dt)) scan.load = int(1024 * busy / dt);
       }
@@ -115,6 +170,10 @@ class GuestWork {
         }
       }
       select(selected);
+      if (launch_id_ && active_ == launch_id_) {
+        launch_id_ = 0;
+        launch_until_ = -1;
+      }
     }
     if (!active_) {
       previous_ = 0;
@@ -150,6 +209,9 @@ class GuestWork {
   }
 
   static constexpr int64_t kScanNs = 500000000, kStaleNs = 2000000000;
+  // Slightly below 50 ms so 3 frames at 60 Hz or 6 frames at 120 Hz (49.999998 ms)
+  // do not miss the window by nanoseconds of integer division rounding.
+  static constexpr int64_t kLaunchScanNs = 48000000, kLaunchWindowNs = 1500000000;
   struct Counter {
     int32_t id;
     uint64_t ns = 0;
@@ -161,6 +223,8 @@ class GuestWork {
   int fd_ = -1;
   size_t cursor_ = 0;
   int32_t active_ = 0, previous_ = 0;
+  int32_t launch_id_ = 0;
+  int64_t launch_until_ = -1;
   int64_t previous_at_ = 0, previous_period_ = 0;
   uint64_t previous_ns_ = 0;
 };

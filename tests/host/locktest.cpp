@@ -755,6 +755,340 @@ int main() {
       printf("shed_tier(16 GB, WebKit at 8%% and 5%%): FAILED\n");
       failures++;
     }
+    // P1: swap-pressure & background jetsam policy (protects core processes from OEM swapout).
+    {
+      constexpr int64_t kSec = 1000000000LL;
+      // Healthy foreground: 12 GB RAM, 30% avail, 15% swap used -> no swap shedding.
+      const auto calm = proc::swap_pressure_policy(11274928, 3400000, 12582908, 10900000, 0, false);
+      if (calm.keep_suspended_apps != -1 || calm.shed_idle_daemons || calm.swap_budget != 0 ||
+          calm.elevated_pressure) {
+        printf("swap_pressure_policy(calm): FAILED\n");
+        failures++;
+      }
+      // Pudding foreground high swap: 12 GB RAM, 19% avail, 60% swap used -> shed stale suspended
+      // apps (keep 3 most recent, >=60s), shed clean idle daemons, tighten early_appex_limit to 8,
+      // and report elevated pressure.
+      const auto fg_swap = proc::swap_pressure_policy(11274928, 2136556, 12582908, 5754272, 0, false, 235);
+      if (fg_swap.keep_suspended_apps != 3 || fg_swap.min_suspended_ns != 60 * kSec ||
+          !fg_swap.shed_idle_daemons || fg_swap.early_appex_limit != 8 ||
+          fg_swap.swap_budget != 4 || !fg_swap.elevated_pressure) {
+        printf("swap_pressure_policy(pudding fg high swap): FAILED\n");
+        failures++;
+      }
+      // Clean boot with system-wide swap used by other Android apps (26% avail, only 105 procs):
+      // do not shed idle daemons yet.
+      const auto boot_fg = proc::swap_pressure_policy(11274928, 2900000, 12582908, 5754272, 0, false, 105);
+      if (boot_fg.shed_idle_daemons || boot_fg.elevated_pressure) {
+        printf("swap_pressure_policy(clean boot): FAILED\n");
+        failures++;
+      }
+      // Backgrounded >=30s with moderate swap (30% used, 28% avail > 25% sysctl threshold,
+      // 150 procs, <=8 early extensions so orig_budget == 0): keep 2 suspended apps (>=30s),
+      // shed clean idle daemons, and raise elevated_pressure so vm.memory_pressure reports 1.
+      const auto bg = proc::swap_pressure_policy(11274928, 3156980, 12582908, 9200000, 35 * kSec, false, 150);
+      if (bg.keep_suspended_apps != 2 || bg.min_suspended_ns != 30 * kSec ||
+          !bg.shed_idle_daemons || bg.early_appex_limit != 8 || bg.swap_budget != 4 ||
+          !bg.elevated_pressure) {
+        printf("swap_pressure_policy(background 35s): FAILED\n");
+        failures++;
+      }
+      if (!proc::is_protected_daemon("/usr/libexec/idroid-location") ||
+          !proc::is_protected_daemon("/usr/libexec/idroid-cellular") ||
+          !proc::is_protected_daemon("/usr/libexec/idroid-anisette") ||
+          !proc::is_protected_daemon("/usr/libexec/idroid-nacd")) {
+        printf("is_protected_daemon(idroid bridges): FAILED\n");
+        failures++;
+      }
+      if (!proc::is_resume_warm_shell("/System/Library/CoreServices/SpringBoard.app/SpringBoard") ||
+          !proc::is_resume_warm_shell("/System/Library/CoreServices/Carousel.app/Carousel") ||
+          !proc::is_resume_warm_shell("/Applications/PineBoard.app/PineBoard") ||
+          !proc::is_resume_warm_shell("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer") ||
+          proc::is_resume_warm_shell("/usr/libexec/backboardd") ||
+          proc::is_resume_warm_shell("/Applications/MobileSafari.app/MobileSafari") ||
+          proc::is_resume_warm_shell(nullptr)) {
+        printf("is_resume_warm_shell: FAILED\n");
+        failures++;
+      }
+      // Shell resume-warm gate: ignore spurious/unchanged wakes, hidden panel, and self-owned
+      // panel listener (e.g. WindowServer running hostlink::changed locally).
+      if (proc::should_run_shell_resume_warm(5, 5, false, 100, 200) ||
+          proc::should_run_shell_resume_warm(5, 6, true, 100, 200) ||
+          proc::should_run_shell_resume_warm(5, 6, false, 200, 200) ||
+          !proc::should_run_shell_resume_warm(5, 6, false, 100, 200)) {
+        printf("should_run_shell_resume_warm: FAILED\n");
+        failures++;
+      }
+      // is_early_shed_idle_daemon: requires established kTracked, not kLaunching, not dirty,
+      // and past kIdleAfterNs so freshly spawned/exec'd daemons are never killed during launch.
+      {
+        using D = proc::DirtyState;
+        const int64_t now = 200 * kSec;
+        D untracked{};
+        D launching{};
+        launching.track(D::kTracked | D::kIdleExit | D::kLaunching, 10 * kSec);
+        D recent{};
+        recent.track(D::kTracked | D::kIdleExit, now - 5 * kSec);
+        D dirty_d{};
+        dirty_d.track(D::kTracked | D::kIdleExit, 10 * kSec);
+        dirty_d.set(true, true, 10 * kSec);
+        D idle_d{};
+        idle_d.track(D::kTracked | D::kIdleExit | D::kLaunching, 10 * kSec);
+        idle_d.clear(D::kLaunching);
+        if (proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", untracked, now) ||
+            proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", launching, now) ||
+            proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", recent, now) ||
+            proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", dirty_d, now) ||
+            proc::is_early_shed_idle_daemon("/usr/libexec/idroid-location", idle_d, now) ||
+            proc::is_early_shed_idle_daemon("/Applications/Photos.app/Photos", idle_d, now) ||
+            !proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", idle_d, now)) {
+          printf("is_early_shed_idle_daemon: FAILED\n");
+          failures++;
+        }
+      }
+      // Proactive kIdleExit policy, XNU MemoryStatus signals, and eligibility:
+      {
+        using D = proc::DirtyState;
+        using M = proc::MemoryStatus;
+        const int64_t now = 500 * kSec;
+        // macOS disables proactive idle-exit (matching XNU MEMORYSTATUS_REAPER_ENABLED_DEFAULT=FALSE).
+        const auto mac_iep = proc::idle_exit_policy(200 * kSec, 30 * kSec, 150, true);
+        // Boot grace (< 90 s): never reaps.
+        const auto boot_iep = proc::idle_exit_policy(60 * kSec, 30 * kSec, 150, false);
+        // Lean process count (<= 65): never reaps.
+        const auto lean_iep = proc::idle_exit_policy(120 * kSec, 30 * kSec, 65, false);
+        // Foreground with > 80 procs: 120 s clean window, budget 2.
+        const auto fg_iep = proc::idle_exit_policy(120 * kSec, 0, 120, false);
+        // Background >= 15 s with > 65 procs: 30 s clean window, budget 3.
+        const auto bg_iep = proc::idle_exit_policy(120 * kSec, 20 * kSec, 90, false);
+        if (mac_iep.budget != 0 || boot_iep.budget != 0 || lean_iep.budget != 0 ||
+            fg_iep.budget != 2 || fg_iep.min_idle_ns != 120 * kSec ||
+            bg_iep.budget != 3 || bg_iep.min_idle_ns != 30 * kSec) {
+          printf("idle_exit_policy: FAILED\n");
+          failures++;
+        }
+        // MemoryStatus spawn, effective priority, assertion aging reset, and deferred elevated-inactive.
+        D ready_ie{};
+        ready_ie.track(D::kTracked | D::kIdleExit | D::kLaunching, now - 130 * kSec);
+        ready_ie.clear(D::kLaunching);
+        D empty_dirty{};
+        M ms_default{};
+        M ms_low{};
+        ms_low.apply_spawn(M::kSpawnJetsamSet | M::kSpawnRelaunchLow, 40, 0, empty_dirty, 10 * kSec);
+        const bool low_spawn_not_idle = !ms_low.in_idle_band();
+        ms_low.on_dirty_transition(ready_ie, ready_ie.clean_at_ns);
+        M ms_med{};
+        ms_med.apply_spawn(M::kSpawnJetsamSet | M::kSpawnRelaunchMed, 90, 0, empty_dirty, 10 * kSec);
+        ms_med.on_dirty_transition(ready_ie, ready_ie.clean_at_ns);
+        M ms_high{};
+        ms_high.apply_spawn(M::kSpawnJetsamSet | M::kSpawnRelaunchHigh, -1, 0, empty_dirty, 10 * kSec);
+        ms_high.on_dirty_transition(ready_ie, ready_ie.clean_at_ns);
+        M ms_promoted{};
+        ms_promoted.on_dirty_transition(ready_ie, ready_ie.clean_at_ns);
+        ms_promoted.set_priority(90, 0, /*is_assertion=*/false, ready_ie, now - 50 * kSec);
+        M ms_assert{};
+        ms_assert.set_managed(true);
+        ms_assert.on_dirty_transition(ready_ie, ready_ie.clean_at_ns);
+        ms_assert.set_priority(100, 0x42, /*is_assertion=*/true, ready_ie, now - 100 * kSec);
+        // Relinquishing a long-held assertion at now - 50 s restarts idle aging at now - 50 s.
+        M ms_assert_relinquished = ms_assert;
+        ms_assert_relinquished.set_priority(M::kPrioIdle, 0, /*is_assertion=*/true, ready_ie,
+                                            now - 50 * kSec);
+        // Deferred elevated-inactive (effective_now=false) on an already-idle daemon does not
+        // exempt it until the next transition; effective_now=true exempts it immediately.
+        M ms_elev_deferred{};
+        ms_elev_deferred.on_dirty_transition(ready_ie, ready_ie.clean_at_ns);
+        ms_elev_deferred.set_elevated_inactive(true, /*effective_now=*/false, ready_ie, now - 50 * kSec);
+        const bool deferred_elev_still_idle = ms_elev_deferred.in_idle_band();
+        ms_elev_deferred.on_dirty_transition(ready_ie, now - 40 * kSec);  // transition applies band 40
+        M ms_elev_now{};
+        ms_elev_now.on_dirty_transition(ready_ie, ready_ie.clean_at_ns);
+        ms_elev_now.set_elevated_inactive(true, /*effective_now=*/true, ready_ie, now - 50 * kSec);
+        M ms_elev_dis_deferred = ms_elev_now;
+        ms_elev_dis_deferred.set_elevated_inactive(false, /*effective_now=*/false, ready_ie,
+                                                   now - 20 * kSec);
+        M ms_elev_dis_now = ms_elev_now;
+        ms_elev_dis_now.set_elevated_inactive(false, /*effective_now=*/true, ready_ie,
+                                              now - 20 * kSec);
+        M ms_driver{};
+        ms_driver.apply_spawn(M::kSpawnJetsamSet, 30, 0x0700, empty_dirty, 10 * kSec);
+        if (ms_default.effective_requested_priority() != M::kPrioDefault || !low_spawn_not_idle ||
+            ms_low.effective_requested_priority() != 40 || !ms_low.in_idle_band() ||
+            !ms_low.relaunch_reapable() || ms_med.relaunch_reapable() ||
+            ms_high.relaunch_reapable() ||
+            ms_high.effective_requested_priority() != M::kPrioDefault ||
+            ms_promoted.in_idle_band() || ms_promoted.current_effective_priority() != 90 ||
+            !ms_assert.has_assertion() || ms_assert.assertion_priority != 100 ||
+            ms_assert_relinquished.has_assertion() || !ms_assert_relinquished.in_idle_band() ||
+            ms_assert_relinquished.idle_since_ns != now - 50 * kSec ||
+            !deferred_elev_still_idle || ms_elev_deferred.in_idle_band() ||
+            !ms_elev_now.elevated_inactive() || ms_elev_now.in_idle_band() ||
+            ms_elev_dis_deferred.in_idle_band() || !ms_elev_dis_now.in_idle_band() ||
+            ms_elev_dis_now.idle_since_ns != now - 20 * kSec ||
+            ms_driver.effective_requested_priority() != M::kPrioDriverApple) {
+          printf("MemoryStatus: FAILED\n");
+          failures++;
+        }
+        D no_idle_exit{};
+        no_idle_exit.track(D::kTracked, 10 * kSec);  // tracked, but no kIdleExit opt-in
+        D deferred{};
+        deferred.track(D::kTracked | D::kIdleExit | D::kDefer, now - 150 * kSec);  // needs 2*120s=240s
+        D deferred_old{};
+        deferred_old.track(D::kTracked | D::kIdleExit | D::kDefer, now - 250 * kSec);
+        D launching_ie{};
+        launching_ie.track(D::kTracked | D::kIdleExit | D::kLaunching, 10 * kSec);
+        if (proc::is_reapable_idle_exit("/usr/libexec/passd", no_idle_exit, ms_default, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/passd", deferred, ms_default, now, 120 * kSec) ||
+            !proc::is_reapable_idle_exit("/usr/libexec/passd", deferred_old, ms_default, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/passd", launching_ie, ms_default, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/idroid-dns", ready_ie, ms_default, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_promoted, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_assert, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_elev_now, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_elev_dis_deferred, now,
+                                        120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_med, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_high, now, 120 * kSec) ||
+            // Released assertion only 50 s ago -> must wait full 120 s idle window from release.
+            proc::is_reapable_idle_exit("/usr/libexec/passd", ready_ie, ms_assert_relinquished, now,
+                                        120 * kSec) ||
+            !proc::is_reapable_idle_exit("/usr/libexec/passd", ready_ie, ms_assert_relinquished,
+                                         now + 80 * kSec, 120 * kSec) ||
+            // Immediate elevated-inactive disable only 20 s ago -> must age from disable.
+            proc::is_reapable_idle_exit("/usr/libexec/passd", ready_ie, ms_elev_dis_now, now,
+                                        120 * kSec) ||
+            !proc::is_reapable_idle_exit("/usr/libexec/passd", ready_ie, ms_elev_dis_now,
+                                         now + 110 * kSec, 120 * kSec) ||
+            !proc::is_reapable_idle_exit("/usr/libexec/passd", ready_ie, ms_low, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit("/Applications/Photos.app/Photos", ready_ie, ms_default, now,
+                                        120 * kSec) ||
+            proc::is_reapable_idle_exit("/Applications/iDroidAssistant.app/PlugIns/Share.appex/Share",
+                                        ready_ie, ms_default, now, 120 * kSec) ||
+            proc::is_reapable_idle_exit(
+                "/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex/CollectionsPoster",
+                ready_ie, ms_default, now, 120 * kSec, /*allow_early_appex=*/false) ||
+            !proc::is_reapable_idle_exit(
+                "/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex/CollectionsPoster",
+                ready_ie, ms_default, now, 120 * kSec, /*allow_early_appex=*/true) ||
+            !proc::is_reapable_idle_exit("/usr/libexec/passd", ready_ie, ms_default, now, 120 * kSec) ||
+            proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", ready_ie, now, ms_assert) ||
+            proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", ready_ie, now, ms_promoted) ||
+            proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", ready_ie, now, ms_elev_now)) {
+          printf("is_reapable_idle_exit: FAILED\n");
+          failures++;
+        }
+        // RunningBoard-managed suspended .appex extensions (no DirtyState::kIdleExit):
+        M ms_appex_idle{};
+        ms_appex_idle.set_managed(true);
+        ms_appex_idle.set_priority(M::kPrioIdle, 0, /*is_assertion=*/true, empty_dirty,
+                                   now - 130 * kSec);
+        M ms_appex_recent = ms_appex_idle;
+        ms_appex_recent.set_priority(100, 0, /*is_assertion=*/true, empty_dirty, now - 60 * kSec);
+        ms_appex_recent.set_priority(M::kPrioIdle, 0, /*is_assertion=*/true, empty_dirty,
+                                     now - 50 * kSec);
+        M ms_appex_uninit{};
+        ms_appex_uninit.set_managed(true);
+        M ms_appex_high = ms_appex_idle;
+        ms_appex_high.relaunch_flags = M::kRelaunchHigh;
+        const char* kPoster =
+            "/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex/CollectionsPoster";
+        const char* kPhotosPoster =
+            "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex/PhotosPosterProvider";
+        const char* kWebContent =
+            "/System/Library/Frameworks/WebKit.framework/XPCServices/"
+            "com.apple.WebKit.WebContent.xpc/com.apple.WebKit.WebContent";
+        const int64_t held_old = now - 140 * kSec;
+        const int64_t held_recent = now - 40 * kSec;
+        if (proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_appex_idle, false,
+                                                 held_old, now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_appex_idle, true,
+                                                 held_recent, now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_default, true, held_old,
+                                                 now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_appex_uninit, true,
+                                                 held_old, now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_assert, true, held_old,
+                                                 now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_appex_recent, true,
+                                                 held_old, now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_appex_high, true,
+                                                 held_old, now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex("/Applications/Photos.app/Photos", empty_dirty,
+                                                 ms_appex_idle, true, held_old, now, 120 * kSec) ||
+            proc::is_reapable_idle_managed_appex(kWebContent, empty_dirty, ms_appex_idle, true,
+                                                 held_old, now, 120 * kSec) ||
+            !proc::is_reapable_idle_managed_appex(kPoster, empty_dirty, ms_appex_idle, true,
+                                                  held_old, now, 120 * kSec) ||
+            !proc::is_reapable_idle_managed_appex(kPhotosPoster, empty_dirty, ms_appex_idle, true,
+                                                  held_old, now, 120 * kSec)) {
+          printf("is_reapable_idle_managed_appex: FAILED\n");
+          failures++;
+        }
+        // IdleExitHistory: fast respawn pins the daemon out of proactive reaping permanently;
+        // a pre-existing sibling (clean_at <= last_reap) and a daemon only started again much
+        // later (> 5 min) stay reapable.
+        proc::IdleExitHistory ih;
+        const int64_t t1 = 1000 * kSec;
+        if (!ih.may_reap("/usr/libexec/passd", t1 - 70 * kSec)) {
+          printf("IdleExitHistory(initial): FAILED\n");
+          failures++;
+        }
+        ih.reaped("/usr/libexec/passd", t1);
+        // Fast respawn (went clean 12 s after reap) -> pinned!
+        if (ih.may_reap("/usr/libexec/passd", t1 + 12 * kSec) ||
+            ih.may_reap("/usr/libexec/passd", t1 + 900 * kSec)) {
+          printf("IdleExitHistory(fast respawn pin): FAILED\n");
+          failures++;
+        }
+        // Pre-existing sibling of a multi-instance XPC service (clean before reap) -> not pinned.
+        if (!ih.may_reap("/usr/libexec/AudioConverterService", t1 - 80 * kSec)) {
+          printf("IdleExitHistory(sibling initial): FAILED\n");
+          failures++;
+        }
+        ih.reaped("/usr/libexec/AudioConverterService", t1);
+        if (!ih.may_reap("/usr/libexec/AudioConverterService", t1 - 75 * kSec)) {
+          printf("IdleExitHistory(pre-existing sibling): FAILED\n");
+          failures++;
+        }
+        // One-shot daemon that stays dead and is only started again 10 min later -> reapable again.
+        if (!ih.may_reap("/usr/libexec/assetsd", t1 - 70 * kSec)) {
+          printf("IdleExitHistory(one-shot initial): FAILED\n");
+          failures++;
+        }
+        ih.reaped("/usr/libexec/assetsd", t1);
+        if (!ih.may_reap("/usr/libexec/assetsd", t1 + 600 * kSec)) {
+          printf("IdleExitHistory(one-shot later reap): FAILED\n");
+          failures++;
+        }
+      }
+      // macOS never sheds suspended apps.
+      const auto mac_p = proc::swap_pressure_policy(11274928, 2136556, 12582908, 5754272, 60 * kSec, true);
+      if (mac_p.keep_suspended_apps != -1) {
+        printf("swap_pressure_policy(mac): FAILED\n");
+        failures++;
+      }
+      // is_sheddable_suspended_app: only pid_suspend'd user/system .app past min_suspended_ns,
+      // never active apps, never extensions, never CoreServices / PosterBoard / InputUI / Spotlight.
+      const int64_t t0 = 1000 * kSec;
+      const char* news = "/Applications/News.app/News";
+      const char* sileo = "/private/var/containers/Bundle/Application/UUID/Sileo.app/Sileo";
+      if (!proc::is_sheddable_suspended_app(news, true, t0 - 65 * kSec, t0, 60 * kSec) ||
+          !proc::is_sheddable_suspended_app(sileo, true, t0 - 60 * kSec, t0, 60 * kSec)) {
+        printf("is_sheddable_suspended_app(eligible): FAILED\n");
+        failures++;
+      }
+      if (proc::is_sheddable_suspended_app(news, false, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app(news, true, t0 - 59 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app(news, true, 0, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app("/System/Library/CoreServices/SpringBoard.app/SpringBoard", true, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app("/Applications/PosterBoard.app/PosterBoard", true, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app("/Applications/InputUI.app/InputUI", true, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app("/Applications/Spotlight.app/Spotlight", true, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app(widget, true, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app(daemon, true, t0 - 120 * kSec, t0, 60 * kSec)) {
+        printf("is_sheddable_suspended_app(protected/ineligible): FAILED\n");
+        failures++;
+      }
+    }
     // A daemon at work stays below the severe level, and goes last once memory is critical;
     // nothing else is spared for being busy.
     const char* akd = "/System/Library/PrivateFrameworks/AuthKit.framework/akd";
