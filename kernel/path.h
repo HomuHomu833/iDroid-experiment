@@ -101,6 +101,12 @@ inline bool has_nofollow_prefix(const char* guest) {
   return guest && strncmp(guest, "/.nofollow/", 11) == 0;
 }
 
+// A program that carries MoltenVK (Vulkan on Metal) finds this file, a guest path, where it opens its
+// own copy: Vulkan on a driver of the guest's (--moltenvk; guest/vulkan). Empty for its own.
+void set_moltenvk(const char* guest);
+// The program this process now runs, by its resolved guest path.
+void set_program(const char* guest);
+
 void set_root(const char* host_root);
 const char* root();
 size_t root_len();

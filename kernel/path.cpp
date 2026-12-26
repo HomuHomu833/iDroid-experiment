@@ -216,6 +216,37 @@ static bool direct_lookup(const char* path, size_t n, bool follow_last, char* ho
 #endif
 }
 
+// ---- MoltenVK of a program's own ----------------------------------------------------------------
+
+static char g_moltenvk[kMax];
+static char g_program_dir[kMax];  // what a program carries is under this, which ends in a slash
+
+void set_moltenvk(const char* guest) { snprintf(g_moltenvk, sizeof g_moltenvk, "%s", guest); }
+
+// Which programs' own copy is meant: one inside the same .app, or below the program's directory.
+void set_program(const char* guest) {
+  g_program_dir[0] = 0;
+  if (!g_moltenvk[0]) return;
+  const std::string_view path = guest;
+  size_t end = path.find(".app/");  // the outermost bundle, whose helpers are of the same program
+  if (end != path.npos) {
+    end += 5;
+  } else {
+    // A program without one: its directory, but where many share it.
+    end = path.rfind('/') + 1;
+    for (std::string_view shared : {"/usr/", "/bin/", "/sbin/", "/opt/", "/System/", "/Library/", "/private/"})
+      if (path.starts_with(shared)) return;
+  }
+  if (end > 1 && end < sizeof g_program_dir)
+    snprintf(g_program_dir, sizeof g_program_dir, "%.*s", static_cast<int>(end), guest);
+}
+
+static bool own_moltenvk(std::string_view guest) {
+  return g_program_dir[0] && guest.starts_with(g_program_dir) &&
+         (guest.ends_with("/libMoltenVK.dylib") || guest.ends_with("/MoltenVK.framework/MoltenVK") ||
+          guest.ends_with("/MoltenVK.framework/Versions/A/MoltenVK"));
+}
+
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
                         const char* base, bool no_link_anywhere,
                         struct stat* st_out, bool* have_st) {
@@ -392,6 +423,11 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     }
     memcpy(host_out, out, olen + 1);
     return 0;
+  }
+  if (follow_last && g_moltenvk[0] && own_moltenvk({out, olen})) {
+    if (have_st) *have_st = false;
+    ILOG(kPath, "path %s -> %s", guest, g_moltenvk);
+    return to_host(g_moltenvk, host_out) ? 0 : darwin::ENAMETOOLONG_;
   }
   if (!to_host(out, host_out)) return darwin::ENAMETOOLONG_;
   ILOG(kPath, "path %s -> %s", guest, host_out);

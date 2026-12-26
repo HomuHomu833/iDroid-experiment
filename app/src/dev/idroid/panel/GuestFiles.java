@@ -54,6 +54,8 @@ final class GuestFiles {
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
             boolean radv = Gpu.DriverMode.current(c) == Gpu.DriverMode.RADV;
             if (radv) copyCached(c, "assets/vulkan-mac/", new File(root, Gpu.MAC_DRIVERS));
+            // A program that writes over the MoltenVK it carries must not reach this one.
+            new File(root, Gpu.MAC_DRIVERS + "/libMoltenVK.dylib").setWritable(false, false);
             File engine = new File(root, Gpu.MAC_GL_ENGINE);
             engines(new File(root, Gpu.MAC_GL_ENGINES), radv
                     && copyCached(c, "assets/opengl-mac/gl/", new File(root, Gpu.MAC_DRIVERS + "/gl")) > 0

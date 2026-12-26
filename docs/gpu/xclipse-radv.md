@@ -27,8 +27,10 @@ Driver, the app puts them in macOS's `/usr/local/lib/idroid` and names them to e
 (`VK_DRIVER_FILES`, which the Vulkan loader reads); with any other choice programs find MoltenVK as before.
 
 Checked on a Galaxy S25 FE: `vulkaninfo` and `vkcube` of Homebrew's vulkan-tools in a booted macOS; a buffer filled, an image cleared and read back,
-and 30 frames of a 256 by 192 swapchain found in the layer's textures, about 8 ms each. A program that
-carries MoltenVK does not use the Vulkan loader and stays on Metal.
+and 30 frames of a 256 by 192 swapchain found in the layer's textures, about 8 ms each. 
+A program that carries MoltenVK calls it past the Vulkan loader: `ikernel` gives it `guest/vulkan`'s
+library where it opens its own copy (`--moltenvk`), which has MoltenVK's name and functions and jumps to
+RADV. One with MoltenVK linked into its own file has no copy to open, and stays on Metal.
 
 OpenGL goes the same way through Mesa's radeonsi (`gpu/patches/radeonsi-xclipse/`, the
 [radeonsi-xclipse](https://github.com/JimVulkan/radeonsi-xclipse) fork with the Xclipse 940 added).

@@ -78,7 +78,7 @@ jobs:
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          VULKAN=$(git ls-files -s -- gpu/patches/radv-xclipse scripts/build-native-mac.sh .github/workflows/native-mac.yml
+          VULKAN=$(git ls-files -s -- gpu/patches/radv-xclipse guest/vulkan scripts/build-native-mac.sh .github/workflows/native-mac.yml
             grep '^radv-xclipse ' gpu/sources.lock)
           echo "vulkan=vulkan-mac-$(printf '%s\n' "$VULKAN" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           OPENGL=$(git ls-files -s -- gpu/patches/radeonsi-xclipse guest/gl scripts/build-native-mac-gl.sh .github/workflows/native-mac-gl.yml)
@@ -428,6 +428,8 @@ jobs:
           done
           unzip -p build/apk/idroid.apk assets/vulkan-mac/libvulkan_radeon.dylib |
             cmp - build/native-mac/dist/libvulkan_radeon.dylib
+          unzip -p build/apk/idroid.apk assets/vulkan-mac/libMoltenVK.dylib |
+            cmp - build/native-mac/dist/libMoltenVK.dylib
           unzip -p build/apk/idroid.apk assets/opengl-mac/engine/GLEngineIDroid |
             cmp - build/native-mac/dist-gl/GLEngineIDroid.bundle/GLEngineIDroid
           unzip -l build/apk/idroid.apk > build/apk-contents.txt

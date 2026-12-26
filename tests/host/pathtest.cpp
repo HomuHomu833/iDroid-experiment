@@ -1064,6 +1064,38 @@ int main() {
     }
   }
 
+  // A program's own MoltenVK is another file where it opens it, and nowhere else (--moltenvk).
+  {
+    auto to = [&](const char* guest, bool follow = true) {
+      char host[path::kMax];
+      return path::resolve(guest, follow, host) ? std::string() : std::string(host + strlen(root));
+    };
+    const std::string other = "/lib/other.dylib";
+    const char* const lib = "/Apps/A.app/Contents/Frameworks/libMoltenVK.dylib";
+    auto expect = [&](const char* what, const std::string& got, const std::string& want) {
+      printf("%s %s: %s\n", got == want ? "ok" : "FAIL", what, got.c_str());
+      failures += got != want;
+    };
+    path::set_program("/Apps/A.app/Contents/MacOS/A");
+    expect("without the option it is the program's", to(lib), lib);
+    path::set_moltenvk(other.c_str());
+    path::set_program("/Apps/A.app/Contents/MacOS/A");
+    expect("with it, the other", to(lib), other);
+    expect("as a framework too", to("/Apps/A.app/Frameworks/MoltenVK.framework/MoltenVK"), other);
+    expect("a rename or removal is of its own", to(lib, false), lib);
+    expect("its other libraries stay", to("/Apps/A.app/Contents/Frameworks/libSDL2.dylib"),
+           "/Apps/A.app/Contents/Frameworks/libSDL2.dylib");
+    path::set_program("/Apps/A.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper");
+    expect("a helper's is the program's", to(lib), other);
+    path::set_program("/Apps/B.app/Contents/MacOS/B");
+    expect("another program sees what is there", to(lib), lib);
+    path::set_program("/usr/bin/tool");
+    expect("a tool among many has none of its own", to("/usr/bin/libMoltenVK.dylib"), "/usr/bin/libMoltenVK.dylib");
+    path::set_program("/Users/x/game/game");
+    expect("a program without a bundle has its directory's", to("/Users/x/game/lib/libMoltenVK.dylib"), other);
+    path::set_moltenvk("");
+  }
+
   // Clean up.
   at("/dir/file", p); unlink(p);
   at("/dir/sub", p); rmdir(p);

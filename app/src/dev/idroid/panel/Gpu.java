@@ -839,6 +839,9 @@ final class Gpu {
     static void addNativeDrivers(List<String> o, Device device, Attempt a, File root) {
         if (device != Device.MAC || a.driver != Driver.RADV) return;
         String icd = MAC_DRIVERS + "/radeon_icd.json", egl = MAC_DRIVERS + "/gl/libEGL.1.dylib";
+        // A program that carries MoltenVK calls it past the loader: ikernel gives it this for its own.
+        String molten = MAC_DRIVERS + "/libMoltenVK.dylib";
+        if (new File(root, molten).isFile()) Collections.addAll(o, "--moltenvk", "/" + molten);
         if (new File(root, icd).isFile()) Collections.addAll(o, "--system-env", "VK_DRIVER_FILES=/" + icd);
         if (new File(root, egl).isFile() && new File(root, MAC_GL_ENGINE).isDirectory())
             Collections.addAll(o, "--system-env", "IDROID_GL_DRIVER=/" + egl);

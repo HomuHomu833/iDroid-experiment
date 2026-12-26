@@ -482,6 +482,14 @@ public class GpuDriverTest {
         if (!options.equals(Arrays.asList("--system-env", "VK_DRIVER_FILES=/usr/local/lib/idroid/radeon_icd.json")))
             throw new AssertionError("native Vulkan: " + options);
 
+        File molten = new File(dir, "libMoltenVK.dylib");
+        if (!molten.createNewFile()) throw new AssertionError(molten);
+        options.clear();
+        Gpu.addNativeDrivers(options, Device.MAC, radv, root);
+        if (!options.subList(0, 2).equals(Arrays.asList("--moltenvk", "/usr/local/lib/idroid/libMoltenVK.dylib")))
+            throw new AssertionError("a program's own MoltenVK: " + options);
+        molten.delete();
+
         File egl = new File(dir, "gl/libEGL.1.dylib"), engine = new File(root, Gpu.MAC_GL_ENGINE);
         File engines = new File(root, Gpu.MAC_GL_ENGINES), apples = new File(engines, "GLEngine.bundle");
         if (!egl.getParentFile().mkdirs() || !egl.createNewFile() || !apples.mkdirs()) throw new AssertionError(egl);
