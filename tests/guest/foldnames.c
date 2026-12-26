@@ -51,7 +51,17 @@ static void name_of(const char* what, const char* path, int flags) {
   close(f);
   out(what, strrchr(p, '/') + 1);
 }
-static void clear(void) { if (system("rm -rf ./*")) perror("rm"); }
+// Removes everything here, and in the folders here.
+static void clear(void) {
+  struct dirent** e;
+  const int n = scandir(".", &e, NULL, NULL);
+  for (int i = 0; i < n; i++) {
+    const char* name = e[i]->d_name;
+    if (!strcmp(name, ".") || !strcmp(name, "..") || !unlink(name) || chdir(name)) continue;
+    clear();
+    if (!chdir("..")) rmdir(name);
+  }
+}
 
 int main(void) {
   char dir[] = "/tmp/foldnamesXXXXXX";
