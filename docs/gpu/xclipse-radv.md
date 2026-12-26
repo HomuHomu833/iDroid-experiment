@@ -20,14 +20,18 @@ GPU Driver, **RADV**. Auto never picks it first.
 `gpu/patches/radv-xclipse/` also builds RADV as a macOS driver, so a Vulkan program in iDroid's macOS
 runs on the phone's GPU with no Metal between. It opens `/dev/dri/renderD*` itself, which `ikernel`
 passes to the host (`drm_ioctl` in `kernel/bsd.cpp`: Darwin's request numbers to Linux's, and a
-wait's end from the guest's clock to the host's). A finished frame is copied through memory into the
-window's `CAMetalLayer`. `scripts/build-native-mac.sh` (the "Native macOS drivers" workflow) builds
-`libvulkan_radeon.dylib` and its ICD file, and the APK carries them. With RADV chosen in Settings, GPU
+wait's end from the guest's clock to the host's). The GPU writes a finished frame into the IOSurface of
+the window's `CAMetalLayer`, whose memory RADV imports (`VK_EXT_external_memory_host`; libdrm asked for
+anonymous memory alone, which an IOSurface's is not). `scripts/build-native-mac.sh` (the "Native macOS
+drivers" workflow) builds `libvulkan_radeon.dylib` and its ICD file, and the APK carries them. With RADV chosen in Settings, GPU
 Driver, the app puts them in macOS's `/usr/local/lib/idroid` and names them to every program there
 (`VK_DRIVER_FILES`, which the Vulkan loader reads); with any other choice programs find MoltenVK as before.
 
-Checked on a Galaxy S25 FE: `vulkaninfo` and `vkcube` of Homebrew's vulkan-tools in a booted macOS; a buffer filled, an image cleared and read back,
-and 30 frames of a 256 by 192 swapchain found in the layer's textures, about 8 ms each. 
+Checked on a Galaxy S25 FE: `vulkaninfo` and `vkcube` of Homebrew's vulkan-tools in a booted macOS; a
+buffer filled, an image cleared and read back; and without macOS booted, 60 frames of a 1366 by 768
+swapchain, 40 times over: the pictures are in the layer's surfaces and Metal reads them there. A present
+takes about 5 ms, where it took 6 to 9 with the copy by Metal.
+
 A program that carries MoltenVK calls it past the Vulkan loader: `ikernel` gives it `guest/vulkan`'s
 library where it opens its own copy (`--moltenvk`), which has MoltenVK's name and functions and jumps to
 RADV. One with MoltenVK linked into its own file has no copy to open, and stays on Metal.
@@ -48,9 +52,17 @@ registers radeonsi did not write on these chips: such a shader was wrong and res
 
 Checked on a Galaxy S25 FE without macOS booted, Mesa 27.0-devel: scratch memory in fragment, vertex and
 compute shaders, depth, blending, 4x MSAA, mipmaps, 40 uploads between frames and 2000 draws of new
-buffers, each pixel compared. With Mesa 26.3-devel before it, in a booted macOS: OpenGL 4.6 through CGL, legacy and core, from two
-threads, and `glxgears` of XQuartz in its window. Not supported yet: drawing into pbuffers and a
-program's own memory; a texture made of an IOSurface is a copy; every frame is copied through memory.
+buffers, each pixel compared; textures of IOSurfaces of three sizes, legacy and core. In a booted macOS:
+`glxgears` of XQuartz in its window, 120 frames a second; and with Mesa 26.3-devel before it OpenGL 4.6
+through CGL, legacy and core, from two threads. Not checked: pbuffers, and frames written straight into a
+window's picture by OpenGL in a booted macOS.
+
+IOSurfaces (`guest/gl/surface.h`): their memory is the GPU's as a buffer (`AMD_pinned_memory`), so the GPU
+writes a frame into the window's picture. A texture made of one is Mesa's own, as the GPU draws only into
+rows of 256 bytes and an IOSurface's are of 64: the surface is copied into it, by the GPU, where it is made
+or bound, and what was drawn into it back where the program flushes. A pbuffer's picture goes through
+memory. Not supported: a cube map made of a pbuffer's faces, and a program's own memory as a drawable (`CGLSetOffScreen`), for which macOS has had no
+pixel format of a GPU since 10.7.
 
 ## In iOS
 
@@ -61,13 +73,16 @@ frameworks and the name of `syslog`, and signs what it changed. Programs with th
 
 iOS's `OpenGLES.framework` opens one engine, by a path in the shared cache, so `ikernel` turns the last
 letter of that path (`--opengl`) and `guest/gl/glengine_es.c` is what it finds. Its table is macOS's with
-OpenGL ES's own entries in the middle. A layer's renderbuffer is Mesa's memory, copied into the IOSurface
-the layer hands out where it is presented. Apple's own programs (arm64e) keep Apple's engine.
+OpenGL ES's own entries in the middle. A layer's renderbuffer is Mesa's memory, which the GPU copies into
+the IOSurface the layer hands out where it is presented. PVRTC, which the GPU has not, is decoded into RGBA8
+(`guest/gl/pvrtc.h`), and the extensions that name it are listed. Apple's own programs (arm64e) keep Apple's
+engine.
 
 Checked on a Galaxy S25 FE without iOS booted: RADV's buffer and image, the OpenGL test above, and
 through `EAGLContext` and a `CAEAGLLayer` OpenGL ES 1, 2 and 3 contexts, 20 frames presented, Apple's BGRA
-textures and multisample resolve, and objects of a share group. Not supported yet: PVRTC textures, which
-the GPU has not; layers with 10 bits or wide colours; drawing into an IOSurface's texture.
+textures and multisample resolve, a PVRTC texture, a `CVOpenGLESTextureCache` texture that follows its
+picture and is drawn into, and objects of a share group. Layers of 10 bits a colour or half floats are
+passed on as the layer asks but are not checked. Not supported yet: a renderbuffer made of an IOSurface.
 
 ## Building the Android driver
 

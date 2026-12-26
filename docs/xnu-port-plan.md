@@ -800,11 +800,12 @@ ports, how a child ended (`terminate_with_payload` and `abort_with_payload` leav
 reason), kqueue contents and signals by audit token (`tests/guest/procinfo.c`).
 `memorystatus_control` asks for root or the entitlement, keeps limits, managed and freezable
 states and lenient mode, and refuses what a release kernel does; before, unknown commands
-succeeded (`tests/guest/memstat.c`). `DIRTYCONTROL` keeps what a daemon says of itself: tracked, may
+succeeded (`tests/guest/memstat.c`). The band itself, assertions and the manager are upstream's
+`MemoryStatus`, by which it ends idle processes. `DIRTYCONTROL` keeps what a daemon says of itself: tracked, may
 exit when idle, launching, dirty (`proc::dirty_control`, `tests/guest/procinfo.c`). Pid 1 ends the
 clean ones after XNU's 10 s when Android is about to kill for memory (`proc::host_tight`), and one at
-work goes last, once memory is critical (upstream's `DirtyState`, `tests/guest/dirtytrack.c`). Gaps: the
-state moves no jetsam band, `proc_terminate` does not ask it, and `SHUTDOWN_ON_CLEAN` ends nothing.
+work goes last, once memory is critical (upstream's `DirtyState`, `tests/guest/dirtytrack.c`). Gaps:
+`proc_terminate` does not ask it, and `SHUTDOWN_ON_CLEAN` ends nothing.
 On a Mac whose host is about to kill for memory (`host_tight`), daemons that are not busy go from
 17% available on an 8 GB phone, not 9%, and programs start 200 ms apart (`start_slot`); XNU has
 neither, macOS being built without jetsam.
