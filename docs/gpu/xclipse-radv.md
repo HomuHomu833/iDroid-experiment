@@ -19,13 +19,14 @@ GPU Driver, **RADV**. Auto never picks it first.
 
 `gpu/patches/radv-xclipse/` also builds RADV as a macOS driver, so a Vulkan program in iDroid's macOS
 runs on the phone's GPU with no Metal between. It opens `/dev/dri/renderD*` itself, which `ikernel`
-passes to the host (`drm_ioctl` in `kernel/bsd.cpp`: Darwin's request numbers to Linux's, and a
-wait's end from the guest's clock to the host's). The GPU writes a finished frame into the IOSurface of
-the window's `CAMetalLayer`, whose memory RADV imports (`VK_EXT_external_memory_host`; libdrm asked for
+passes to the host (`drm_ioctl` in `kernel/bsd.cpp`: Darwin's request numbers to Linux's, and a wait's
+end from the guest's clock to the host's). The GPU writes a finished frame into the IOSurface of the
+window's `CAMetalLayer`, whose memory RADV imports (`VK_EXT_external_memory_host`; libdrm asked for
 anonymous memory alone, which an IOSurface's is not). `scripts/build-native-mac.sh` (the "Native macOS
-drivers" workflow) builds `libvulkan_radeon.dylib` and its ICD file, and the APK carries them. With RADV chosen in Settings, GPU
-Driver, the app puts them in macOS's `/usr/local/lib/idroid` and names them to every program there
-(`VK_DRIVER_FILES`, which the Vulkan loader reads); with any other choice programs find MoltenVK as before.
+drivers" workflow) builds `libvulkan_radeon.dylib` and its ICD file, and the APK carries them. With RADV
+chosen in Settings, GPU Driver, the app puts them in macOS's `/usr/local/lib/idroid` and names them to
+every program there (`VK_DRIVER_FILES`, which the Vulkan loader reads); with any other choice programs
+find MoltenVK as before.
 
 Checked on a Galaxy S25 FE: `vulkaninfo` and `vkcube` of Homebrew's vulkan-tools in a booted macOS; a
 buffer filled, an image cleared and read back; and without macOS booted, 60 frames of a 1366 by 768
@@ -57,12 +58,12 @@ buffers, each pixel compared; textures of IOSurfaces of three sizes, legacy and 
 through CGL, legacy and core, from two threads. Not checked: pbuffers, and frames written straight into a
 window's picture by OpenGL in a booted macOS.
 
-IOSurfaces (`guest/gl/surface.h`): their memory is the GPU's as a buffer (`AMD_pinned_memory`), so the GPU
-writes a frame into the window's picture. A texture made of one is Mesa's own, as the GPU draws only into
-rows of 256 bytes and an IOSurface's are of 64: the surface is copied into it, by the GPU, where it is made
-or bound, and what was drawn into it back where the program flushes. A pbuffer's picture goes through
-memory. Not supported: a cube map made of a pbuffer's faces, and a program's own memory as a drawable (`CGLSetOffScreen`), for which macOS has had no
-pixel format of a GPU since 10.7.
+IOSurfaces (`guest/gl/surface.h`): their memory is the GPU's as a buffer (`AMD_pinned_memory`), so the
+GPU writes a frame into the window's picture. A texture made of one is Mesa's own, as the GPU draws only
+into rows of 256 bytes and an IOSurface's are of 64: the surface is copied into it, by the GPU, where it
+is made or bound, and what was drawn into it back where the program flushes. A pbuffer's picture goes
+through memory. Not supported: a cube map made of a pbuffer's faces, and a program's own memory as a
+drawable (`CGLSetOffScreen`), for which macOS has had no pixel format of a GPU since 10.7.
 
 ## In iOS
 
