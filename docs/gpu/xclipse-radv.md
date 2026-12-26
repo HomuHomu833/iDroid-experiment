@@ -35,17 +35,19 @@ takes about 5 ms, where it took 6 to 9 with the copy by Metal.
 
 A program that carries MoltenVK calls it past the Vulkan loader: `ikernel` gives it `guest/vulkan`'s
 library where it opens its own copy (`--moltenvk`), which has MoltenVK's name and functions and jumps to
-RADV. One with MoltenVK linked into its own file has no copy to open, and stays on Metal.
+RADV. One with MoltenVK linked into its own file has no copy to open: where the file names MoltenVK's
+functions the library is put in beside it (`DYLD_INSERT_LIBRARIES`) and turns each to its own
+(`guest/vulkan/builtin.c`). One stripped of the names cannot be told, and stays on Metal.
 
 OpenGL goes the same way through Mesa's radeonsi, of the Mesa RADV is: `prepare.sh` in
 `gpu/patches/radeonsi-xclipse/` takes AMD's shared code from radv-xclipse, and the patches there are the
 [radeonsi-xclipse](https://github.com/JimVulkan/radeonsi-xclipse) fork's changes and what the Xclipse 940
-needs besides.
-macOS's `OpenGL.framework` loads the engine of every `GLEngine*.bundle` in its `Resources`, and an
-engine fills the table every OpenGL call goes through; `guest/gl` is one that fills it with Mesa's
-functions, so programs need not know. With RADV chosen the app puts it there in the place of Apple's,
-to which it hands every call where Mesa has no GPU, and in Apple's own programs (arm64e). With any
-other choice Apple's is put back. `IDROID_GL_LOG=1` says what becomes of windows.
+needs besides. macOS's `OpenGL.framework` loads the engine of every `GLEngine*.bundle` in its `Resources`,
+and an engine fills the table every OpenGL call goes through; `guest/gl` is one that fills it with Mesa's
+functions, so programs need not know. With RADV chosen the app puts it there in the place of Apple's, to
+which it hands every call where Mesa has no GPU. Apple's own programs are arm64e and take no other
+library, so Mesa is built for that too, in `arm64e/` beside the other. With any other choice Apple's is
+put back. `IDROID_GL_LOG=1` says what becomes of windows.
 
 A shader with more values than registers keeps the rest in scratch memory, which the GPU finds through
 registers radeonsi did not write on these chips: such a shader was wrong and reset the GPU until
@@ -55,15 +57,15 @@ Checked on a Galaxy S25 FE without macOS booted, Mesa 27.0-devel: scratch memory
 compute shaders, depth, blending, 4x MSAA, mipmaps, 40 uploads between frames and 2000 draws of new
 buffers, each pixel compared; textures of IOSurfaces of three sizes, legacy and core. In a booted macOS:
 `glxgears` of XQuartz in its window, 120 frames a second; and with Mesa 26.3-devel before it OpenGL 4.6
-through CGL, legacy and core, from two threads. Not checked: pbuffers, and frames written straight into a
-window's picture by OpenGL in a booted macOS.
+through CGL, legacy and core, from two threads. Not checked: what has changed since in a booted macOS,
+Apple's own programs there, and pbuffers by way of `OpenGL.framework`.
 
-IOSurfaces (`guest/gl/surface.h`): their memory is the GPU's as a buffer (`AMD_pinned_memory`), so the
-GPU writes a frame into the window's picture. A texture made of one is Mesa's own, as the GPU draws only
-into rows of 256 bytes and an IOSurface's are of 64: the surface is copied into it, by the GPU, where it
-is made or bound, and what was drawn into it back where the program flushes. A pbuffer's picture goes
-through memory. Not supported: a cube map made of a pbuffer's faces, and a program's own memory as a
-drawable (`CGLSetOffScreen`), for which macOS has had no pixel format of a GPU since 10.7.
+IOSurfaces (`guest/gl/surface.h`): their memory is the GPU's as a buffer (`AMD_pinned_memory`), so the GPU
+writes a frame into the window's picture. A texture made of one is Mesa's own, as the GPU draws only into
+rows of 256 bytes and an IOSurface's are of 64: the surface is copied into it, by the GPU, where it is
+made or bound, and what was drawn into it back where the program flushes. A pbuffer's picture goes through
+memory. A program's own memory (`CGLSetOffScreen`) is drawn into where it flushes.
+`guest/gl/engine_test.c` tests these on the engine itself, without a display.
 
 ## In iOS
 
@@ -75,15 +77,17 @@ frameworks and the name of `syslog`, and signs what it changed. Programs with th
 iOS's `OpenGLES.framework` opens one engine, by a path in the shared cache, so `ikernel` turns the last
 letter of that path (`--opengl`) and `guest/gl/glengine_es.c` is what it finds. Its table is macOS's with
 OpenGL ES's own entries in the middle. A layer's renderbuffer is Mesa's memory, which the GPU copies into
-the IOSurface the layer hands out where it is presented. PVRTC, which the GPU has not, is decoded into RGBA8
-(`guest/gl/pvrtc.h`), and the extensions that name it are listed. Apple's own programs (arm64e) keep Apple's
-engine.
+the IOSurface the layer hands out where it is presented. PVRTC, which the GPU has not, is decoded into
+RGBA8 (`guest/gl/pvrtc.h`), and the extensions that name it are listed. Apple's own programs (arm64e) have
+the libraries of `arm64e/`.
 
-Checked on a Galaxy S25 FE without iOS booted: RADV's buffer and image, the OpenGL test above, and
-through `EAGLContext` and a `CAEAGLLayer` OpenGL ES 1, 2 and 3 contexts, 20 frames presented, Apple's BGRA
+Checked on a Galaxy S25 FE without iOS booted: RADV's buffer and image, the OpenGL test above, and through
+`EAGLContext` and a `CAEAGLLayer` OpenGL ES 1, 2 and 3 contexts, 20 frames presented, Apple's BGRA
 textures and multisample resolve, a PVRTC texture, a `CVOpenGLESTextureCache` texture that follows its
 picture and is drawn into, and objects of a share group. Layers of 10 bits a colour or half floats are
-passed on as the layer asks but are not checked. Not supported yet: a renderbuffer made of an IOSurface.
+passed on as the layer asks but are not checked. The same as an arm64e program built with Apple's SDK
+(`tests/guest/eaglframes.m`), and as an arm64 one a renderbuffer made of an IOSurface, both ways. Not
+checked: a booted iOS.
 
 ## Building the Android driver
 
