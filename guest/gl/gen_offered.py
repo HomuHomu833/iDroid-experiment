@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Writes offered.inc: the extensions of Mesa's that a program of Apple's system cannot use.
 
-    gen_offered.py <OpenGL's .tbd in the SDK> <gl.xml of Khronos's registry> <gl|gles> <out>
+    gen_offered.py <OpenGL.framework or OpenGLES.framework in the SDK> <gl.xml of Khronos's registry> <gl|gles> <out>
 
 A program takes the functions of an extension out of Apple's framework. Where the framework has them not, it
-would call nothing. The .tbd lists what the framework has, the registry what an extension needs.
+would call nothing. The .tbd files in it list what the framework and the libraries in it have, the registry what an extension needs.
 """
 import re
 import sys
+from pathlib import Path
 
-tbd, registry, api, out = sys.argv[1:]
-there = set(re.findall(r"\b_(gl[A-Z]\w*)", open(tbd, encoding="utf-8").read()))
-assert "glClear" in there and "glDispatchCompute" not in there, f"{tbd} is not the framework's list"
+framework, registry, api, out = sys.argv[1:]
+lists = [*Path(framework).rglob("*.tbd")]
+there = {name for f in lists for name in re.findall(r"\b_(gl[A-Z]\w*)", f.read_text(encoding="utf-8"))}
+assert "glClear" in there and "glDispatchCompute" not in there, f"not the framework's list: {[str(f) for f in lists]}"
 hidden = []
 text = open(registry, encoding="utf-8").read()
 for name, body in re.findall(r'<extension name="(GL_\w+)"[^>]*[^/]>(.*?)</extension>', text, re.S):
