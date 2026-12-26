@@ -65,7 +65,7 @@ OpenGL ES's own entries in the middle. A layer's renderbuffer is Mesa's memory, 
 the layer hands out where it is presented. Apple's own programs (arm64e) keep Apple's engine.
 
 Checked on a Galaxy S25 FE without iOS booted: RADV's buffer and image, the OpenGL test above, and
-through `EAGLContext` and a `CAEAGLLayer` OpenGL ES 2 and 3 contexts, 20 frames presented, Apple's BGRA
+through `EAGLContext` and a `CAEAGLLayer` OpenGL ES 1, 2 and 3 contexts, 20 frames presented, Apple's BGRA
 textures and multisample resolve, and objects of a share group. Not supported yet: PVRTC textures, which
 the GPU has not; layers with 10 bits or wide colours; drawing into an IOSurface's texture.
 
