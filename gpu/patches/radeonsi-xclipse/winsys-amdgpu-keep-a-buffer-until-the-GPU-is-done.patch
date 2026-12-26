@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid <idroid@localhost>
+Date: Sat, 26 Dec 2026 21:06:03 +0300
+Subject: [PATCH] winsys/amdgpu: keep a buffer until the GPU is done
+
+A cache of buffers let go keeps them for half a second, but its size was that of the VRAM, which Xclipse
+reports as dedicated and of no bytes. So each was unmapped at once, and the kernel of these chips does not
+wait for the jobs that use the pages: a texture's upload of more than 1 MB (smaller ones share a buffer)
+read zeros from its staging texture. Size the cache by the GTT there, and wait before any unmap.
+---
+ src/gallium/winsys/amdgpu/drm/amdgpu_bo.c     | 9 +++++++++
+ src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c | 4 +++-
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
+index 90e0ebec865a33834d86cb573205f96a960446b2..df8ca8b3e9f99ed964ac9fba6bbf2b17159c4412 100644
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
+@@ -254,6 +254,15 @@ void amdgpu_bo_destroy(struct amdgpu_winsys *aws, struct pb_buffer_lean *_buf)
+ 
+    _mesa_hash_table_remove_key(aws->bo_export_table, bo->bo.abo);
+ 
++   /* Samsung's sgpu (0x73a0) does not wait at an unmap for the jobs that still use the pages, which
++    * then read zeros. Every submit with this buffer is made by now, so wait for their fences. Not for
++    * the kernel's word, as for a shared buffer: it does not know of those that are off the BO list. */
++   if (aws->info.pci_id == 0x73a0) {
++      bo->is_shared = false;
++      bo->slab_has_busy_alt_fences = false;
++      amdgpu_bo_wait(&aws->dummy_sws.base, _buf, OS_TIMEOUT_INFINITE, RADEON_USAGE_READWRITE);
++   }
++
+    if (bo->b.base.placement & RADEON_DOMAIN_VRAM_GTT) {
+       uint64_t vma = amdgpu_bo_real_vm_address(bo);
+       if (vma) {
+diff --git a/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c b/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
+index 036ed9716660db1364a40080467ca28e8b192219..00a61966e0578775558b68c3cc004fa8f902ba0d 100644
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c
+@@ -510,7 +510,9 @@ amdgpu_winsys_create(int fd, const struct pipe_screen_config *config,
+          goto fail_alloc;
+ 
+       /* Create managers. */
+-      uint64_t cache_mem_kb = aws->info.has_dedicated_vram ?
++      /* Xclipse has "dedicated" VRAM of no size: with a cache of none, every buffer let go would be
++       * unmapped at once, under the GPU. */
++      uint64_t cache_mem_kb = aws->info.has_dedicated_vram && aws->info.vram_size_kb ?
+          aws->info.vram_size_kb :
+          ((uint64_t)aws->info.vram_size_kb + aws->info.gart_size_kb);
+ 

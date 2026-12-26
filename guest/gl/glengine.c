@@ -21,6 +21,7 @@
 #include <OpenGL/gliContext.h>
 #include <OpenGL/gliDispatch.h>
 #include <mach/mach_time.h>
+#include <ptrauth.h>
 #include <time.h>
 
 static const char kApple[] =
@@ -64,6 +65,10 @@ struct gl {
   uint32_t picture;  // which of the two is drawn into
   int interval, parameters[32][2], n;
   uint64_t shown;  // when the last frame was
+  IOSurfaceRef front;  // and its picture
+  // AppKit's, called after each frame (its parameter 0x320): the connection, window and surface, the part that
+  // changed or NULL, and whether to wait for the window. It copies the frame to the window's layer.
+  void (*after)(uint32_t, uint32_t, uint32_t, const int*, bool);
 };
 static _Thread_local struct gl* t_current;
 static struct gl* g_all;
@@ -85,6 +90,22 @@ static void use(struct gl* c) {
 }
 
 #include "surface.h"
+
+static IOSurfaceRef front(uint32_t window) {
+  IOSurfaceRef is = NULL;
+  os_unfair_lock_lock(&g_lock);
+  for (struct gl* c = g_all; c && !is; c = c->next)
+    if (c->window[2] == window && c->front) is = (IOSurfaceRef)CFRetain(c->front);
+  os_unfair_lock_unlock(&g_lock);
+  return is;
+}
+static void set_front(struct gl* c, IOSurfaceRef to) {
+  os_unfair_lock_lock(&g_lock);
+  IOSurfaceRef before = c->front;
+  c->front = to;
+  os_unfair_lock_unlock(&g_lock);
+  if (before) CFRelease(before);
+}
 
 static void image(struct gl* c, GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height,
                   GLint border, GLenum format, GLenum type, const void* pixels) {
@@ -170,6 +191,7 @@ struct config {
 
 static int attach(struct gl* c, uint32_t* window) {
   unpin(c);
+  set_front(c, NULL);
   c->pbuffer = 0, c->memory.base = NULL;
   if (!window) {
     if (c->drawable) IOServiceClose(c->drawable);
@@ -185,8 +207,9 @@ static int attach(struct gl* c, uint32_t* window) {
       return c->drawable = 0, kBadDrawable;
     }
   }
-  // Windowed (0x20), 32 bits a pixel (4), opened by a drawable (0x4000).
-  int r = g_bind ? g_bind(window[0], window[1], &window[2], 0x4024, g_service) : 0;
+  // Windowed (0x20), 32 bits a pixel (4), opened by a drawable (0x4000), and 0xc00, by which AppKit knows that the
+  // surface is a GPU's (SLSGetSurfaceBinding) and copies its frames to the window's layer.
+  int r = g_bind ? g_bind(window[0], window[1], &window[2], 0x4c24, g_service) : 0;
   const struct set_surface set = {.mode = 0xc00, .surface = window[2], .colour_depth = 0xffffffff};
   struct config is = {0};
   size_t size = sizeof is;
@@ -371,17 +394,19 @@ static void swap(struct gl* c) {
   mach_port_deallocate(mach_task_self(), (mach_port_t)port);
   if (!to) return;
   copy(c, to);
-  CFRelease(to);
+  set_front(c, to);
   pace(c);
   const int shown = g_flush ? g_flush(c->window[0], c->window[1], c->window[2], NULL, 0, 0, c->picture) : 0;
   if (shown) LOG("picture %u is not shown: %#x\n", c->picture, shown);
   c->picture ^= 1;
+  if (c->after) c->after(c->window[0], c->window[1], c->window[2], NULL, false);
 }
 
 // ---- what OpenGL.framework calls -------------------------------------------------------------------
 
 OUT void gliInitializeLibrary(const io_service_t* gpus, const void* b, uint32_t n, void* flush, void* bind, void* e,
                               uint32_t flags) {
+  g_front = front;
   g_flush = (int (*)(uint32_t, uint32_t, uint32_t, const void*, uint32_t, uint32_t, uint32_t))flush;
   g_bind = (int (*)(uint32_t, uint32_t, uint32_t*, uint32_t, io_service_t))bind;
   if (gpus && n) g_service = gpus[0];
@@ -424,6 +449,7 @@ OUT int gliDestroyContext(struct gl* c) {
   if (!native()) APPLE(int, gliDestroyContext, (void*), c);
   if (!c) return kBadContext;
   unpin(c);
+  set_front(c, NULL);
   bool last = true;
   os_unfair_lock_lock(&g_lock);
   for (struct gl** p = &g_all; *p;) {
@@ -466,6 +492,16 @@ OUT int gliSetInteger(struct gl* c, int name, const int* value) {
   if (!c || !value) return kBadContext;
   if (name == 0x38e) return texture(c, (const uint32_t*)value);
   if (name == 0x3e5) return texture_of_pbuffer(c, (const struct pbuffer_image*)value);
+  if (name == 0x3e7) return texture_of_window(c, (const uint32_t*)value);
+  if (name == 0x320) {  // a function, which is not signed
+    void* after;
+    memcpy(&after, value, sizeof after);
+#if __has_feature(ptrauth_calls)
+    if (after) after = ptrauth_sign_unauthenticated(ptrauth_strip(after, ptrauth_key_function_pointer), ptrauth_key_function_pointer, 0);
+#endif
+    c->after = (void (*)(uint32_t, uint32_t, uint32_t, const int*, bool))after;
+    return 0;
+  }
   if (name == 222) c->interval = *value;  // kCGLCPSwapInterval
   for (int i = 0; i < c->n; i++)
     if (c->parameters[i][0] == name) return c->parameters[i][1] = *value, 0;
@@ -475,6 +511,14 @@ OUT int gliSetInteger(struct gl* c, int name, const int* value) {
 OUT int gliGetInteger(struct gl* c, int name, int* value) {
   if (!native()) APPLE(int, gliGetInteger, (void*, int, int*), c, name, value);
   if (!c || !value) return kBadContext;
+  if (name == 502) {  // what glTexImage2D would take of a window's surface, by its number: AppKit asks before 0x3e7
+    IOSurfaceRef is = front((uint32_t)*value);
+    if (!is) return kBadDrawable;
+    picture_format(is, (GLenum*)&value[0], (GLenum*)&value[1]);
+    value[2] = (int)IOSurfaceGetWidth(is), value[3] = (int)IOSurfaceGetHeight(is);
+    CFRelease(is);
+    return 0;
+  }
   *value = name == 310 || name == 311 ? 1  // the GPU does vertices, and fragments
          : name == 314 ? c->drawable != 0  // kCGLCPHasDrawable
                        : 0;

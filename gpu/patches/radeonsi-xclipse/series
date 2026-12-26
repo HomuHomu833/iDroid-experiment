@@ -3,3 +3,4 @@ radeonsi-no-CP-DMA-for-prefetches-and-shader-uploads.patch
 winsys-amdgpu-map-GL2_BYPASS-buffers-uncached-on-Xcl.patch
 radeonsi-build-for-macOS-on-a-Linux-DRM-node.patch
 radeonsi-give-Xclipse-s-shaders-their-scratch-memory.patch
+winsys-amdgpu-keep-a-buffer-until-the-GPU-is-done.patch

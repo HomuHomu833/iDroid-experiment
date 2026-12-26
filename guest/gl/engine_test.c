@@ -20,7 +20,8 @@ static void check(const char* what, int ok) {
 enum {
   kBindTexture = 5, kClear = 10, kClearColor = 12, kDeleteTextures = 59, kFlush = 90, kGenTextures = 98, kGetError = 102,
   kGetString = 117, kReadPixels = 237, kScissor = 251, kEnable = 72, kDisable = 63, kBindFramebuffer = 672,
-  kGenFramebuffers = 674, kFramebufferTexture = 677, kTexParameter = 304,
+  kGenFramebuffers = 674, kFramebufferTexture = 677, kTexParameter = 304, kTexImage = 301, kDeleteObject = 591,
+  kCreateShader = 594, kCreateProgram = 597, kIsShader = 655, kIsProgram = 656,
 };
 enum { kReadFramebuffer = 0x8CA8, kFramebuffer = 0x8D40, kColor = 0x8CE0, kRectangle = 0x84F5, kCube = 0x8513,
        kFace = 0x8515, kBGRA = 0x80E1, kPacked = 0x8367, kRGBA8 = 0x8058 };
@@ -170,6 +171,38 @@ static void in_memory(void) {
   check("and it is let go", !attach(context, 0, NULL, 0, 0));
 }
 
+// Large pictures one after the other: the driver lets its copy of each go while the GPU still reads it.
+static void large(void) {
+  static uint32_t texel[1024 * 700];
+  unsigned texture[8];
+  int right = 0;
+  GL(kGenTextures, (V, int, unsigned*), 8, texture);
+  for (int k = 0; k < 8; k++) {
+    for (int i = 0; i < 1024 * 700; i++) texel[i] = 0xff000000u | (uint32_t)(i * 7 + k);
+    GL(kBindTexture, (V, unsigned, unsigned), 0x0DE1, texture[k]);
+    GL(kTexParameter, (V, unsigned, unsigned, int), 0x0DE1, 0x2801 /*TEXTURE_MIN_FILTER*/, 0x2600);
+    GL(kTexImage, (V, unsigned, int, int, int, int, int, unsigned, unsigned, const void*), 0x0DE1, 0, kRGBA8, 1024, 700, 0,
+       kBGRA, kPacked, texel);
+  }
+  for (int k = 0; k < 8; k++) {
+    const uint32_t* got = texels(0x0DE1, texture[k], 0, 1024, 700);
+    int same = 0;
+    for (int i = 0; i < 1024 * 700; i++) same += got[i] == (0xff000000u | (uint32_t)(i * 7 + k));
+    right += same == 1024 * 700;
+  }
+  check("eight large pictures arrive whole", right == 8);
+  GL(kDeleteTextures, (V, int, const unsigned*), 8, texture);
+}
+
+static void objects(void) {
+#define ASK(place, args, ...) ((unsigned (*) args)table[place])(context, ##__VA_ARGS__)
+  const unsigned shader = ASK(kCreateShader, (V, unsigned), 0x8B31 /*VERTEX_SHADER*/), program = ASK(kCreateProgram, (V));
+  check("a shader and a program", (ASK(kIsShader, (V, unsigned), shader) & 255) && (ASK(kIsProgram, (V, unsigned), program) & 255));
+  GL(kDeleteObject, (V, void*), (void*)(uintptr_t)shader);
+  GL(kDeleteObject, (V, void*), (void*)(uintptr_t)program);
+  check("one function deletes both", !(ASK(kIsShader, (V, unsigned), shader) & 255) && !(ASK(kIsProgram, (V, unsigned), program) & 255));
+}
+
 int main(int argc, char** argv) {
   void* engine = argc > 1 ? dlopen(argv[1], RTLD_NOW) : NULL;
   if (!engine) return printf("engine_test ENGINE: %s\n", argc > 1 ? dlerror() : "no engine named"), 1;
@@ -198,6 +231,8 @@ int main(int argc, char** argv) {
     of_a_surface(1280, 720);
     of_a_pbuffer();
     in_memory();
+    large();
+    objects();
     check("no error", ((unsigned (*)(void*))table[kGetError])(context) == 0);
     check("the context goes", destroy(context) == 0);
   }

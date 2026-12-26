@@ -109,7 +109,11 @@ struct texture {
   GLsizei width, height;
   uint32_t seed;  // the surface's, when the two were last alike
   bool drawn;     // into, since they were last alike
+  uint32_t window;  // the window's surface whose last frame it is, which is another picture each time, or 0
+  GLint internal;   // and the format it is given then
 };
+// The picture a window's surface shows, retained, by the surface's number. macOS's engine has it alone.
+static IOSurfaceRef (*g_front)(uint32_t window);
 static struct texture* g_textures;
 static os_unfair_lock g_textures_lock = OS_UNFAIR_LOCK_INIT;
 
@@ -143,6 +147,7 @@ static void forget_one(const void* group, GLuint name, bool buffer) {
 }
 
 static void forget(const void* group, GLuint name) { forget_one(group, name, false); }
+static void add_texture(struct texture* t);
 
 static GLint row(const struct texture* t) {
   const size_t size = IOSurfaceGetBytesPerElementOfPlane(t->surface, t->plane);
@@ -289,10 +294,55 @@ static int texture(struct gl* c, const uint32_t* v) {
     free(t);
     return kBadAttribute;
   }
+  add_texture(t);
+  return 0;
+}
+
+static void add_texture(struct texture* t) {
   os_unfair_lock_lock(&g_textures_lock);
   t->next = g_textures;
   __atomic_store_n(&g_textures, t, __ATOMIC_RELEASE);
   os_unfair_lock_unlock(&g_textures_lock);
+}
+
+// How glTexImage2D takes a window's picture.
+static void picture_format(IOSurfaceRef picture, GLenum* format, GLenum* type) {
+  const uint32_t of = IOSurfaceGetPixelFormat(picture);
+  *format = of == 'RGhA' ? GL_RGBA : GL_BGRA_EXT;
+  *type = of == 'RGhA' ? GL_HALF_FLOAT : of == 'l10r' ? 0x8368 /*2_10_10_10_REV*/ : 0x8367 /*8_8_8_8_REV*/;
+}
+
+// The picture that the texture's window shows now, into the texture.
+static bool follow(struct gl* c, struct texture* t) {
+  IOSurfaceRef now = g_front(t->window);
+  if (!now) return false;
+  IOSurfaceRef before = t->surface;
+  const GLsizei width = (GLsizei)IOSurfaceGetWidth(now), height = (GLsizei)IOSurfaceGetHeight(now);
+  const bool same = before && t->width == width && t->height == height;
+  t->surface = now, t->width = width, t->height = height;
+  picture_format(now, &t->format, &t->type);
+  const bool taken = take(c, t, same ? 0 : t->internal);
+  if (before) CFRelease(before);
+  return taken;
+}
+
+// A texture of a window's own surface: its number, then the target, the format and the size. AppKit copies a
+// frame by it to the window's layer (NSCGLSurface).
+__attribute__((unused)) static int texture_of_window(struct gl* c, const uint32_t* v) {
+  GLint name = 0;
+  const GLenum binding = v[1] == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D : v[1] == 0x84F5 /*RECTANGLE*/ ? 0x84F6 : 0;
+  use(c);
+  if (binding) REAL(void, glGetIntegerv, (GLenum, GLint*), binding, &name);
+  struct texture* t = name && g_front ? calloc(1, sizeof *t) : NULL;
+  if (!t) return kBadAttribute;
+  *t = (struct texture){.group = c->group, .name = (GLuint)name, .target = v[1], .window = v[0], .internal = (GLint)v[2]};
+  forget_one(c->group, t->name, false);
+  if (!follow(c, t)) {
+    if (t->surface) CFRelease(t->surface);
+    free(t);
+    return kBadAttribute;
+  }
+  add_texture(t);
   return 0;
 }
 
@@ -301,7 +351,8 @@ static int texture(struct gl* c, const uint32_t* v) {
 static void bind_texture(struct gl* c, GLenum target, GLuint name) {
   struct texture* t = texture_of(c, name);
   // Who else draws into the surface may leave no word of it: only what this program draws is known.
-  if (t && !t->drawn && (!t->framebuffer || t->seed != IOSurfaceGetSeed(t->surface))) take(c, t, 0);
+  if (t && t->window) follow(c, t);
+  else if (t && !t->drawn && (!t->framebuffer || t->seed != IOSurfaceGetSeed(t->surface))) take(c, t, 0);
   use(c);
   REAL(void, glBindTexture, (GLenum, GLuint), target, name);
 }
@@ -310,6 +361,13 @@ static void delete_textures(struct gl* c, GLsizei n, const GLuint* names) {
     if (names[i]) forget(c->group, names[i]);
   use(c);
   REAL(void, glDeleteTextures, (GLsizei, const GLuint*), n, names);
+}
+// The table has one place for glDeleteShader, glDeleteProgram and glDeleteObjectARB, whose name is a pointer.
+static void delete_object(struct gl* c, uintptr_t object) {
+  const GLuint name = (GLuint)object;
+  use(c);
+  if (REAL(GLboolean, glIsProgram, (GLuint), name)) REAL(void, glDeleteProgram, (GLuint), name);
+  else REAL(void, glDeleteShader, (GLuint), name);
 }
 static void bind_framebuffer(struct gl* c, GLenum target, GLuint name) {
   use(c);

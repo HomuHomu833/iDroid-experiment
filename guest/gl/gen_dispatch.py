@@ -33,7 +33,8 @@ OWN = {"glTexImage2D": "image", "glBindTexture": "bind_texture", "glDeleteTextur
        "glFramebufferRenderbuffer": "framebuffer_renderbuffer", "glFramebufferRenderbufferEXT": "framebuffer_renderbuffer",
        "glDeleteRenderbuffers": "delete_renderbuffers", "glDeleteRenderbuffersEXT": "delete_renderbuffers",
        "glRenderbufferStorage": "renderbuffer_storage", "glRenderbufferStorageEXT": "renderbuffer_storage",
-       "glFlush": "flush", "glFinish": "finish",
+       "glFlush": "flush", "glFinish": "finish", "glFlushRenderAPPLE": "flush", "glFinishRenderAPPLE": "finish",
+       "glDeleteShader": "delete_object", "glDeleteProgram": "delete_object", "glDeleteObjectARB": "delete_object",
        "glGetString": "string", "glGetStringi": "string_at", "glGetIntegerv": "integers"}
 OWN_ES = {"glResolveMultisampleFramebufferAPPLE": "resolve", "glCompressedTexImage2D": "compressed_image",
           "glCompressedTexSubImage2D": "compressed_part", "glTexStorage2D": "storage",

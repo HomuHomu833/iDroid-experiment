@@ -59,6 +59,15 @@ A shader with more values than registers keeps the rest in scratch memory, which
 registers radeonsi did not write on these chips: such a shader was wrong and reset the GPU until
 `radeonsi-give-Xclipse-s-shaders-their-scratch-memory.patch`.
 
+A buffer the program lets go stays mapped until the GPU is done with it
+(`winsys-amdgpu-keep-a-buffer-until-the-GPU-is-done.patch`): Mesa keeps such buffers in a cache sized by the
+video memory, of which these chips report none, and their kernel unmaps at once. Pictures of more than 1 MB
+came out empty.
+
+AppKit's OpenGL windows (`NSOpenGLView`, SDL) show no surface of the engine's: after each frame AppKit has
+the engine call it (parameter 0x320), and with a context of its own copies the window's surface, a texture
+by parameter 0x3e7, to its layer. The engine gives it the picture shown last.
+
 Checked on a Galaxy S25 FE without macOS booted, Mesa 27.0-devel: scratch memory in fragment, vertex and
 compute shaders, depth, blending, 4x MSAA, mipmaps, 40 uploads between frames and 2000 draws of new
 buffers, each pixel compared; textures of IOSurfaces of three sizes, legacy and core. In a booted macOS:

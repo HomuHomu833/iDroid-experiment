@@ -40,8 +40,9 @@ static void* apple(const char* name) {
     return f ? f(__VA_ARGS__) : (ret)kBadAttribute;      \
   } while (0)
 
-// Surfaces whose memory is the GPU's too (surface.h), kept for the next frame: a window has two or three.
-enum { kPins = 4 };
+// Surfaces whose memory is the GPU's too (surface.h), kept for the next frame: a window has two or three, and its
+// layer as many.
+enum { kPins = 8 };
 struct pins {
   struct pin { IOSurfaceRef surface; GLuint buffer; uintptr_t start; } of[kPins];
   int next;
@@ -78,6 +79,7 @@ struct gl;
 static void use(struct gl* c);
 static void bind_texture(struct gl* c, GLenum target, GLuint name);
 static void delete_textures(struct gl* c, GLsizei n, const GLuint* names);
+static void delete_object(struct gl* c, uintptr_t object);
 static void bind_framebuffer(struct gl* c, GLenum target, GLuint name);
 static void framebuffer_texture(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name, GLint level);
 static void framebuffer_renderbuffer(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name);
