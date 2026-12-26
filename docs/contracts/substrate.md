@@ -84,8 +84,9 @@ Clauses are numbered so that tests and pull requests can cite them.
 ### Files, sockets, events
 
 - **S18. A POSIX file system for the root and the Data volume**, with hard links,
-  symbolic links, extended attributes, and `renameat2`. Case sensitivity is the
-  substrate's; `--casefold-volume` asks for a case-insensitive Data volume.
+  symbolic links, extended attributes, and `renameat2`. The substrate may
+  tell one case from another: for macOS `ikernel` looks a missing name up in the other spellings
+  itself (`kernel/fold_names.h`); `--casefold-volume` gives one that does not a volume of its own.
 - **S19. Unix sockets with `SCM_RIGHTS` and `SO_PEERCRED`**, including `SOCK_SEQPACKET`.
   Mach fileports and the host links depend on them.
 - **S20. `epoll` and `eventfd`**, on which `kqueue` is built, and `inotify`.

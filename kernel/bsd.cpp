@@ -963,6 +963,7 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
   uint32_t want = static_cast<uint32_t>(mode) & 07777;
   bool narrow = (lflags & O_CREAT) && (want & 0600) != 0600;
   bool creating = (lflags & O_CREAT) && access(host_path, F_OK) != 0;
+  if (creating && !path::may_make(host_path)) return Sys::fail(d::EILSEQ_);
   bool raw;
   uint32_t rdev;
   char image[path::kMax];

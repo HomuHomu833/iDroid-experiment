@@ -1160,7 +1160,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
           // Leave the firmlinked Mac system/data tree on path-based bookmarks.
           const bool path_from_id = !d::g_macos_ssv || !strcmp(mnt.on, kMacPreboot);
           // VOL_CAP_FMT_CASE_SENSITIVE (Darwin sys/attr.h). Preserve case either way.
-          const uint32_t sensitive = folds_names(host_path, fd, st) ? 0u : 0x100u;
+          const uint32_t sensitive = path::folds() ? 0u : 0x100u;
           const uint32_t fmt_caps = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | sensitive | 0x200 | 0x400 | 0x800 |
                                     0x2000 | (path_from_id ? 0x4000u : 0u) | 0x10000 | 0x20000 |
                                     // VOL_CAP_FMT_CLONE_MAPPING (Darwin <sys/attr.h>)
@@ -3714,6 +3714,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
       if (taken(hp)) { *out = Sys::fail(d::EEXIST_); return true; }
       if (sandbox::host_path_denied(hp, true, "file-write-create")) { *out = Sys::fail(d::EPERM_); return true; }
+      if (!path::may_make(hp)) { *out = Sys::fail(d::EILSEQ_); return true; }
       VolumePlaces places(hp);  // checked and made with no attach placing a volume between
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       uint32_t want = static_cast<uint32_t>(a[isat ? 2 : n == B_mkdir_extended ? 3 : 1]) & 07777;
@@ -3749,6 +3750,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EPERM_);
         return true;
       }
+      if (!path::may_make(hp2)) { *out = Sys::fail(d::EILSEQ_); return true; }
       VolumePlaces places(hp2);
       if (d::is_read_only_host_path(hp2)) { *out = Sys::fail(d::EROFS_); return true; }
       struct stat st;
@@ -3815,11 +3817,17 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (fl & ~0x37u) { *out = Sys::fail(d::EINVAL_); return true; }
       if ((e = at_name(fd1, a[isat ? 1 : 0], hp, no_links)) ||
           (e = at_name(fd2, a[isat ? 3 : 1], hp2, no_links))) { *out = Sys::fail(e); return true; }
+      // A file is renamed to another case of its own name. One that is replaced keeps the case it has, as APFS does.
+      if (path::spelled()[0] && !strcmp(hp, hp2)) {
+        char* name = strrchr(hp2, '/') + 1;
+        snprintf(name, hp2 + sizeof hp2 - name, "%s", path::spelled());
+      }
       if (sandbox::host_path_denied(hp, true, "file-write-unlink") ||
           sandbox::host_path_denied(hp2, true, "file-write-create")) {
         *out = Sys::fail(d::EPERM_);
         return true;
       }
+      if (!path::may_make(hp2)) { *out = Sys::fail(d::EILSEQ_); return true; }
       VolumePlaces places(hp, hp2);  // the destination's entry made; with RENAME_SWAP the source's too
       if (d::is_read_only_host_path(hp) || d::is_read_only_host_path(hp2)) { *out = Sys::fail(d::EROFS_); return true; }
       if ((e = d::app_bundle_denies_rename(hp, hp2, proc::cred().euid, proc::cred().egid))) { *out = Sys::fail(e); return true; }
@@ -3841,6 +3849,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       int64_t fd = n == B_symlink ? d::AT_FDCWD_ : static_cast<int64_t>(a[1]);
       if ((e = copy_in_path(target, gpath)) || (e = at(fd, lp, false, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true, "file-write-create")) { *out = Sys::fail(d::EPERM_); return true; }
+      if (!path::may_make(hp)) { *out = Sys::fail(d::EILSEQ_); return true; }
       VolumePlaces places(hp);
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       *out = host(symlink(gpath, hp));
@@ -3871,6 +3880,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EPERM_);
         return true;
       }
+      if (!path::may_make(hp2)) { *out = Sys::fail(d::EILSEQ_); return true; }
       VolumePlaces places(hp2);
       if (d::is_read_only_host_path(hp2)) { *out = Sys::fail(d::EROFS_); return true; }
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EXDEV_); return true; }
@@ -4518,6 +4528,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       if (taken(hp)) { *out = Sys::fail(d::EEXIST_); return true; }
       if (sandbox::host_path_denied(hp, true, "file-write-create")) { *out = Sys::fail(d::EPERM_); return true; }
+      if (!path::may_make(hp)) { *out = Sys::fail(d::EILSEQ_); return true; }
       VolumePlaces places(hp);
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       *out = host(mkfifo(hp, mode & 07777));
@@ -4562,7 +4573,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         return true;
       }
       // Darwin unistd.h selector order. APFS values observed with pathconf
-      // on macOS. _PC_CASE_SENSITIVE (11) depends on the host directory.
+      // on macOS. _PC_CASE_SENSITIVE (11) is 0 on a Mac's volume.
       static constexpr int limits[] = {
           -1, 32767, -1, -1, 255, 1024, 512, 200112, 200112, -1,  // through _PC_VDISABLE
           255, 1, 1, 1, 0, 1, 1, 1, 56, 0,  // _PC_NAME_CHARS_MAX through _PC_PRIO_IO
@@ -4574,8 +4585,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           (n == B_fpathconf && name != 6 &&
            (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && is_anonymous_pipe(static_cast<int>(a[0]))))))
         *out = Sys::fail(d::EINVAL_);
-      else if (name == 11 && folds_names(n == B_pathconf ? hp : nullptr,
-                                          n == B_fpathconf ? static_cast<int>(a[0]) : -1, st))
+      else if (name == 11 && path::folds())
         *out = Sys::ok(0);
       else
         *out = Sys::ok(static_cast<uint64_t>(limits[name]));

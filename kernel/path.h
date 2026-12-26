@@ -102,6 +102,18 @@ inline bool has_nofollow_prefix(const char* guest) {
   return guest && strncmp(guest, "/.nofollow/", 11) == 0;
 }
 
+// Whether a name is found by another case and another way to write its accents: a Mac's volume, not iOS's.
+// What resolve gives has the spelling that is there.
+bool folds();
+// Whether a file may be made by this host path: a Mac's volume takes no name that is not UTF-8 (EILSEQ).
+bool may_make(const char* host);
+// The last name as the caller spelled it, where the last resolve on this thread that does not follow it found
+// it in another spelling; else empty.
+const char* spelled();
+// Shared memory, zeroed, of this size: what directories have no name for, for all processes.
+size_t fold_cache_size();
+void init_fold_cache(void* zeroed);
+
 // A program that carries MoltenVK (Vulkan on Metal) finds this file, a guest path, where it opens its
 // own copy: Vulkan on a driver of the guest's (--moltenvk; guest/vulkan). Empty for its own.
 void set_moltenvk(const char* guest);

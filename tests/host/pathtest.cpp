@@ -1252,6 +1252,61 @@ int main() {
     at("/A.app", p), rmdir(p);
   }
 
+  // A Mac's volume finds a name by another case and by its accents apart, and gives it as it is there.
+  {
+    auto say = [&](const char* what, bool ok) {
+      printf("%s %s\n", ok ? "ok" : "FAIL", what);
+      failures += !ok;
+    };
+    auto to = [&](const char* guest, bool follow = true) {
+      char host[path::kMax], out[path::kMax] = "";
+      const int e = path::resolve(guest, follow, host, out);
+      return !e && !strcmp(host + strlen(root), out) ? std::string(out) : "error " + std::to_string(e);
+    };
+    auto make = [&](const char* guest) {
+      at(guest, p);
+      if (const int fd = open(p, O_WRONLY | O_CREAT, 0644); fd >= 0) close(fd);
+    };
+    at("/Case", p), mkdir(p, 0755);
+    at("/Case/Sub", p), mkdir(p, 0755);
+    make("/Case/Sub/Caf\xc3\xa9");
+    say("iOS's volume does not", to("/CASE/sub") == "/CASE/sub" && !path::folds());
+    const bool was = darwin::g_macos_ssv;
+    darwin::g_macos_ssv = true;
+    std::vector<char> shared(path::fold_cache_size() + 64);
+    for (const bool kept : {false, true}) {
+      if (kept) path::init_fold_cache(reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(shared.data()) + 63) & ~uintptr_t{63}));
+      say("the spelling that is there", to("/CASE/sUB/CAFE\xcc\x81") == "/Case/Sub/Caf\xc3\xa9");
+      say("the same without following", to("/case/SUB/caf\xc3\x89", false) == "/Case/Sub/Caf\xc3\xa9" &&
+                                             !strcmp(path::spelled(), "caf\xc3\x89"));
+      say("an exact name is not another spelling", to("/Case/Sub", false) == "/Case/Sub" && !path::spelled()[0]);
+      say("a new name in it stays as it is given", to("/case/sub/New") == "/Case/Sub/New");
+      usleep(80000);  // a directory just changed is not kept
+      say("a name that is not there", to("/case/sub/none") == "/Case/Sub/none" && to("/case/sub/none") == "/Case/Sub/none");
+      make("/Case/Sub/None");
+      say("one made since is found", to("/case/sub/none") == "/Case/Sub/None");
+      make("/Case/Sub/none");
+      say("of two the one asked for", to("/case/sub/none") == "/Case/Sub/none" && to("/case/sub/None") == "/Case/Sub/None");
+      for (const char* n : {"/Case/Sub/None", "/Case/Sub/none"}) at(n, p), unlink(p);
+    }
+    // More names than one part of the filter has room for.
+    for (int i = 0; i < 1300; ++i) make(("/Case/Sub/File" + std::to_string(i)).c_str());
+    usleep(80000);
+    int found = 0, wrong = 0;
+    for (int i = 0; i < 1300; ++i) {
+      const std::string n = std::to_string(i);
+      wrong += to(("/case/sub/nofile" + n).c_str()) != "/Case/Sub/nofile" + n;
+      found += to(("/case/sub/fILE" + n).c_str()) == "/Case/Sub/File" + n;
+    }
+    say("every name of a large directory", found == 1300 && !wrong);
+    for (int i = 0; i < 1300; ++i) at(("/Case/Sub/File" + std::to_string(i)).c_str(), p), unlink(p);
+    say("a name that is not UTF-8 cannot be made", !path::may_make("/a/b\xff") && path::may_make("/a/caf\xc3\xa9"));
+    path::init_fold_cache(nullptr);
+    darwin::g_macos_ssv = was;
+    for (const char* n : {"/Case/Sub/Caf\xc3\xa9"}) at(n, p), unlink(p);
+    for (const char* n : {"/Case/Sub", "/Case"}) at(n, p), rmdir(p);
+  }
+
   // Clean up.
   at("/dir/file", p); unlink(p);
   at("/dir/sub", p); rmdir(p);

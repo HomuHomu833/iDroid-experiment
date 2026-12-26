@@ -9,6 +9,7 @@
 #include <optional>
 #include <dirent.h>
 #include <fcntl.h>
+#include <memory>
 #if __has_include(<linux/openat2.h>)
 #include <linux/openat2.h>
 #endif
@@ -27,6 +28,7 @@
 #include <unistd.h>
 
 #include "darwin.h"
+#include "fold_names.h"
 #include "log.h"
 #include "macho.h"
 #include "open_guard.h"
@@ -161,7 +163,146 @@ void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint32_t gen, ui
   slot.busy.clear(std::memory_order_release);
 }
 
+// ---- names in another case -----------------------------------------------------------------------
+
+// A Mac's volume finds "name" where there is "Name" (fold_names.h). The host's does not, so a name that is
+// not there as it is spelled is looked for among those that are. Most lookups that fail are for names that
+// are there in no spelling: a filter of what each directory has, kept for as long as the directory stays the
+// same, answers those without reading it.
+// shortcut: two spellings made at the same instant by two threads both stay; hold the directory if seen.
+struct alignas(64) FoldSlot {
+  std::atomic_flag busy;
+  uint32_t part, parts;  // a directory of many names has a slot for each part of them, by their hash
+  uint64_t dev, ino;
+  int64_t changed;  // the directory's ctime, which no program can set back
+  uint64_t bits[64];
+};
+constexpr size_t kFoldSlots = 4096, kFoldNames = 512;  // eight bits a name: one in thirty is read for nothing
+FoldSlot* g_fold_slots = nullptr;
+thread_local char t_spelled[256];
+
+int64_t changed_at(const struct stat& st) { return st.st_ctim.tv_sec * 1000000000ll + st.st_ctim.tv_nsec; }
+
+// Calls f with the slot of a part of a directory, or gives false where another is at it.
+template <typename F>
+bool with_slot(const struct stat& dir, uint32_t part, F f) {
+  const uint64_t key[] = {dir.st_dev, dir.st_ino, part};
+  FoldSlot& s = g_fold_slots[fnv1a(reinterpret_cast<const char*>(key), sizeof key) & (kFoldSlots - 1)];
+  if (s.busy.test_and_set(std::memory_order_acquire)) return false;
+  f(s);
+  s.busy.clear(std::memory_order_release);
+  return true;
+}
+bool slot_is(const FoldSlot& s, const struct stat& dir, uint32_t part) {
+  return s.parts && s.part == part && s.dev == dir.st_dev && s.ino == dir.st_ino && s.changed == changed_at(dir);
+}
+template <typename F>
+bool each_bit(uint64_t h, F f) {
+  for (int i = 0; i < 3; ++i, h >>= 12)
+    if (!f((h >> 6) & 63, uint64_t{1} << (h & 63))) return false;
+  return true;
+}
+
+// Whether a directory may have a name of this hash: false only where it is known to have none.
+bool may_have(const struct stat& dir, uint64_t h) {
+  if (!g_fold_slots) return true;
+  uint32_t parts = 0;
+  bool may = true;
+  auto look = [&](uint32_t part) {
+    return with_slot(dir, part, [&](const FoldSlot& s) {
+      if (!slot_is(s, dir, part)) return;
+      parts = s.parts;
+      if (h % parts == part) may = each_bit(h >> 24, [&](size_t w, uint64_t b) { return (s.bits[w] & b) != 0; });
+    });
+  };
+  if (!look(0) || !parts) return true;
+  const uint32_t part = h % parts;
+  return part ? (!look(part) || may) : may;
+}
+
+void keep_names(const struct stat& dir, const std::vector<uint64_t>& hashes) {
+  // A change in the same tick as this reading would leave the directory's time as it is.
+  timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  if (!g_fold_slots || now.tv_sec * 1000000000ll + now.tv_nsec - changed_at(dir) < 50'000'000) return;
+  const uint32_t parts = static_cast<uint32_t>(hashes.size() / kFoldNames + 1);
+  if (parts > 64) return;
+  for (uint32_t part = 0; part < parts; ++part)
+    with_slot(dir, part, [&](FoldSlot& s) {
+      s.part = part, s.parts = parts, s.dev = dir.st_dev, s.ino = dir.st_ino, s.changed = changed_at(dir);
+      memset(s.bits, 0, sizeof s.bits);
+      for (const uint64_t h : hashes)
+        if (h % parts == part) each_bit(h >> 24, [&](size_t w, uint64_t b) { return s.bits[w] |= b, true; });
+    });
+}
+
+// The host path of a name that is not there: true with the name put as the directory spells it, if it has it.
+bool as_there(char* host) {
+  char* const name = strrchr(host, '/') + 1;
+  const size_t asked = strlen(name);
+  uint32_t want[fold::kMaxKey], other[fold::kMaxKey];
+  size_t n, m;
+  if (!asked || asked > 765 || !fold::key(name, want, &n)) return false;
+  const uint64_t h = fold::hash(want, n);
+  const std::string dir(host, static_cast<size_t>(name - host));
+  struct stat before, after;
+  if (stat(dir.c_str(), &before) || !may_have(before, h)) return false;
+
+  // A child forked meanwhile must not get the descriptor; a caller may hold a lock that fork takes after
+  // this one, so it is not waited for without end.
+  std::unique_lock guard(trap::g_open_lock, std::defer_lock);
+  for (int i = 0; i < 200 && !guard.try_lock(); ++i) usleep(5);
+  const int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  struct Entry { uint64_t ino; int64_t off; uint16_t size; uint8_t type; char name[]; };  // linux_dirent64
+  constexpr size_t kBuffer = 32768;
+  auto buffer = std::make_unique<char[]>(kBuffer);
+  std::vector<uint64_t> hashes;
+  char found[256] = "";
+  long got = 0;
+  while (!found[0] && (got = syscall(SYS_getdents64, fd, buffer.get(), kBuffer)) > 0) {
+    for (long at = 0; at < got;) {
+      const auto* e = reinterpret_cast<const Entry*>(buffer.get() + at);
+      at += e->size;
+      if (!fold::key(e->name, other, &m)) continue;
+      const uint64_t eh = fold::hash(other, m);
+      hashes.push_back(eh);
+      if (eh != h || m != n || memcmp(other, want, n * sizeof *want)) continue;
+      snprintf(found, sizeof found, "%s", e->name);
+      break;
+    }
+  }
+  if (!found[0] && !got && !fstat(fd, &after) && changed_at(after) == changed_at(before)) keep_names(before, hashes);
+  close(fd);
+  if (!found[0] || static_cast<size_t>(name - host) + strlen(found) >= kMax) return false;
+  strcpy(name, found);
+  return true;
+}
+
+// The same for the last name of a guest path, whose host path is `host`.
+bool as_there(char* out, size_t* len, char* host) {
+  if (!folds() || !strncmp(out, "/dev/", 5) || !as_there(host)) return false;
+  *len = strlen(host) - g_root_len;
+  memcpy(out, host + g_root_len, *len + 1);
+  return true;
+}
+
 }  // namespace
+
+bool folds() { return darwin::g_macos_ssv; }
+
+bool may_make(const char* host) {
+  uint32_t key[fold::kMaxKey];
+  size_t n;
+  const char* name = strrchr(host, '/');
+  return !folds() || !name || strlen(name) > 765 || fold::key(name + 1, key, &n);
+}
+
+const char* spelled() { return t_spelled; }
+
+size_t fold_cache_size() { return sizeof(FoldSlot) * kFoldSlots; }
+
+void init_fold_cache(void* zeroed) { g_fold_slots = static_cast<FoldSlot*>(zeroed); }
 
 void set_root(const char* r_in) {
   // Absolute: host paths read back from /proc/self/fd are matched against it.
@@ -414,6 +555,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
                         const char* base, bool no_link_anywhere,
                         struct stat* st_out, bool* have_st) {
   if (have_st) *have_st = false;
+  t_spelled[0] = 0;
   if (!guest) return darwin::EFAULT_;
   // pending: the rest of the path still to walk; out: the resolved guest prefix.
   char pending[kMax], out[kMax], link[kMax], tmp[kMax];
@@ -474,9 +616,14 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     size_t saved = olen;
     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
     pos = end;
-    if (last && !follow_last) break;
+    if (last && !follow_last) {
+      struct stat st;
+      if (folds() && to_host(out, tmp) && lstat(tmp, &st) && errno == ENOENT && as_there(out, &olen, tmp))
+        snprintf(t_spelled, sizeof t_spelled, "%.*s", static_cast<int>(n), pending + end - n);
+      break;
+    }
     // A lookup that may pass through no link is left to the walk below, which answers it.
-    const bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
+    bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
     uint64_t ch = 0;
     uint32_t cgen = 0;
     ssize_t ln = 0;
@@ -497,7 +644,14 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     }
     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
     struct stat st;
-    if (lstat(tmp, &st) != 0) {
+    int missing;
+    missing = lstat(tmp, &st) ? errno : 0;
+    if (missing == ENOENT && as_there(out, &olen, tmp)) {
+      cacheable = false;  // kept by the spelling that is there
+      missing = lstat(tmp, &st) ? errno : 0;
+    }
+    errno = missing;
+    if (missing) {
       // Once an intermediate component does not exist (ENOENT), none of its
       // descendants can be symlinks. Append the remaining normalized components
       // without issuing redundant lstat() calls unless "." or ".." appears,
