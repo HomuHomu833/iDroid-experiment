@@ -601,8 +601,15 @@ namespace {
 // with `target_prot` in one atomic mremap step so concurrent threads executing in the same
 // 16 KiB page never fault and Android SELinux FILE__EXECMOD denials on dirtied app_data_file
 // pages are avoided. Never used on MAP_SHARED mappings so shared alias coherence is preserved.
+// Memory for code to be written to and then put in a page's place. It is executable from the start: Linux joins a
+// new mapping with one beside it that is alike, and where that is the stack this thread is on, Android refuses to
+// make any of it executable later (SELinux, EXECSTACK).
+void* map_code_copy(uint64_t len) {
+  return mmap(nullptr, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+}
+
 bool promote_private_exec_anon(void* at, uint64_t addr, uint64_t len, int target_prot) {
-  void* copy = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* copy = map_code_copy(len);
   if (copy == MAP_FAILED) return false;
   memcpy(copy, at, len);
   if (mprotect(copy, len, target_prot) != 0 ||
@@ -672,17 +679,23 @@ int protect(uint64_t a, uint64_t size, int prot) {
   if (mprotect(at, len, prot) == 0) return 0;
   // Recover from Android SELinux EACCES (FILE__EXECMOD) when restoring PROT_EXEC on a dirtied
   // private file-backed mapping. Query /proc/self/maps lazily only on actual EACCES failure.
-  if (errno == EACCES && (prot & PROT_EXEC) && len <= (16ull << 20) &&
-      memobj::region(addr, &cur_reg) && cur_reg.lo <= addr && addr + len <= cur_reg.hi &&
-      !cur_reg.shared) {
-    if (cur_reg.prot & PROT_READ) {
-      if (promote_private_exec_anon(at, addr, len, prot)) return 0;
-    } else if (mprotect(at, len, PROT_READ) == 0) {
-      if (promote_private_exec_anon(at, addr, len, prot)) return 0;
-      mprotect(at, len, cur_reg.prot);
+  // The range may be several mappings, as where write_code replaced a page in the middle of a file's.
+  if (errno != EACCES || !(prot & PROT_EXEC) || len > (16ull << 20)) return 2;  // KERN_PROTECTION_FAILURE
+  memobj::bump_maps_gen();  // the mappings before the refused one have changed
+  for (uint64_t lo = addr, hi; lo < addr + len; lo = hi) {
+    if (!memobj::region(lo, &cur_reg) || cur_reg.lo > lo) return 2;
+    hi = std::min(cur_reg.hi, addr + len);
+    void* const piece = reinterpret_cast<void*>(lo);
+    if (mprotect(piece, hi - lo, prot) == 0) continue;
+    if (errno != EACCES || cur_reg.shared) return 2;
+    const bool readable = cur_reg.prot & PROT_READ;
+    if (!readable && mprotect(piece, hi - lo, PROT_READ) != 0) return 2;
+    if (!promote_private_exec_anon(piece, lo, hi - lo, prot)) {
+      if (!readable) mprotect(piece, hi - lo, cur_reg.prot);
+      return 2;
     }
   }
-  return 2;  // KERN_PROTECTION_FAILURE
+  return 0;
 }
 
 int deallocate(uint64_t a, uint64_t size) {
@@ -703,7 +716,7 @@ bool write_code(uint64_t addr, const void* bytes, size_t n, bool cache_kept) {
     memcpy(reinterpret_cast<void*>(addr), bytes, n);
     mprotect(at, len, PROT_READ | PROT_EXEC);
   } else {
-    void* copy = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* copy = map_code_copy(len);
     if (copy == MAP_FAILED) return false;
     memcpy(copy, at, len);
     memcpy(static_cast<char*>(copy) + (addr - page), bytes, n);

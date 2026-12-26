@@ -68,11 +68,9 @@ static void turn(const struct mach_header* image, intptr_t moved) {
   const uint64_t from = slide + text->vmaddr;
   struct island* islands = near(from + text->vmsize);
   if (!islands) return;
+  uint32_t* functions[kIslands];
+  uint64_t first = ~0ull, last = 0;
   int n = 0;
-  if (mach_vm_protect(mach_task_self(), from, text->vmsize, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) {
-    fprintf(stderr, "iDroid: the MoltenVK in this program cannot be turned to the phone's GPU\n");
-    return;
-  }
   for (uint32_t i = 0; i < symbols->nsyms && n < kIslands; i++) {
     if ((list[i].n_type & (N_STAB | N_TYPE)) != N_SECT || list[i].n_un.n_strx >= symbols->strsize) continue;
     const char* name = names + list[i].n_un.n_strx;
@@ -81,13 +79,26 @@ static void turn(const struct mach_header* image, intptr_t moved) {
     void* to = dlsym(own, name + 1);
     if (!to || function < from || function >= from + text->vmsize) continue;
     islands[n] = (struct island){0x58000050, 0xd61f0200, (uint64_t)to};
-    const int64_t away = (int64_t)((uint64_t)&islands[n] - function);
-    *(uint32_t*)function = 0x14000000 | ((uint32_t)(away >> 2) & 0x3ffffff);
-    n++;
+    functions[n++] = (uint32_t*)function;
+    if (function < first) first = function;
+    if (function > last) last = function;
   }
-  mach_vm_protect(mach_task_self(), from, text->vmsize, false, VM_PROT_READ | VM_PROT_EXECUTE);
-  mach_vm_protect(mach_task_self(), (mach_vm_address_t)islands, kPage, false, VM_PROT_READ | VM_PROT_EXECUTE);
-  sys_icache_invalidate((void*)from, text->vmsize);
+  if (!n) return;
+  // The pages they are on and no more: a page written to is a copy, and the rest may be tens of megabytes.
+  first &= ~(uint64_t)(kPage - 1);
+  const uint64_t size = (last & ~(uint64_t)(kPage - 1)) + kPage - first;
+  if (mach_vm_protect(mach_task_self(), (mach_vm_address_t)islands, kPage, false, VM_PROT_READ | VM_PROT_EXECUTE) ||
+      mach_vm_protect(mach_task_self(), first, size, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) {
+    fprintf(stderr, "iDroid: the MoltenVK in this program cannot be turned to the phone's GPU\n");
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    const int64_t away = (int64_t)&islands[i] - (int64_t)functions[i];
+    *functions[i] = 0x14000000 | ((uint32_t)(away >> 2) & 0x3ffffff);
+  }
+  if (mach_vm_protect(mach_task_self(), first, size, false, VM_PROT_READ | VM_PROT_EXECUTE))
+    fprintf(stderr, "iDroid: this program's own Vulkan functions cannot be made to run again\n");
+  sys_icache_invalidate((void*)first, size);
   sys_icache_invalidate(islands, kPage);
 }
 
