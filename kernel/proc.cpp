@@ -765,7 +765,7 @@ int guest_env(const char* gpath, const char** out) {
     if (path::resolve("/usr/libexec/idroid-sensors.dylib", true, host) == 0 && access(host, R_OK) == 0)
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib";
   }
-  // MoltenVK in the program's own file: the library that stands for it goes in too, beside another's.
+  // MoltenVK in the program's own file or library: the library that stands for it goes in too, beside another's.
   if (path::has_moltenvk(gpath)) {
     static std::string insert;
     int at = 0;

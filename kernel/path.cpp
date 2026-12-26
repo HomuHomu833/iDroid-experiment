@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <mutex>
 #include <optional>
+#include <dirent.h>
 #include <fcntl.h>
 #if __has_include(<linux/openat2.h>)
 #include <linux/openat2.h>
@@ -328,10 +329,8 @@ void set_program(const char* guest) {
     snprintf(g_program_dir, sizeof g_program_dir, "%.*s", static_cast<int>(end), guest);
 }
 
-bool has_moltenvk(const char* program) {
-  if (!g_moltenvk[0] || !program || std::string_view(program).starts_with("/System/") || !own_dir(program)) return false;
-  char host[kMax];
-  if (resolve(program, true, host)) return false;
+// Whether a file (its host path) names a function that only MoltenVK has.
+static bool names_moltenvk(const char* host) {
   const int fd = open(host, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
   bool found = false;
@@ -373,6 +372,36 @@ bool has_moltenvk(const char* program) {
   }
   close(fd);
   return found;
+}
+
+// Whether a library in this directory (a host path) does, or a framework's.
+// shortcut: these directories and not those inside them; look deeper when an app keeps its libraries there.
+static bool library_names_moltenvk(const std::string& dir) {
+  DIR* d = opendir(dir.c_str());
+  if (!d) return false;
+  bool found = false;
+  while (const dirent* e = found ? nullptr : readdir(d)) {
+    const std::string_view name = e->d_name;
+    if (name == "libMoltenVK.dylib" || name == "MoltenVK.framework") continue;  // it opens the other in its place
+    if (name.ends_with(".framework"))
+      found = names_moltenvk((dir + "/" + e->d_name + "/" + std::string(name.substr(0, name.size() - 10))).c_str());
+    else if (name.ends_with(".dylib") || name.ends_with(".ndll") || name.ends_with(".so"))
+      found = names_moltenvk((dir + "/" + e->d_name).c_str());
+  }
+  closedir(d);
+  return found;
+}
+
+bool has_moltenvk(const char* program) {
+  if (!g_moltenvk[0] || !program || std::string_view(program).starts_with("/System/") || !own_dir(program)) return false;
+  char host[kMax];
+  if (resolve(program, true, host)) return false;
+  if (names_moltenvk(host)) return true;
+  // The libraries of an app's program: beside it, and in Frameworks, which iOS's app has beside it too.
+  const std::string dir(host, strrchr(host, '/') - host);
+  const bool mac = dir.ends_with(".app/Contents/MacOS");
+  return (mac || dir.ends_with(".app")) &&
+         (library_names_moltenvk(dir) || library_names_moltenvk(dir + (mac ? "/../Frameworks" : "/Frameworks")));
 }
 
 static bool own_moltenvk(std::string_view guest) {

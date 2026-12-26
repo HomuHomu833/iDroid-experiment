@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A program with MoltenVK linked into its own file calls it there: there is no library of its own for
-// ikernel to give it another in place of. It gets this one beside it instead (DYLD_INSERT_LIBRARIES;
-// kernel/path.cpp, has_moltenvk), and before the program starts every function of Vulkan's that its file
-// names is made a jump to the one here.
+// A program with MoltenVK linked into its own file, or into a library of its own that has more in it, calls
+// it there: there is no MoltenVK's library for ikernel to give it another in place of. It gets this one
+// beside it instead (DYLD_INSERT_LIBRARIES; kernel/path.cpp, has_moltenvk), and in each file with MoltenVK
+// in it, before anything there runs, every function of Vulkan's that it names is made a jump to the one here.
 //
 // A jump is one instruction, as some of the functions are no longer than that. It goes to a page near the
 // program, which goes on to wherever this library is.
-// shortcut: the program's own file alone; look at its libraries too when one has MoltenVK linked in.
 #include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
 #include <mach-o/dyld.h>
@@ -37,13 +36,13 @@ static struct island* near(uint64_t text) {
   return NULL;
 }
 
-__attribute__((constructor)) static void turn(void) {
-  // The program is not the first image where libraries are put in beside it, as this one.
-  const struct mach_header_64* h = NULL;
-  uint32_t image = 0;
-  while (image < _dyld_image_count() && (h = (const void*)_dyld_get_image_header(image)) && h->filetype != MH_EXECUTE) image++;
-  if (!h || h->magic != MH_MAGIC_64 || h->filetype != MH_EXECUTE) return;
-  const uint64_t slide = (uint64_t)_dyld_get_image_vmaddr_slide(image);
+static Dl_info here;
+static void* own;
+
+static void turn(const struct mach_header* image, intptr_t moved) {
+  const struct mach_header_64* h = (const struct mach_header_64*)image;
+  if (h->magic != MH_MAGIC_64 || (h->flags & MH_DYLIB_IN_CACHE) || (const void*)h == here.dli_fbase) return;
+  const uint64_t slide = (uint64_t)moved;
   const struct symtab_command* symbols = NULL;
   const struct segment_command_64 *text = NULL, *link = NULL;
   const uint8_t* at = (const uint8_t*)(h + 1);
@@ -60,16 +59,14 @@ __attribute__((constructor)) static void turn(void) {
   const struct nlist_64* list = (const struct nlist_64*)(file + symbols->symoff);
   const char* names = (const char*)(file + symbols->stroff);
 
-  // MoltenVK's own function, which no loader has: without it the program's Vulkan is another's.
+  // MoltenVK's own function, which no loader has: without it the file's Vulkan is another's.
   bool molten = false;
   for (uint32_t i = 0; i < symbols->nsyms && !molten; i++)
     molten = (list[i].n_type & (N_STAB | N_TYPE)) == N_SECT && list[i].n_un.n_strx < symbols->strsize &&
              !strncmp(names + list[i].n_un.n_strx, "_vkGetMoltenVKConfiguration", 27);
-  Dl_info here;
-  if (!molten || !dladdr((void*)turn, &here)) return;
-  void* own = dlopen(here.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+  if (!molten) return;
   const uint64_t from = slide + text->vmaddr;
-  struct island* islands = own ? near(from + text->vmsize) : NULL;
+  struct island* islands = near(from + text->vmsize);
   if (!islands) return;
   int n = 0;
   if (mach_vm_protect(mach_task_self(), from, text->vmsize, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) {
@@ -92,4 +89,10 @@ __attribute__((constructor)) static void turn(void) {
   mach_vm_protect(mach_task_self(), (mach_vm_address_t)islands, kPage, false, VM_PROT_READ | VM_PROT_EXECUTE);
   sys_icache_invalidate((void*)from, text->vmsize);
   sys_icache_invalidate(islands, kPage);
+}
+
+// dyld calls it for each file there is, and for each that is loaded later before that one's own code runs.
+__attribute__((constructor)) static void turn_all(void) {
+  if (dladdr((void*)turn, &here) && (own = dlopen(here.dli_fname, RTLD_NOW | RTLD_NOLOAD)))
+    _dyld_register_func_for_add_image(turn);
 }

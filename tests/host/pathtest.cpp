@@ -1205,7 +1205,7 @@ int main() {
 
     // One that has MoltenVK in its own file is told by the functions the file names: a thin arm64 one, and
     // the arm64 part of a universal one.
-    auto program = [&](const char* guest, uint32_t base, const char* name) {
+    auto program = [&](const char* guest, uint32_t base, const char* name, const char* of = nullptr) {
       std::vector<uint8_t> f(base + 32 + 24 + 64);
       auto put = [&](size_t at, uint32_t v) { memcpy(f.data() + at, &v, 4); };
       if (base) {
@@ -1219,7 +1219,7 @@ int main() {
       const int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0755);
       const bool wrote = fd >= 0 && write(fd, f.data(), f.size()) == static_cast<ssize_t>(f.size());
       if (fd >= 0) close(fd);
-      const bool has = wrote && path::has_moltenvk(guest);
+      const bool has = wrote && path::has_moltenvk(of ? of : guest);
       unlink(p);
       return has;
     };
@@ -1231,6 +1231,22 @@ int main() {
     say("MoltenVK in a program's own file", program("/A.app/A", 0, "_vkGetMoltenVKConfiguration2MVK"));
     say("in the arm64 part of a universal one", program("/A.app/A", 0x14000, "_vkGetMoltenVKConfigurationMVK"));
     say("a program with a Vulkan loader has none", !program("/A.app/A", 0, "_vkGetInstanceProcAddr"));
+    // An app's program with it in a library of the app's, beside it or in Frameworks.
+    const char* const game = "/A.app/Contents/MacOS/A";
+    for (const char* dir : {"/A.app/Contents", "/A.app/Contents/MacOS", "/A.app/Contents/Frameworks"})
+      at(dir, p), mkdir(p, 0755);
+    at(game, p);
+    if (const int fd = open(p, O_WRONLY | O_CREAT, 0755); fd >= 0) close(fd);
+    say("in a library beside it",
+        program("/A.app/Contents/MacOS/lime.ndll", 0x14000, "_vkGetMoltenVKConfigurationMVK", game));
+    say("in one of its Frameworks",
+        program("/A.app/Contents/Frameworks/libgame.dylib", 0, "_vkGetMoltenVKConfigurationMVK", game));
+    say("a library without it", !program("/A.app/Contents/MacOS/lime.ndll", 0, "_vkGetInstanceProcAddr", game));
+    say("MoltenVK's own library is opened, not turned",
+        !program("/A.app/Contents/Frameworks/libMoltenVK.dylib", 0, "_vkGetMoltenVKConfigurationMVK", game));
+    say("a file that is no library", !program("/A.app/Contents/MacOS/data", 0, "_vkGetMoltenVKConfigurationMVK", game));
+    at(game, p), unlink(p);
+    for (const char* dir : {"/A.app/Contents/Frameworks", "/A.app/Contents/MacOS", "/A.app/Contents"}) at(dir, p), rmdir(p);
     path::set_moltenvk("");
     say("nor any without the option", !program("/A.app/A", 0, "_vkGetMoltenVKConfigurationMVK"));
     at("/A.app", p), rmdir(p);
