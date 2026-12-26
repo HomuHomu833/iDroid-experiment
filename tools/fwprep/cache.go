@@ -914,6 +914,7 @@ var watchCodePatches = []codePatch{
 }
 
 // macOS 27.2.1 (26B131, MacBookAir10,1).
+const macCacheUUID = "c208f2eb29b03d9eba5645fd90e37b16"
 const macNativeGlyphAddr = 0x18F2F57EC
 
 // libsystem_malloc's xzone pointer-range reservation
@@ -949,7 +950,7 @@ var patchesByCache = map[string][]codePatch{
 	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
-	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
+	macCacheUUID:                       macCodePatches,
 }
 
 // Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
@@ -960,6 +961,7 @@ var restoreForGPUByCache = map[string]bool{
 
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
 func selectCodePatches(dir string) {
+	macBluetoothAudio = 0
 	activePatches = nil // those for the iPhone's cache alone only once it is known to be that
 	for _, p := range codePatches {
 		if !p.phone {
@@ -990,6 +992,12 @@ func selectCodePatches(dir string) {
 	}
 	if p, ok := patchesByCache[id]; ok {
 		activePatches = p
+		if id == macCacheUUID {
+			const audio = "/System/Library/PrivateFrameworks/BluetoothAudio.framework/Versions/A/BluetoothAudio"
+			if addrs, err := imageAddresses(f.Name(), []string{audio}); err == nil && len(addrs) == 1 {
+				macBluetoothAudio = addrs[0]
+			}
+		}
 		if restoreForGPUByCache[id] {
 			replaced.Lock()
 			replaced.uuid = id
@@ -1219,6 +1227,58 @@ func checkCPUCode(path string, p codePatch) error {
 	return fmt.Errorf("%s: unexpected CPU patch target at %#x", filepath.Base(path), p.addr)
 }
 
+// In BluetoothAudio the controller-error logger returns to a branch back to
+// dispatch_time(NOW, 1s). Only change the delay on that failure path. A minute
+// still permits rediscovery, without polling every second for a pruned daemon.
+// Identify the site by the logger's diagnostic, its caller and the retry edge,
+// not by an address from a different release of macOS.
+func macHFPDelay(text []byte, base uint64) (codePatch, bool) {
+	const diagnostic = "Error getting controller info to determine HFP support\x00"
+	at := bytes.Index(text, []byte(diagnostic))
+	if at < 0 || bytes.Count(text, []byte(diagnostic)) != 1 {
+		return codePatch{}, false
+	}
+	// movz/movk x1, nanoseconds. Round the longer delay down to a multiple of 65536 ns
+	// so it too fits the original two instructions.
+	second := []uint32{0x52800001 | (1_000_000_000&65535)<<5, 0x72a00001 | (1_000_000_000>>16)<<5}
+	minute := []uint32{0xd2a00001 | ((60_000_000_000>>16)&65535)<<5, 0xf2c00001 | (60_000_000_000>>32)<<5}
+	from, to := second, minute
+	if !macDisabledDaemons["com.apple.bluetoothd"] {
+		from, to = to, from
+	}
+	word := func(i int) uint32 { return le.Uint32(text[i:]) }
+	var result codePatch
+	for i := 0; i+16 <= at; i += 4 {
+		// mov x0, #0 (DISPATCH_TIME_NOW), delay in x1, bl dispatch_time
+		if word(i) != 0xd2800000 || word(i+12)>>26 != 0x25 {
+			continue
+		}
+		a, b := word(i+4), word(i+8)
+		if !(a == from[0] && b == from[1] || a == to[0] && b == to[1]) {
+			continue
+		}
+		for j := i + 16; j+8 <= min(i+1024, at); j += 4 {
+			if word(j)>>26 != 0x25 || word(j+4) != branch(base+uint64(j+4), base+uint64(i)) {
+				continue
+			}
+			logger := j + int(int32(word(j)<<6)>>4)
+			if logger < 0 || logger+28 > at {
+				continue
+			}
+			page, add := adrpAdd(base+uint64(logger+20), 3, base+uint64(at))
+			if word(logger+20) != page || word(logger+24) != add {
+				continue
+			}
+			if result.addr != 0 {
+				return codePatch{}, false
+			}
+			result = codePatch{addr: base + uint64(i+4), expect: from, words: to}
+		}
+	}
+	return result, result.addr != 0
+}
+
+var macBluetoothAudio uint64
 var activePatches = codePatches
 
 // applyCodePatches makes the code patches in b. The patches that are not made already
@@ -1237,8 +1297,18 @@ func applyCodePatches(b []byte) (int, error) {
 	}
 	var todo []located
 	done := 0
-	for i := range activePatches {
-		p := &activePatches[i]
+	patches := activePatches
+	for _, m := range maps {
+		if macBluetoothAudio == 0 || m.initp&4 == 0 || macBluetoothAudio < m.addr || macBluetoothAudio-m.addr >= m.size {
+			continue
+		}
+		start := m.foff + (macBluetoothAudio - m.addr)
+		if p, ok := macHFPDelay(b[start:min(start+65536, m.foff+m.size)], macBluetoothAudio); ok {
+			patches = append(slices.Clone(patches), p)
+		}
+	}
+	for i := range patches {
+		p := &patches[i]
 		if p.cpuSubcache != "" {
 			continue
 		}
@@ -1681,8 +1751,8 @@ func imageAddresses(main string, names []string) ([]uint64, error) {
 // mac-3: HW cursor (CAUseSWCursor=false); mac-4: admin group darwin; mac-5: native-size CoreUI symbols.
 // mac-6: handle a missing Finder node before DesktopServicesPriv dereferences it.
 // mac-7: seed the CoreTypes Data firmlink on existing installations.
-// mac-8: opacity of vibrant text.
-const macCachePatchVersion = "mac-8\n"
+// mac-8: opacity of vibrant text. mac-9: back off BluetoothAudio HFP discovery.
+const macCachePatchVersion = "mac-9\n"
 
 // The index still points at the old, empty symbols after upgrading CoreUI.
 // Drop only the generated indexes before login. IconServices reuses the shared
@@ -1876,9 +1946,9 @@ func refreshMacCachePatches(root string) error {
 	if err := seedMacCoreTypesData(root); err != nil {
 		return err
 	}
-	// mac-4 through mac-7 already have the data repairs.
-	if string(previous) != "mac-4\n" && string(previous) != "mac-5\n" && string(previous) != "mac-6\n" &&
-		string(previous) != "mac-7\n" {
+	// mac-4 already has the data repairs. The upgrades after it need not rewrite preferences or
+	// rebuild the launchd directories a second time.
+	if !slices.Contains([]string{"mac-4\n", "mac-5\n", "mac-6\n", "mac-7\n", "mac-8\n"}, string(previous)) {
 		if err := repairMacOSData(root); err != nil {
 			return err
 		}
