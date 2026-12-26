@@ -35,7 +35,7 @@ index ee8f3dd61..03996c9df 100644
     sctx->max_seen_task_scratch_bytes_per_wave =
        MAX2(sctx->max_seen_task_scratch_bytes_per_wave, bytes_per_wave);
 diff --git a/src/gallium/drivers/radeonsi/gfx/si_shader.c b/src/gallium/drivers/radeonsi/gfx/si_shader.c
-index 438a882d2..86f0de507 100644
+index f6543721a..557b54ed3 100644
 --- a/src/gallium/drivers/radeonsi/gfx/si_shader.c
 +++ b/src/gallium/drivers/radeonsi/gfx/si_shader.c
 @@ -1577,6 +1577,15 @@ bool si_compile_shader(struct si_screen *sscreen, struct ac_llvm_compiler *compi
