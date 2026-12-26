@@ -938,6 +938,10 @@ final class Gpu {
         Display.Mode now = d.getMode();
         if (now == null) return 0;
         float active = now.getRefreshRate();
+        // scrcpy's display says 60 Hz always, and is drawn at the beat of the phone's own screen: a
+        // faster rate chosen in Settings counts there. Auto keeps to what the display says.
+        if (external && virtual(d) && RefreshMode.current(c).hz > active)
+            active = Math.max(active, allowedRate(c, null, saver));
         if (external) return saver ? Math.min(active, 60f) : active;
         float peak = Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
         if (saver) peak = Math.min(peak == 0 ? 60 : peak, 60);
@@ -951,6 +955,11 @@ final class Gpu {
                 allowed = Math.max(allowed, m.getRefreshRate());
         if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
         return allowed;
+    }
+
+    /** A display an app made: nothing says who built it, and it has one mode. */
+    private static boolean virtual(Display d) {
+        return Build.VERSION.SDK_INT >= 31 && d.getDeviceProductInfo() == null && d.getSupportedModes().length == 1;
     }
 
     /** An APK reinstall can change all the timestamps without changing any GPU code. */

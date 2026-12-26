@@ -251,11 +251,18 @@ static int attach(struct gl* c, uint32_t* window) {
   return resize(c, (int)is.width, (int)is.height) ? 0 : kBadAlloc;
 }
 
-// Waits so that frames are `interval` sixtieths of a second apart.
+// Waits so that frames are `interval` refreshes of the display apart, whose rate ikernel tells every
+// program for Core Animation (kernel/main.cpp, --refresh).
 // shortcut: a clock of its own, not the display's beat; follow CVDisplayLink if frames judder.
 static void pace(struct gl* c) {
+  static uint64_t refresh;
   if (c->interval <= 0) return;
-  const uint64_t step = 16666667ull * (unsigned)c->interval, now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  if (!refresh) {
+    const char* rate = getenv("CA_HEARTBEAT_RATE");
+    const int hz = rate ? atoi(rate) : 0;
+    refresh = 1000000000ull / (hz >= 10 ? (unsigned)hz : 60);
+  }
+  const uint64_t step = refresh * (unsigned)c->interval, now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   if (c->shown + step > now && c->shown <= now) {
     const uint64_t left = c->shown + step - now;
     nanosleep(&(struct timespec){(time_t)(left / 1000000000), (long)(left % 1000000000)}, NULL);
