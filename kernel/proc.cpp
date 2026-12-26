@@ -17,6 +17,7 @@
 #include "iokit.h"
 #include "iosurface.h"
 #include "mig.h"
+#include "readahead.h"
 #include "torch.h"
 #include "wifi.h"
 
@@ -90,6 +91,7 @@ std::atomic<uint32_t> g_reaper{kIdle};
 bool g_frame_thread_sent = false;
 
 pid_t fork_guest() {
+  loader::stop_cache_prefetch();
   mig::before_fork();
   battery::before_fork();
   hostlink::battery_before_fork();
@@ -133,6 +135,7 @@ pid_t fork_guest() {
     bluetooth::audio::reset_after_fork();
     trap::reset_fd_slots_after_fork();
     path::fork_child();
+    readahead::reset_launch_window();
     g_reaper.store(kIdle, std::memory_order_relaxed);
     g_frame_thread_sent = false;
   }
@@ -1665,6 +1668,8 @@ static void prepare_exec_replace();
   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   bsd_aio::reset();
   gpu::reset();
+  loader::stop_cache_prefetch();
+  readahead::reset_launch_window();
   loader::reset_and_map_shared_cache(loader::shared_cache_dir());
   iosurface::reset();
   commpage::install();
@@ -1831,6 +1836,10 @@ static void prepare_exec_replace();
   r.pc = dyld.entry;
   r.sp = sp;
   wait_task_hold();  // pid_suspend while this process was being made
+  if (readahead::should_prefetch_app(resolved, spawned_as_app())) {
+    readahead::begin_launch_window();
+    loader::start_cache_prefetch();
+  }
   if (launch_boost::should_boost(resolved, spawned_as_app())) {
     launch_boost::begin_with(cpu_topo::info());
     if (gpu::frame_thread(false, true)) g_frame_thread_sent = true;

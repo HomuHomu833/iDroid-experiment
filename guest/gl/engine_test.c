@@ -20,7 +20,7 @@ static void check(const char* what, int ok) {
 enum {
   kBindTexture = 5, kClear = 10, kClearColor = 12, kDeleteTextures = 59, kFlush = 90, kGenTextures = 98, kGetError = 102,
   kGetString = 117, kReadPixels = 237, kScissor = 251, kEnable = 72, kDisable = 63, kBindFramebuffer = 672,
-  kGenFramebuffers = 674, kFramebufferTexture = 677,
+  kGenFramebuffers = 674, kFramebufferTexture = 677, kTexParameter = 304,
 };
 enum { kReadFramebuffer = 0x8CA8, kFramebuffer = 0x8D40, kColor = 0x8CE0, kRectangle = 0x84F5, kCube = 0x8513,
        kFace = 0x8515, kBGRA = 0x80E1, kPacked = 0x8367, kRGBA8 = 0x8058 };
@@ -141,6 +141,7 @@ static void of_a_pbuffer(void) {
     }
   check("a cube's faces and levels are drawn into", attached == 12);
   GL(kBindTexture, (V, unsigned, unsigned), kCube, texture[1]);
+  GL(kTexParameter, (V, unsigned, unsigned, int), kCube, 0x813D /*TEXTURE_MAX_LEVEL*/, 1);  // whole with these two
   const uint32_t c[] = {72, kCube, kRGBA8, 16, 16, kBGRA, kPacked, 1};
   check("they are a cube map", !set(context, 0x3e5, c));
   int right = 0;

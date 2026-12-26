@@ -41,6 +41,8 @@ namespace identity {
 bool phone() { return g_is_phone; }
 }  // namespace identity
 namespace path {
+bool has_moltenvk(const char*) { return false; }
+const char* moltenvk() { return ""; }
 int resolve(const char* gpath, bool, char* host_out, char*, const char*, bool) {
   if (strcmp(gpath, "/usr/libexec/idroid-airdrop.dylib") == 0) {
     snprintf(host_out, kMax, "%s", g_dylib_host);

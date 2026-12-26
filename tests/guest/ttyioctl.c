@@ -53,7 +53,7 @@ int main(void) {
 
   int type = -1, null = open("/dev/null", O_RDWR), file = open("/usr/lib/dyld", O_RDONLY);
   check("FIODTYPE of a tty: D_TTY", ioctl(slave, FIODTYPE, &type) == 0 && type == 3);
-  check("FIODTYPE of /dev/null: 0", ioctl(null, FIODTYPE, &type) == 0 && type == 0);
+  check("FIODTYPE of /dev/null: D_DISK, as XNU has it", ioctl(null, FIODTYPE, &type) == 0 && type == 2);
   errno = 0;
   check("FIODTYPE of a file: ENOTTY", ioctl(file, FIODTYPE, &type) == -1 && errno == ENOTTY);
   close(null);

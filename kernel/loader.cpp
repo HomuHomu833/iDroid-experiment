@@ -6,6 +6,8 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/resource.h>
@@ -27,6 +29,7 @@
 
 #include "codesign_parse.h"
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "gpu.h"
 #include "isa_compat.h"
@@ -35,6 +38,8 @@
 #include "macho.h"
 #include "pacga.h"
 #include "path.h"
+#include "readahead.h"
+#include "shm.h"
 #include "signals.h"
 #include "trap.h"
 #include "vm.h"
@@ -113,6 +118,174 @@ bool needs_cpu_apps() {
   return identity::phone() && (!gpu::present() || gpu::kept_from_here());
 }
 bool g_cache_overflow = false;
+std::vector<readahead::CacheImage> g_cache_index;
+
+struct CachePrefetchState {
+  static constexpr uint32_t kIdle = 0, kRunning = 1;
+  std::atomic<uint32_t> state{kIdle};
+  std::atomic<bool> cancel{false};
+  uint64_t mhs[readahead::kMaxPrefetchImages]{};
+  size_t count = 0;
+} g_prefetch;
+
+bool range_in_ro_cache(uint64_t addr, uint64_t len) {
+  if (len == 0 || addr > UINT64_MAX - len) return false;
+  const uint64_t end = addr + len;
+  for (int i = 0; i < g_nro_ranges; ++i) {
+    if (addr >= g_ro_ranges[i].lo && end <= g_ro_ranges[i].hi) return true;
+  }
+  return false;
+}
+
+bool range_in_wr_cache(uint64_t addr, uint64_t len) {
+  if (len == 0 || addr > UINT64_MAX - len) return false;
+  const uint64_t end = addr + len;
+  for (int i = 0; i < g_nwr_maps; ++i) {
+    const uint64_t lo = g_wr_maps[i].addr;
+    const uint64_t hi = lo + vm::round_up(g_wr_maps[i].size);
+    if (addr >= lo && end <= hi) return true;
+  }
+  return false;
+}
+
+void build_cache_index() {
+  g_cache_index.clear();
+  const uint64_t base = g_cache.base;
+  if (!base || !g_cache_ready || !range_in_ro_cache(base + 0x1c0, 8)) return;
+  uint32_t images[2] = {};
+  memcpy(images, reinterpret_cast<const void*>(base + 0x1c0), sizeof images);
+  if (images[1] == 0 || images[1] > 20000) return;
+  struct ImgInfo {
+    uint64_t address, mod_time, inode;
+    uint32_t path_offset, pad;
+  };
+  if (!range_in_ro_cache(base + images[0], static_cast<uint64_t>(images[1]) * sizeof(ImgInfo))) return;
+  g_cache_index.reserve(images[1]);
+  for (uint32_t idx = 0; idx < images[1]; ++idx) {
+    ImgInfo info{};
+    memcpy(&info, reinterpret_cast<const void*>(base + images[0] + idx * sizeof(ImgInfo)), sizeof info);
+    if (!info.address || !info.path_offset || !range_in_ro_cache(base + info.path_offset, 2)) continue;
+    const char* name = reinterpret_cast<const char*>(base + info.path_offset);
+    // Bound string scan inside its containing RO range.
+    uint64_t max_len = 0;
+    const uint64_t p_addr = base + info.path_offset;
+    for (int r = 0; r < g_nro_ranges; ++r) {
+      if (p_addr >= g_ro_ranges[r].lo && p_addr < g_ro_ranges[r].hi) {
+        max_len = std::min<uint64_t>(g_ro_ranges[r].hi - p_addr, 512);
+        break;
+      }
+    }
+    const size_t len = strnlen(name, static_cast<size_t>(max_len));
+    if (len == 0 || len >= max_len) continue;
+    g_cache_index.push_back({readahead::hash_path(std::string_view(name, len)), info.address,
+                             info.path_offset});
+  }
+  std::sort(g_cache_index.begin(), g_cache_index.end(),
+            [](const readahead::CacheImage& a, const readahead::CacheImage& b) {
+              return a.hash < b.hash;
+            });
+}
+
+void add_prefetch_mh(uint64_t mh, uint64_t* list, size_t& count) {
+  if (!mh || count >= readahead::kMaxPrefetchImages) return;
+  if (!range_in_ro_cache(mh, macho::kHeaderSize)) return;
+  for (size_t i = 0; i < count; ++i)
+    if (list[i] == mh) return;
+  list[count++] = mh;
+}
+
+void* prefetch_worker_main(void*) {
+  pthread_setname_np(pthread_self(), "launch-prefetch");
+  (void)setpriority(PRIO_PROCESS, 0, 2);
+  const cpu_topo::Info& topo = cpu_topo::info();
+  if (topo.heterogeneous && CPU_COUNT(&topo.e_mask) >= 1) {
+    (void)sched_setaffinity(0, sizeof topo.e_mask, &topo.e_mask);
+  }
+  const long ps = sysconf(_SC_PAGESIZE);
+  const size_t host_page = ps > 0 ? static_cast<size_t>(ps) : 4096u;
+  constexpr size_t kWindowPages = 1024;  // 4 MiB per stack-buffered mincore() window
+  unsigned char vec[kWindowPages];
+
+  auto warm_header = [&](uint64_t mh) {
+    const uint64_t page_addr = mh & ~(static_cast<uint64_t>(host_page) - 1);
+    if (!range_in_ro_cache(page_addr, host_page)) return;
+    unsigned char res = 0;
+    if (mincore(reinterpret_cast<void*>(page_addr), host_page, &res) == 0 && (res & 1u) == 0) {
+      const uint64_t span = range_in_ro_cache(page_addr, 16384) ? 16384 : host_page;
+      (void)madvise(reinterpret_cast<void*>(page_addr), span, MADV_WILLNEED);
+    }
+  };
+
+  const size_t n_direct = g_prefetch.count;
+
+  // Pass 1: kick async header reads for all cold direct framework images in parallel.
+  for (size_t i = 0; i < n_direct && !g_prefetch.cancel.load(std::memory_order_acquire); ++i) {
+    warm_header(g_prefetch.mhs[i]);
+  }
+
+  uint64_t budget = readahead::kMaxCachePrefetchBytes;
+  auto prefetch_seg = [&](uint64_t vmaddr, uint64_t vmsize, uint64_t seg_cap) {
+    if (budget == 0 || seg_cap == 0 || vmsize == 0) return;
+    const uint64_t start = vmaddr & ~(static_cast<uint64_t>(host_page) - 1);
+    const uint64_t end_raw = vmaddr + vmsize;
+    if (end_raw <= start) return;
+    const uint64_t total_len = ((end_raw - start) + host_page - 1) & ~(static_cast<uint64_t>(host_page) - 1);
+    const uint64_t window_bytes = static_cast<uint64_t>(kWindowPages) * host_page;
+    uint64_t seg_cold = 0;
+    for (uint64_t off = 0; off < total_len && budget > 0 && seg_cold < seg_cap; off += window_bytes) {
+      if (g_prefetch.cancel.load(std::memory_order_acquire)) return;
+      const uint64_t len = std::min(window_bytes, total_len - off);
+      const size_t np = static_cast<size_t>(len / host_page);
+      if (mincore(reinterpret_cast<void*>(start + off), static_cast<size_t>(len), vec) != 0) continue;
+      const uint64_t cap = std::min(budget, seg_cap - seg_cold);
+      const uint64_t cold = readahead::for_each_cold_run(
+          vec, np, host_page, cap, readahead::kMergeGapBytes, [&](const readahead::ColdRun& run) {
+            if (g_prefetch.cancel.load(std::memory_order_acquire)) return;
+            readahead::advise_willneed_chunked(
+                start + off + run.off, run.len, run.len,
+                [](uint64_t p, uint64_t n) { (void)madvise(reinterpret_cast<void*>(p), n, MADV_WILLNEED); });
+          });
+      seg_cold += cold;
+      budget = cold >= budget ? 0 : budget - cold;
+    }
+  };
+
+  // Pass 2: prefetch cold __DATA_CONST / __AUTH_CONST / __DATA across all direct images
+  // first (touched earliest by dyld/libobjc/Swift init), then cold __TEXT across all direct
+  // images with the remaining budget so no single large framework starves the rest.
+  for (int phase = 0; phase < 2 && budget > 0; ++phase) {
+    const bool want_data = (phase == 0);
+    for (size_t i = 0; i < n_direct && budget > 0 && !g_prefetch.cancel.load(std::memory_order_acquire); ++i) {
+      const uint64_t mh_addr = g_prefetch.mhs[i];
+      if (!range_in_ro_cache(mh_addr, macho::kHeaderSize)) continue;
+      const auto* mh_ptr = reinterpret_cast<const uint8_t*>(mh_addr);
+      const macho::Header h = macho::parse_header(mh_ptr);
+      if (h.magic != macho::kMagic64 || h.sizeofcmds > 65536 ||
+          !range_in_ro_cache(mh_addr, macho::kHeaderSize + h.sizeofcmds))
+        continue;
+      uint64_t img_left = want_data ? readahead::kMaxImageDataCold : readahead::kMaxImageTextCold;
+      readahead::parse_macho_cache_segments(
+          mh_ptr, macho::kHeaderSize + h.sizeofcmds, [&](const readahead::CacheSegment& seg) {
+            if (budget == 0 || img_left == 0 || g_prefetch.cancel.load(std::memory_order_acquire)) return;
+            if (want_data) {
+              if (!seg.is_data) return;
+              if (!range_in_wr_cache(seg.vmaddr, seg.vmsize) && !range_in_ro_cache(seg.vmaddr, seg.vmsize))
+                return;
+            } else {
+              if (!seg.is_text || !range_in_ro_cache(seg.vmaddr, seg.vmsize)) return;
+            }
+            const uint64_t b0 = budget;
+            prefetch_seg(seg.vmaddr, seg.vmsize, img_left);
+            const uint64_t used = b0 - budget;
+            img_left = used >= img_left ? 0 : img_left - used;
+          });
+    }
+  }
+
+  g_prefetch.state.store(CachePrefetchState::kIdle, std::memory_order_release);
+  shm::futex_wake_all(&g_prefetch.state);
+  return nullptr;
+}
 
 template <typename T>
 T rd(const uint8_t* p) {
@@ -1056,6 +1229,7 @@ void map_shared_cache(const char* guest_dir) {
   g_nsvc_trampolines = 0;
   g_cache_ready = false;
   g_cache_overflow = false;
+  g_cache_index.clear();
   g_nexec_maps = 0;
   snprintf(g_cache_dir, sizeof g_cache_dir, "%s", guest_dir);
   char host[path::kMax];
@@ -1140,6 +1314,7 @@ void map_shared_cache(const char* guest_dir) {
     if (!overlap) {
       vm::set_ro_cache_ranges(g_ro_ranges, g_nro_ranges);
       g_cache_ready = true;
+      build_cache_index();
     }
   }
   ILOG(kLoad, "shared cache base %#llx size %#llx dyld %#llx entry %#llx (ro %d ranges, wr %d maps/%d files)",
@@ -1474,7 +1649,17 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
     dyld_tramp = slide + aligned_total;
   }
   uint64_t prefetched_ro = 0;
-  constexpr uint64_t kMaxPrefetchRo = 16ull << 20;
+  constexpr uint64_t kMaxPrefetchRo = readahead::kMaxExePrefetch;
+  if (filetype == 2) {
+    g_prefetch.count = 0;
+    if (g_cache_ready && !g_cache_index.empty()) {
+      readahead::parse_macho_dylib_loads(cmds, ncmds, sizeofcmds, true, [&](std::string_view dep) {
+        const uint64_t dep_mh =
+            readahead::find_cache_image(g_cache_index.data(), g_cache_index.size(), g_cache.base, dep);
+        add_prefetch_mh(dep_mh, g_prefetch.mhs, g_prefetch.count);
+      });
+    }
+  }
   for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
     uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
     if (!size) { close(fd); return 8; }
@@ -1562,14 +1747,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
           }
           mprotect(r, mapped, prot);
           if (seq_scan) (void)madvise(r, mapped, MADV_NORMAL);
-          if (filetype == 2 && !(initprot & 4) && !(initprot & 2) && (initprot & 1) &&
+          if (filetype == 2 && !(initprot & 4) && (initprot & 1) &&
               prefetched_ro < kMaxPrefetchRo) {
-            const uint64_t take = std::min(mapped, kMaxPrefetchRo - prefetched_ro);
-            constexpr uint64_t kWillneedChunk = 1ull << 20;
-            for (uint64_t off_p = 0; off_p < take; off_p += kWillneedChunk) {
-              const uint64_t chunk = std::min(kWillneedChunk, take - off_p);
-              (void)madvise(reinterpret_cast<uint8_t*>(r) + off_p, chunk, MADV_WILLNEED);
-            }
+            const uint64_t take = readahead::advise_willneed_chunked(
+                reinterpret_cast<uint64_t>(r), mapped, kMaxPrefetchRo - prefetched_ro,
+                [](uint64_t p, uint64_t n) { (void)madvise(reinterpret_cast<void*>(p), n, MADV_WILLNEED); });
             prefetched_ro += take;
           }
           if (fileoff == 0) mh = vmaddr;
@@ -1609,6 +1791,30 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
 
 int map_executable(const char* guest_path, Image* out) { return map_macho(guest_path, 2, out); }
 int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
+
+void start_cache_prefetch() {
+  if (!g_cache_ready || g_prefetch.count == 0) return;
+  uint32_t expected = CachePrefetchState::kIdle;
+  if (!g_prefetch.state.compare_exchange_strong(expected, CachePrefetchState::kRunning,
+                                                std::memory_order_acq_rel))
+    return;
+  g_prefetch.cancel.store(false, std::memory_order_release);
+  pthread_t th;
+  if (create_host_thread(&th, nullptr, prefetch_worker_main, nullptr) == 0) {
+    pthread_detach(th);
+  } else {
+    g_prefetch.state.store(CachePrefetchState::kIdle, std::memory_order_release);
+    shm::futex_wake_all(&g_prefetch.state);
+  }
+}
+
+void stop_cache_prefetch() {
+  if (g_prefetch.state.load(std::memory_order_acquire) == CachePrefetchState::kIdle) return;
+  g_prefetch.cancel.store(true, std::memory_order_release);
+  while (g_prefetch.state.load(std::memory_order_acquire) == CachePrefetchState::kRunning) {
+    shm::wait_raw(&g_prefetch.state, CachePrefetchState::kRunning, -1);
+  }
+}
 
 namespace {
 
