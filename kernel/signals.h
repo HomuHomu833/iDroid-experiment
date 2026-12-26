@@ -158,6 +158,11 @@ bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void
 bool thread_with_port_key(uint32_t port, void (*fn)(ThreadHost* th, uint64_t key, void* ctx), void* ctx);
 // Serializes leaving PTHREAD_START_SUSPENDED hold with peer thread_set_mach_voucher.
 void thread_mark_started(ThreadHost* th);
+// Marks a newly created thread as standing in a kernel startup call with its initial
+// guest register frame (`th->fast_uc`) until it enters guest code, so peer thread_suspend
+// and thread_get_state never time out while the thread waits in host startup paths.
+void thread_startup_enter(ThreadHost* th);
+void thread_startup_leave(ThreadHost* th);
 
 // pthread cancellation and per-thread signals, as XNU bsd/kern/kern_sig.c answers them.
 // uu_flag bits (bsd/sys/user.h): an ending thread takes no signal, the thread is in a system

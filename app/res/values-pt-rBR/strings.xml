@@ -5,6 +5,7 @@
     <string name="status_first_boot">Iniciando o iOS pela primeira vez</string>
     <string name="status_first_boot_detail">Leva cerca de um minuto. As próximas inicializações são mais rápidas.</string>
     <string name="status_failed">O iOS não iniciou</string>
+    <string name="status_stopped">O iOS parou</string>
     <string name="status_failed_detail">O log fica em files/ikernel.log</string>
 
     <!-- The first-run guide (SetupActivity). -->

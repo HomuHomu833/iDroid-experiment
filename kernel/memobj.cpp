@@ -1369,12 +1369,19 @@ int copy_bytes(uint64_t src, uint64_t size, uint64_t dst, bool dst_checked) {
 bool begin_cow_guard(uint64_t addr, uint64_t len, int orig_prot) {
   if (orig_prot & PROT_EXEC) return false;
   LocalGuard lg;
-  remove_overlap_locked(addr, addr + len);
-  LocalMap m{addr, addr + len, 0, 0, orig_prot, true, false, true};
+  const uint64_t end = addr + len;
+  // Never replace an existing CoW guard or snapshot record: a concurrent or fallback caller
+  // reading host /proc/self/maps sees PROT_READ and would clobber orig_prot (dropping PROT_WRITE
+  // permanently), or steal another thread's in-flight guard before commit/abort.
+  for (int i = 0; i < g_local_used; ++i) {
+    if (g_local[i].cow_ro && g_local[i].lo < end && g_local[i].hi > addr) return false;
+  }
+  remove_overlap_locked(addr, end);
+  LocalMap m{addr, end, 0, 0, orig_prot, true, false, true};
   if (!insert_slot_locked(m)) return false;
   if (orig_prot & PROT_WRITE) {
     if (mprotect(reinterpret_cast<void*>(addr), len, orig_prot & ~PROT_WRITE) != 0) {
-      remove_overlap_locked(addr, addr + len);
+      remove_overlap_locked(addr, end);
       return false;
     }
   }

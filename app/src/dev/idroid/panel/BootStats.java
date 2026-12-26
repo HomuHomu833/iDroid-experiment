@@ -275,4 +275,16 @@ final class BootStats {
     synchronized void home(long now) {
         if (ready < 0) ready = now;
     }
+
+    private boolean shown;
+
+    /** The panel gave up its boot screen for this boot's iOS (PanelView). */
+    synchronized void show() {
+        shown = true;
+    }
+
+    /** Whether this boot's iOS has been on the panel: if it ends now, it did not fail to start. */
+    synchronized boolean wasShown() {
+        return shown;
+    }
 }

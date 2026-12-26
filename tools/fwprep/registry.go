@@ -547,14 +547,41 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 	// finished digitizer events is what the host's touches amount to. Buttons: the side
 	// and volume buttons, keys of the consumer page.
 	if tv {
-		// A permanent keyboard for the remote's arrows, Return and Escape.
-		// Built-In keeps ikernel from treating it as a hotplug slot.
-		services = append(services, hidService(id, "keyboard", "Keyboard", 0x01, 0x06,
-			vDict{{"Built-In", vBool(true)}, {"Transport", vStr("USB")}}))
+		// A permanent keyboard for the remote's arrows, Return and Escape, plus a
+		// Siri Remote 2nd/3rd-gen pair (indirect digitizer touchpad 0x0D/0x05 and
+		// consumer control buttons 0x0C/0x01, both VID 0x004C / PID 0x0314 with a
+		// shared PhysicalDeviceUniqueID). Both services are required so tvOS's Focus
+		// Engine drives native 3D parallax/momentum AND GameController's
+		// _GCAppleTVRemoteControllerManager coalesces the pair (deviceType=5, >=2
+		// services) and publishes a GCMicroGamepad (GCDirectionalGamepad) for apps
+		// such as YouTube TV that read remote swipes via GCController.microGamepad.
+		// Built-In keeps ikernel from treating keyboard as a hotplug slot.
+		services = append(services,
+			hidService(id, "keyboard", "Keyboard", 0x01, 0x06,
+				vDict{{"Built-In", vBool(true)}, {"Transport", vStr("USB")}}),
+			hidService(id, "touchpad", "Siri Remote", 0x0D, 0x05, vDict{
+				{"Built-In", vBool(false)},
+				{"DisplayIntegrated", vBool(false)},
+				{"Transport", vStr("BluetoothLowEnergy")},
+				{"VendorID", vNum(0x004C)},
+				{"ProductID", vNum(0x0314)},
+				{"PhysicalDeviceUniqueID", vStr("IDROID-SIRI-REMOTE-001")},
+				{"Sensor Surface Width", vNum(3300)},
+				{"Sensor Surface Height", vNum(3300)},
+				{"SurfaceDimensions", vDict{{"Width", vNum(3300)}, {"Height", vNum(3300)}}},
+			}),
+			hidService(id, "buttons", "Siri Remote", 0x0C, 0x01, vDict{
+				{"Built-In", vBool(false)},
+				{"Transport", vStr("BluetoothLowEnergy")},
+				{"VendorID", vNum(0x004C)},
+				{"ProductID", vNum(0x0314)},
+				{"PhysicalDeviceUniqueID", vStr("IDROID-SIRI-REMOTE-001")},
+			}))
 	} else {
-		services = append(services, hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}))
+		services = append(services,
+			hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}),
+			hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	}
-	services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	// The watch panel feeds the raw accelerometer without locationd.
 	if watch {
 		services = append(services, accelerometerService(id))
@@ -1083,7 +1110,7 @@ func stampFor(dt *dtNode) string {
 	} else if cstr(m) == "HomeAccessory17,1" {
 		return "homeview-3\n"
 	} else if cstr(m) == "AppleTV14,1" {
-		return "tv-2\n"
+		return "tv-3\n"
 	}
 	return registryVersion
 }

@@ -2,13 +2,14 @@
 
 // getdirentries64: Linux getdents64 entries repacked as Darwin's struct dirent (8-byte
 // records, 64-bit inode), and the directory offset bookkeeping of XNU's
-// getdirentries_common.
+// getdirentries_common. And the room fcntl(F_PREALLOCATE) reserves for a file.
 #include "bsd_fd.h"
 
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -123,6 +124,26 @@ int64_t getdirentries64(int fd, uint8_t* out, size_t cap, int64_t* base, int* er
   }
   if (base) *base = start;
   return static_cast<int64_t>(used);
+}
+
+int reserve(int fd, int64_t length, int64_t* got) {
+  *got = 0;
+  if (length <= 0) return length ? d::EINVAL_ : 0;
+  struct stat st;
+  struct statfs fs;
+  if (fstat(fd, &st) != 0 || fstatfs(fd, &fs) != 0) return d::err(errno);
+  const int64_t block = fs.f_bsize > 0 ? static_cast<int64_t>(fs.f_bsize) : 4096;
+  if (st.st_size > INT64_MAX - block) return d::ENOSPC_;
+  // The end's own block is the file's; `length` counts from behind it.
+  const int64_t from = (st.st_size + block - 1) / block * block;
+  if (length > INT64_MAX - block - from) return d::ENOSPC_;
+  const int64_t room = (length + block - 1) / block * block;
+  // What there is no room for is not begun: the host would keep what it had allocated by then.
+  if (static_cast<uint64_t>(room / block) > fs.f_bavail) return d::ENOSPC_;
+  while (fallocate(fd, FALLOC_FL_KEEP_SIZE, st.st_size, from + room - st.st_size) != 0)
+    if (errno != EINTR) return d::err(errno);
+  *got = room;
+  return 0;
 }
 
 }  // namespace idroid::bsd_fd

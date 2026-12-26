@@ -168,6 +168,7 @@ struct Start {
   GuestState state{};
 };
 void park_until_request(Worker* w);
+GuestRegs wq_idle_regs(const Worker* w);
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r);
 void sync_worker_port(ThreadHost* th, Worker* w);
 
@@ -182,6 +183,32 @@ void store_thread_port(uint64_t tsd, uint32_t port) {
     logf("ikernel: thread port %#x: no memory at its TSD %#llx", port, (unsigned long long)tsd);
 }
 
+void fill_startup_regs(ThreadHost* th, const GuestRegs& r) {
+  memset(&th->fast_uc, 0, sizeof th->fast_uc);
+  memset(th->fast_q, 0, sizeof th->fast_q);
+  th->fast_fpsr = 0;
+  th->fast_fpcr = 0;
+  auto& m = th->fast_uc.uc_mcontext;
+  for (int i = 0; i < 8; ++i) m.regs[i] = r.x[i];
+  m.regs[18] = r.x18;
+  m.sp = r.sp;
+  m.pc = r.pc;
+}
+
+void fill_startup_state(ThreadHost* th, const GuestState& st) {
+  memset(&th->fast_uc, 0, sizeof th->fast_uc);
+  memset(th->fast_q, 0, sizeof th->fast_q);
+  th->fast_fpsr = 0;
+  th->fast_fpcr = 0;
+  auto& m = th->fast_uc.uc_mcontext;
+  for (int i = 0; i < 29; ++i) m.regs[i] = st.x[i];
+  m.regs[29] = st.fp;
+  m.regs[30] = st.lr;
+  m.sp = st.sp;
+  m.pc = st.pc;
+  m.pstate = st.cpsr;
+}
+
 void* host_thread_main(void* arg) {
   Start s = *static_cast<Start*>(arg);
   delete static_cast<Start*>(arg);
@@ -193,6 +220,23 @@ void* host_thread_main(void* arg) {
   // concurrent task_threads + thread_policy_set cannot be overwritten by startup init; a
   // workqueue worker sets niceness as it takes its work.
   if (!s.worker) qos_nice_reset_state(s.initial_policy_state);
+  // Populate an immutable initial register frame and mark the thread in a kernel startup
+  // call before exposing its port in g_live, so peer thread_suspend / thread_get_state
+  // succeed immediately if this thread parks before entering guest code (e.g. an unentered
+  // workqueue worker in park_until_request, PTHREAD_START_SUSPENDED, or wait_task_hold).
+  if (s.whole_state) {
+    s.state.x[18] = 0;
+    th->tsd = 0;
+    fill_startup_state(th, s.state);
+  } else if (s.worker) {
+    GuestRegs idle = wq_idle_regs(s.worker);
+    th->tsd = idle.x18;
+    fill_startup_regs(th, idle);
+  } else {
+    th->tsd = s.regs.x18;
+    fill_startup_regs(th, s.regs);
+  }
+  thread_startup_enter(th);
   __atomic_store_n(&th->thread_port_key, s.port_key, __ATOMIC_RELEASE);
   __atomic_store_n(&th->thread_port, s.port, __ATOMIC_RELEASE);
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
@@ -210,7 +254,6 @@ void* host_thread_main(void* arg) {
   }
   if (s.whole_state) {
     if (s.suspended) {
-      th->tsd = 0;
       // shortcut: no NEON registers to get or set before it runs (KERN_FAILURE, no fpsimd record
       // here); add one and load it below if a program starts a thread with them.
       ucontext_t uc{};
@@ -228,11 +271,9 @@ void* host_thread_main(void* arg) {
     }
     // No pthread: no TSD to publish the port in. x18 is the guest's TSD base here, which XNU
     // leaves 0 for a thread thread_create_running makes.
-    s.state.x[18] = 0;
-    th->tsd = 0;
     if (s.ready) sem_post(s.ready);
     wait_task_hold();
-    end_if_terminating();
+    thread_startup_leave(th);
     idroid_enter_guest_state(&s.state.x[0]);
   }
   th->tsd = s.regs.x18;
@@ -250,7 +291,7 @@ void* host_thread_main(void* arg) {
   if (hold) stop_if_suspended(th, nullptr);  // stopped, with no registers to show yet
   if (hold) thread_mark_started(th);
   wait_task_hold();
-  end_if_terminating();
+  thread_startup_leave(th);
   idroid_enter_guest_regs(&s.regs.x[0]);
 }
 
@@ -640,6 +681,18 @@ struct BlockingHookInit {
     g_blocking_leave = blocking_leave_impl;
   }
 } g_blocking_hook_init;
+
+GuestRegs wq_idle_regs(const Worker* w) {
+  const uint64_t self = w->stack_base + kWqStackSize + vm::kPage + kPthreadTOffset;
+  GuestRegs r{};
+  r.pc = g_reg.wqthread;
+  r.x[0] = self;
+  r.x[1] = w->port;
+  r.x[2] = w->stack_base + vm::kPage;
+  r.sp = self & ~15ull;
+  r.x18 = self + g_reg.tsd_offset;
+  return r;
+}
 
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
   t_constrained_worker = w->constrained;

@@ -104,12 +104,6 @@ public class BackgroundService extends Service {
         return s == null ? null : s.releaseAudio();
     }
 
-    /** The system is gone, or its sound is no longer wanted here. Any thread. */
-    static void dropAudio() {
-        BackgroundService s = running;
-        if (s != null) s.main.post(s::endAudio);
-    }
-
     /** A sound setting changed while the panel is away (main thread). */
     static void audioSettingsChanged() {
         BackgroundService s = running;

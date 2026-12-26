@@ -5,6 +5,7 @@
     <string name="status_first_boot">Se pornește iOS pentru prima dată</string>
     <string name="status_first_boot_detail">Aceasta durează aproximativ un minut. Pornirile ulterioare sunt mai rapide.</string>
     <string name="status_failed">iOS nu a pornit</string>
+    <string name="status_stopped">iOS s-a oprit</string>
     <string name="status_failed_detail">Jurnalul său este files/ikernel.log</string>
     <string name="status_failed_phantom">Probabil oprit de limita Android de 32 de procese secundare. Elimin-o din Opțiuni pentru dezvoltatori sau cu ADB.</string>
 

@@ -4,6 +4,7 @@
     <string name="status_first_boot">Starting iOS for the first time</string>
     <string name="status_first_boot_detail">This takes about a minute. Later starts are faster.</string>
     <string name="status_failed">iOS did not start</string>
+    <string name="status_stopped">iOS stopped</string>
     <string name="status_failed_detail">Its log is files/ikernel.log</string>
     <string name="status_failed_phantom">Likely stopped by Android\'s 32 child-process limit. Lift it in Developer options or with ADB.</string>
 

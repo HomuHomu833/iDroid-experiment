@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <notify.h>
 #include <string.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -49,8 +50,13 @@
 // (unlike 0) or re-broadcasting the same fix every second forever (the default, 1).
 static const unsigned char kRepeatOnce = 2;
 
+// Private CoreLocation status SPI observed in the iOS 27.2.1 CoreLocation runtime
+// (alongside client dictionary keys isSystemService, LocationTimeStarted, LocationTimeStopped).
 @interface CLLocationManager (Private)
 + (void)setLocationServicesEnabled:(BOOL)enabled;
++ (id)activeLocationClientsWithInfo;
++ (id)appsUsingLocationWithInfo;
++ (BOOL)isLocationActiveForLocationDictionary:(NSDictionary*)dict;
 @end
 
 // EAAccessory's location capability, from the iOS 27.2.1 Objective-C runtime.
@@ -121,17 +127,120 @@ static CLLocation* location_of(const struct Value* v) {
 static CLSimulationManager* simulation;
 static struct HostFixState host;
 static BOOL receiver;
+static BOOL need_fresh_fix;
 static NSTimer* resume_timer;
+static NSTimer* idle_timer;
+static int published_demand = -1;
+static int status_token = -1;
+static int statusbar_token = -1;
+static dispatch_queue_t demand_queue;
+
+static void publish_demand(uint32_t demand) {
+  if (published_demand == (int)demand) return;
+  published_demand = (int)demand;
+  sysctlbyname("net.idroid.location.demand", NULL, NULL, &demand, sizeof demand);
+  NSLog(@"idroid-location: demand -> %u", demand);
+}
+
+static BOOL client_dict_active_now(NSDictionary* dict, BOOL checkDict) {
+  if ([dict[@"isSystemService"] boolValue]) return NO;
+  if (checkDict && ![CLLocationManager isLocationActiveForLocationDictionary:dict]) return NO;
+  // isLocationActiveForLocationDictionary: remains YES for recently stopped clients (for
+  // Settings' privacy arrow); require an active session whose start post-dates its last stop.
+  double started = [dict[@"LocationTimeStarted"] doubleValue];
+  double stopped = [dict[@"LocationTimeStopped"] doubleValue];
+  return started > 0 && started > stopped;
+}
+
+static BOOL any_client_active(id clients, BOOL checkDict) {
+  if (!clients) return NO;
+  NSArray* entries = nil;
+  if ([clients isKindOfClass:[NSDictionary class]]) {
+    entries = [(NSDictionary*)clients allValues];
+  } else if ([clients isKindOfClass:[NSArray class]]) {
+    entries = (NSArray*)clients;
+  } else {
+    return NO;
+  }
+  for (id item in entries) {
+    if (![item isKindOfClass:[NSDictionary class]]) continue;
+    if (client_dict_active_now((NSDictionary*)item, checkDict)) return YES;
+  }
+  return NO;
+}
+
+static BOOL needs_bootstrap(void) {
+  // On a fresh root before Location Services has been enabled once, keep demand active until
+  // a recent host fix arrives and runs enable_once() — even if a GPS accessory is connected.
+  return access(kEnabledMark, F_OK) != 0;
+}
+
+static BOOL query_location_clients_active(void) {
+  if (needs_bootstrap()) return YES;
+  if (statusbar_token >= 0) {
+    uint64_t sb = 0;
+    if (notify_get_state(statusbar_token, &sb) == NOTIFY_STATUS_OK && sb != 0) return YES;
+  }
+  BOOL checkDict = [CLLocationManager respondsToSelector:@selector(isLocationActiveForLocationDictionary:)];
+  if ([CLLocationManager respondsToSelector:@selector(activeLocationClientsWithInfo)]) {
+    id clients = [CLLocationManager activeLocationClientsWithInfo];
+    if (any_client_active(clients, checkDict)) return YES;
+  }
+  if ([CLLocationManager respondsToSelector:@selector(appsUsingLocationWithInfo)]) {
+    id clients = [CLLocationManager appsUsingLocationWithInfo];
+    if (any_client_active(clients, checkDict)) return YES;
+  }
+  return NO;
+}
+
+static void apply_demand_on_main(BOOL active) {
+  if (needs_bootstrap()) {
+    active = YES;
+  } else if (receiver) {
+    active = NO;
+  }
+  if (active) {
+    [idle_timer invalidate];
+    idle_timer = nil;
+    publish_demand(1);
+  } else if (published_demand < 0) {
+    publish_demand(0);
+  } else if (published_demand != 0 && !idle_timer) {
+    // Brief grace period so back-to-back location requests do not flap Android's LocationManager.
+    idle_timer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:NO block:^(NSTimer* timer) {
+      if (timer != idle_timer) return;
+      idle_timer = nil;
+      dispatch_async(demand_queue, ^{
+        BOOL still = query_location_clients_active();
+        dispatch_async(dispatch_get_main_queue(), ^{
+          BOOL want = needs_bootstrap() || (!receiver && still);
+          publish_demand(want ? 1 : 0);
+        });
+      });
+    }];
+  }
+}
+
+static void schedule_demand_check(void) {
+  dispatch_async(demand_queue, ^{
+    BOOL active = query_location_clients_active();
+    dispatch_async(dispatch_get_main_queue(), ^{ apply_demand_on_main(active); });
+  });
+}
 
 static void send_fix(const struct Value* v, BOOL resuming) {
   BOOL first = !host.sent;
   struct HostFixAction action = host_fix(&host, v->generation, v->age_ms, receiver || resume_timer, resuming);
-  if (action.initialize) enable_once();
-  if (!action.simulate) {
+  if (action.initialize) {
+    enable_once();
+    schedule_demand_check();
+  }
+  if (!action.simulate || (need_fresh_fix && v->age_ms > kMaxFirstAgeMs)) {
     if (first && v->generation && v->age_ms > kMaxFirstAgeMs)
       NSLog(@"idroid-location: the host's fix is %lld s old: waiting for a newer one", (long long)(v->age_ms / 1000));
     return;
   }
+  need_fresh_fix = NO;
   if (first) {
     [simulation stopLocationSimulation];
     NSLog(@"idroid-location: the first fix (accuracy %.0f m): simulating it", v->fix.horizontal_accuracy);
@@ -157,6 +266,7 @@ static void update_receivers(NSArray<EAAccessory*>* accessories) {
   receiver = present;
   if (present) {
     BOOL simulating = host.sent && !resume_timer;
+    need_fresh_fix = YES;
     [resume_timer invalidate];
     resume_timer = nil;
     if (simulating) {
@@ -164,16 +274,18 @@ static void update_receivers(NSArray<EAAccessory*>* accessories) {
       [simulation clearSimulatedLocations];
     }
     NSLog(@"idroid-location: GPS accessory connected");
+    schedule_demand_check();
   } else {
-    // Allow a receiver to re-establish its link without a host fix in between.
-    // Restore the same fix we would still be simulating if Android hasn't sent
-    // another one. Read it again for its actual age, keeping the first-fix check
-    // if no fix was accepted in this boot.
+    // Allow a receiver to re-establish its link without a host fix in between, while
+    // re-enabling Android demand if guest clients still want location. Only replay a cached
+    // host fix if it is still recent so a stale pre-trip fix is never injected after travel.
+    schedule_demand_check();
     resume_timer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:NO block:^(NSTimer* timer) {
       if (timer != resume_timer) return;
       resume_timer = nil;
       struct Value v;
-      if (read_fix(&v)) send_fix(&v, YES);
+      if (read_fix(&v) && v.age_ms <= kMaxFirstAgeMs) send_fix(&v, YES);
+      schedule_demand_check();
     }];
   }
 }
@@ -216,6 +328,15 @@ int main(void) {
       return 0;
     }
     simulation = [manager_class new];
+    demand_queue = dispatch_queue_create("dev.idroid.location.demand", DISPATCH_QUEUE_SERIAL);
+    notify_register_dispatch("com.apple.locationd.status", &status_token,
+                             dispatch_get_main_queue(), ^(__unused int token) {
+      schedule_demand_check();
+    });
+    notify_register_dispatch("com.apple.locationd.statusbar", &statusbar_token,
+                             dispatch_get_main_queue(), ^(__unused int token) {
+      schedule_demand_check();
+    });
     EAAccessoryManager* manager = EAAccessoryManager.sharedAccessoryManager;
     for (NSString* name in @[EAAccessoryDidConnectNotification, EAAccessoryDidDisconnectNotification]) {
       [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
@@ -225,6 +346,7 @@ int main(void) {
     }
     [manager registerForLocalNotifications];
     update_receivers(manager.connectedAccessories);
+    schedule_demand_check();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ watch_fixes(); });
     [NSRunLoop.mainRunLoop run];
     return 1;  // An unexpected exit should restart the bridge.

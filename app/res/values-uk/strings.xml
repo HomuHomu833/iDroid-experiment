@@ -5,6 +5,7 @@
     <string name="status_first_boot">Перший запуск iOS</string>
     <string name="status_first_boot_detail">Це займе близько хвилини. Наступні запуски будуть швидшими.</string>
     <string name="status_failed">iOS не запустилася</string>
+    <string name="status_stopped">iOS зупинилася</string>
     <string name="status_failed_detail">Її журнал міститься у файлі files/ikernel.log</string>
     <string name="status_failed_phantom">Ймовірно, роботу зупинено обмеженням Android на 32 дочірні процеси. Зніміть його в Параметрах розробника або через ADB.</string>
 

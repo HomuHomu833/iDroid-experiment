@@ -4,6 +4,7 @@
     <string name="status_first_boot">Sinisimulan ang iOS sa unang pagkakataon</string>
     <string name="status_first_boot_detail">Tumatagal ito nang humigit-kumulang isang minuto. Mas mabilis ang mga susunod na pagsisimula.</string>
     <string name="status_failed">Hindi nagsimula ang iOS</string>
+    <string name="status_stopped">Huminto ang iOS</string>
     <string name="status_failed_detail">Ang log nito ay files/ikernel.log</string>
     <string name="status_failed_phantom">Malamang na pinahinto ng limitasyon ng Android sa 32 child process. Alisin ito sa Mga opsyon ng developer o gamit ang ADB.</string>
 

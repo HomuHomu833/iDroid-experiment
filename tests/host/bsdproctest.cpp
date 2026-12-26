@@ -147,6 +147,14 @@ bool path_of(int32_t pid, char* out, size_t cap) {
     snprintf(out, cap, "/usr/libexec/otherd");
     return true;
   }
+  if (pid == 300) {
+    snprintf(out, cap, "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex/PhotosPosterProvider");
+    return true;
+  }
+  if (pid == 400) {
+    snprintf(out, cap, "/System/Library/Frameworks/WebKit.framework/com.apple.WebKit.WebContent.EnhancedSecurity");
+    return true;
+  }
   return false;
 }
 bool cred_of_pid(int32_t pid, Cred* out) {
@@ -219,7 +227,7 @@ trap::Sys dirty_control(int32_t pid, int flavor, uint32_t arg) {
 // Every process of this table is live, and none is what the calls below ask for.
 bool exit_record(int32_t pid, ExitRecord* out) {
   *out = {.ppid = ppid_of(pid)};
-  return host_pid_of(pid) != 0;
+  return host_pid_of(pid) != 0 || pid == 300 || pid == 400;
 }
 int task_of_pid(int32_t) { return -1; }
 bool task_role_of_pid(int32_t, int32_t*) { return false; }
@@ -345,6 +353,27 @@ void test_pidinfo() {
   uint8_t sbsd[64] = {};
   check(!call_proc(2, 100, 13, 0, sbsd, sizeof sbsd).err, "PROC_PIDT_SHORTBSDINFO succeeds");
   check(strcmp(reinterpret_cast<const char*>(sbsd + 16), "TestApp") == 0, "SHORTBSDINFO exe name matches");
+
+  // Names >= 16 / >= 32 bytes must stay NUL-terminated inside pbi_comm[16], pbi_name[32],
+  // and pbsi_comm[16] instead of bleeding into adjacent struct fields.
+  uint8_t bsd300[136] = {};
+  check(!call_proc(2, 300, 3, 0, bsd300, sizeof bsd300).err, "PROC_PIDTBSDINFO pid 300 succeeds");
+  check(bsd300[48 + 15] == '\0' &&
+            strcmp(reinterpret_cast<const char*>(bsd300 + 48), "PhotosPosterPro") == 0,
+        "PROC_PIDTBSDINFO pbi_comm NUL-terminates 20-char name");
+  check(strcmp(reinterpret_cast<const char*>(bsd300 + 64), "PhotosPosterProvider") == 0,
+        "PROC_PIDTBSDINFO pbi_name keeps 20-char name");
+  uint8_t sbsd300[64] = {};
+  check(!call_proc(2, 300, 13, 0, sbsd300, sizeof sbsd300).err, "SHORTBSDINFO pid 300 succeeds");
+  check(sbsd300[16 + 15] == '\0' &&
+            strcmp(reinterpret_cast<const char*>(sbsd300 + 16), "PhotosPosterPro") == 0,
+        "SHORTBSDINFO pbsi_comm NUL-terminates 20-char name");
+  uint8_t bsd400[136] = {};
+  check(!call_proc(2, 400, 3, 0, bsd400, sizeof bsd400).err, "PROC_PIDTBSDINFO pid 400 succeeds");
+  check(bsd400[48 + 15] == '\0' && bsd400[64 + 31] == '\0' &&
+            strcmp(reinterpret_cast<const char*>(bsd400 + 48), "com.apple.WebKi") == 0 &&
+            strcmp(reinterpret_cast<const char*>(bsd400 + 64), "com.apple.WebKit.WebContent.Enh") == 0,
+        "PROC_PIDTBSDINFO NUL-terminates pbi_comm and pbi_name for 44-char name");
 
   char pbuf[1024] = {};  // MAXPATHLEN, less is ENOMEM
   auto pr = call_proc(2, 100, 11, 0, pbuf, sizeof pbuf);

@@ -32,4 +32,10 @@ bool listed_at(const uint8_t* block, size_t used, size_t* at, Listed* out);
 // path built from one names a folder other than the one the listing is of.
 bool listed_is_dot(const Listed& e);
 
+// fcntl(F_PREALLOCATE)'s room: the regular file fd has blocks for `length` bytes behind its end
+// after this, in whole blocks; its length stays. Returns 0 or a Darwin errno, and in *got how much
+// that is, nothing when it failed. Room that an earlier request reserved there counts for it: a
+// host does not say where a file's room ends (an Android app may not ask for its extents).
+int reserve(int fd, int64_t length, int64_t* got);
+
 }  // namespace idroid::bsd_fd

@@ -88,3 +88,4 @@ Skip-the-final-command-buffer-end-on-a-lost-device.patch
 Runtime-allow-coherent-shader_tile_image-without-fee.patch
 Runtime-keep-renderable-two-plane-XR10-surface-targe.patch
 Runtime-query-the-copy-aspect-for-linear-image-align.patch
+Runtime-disable-tile-image-reads-on-Mali-r49p1.patch

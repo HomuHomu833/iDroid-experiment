@@ -5,6 +5,7 @@
     <string name="status_first_boot">iOS を初回起動しています</string>
     <string name="status_first_boot_detail">約 1 分かかります。次回以降はより速く起動します。</string>
     <string name="status_failed">iOS を起動できませんでした</string>
+    <string name="status_stopped">iOS が停止しました</string>
     <string name="status_failed_detail">ログは files/ikernel.log にあります</string>
 
     <!-- The first-run guide (SetupActivity). -->

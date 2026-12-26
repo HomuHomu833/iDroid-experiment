@@ -17,8 +17,10 @@ func TestQuarantineBrokenPosters(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "versions/0"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, posterRoleFile), []byte(role), 0o644); err != nil {
-			t.Fatal(err)
+		if role != "" {
+			if err := os.WriteFile(filepath.Join(dir, posterRoleFile), []byte(role), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if id != "" {
 			if err := os.WriteFile(filepath.Join(dir, posterDescIDFile), []byte(id), 0o644); err != nil {
@@ -27,11 +29,17 @@ func TestQuarantineBrokenPosters(t *testing.T) {
 		}
 		return dir
 	}
-	broken := config(clockPosterID, "BROKEN", ambientPosterRole, "")
+	broken := []string{
+		config(clockPosterID, "BROKEN", ambientPosterRole, ""),
+		config(clockPosterID, "NO-ROLE-EITHER", "", ""),
+	}
 	kept := []string{
 		config(clockPosterID, "GOOD", ambientPosterRole, "some.descriptor"),
+		config(clockPosterID, "BLANK-ROLE", "\n", ""),
+		config(clockPosterID, "NO-ROLE", "", "some.descriptor"),
 		config(clockPosterID, "LOCKSCREEN", "PRPosterRoleLockScreen", ""),
 		config("com.apple.other.Poster", "OTHER", ambientPosterRole, ""),
+		config("com.apple.other.Poster", "OTHER-NO-ROLE", "", ""),
 	}
 
 	// Twice: a second run finds nothing left to do.
@@ -41,11 +49,17 @@ func TestQuarantineBrokenPosters(t *testing.T) {
 		}
 	}
 
-	if _, err := os.Stat(broken); !os.IsNotExist(err) {
-		t.Errorf("broken configuration still in the store: %v", err)
+	for _, dir := range broken {
+		uuid := filepath.Base(dir)
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("broken configuration %s still in the store: %v", uuid, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, brokenPostersDir, uuid, "versions/0")); err != nil {
+			t.Errorf("broken configuration %s not kept aside: %v", uuid, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, brokenPostersDir, "BROKEN", posterRoleFile)); err != nil {
-		t.Errorf("broken configuration not kept aside: %v", err)
+		t.Errorf("the role file was not kept aside with its configuration: %v", err)
 	}
 	for _, dir := range kept {
 		if _, err := os.Stat(dir); err != nil {

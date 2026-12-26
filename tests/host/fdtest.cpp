@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host tests of the Safari download handoff and getdirentries64 (kernel/bsd_fd.cpp).
+// Host tests of the Safari download handoff, and of getdirentries64 and the room
+// F_PREALLOCATE reserves (kernel/bsd_fd.cpp).
 // The entries come back as Darwin's struct dirent (64-bit inode), and basep is
 // the offset the block starts at. XNU's
 // getdirentries_common returns loff, the offset before the read
@@ -118,6 +119,49 @@ static void download_snapshot(const char* root) {
   close(tail);
   check(download::snapshot(in, st) == 0 && st.st_size == 2, "snapshot includes last block after close");
   close(in);
+}
+
+// Reserves `length` for fd: true when that worked, was told in whole blocks, and left the length alone.
+static bool reserves(int fd, int64_t length) {
+  struct stat before{}, after{};
+  int64_t got = -1;
+  return !fstat(fd, &before) && !bsd_fd::reserve(fd, length, &got) && !fstat(fd, &after) && got >= length &&
+         got % 512 == 0 && after.st_size == before.st_size;
+}
+
+static void reserved_room(const char* root) {
+  char file[600];
+  snprintf(file, sizeof file, "%s/reserved", root);
+  constexpr int64_t kRoom = 1024 * 1024;
+  int fd = open(file, O_CREAT | O_RDWR | O_TRUNC, 0600);
+  auto bytes = [&] {
+    struct stat st{};
+    return fstat(fd, &st) ? int64_t{-1} : static_cast<int64_t>(st.st_blocks) * 512;
+  };
+  check(fd >= 0 && pwrite(fd, "hello", 5, 0) == 5 && reserves(fd, kRoom) && bytes() > kRoom, "reserve: behind a few bytes");
+  const int64_t once = bytes();
+  check(reserves(fd, kRoom) && bytes() == once, "reserve: the same room once more");
+  char back[5];
+  check(pwrite(fd, "world", 5, kRoom) == 5 && pread(fd, back, 5, 0) == 5 && !memcmp(back, "hello", 5) &&
+            pread(fd, back, 5, kRoom) == 5 && !memcmp(back, "world", 5) && bytes() == once,
+        "reserve: the file grows into its room");
+  check(reserves(fd, kRoom) && bytes() >= 2 * kRoom, "reserve: new room for the file as it is now");
+  // Emptied, by whatever call, a file has no room, and asks for no more than it is asked for.
+  check(ftruncate(fd, 0) == 0 && reserves(fd, 4096) && bytes() < kRoom, "reserve: a file cut since");
+  check(ftruncate(fd, 64 * kRoom) == 0 && reserves(fd, kRoom) && bytes() >= kRoom && bytes() < 2 * kRoom, "reserve: behind a hole");
+  // What does not fit is not begun.
+  const int64_t had = bytes();
+  int64_t got = -1;
+  check(bsd_fd::reserve(fd, int64_t{1} << 60, &got) == darwin::ENOSPC_ && got == 0 && bytes() == had,
+        "reserve: more than the volume has is refused, and nothing taken");
+  check(bsd_fd::reserve(fd, INT64_MAX, &got) == darwin::ENOSPC_ && got == 0, "reserve: as much as can be said");
+  check(bsd_fd::reserve(fd, 0, &got) == 0 && got == 0, "reserve: nothing");
+  check(bsd_fd::reserve(fd, -1, &got) == darwin::EINVAL_ && got == 0, "reserve: less than nothing");
+  close(fd);
+  fd = open(file, O_RDONLY);
+  check(bsd_fd::reserve(fd, 4096, &got) != 0 && got == 0, "reserve: nothing is told of what the host refuses");
+  close(fd);
+  unlink(file);
 }
 
 int main() {
@@ -332,6 +376,7 @@ int main() {
     unlink(p);
   }
   download_snapshot(root);
+  reserved_room(root);
   rmdir(root);
 
   if (failures) {

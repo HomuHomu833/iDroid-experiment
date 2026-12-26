@@ -139,6 +139,7 @@ jobs:
               app/src/dev/idroid/panel/BluetoothInquiry.java|app/src/dev/idroid/panel/BluetoothDiscovery.java|\
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothRfcomm.java|\
               app/src/dev/idroid/panel/BluetoothHandoff.java|app/src/dev/idroid/panel/BootWait.java|\
+              app/src/dev/idroid/panel/BootStats.java|app/src/dev/idroid/panel/Kernel.java|\
               app/src/dev/idroid/panel/CarPlay.java|app/src/dev/idroid/panel/CarPlayRoute.java|\
               app/src/dev/idroid/panel/LocalSocketInput.java|app/src/dev/idroid/panel/LocationLink.java|\
               app/src/dev/idroid/panel/Gpu.java|app/src/dev/idroid/panel/NetworkLink.java|app/src/dev/idroid/panel/PanelView.java|\
@@ -249,6 +250,7 @@ jobs:
             app/src/dev/idroid/panel/CameraLensGeometry.java tests/android/CameraLensGeometryTest.java \
             app/src/dev/idroid/panel/CameraYuv.java tests/android/CameraYuvTest.java \
             app/src/dev/idroid/panel/CameraMetering.java tests/android/CameraMeteringTest.java \
+            app/src/dev/idroid/panel/CameraFlash.java tests/android/CameraFlashTest.java \
             app/src/dev/idroid/panel/ExitSummary.java tests/android/ExitSummaryTest.java \
             app/src/dev/idroid/panel/HapticDetector.java tests/android/HapticDetectorTest.java \
             app/src/dev/idroid/panel/RichTapWorker.java tests/android/RichTapWorkerTest.java \
@@ -270,12 +272,19 @@ jobs:
                      InstallJobsTest MotionAxesTest LocationProvidersTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
                      VolumeKeysTest RimTouchTest TouchSlotsTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \
-                     CameraSelectionTest CameraLensGeometryTest \
+                     CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
                      UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest LockScreenTest CellularMappingTest BluetoothSbcTest BluetoothRfcommTest PinTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
+          # Against small stand-ins for Android's classes, which are kept out of the other tests.
+          mkdir -p build/host/airdrop-classes
+          javac --release 8 -encoding UTF-8 -Xlint:-options -nowarn -d build/host/airdrop-classes \
+            $(find tests/host/airdrop-stubs -name '*.java') \
+            app/src/dev/idroid/panel/AirDropProvider.java app/src/dev/idroid/panel/GuestAirDrop.java \
+            tests/host/AirDropProviderTest.java
+          java -cp build/host/airdrop-classes dev.idroid.panel.AirDropProviderTest
           ANDROID_JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)"
           mkdir -p build/host/hidden-classes
           javac --release 8 -encoding UTF-8 -Xlint:-options -cp "$ANDROID_JAR" -d build/host/hidden-classes \

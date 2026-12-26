@@ -5,6 +5,7 @@
     <string name="status_first_boot">पहली बार iOS शुरू हो रहा है</string>
     <string name="status_first_boot_detail">इसमें लगभग एक मिनट लगता है। बाद की शुरुआत तेज़ होती हैं।</string>
     <string name="status_failed">iOS शुरू नहीं हुआ</string>
+    <string name="status_stopped">iOS बंद हो गया</string>
     <string name="status_failed_detail">इसका लॉग files/ikernel.log है</string>
     <string name="status_failed_phantom">संभवतः Android की 32 चाइल्ड-प्रोसेस सीमा द्वारा रोका गया। इसे डेवलपर विकल्पों या ADB से हटाएं।</string>
 

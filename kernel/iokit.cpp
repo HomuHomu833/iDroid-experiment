@@ -3652,7 +3652,8 @@ constexpr uint32_t kHidQueueBytes = 0x10000;                // the whole mapping
 // the queue an IODataQueueAppendix (u32 version, mach_msg_header_t) the client ignores.
 constexpr uint32_t kHidQueueSize = kHidQueueBytes - 12 - 28;
 constexpr uint32_t kUsagePageConsumer = 0x0C, kUsagePageDigitizer = 0x0D;
-constexpr uint32_t kUsagePointer = 0x02, kUsageConsumerControl = 0x01, kUsageTouchScreen = 0x04;
+constexpr uint32_t kUsagePointer = 0x02, kUsageConsumerControl = 0x01, kUsageTouchScreen = 0x04,
+                   kUsageTouchPad = 0x05;
 constexpr uint32_t kUsageStylus = 0x20;
 // The motion sensors, as the DeviceTree describes them (device-usage-page and device-usage
 // of accel, gyro and compass under the AOP): Apple's vendor page. Device motion and which
@@ -3831,11 +3832,24 @@ static_assert(sizeof(HidButtonEventData) == 32);
 
 constexpr uint32_t kHidOptAbsolute = 1;
 
+bool is_indirect_touchpad(int node) {
+  if (node < 0 || static_cast<size_t>(node) >= g_nodes.size()) return false;
+  const auto& props = g_nodes[node].props;
+  const Value* page = props.get("PrimaryUsagePage");
+  const Value* usage = props.get("PrimaryUsage");
+  if (!page || !usage || page->num != kUsagePageDigitizer || usage->num != kUsageTouchPad) return false;
+  const Value* integrated = props.get("DisplayIntegrated");
+  return !integrated || !integrated->b;
+}
+
 // A touch becomes what a digitizer driver reports: a hand event (the collection) with one
-// finger event per contact.
+// finger event per contact. For an indirect touchpad (e.g. Apple TV Siri Remote, 0x0D/0x05,
+// DisplayIntegrated=false), omit kOptDisplayIntegrated and kFromEdgeTip so backboardd/UIKit
+// classifies contacts as indirect touches driving native focus parallax and momentum.
 void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y, uint64_t time_ns) {
   if (finger >= carplay::kMaxTouchSlots || phase > 3) return;
   const bool car = g_nodes[d.node].car_touch;
+  const bool touchpad = !car && is_indirect_touchpad(d.node);
   auto* fingers = car ? g_car_fingers : g_fingers;
   auto& f = fingers[finger];
   if ((phase == 0) == f.down) return;  // a second down, or a move or up with no contact
@@ -3855,10 +3869,11 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // The sensor keeps saying so for every report of that contact, to its lift: UIKit's edge pan
   // recognizers read the flag from each sample, and one that needs some travel before it
   // begins (the Home gesture from the bottom edge) fails on moves without it.
-  if (phase == 0) f.from_edge = !car && (f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY);
+  if (phase == 0) f.from_edge = !car && !touchpad && (f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY);
   if (phase == 3) change |= kCancel;
   if (f.from_edge) change |= kFromEdgeTip;
   const bool mac = identity::mac();
+  const bool collection = mac || touchpad;
 
   struct Element {
     HidEventHeader h;
@@ -3889,7 +3904,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
     if (!g.down && !changed) continue;
     if (g.down) {
       ++active;
-      if (mac) {
+      if (collection) {
         sum_x += g.x;
         sum_y += g.y;
       }
@@ -3914,9 +3929,9 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
     q[n++].e = e;
   }
   head.options = kHidOptAbsolute | (active ? kOptRange | kOptTouch : 0);
-  hand.options = head.options | kOptDisplayIntegrated | (mac ? kOptCollection : 0);
-  hand.x = mac && active ? sum_x / active : f.x;
-  hand.y = mac && active ? sum_y / active : f.y;
+  hand.options = head.options | (touchpad ? kOptCollection : (kOptDisplayIntegrated | (mac ? kOptCollection : 0)));
+  hand.x = collection && active ? sum_x / active : f.x;
+  hand.y = collection && active ? sum_y / active : f.y;
   q[0].h = head;
   q[0].e = hand;
   for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
@@ -5393,7 +5408,9 @@ void input_from_host(const hostlink::Input& in) {
     for (auto& k : g_keyboards) hotplug_device(k, in.source, nullptr);
     for (auto& m : g_mice) hotplug_device(m, in.source, nullptr);
     for (auto& pad : g_gamepads) hotplug_device(pad, in.source, nullptr);
-    if (HidService* d = hid_service_for(kUsagePageDigitizer, kUsageTouchScreen)) {
+    HidService* d = hid_service_for(kUsagePageDigitizer, kUsageTouchScreen);
+    if (!d) d = hid_service_for(kUsagePageDigitizer, kUsageTouchPad);
+    if (d) {
       for (uint32_t i = 0; i < 5; ++i) {
         auto& f = g_fingers[i];
         if (f.down && f.source == in.source) touch_from_host(*d, i, 3, f.x, f.y, 0);
@@ -5439,8 +5456,11 @@ void input_from_host(const hostlink::Input& in) {
     return;
   }
   if (in.kind == hostlink::Input::kTouch || in.kind == hostlink::Input::kTrackpad) {
-    HidService* d = in.kind == hostlink::Input::kTouch
-                        ? hid_service_for(kUsagePageDigitizer, kUsageTouchScreen) : nullptr;
+    HidService* d = nullptr;
+    if (in.kind == hostlink::Input::kTouch) {
+      d = hid_service_for(kUsagePageDigitizer, kUsageTouchScreen);
+      if (!d) d = hid_service_for(kUsagePageDigitizer, kUsageTouchPad);
+    }
     if (d) {
       if (!d->queue || !d->notify_port || in.a >= 5) return;
       auto& f = g_fingers[in.a];
@@ -5453,9 +5473,12 @@ void input_from_host(const hostlink::Input& in) {
     } else {
       if (in.kind == hostlink::Input::kTouch) {
         // The registry, not client open order, decides whether direct touches can fall back.
-        // Otherwise a down can reach the trackpad and its up be lost to the touchscreen.
-        static const int touchscreen = hid_node_of(kUsagePageDigitizer, kUsageTouchScreen);
-        if (touchscreen >= 0) return;
+        // Otherwise a down can reach the trackpad and its up be lost to the touchscreen/touchpad.
+        static const int digitizer = [] {
+          int n = hid_node_of(kUsagePageDigitizer, kUsageTouchScreen);
+          return n >= 0 ? n : hid_node_of(kUsagePageDigitizer, kUsageTouchPad);
+        }();
+        if (digitizer >= 0) return;
       }
       HidService* p = hid_service_for(kUsagePageGenericDesktop, kUsagePointer);
       // Relative trackpad: tap-to-click, drag, two-finger right-click and scroll.

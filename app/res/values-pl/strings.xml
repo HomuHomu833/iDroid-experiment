@@ -5,6 +5,7 @@
     <string name="status_first_boot">Uruchamianie iOS po raz pierwszy</string>
     <string name="status_first_boot_detail">To zajmuje około minuty. Kolejne uruchomienia są szybsze.</string>
     <string name="status_failed">iOS nie uruchomił się</string>
+    <string name="status_stopped">iOS zatrzymał się</string>
     <string name="status_failed_detail">Jego dziennik to files/ikernel.log</string>
     <string name="status_failed_phantom">Prawdopodobnie zatrzymany przez limit 32 procesów potomnych Androida. Znieś go w Opcjach programisty lub przez ADB.</string>
 

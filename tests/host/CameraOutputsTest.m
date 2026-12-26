@@ -138,6 +138,31 @@ static void init_stream(void) {
   state.lockInit = true;
 }
 
+static void test_fps_and_flash_commands(void) {
+  init_stream();
+  CFTypeRef stream = CFSTR("fps-and-flash");
+  state.front = false;
+  state.maxFrameRate = 60;
+  state.hasStillOutput = true;
+  int pair[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  start_controls(&state, pair[0]);
+  assert(!set(stream, CFSTR("MinimumFrameRate"), (CFTypeRef)@15));
+  assert(!set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60));
+  assert(!set(stream, CFSTR("StillImageCaptureNow"),
+              (CFTypeRef)@{@"FlashMode": @"ForceFlashOn"}));
+  assert(!set(stream, CFSTR("StillImageCaptureNow"),
+              (CFTypeRef)@{@"FlashMode": @"ForceFlashOff"}));
+  uint8_t commands[8];
+  const uint8_t expected[] = {6, 15, 30, 6, 15, 60, 3, 1};
+  assert(recv(pair[1], commands, sizeof(commands), MSG_DONTWAIT) == sizeof(expected));
+  assert(!memcmp(commands, expected, sizeof(expected)));
+  state.control = 0;
+  close(pair[0]);
+  close(pair[1]);
+  stream_dispose(stream);
+}
+
 static FILE *small_frames(bool zeroTimestamps) {
   FILE *input = tmpfile();
   assert(input);
@@ -268,6 +293,7 @@ static void test_bgra_output(bool native) {
 int main(void) {
   @autoreleasepool {
     test_dynamic_outputs();
+    test_fps_and_flash_commands();
     test_bgra_output(true);
     test_bgra_output(false);
     test_zero_timestamps();

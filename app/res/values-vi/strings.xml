@@ -5,6 +5,7 @@
     <string name="status_first_boot">Đang khởi động iOS lần đầu tiên</string>
     <string name="status_first_boot_detail">Việc này mất khoảng một phút. Các lần sau sẽ nhanh hơn.</string>
     <string name="status_failed">iOS không thể khởi động</string>
+    <string name="status_stopped">iOS đã dừng</string>
     <string name="status_failed_detail">Nhật ký nằm tại files/ikernel.log</string>
 
     <!-- Hướng dẫn lần đầu (SetupActivity). -->

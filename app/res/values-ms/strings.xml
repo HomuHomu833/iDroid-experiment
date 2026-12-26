@@ -5,6 +5,7 @@
     <string name="status_first_boot">Memulakan iOS buat kali pertama</string>
     <string name="status_first_boot_detail">Ini mengambil masa kira-kira seminit. Permulaan seterusnya lebih pantas.</string>
     <string name="status_failed">iOS tidak dapat dimulakan</string>
+    <string name="status_stopped">iOS telah berhenti</string>
     <string name="status_failed_detail">Lognya berada di files/ikernel.log</string>
     <string name="status_failed_phantom">Kemungkinan dihentikan oleh had 32 proses anak Android. Angkat had tersebut dalam Pilihan pembangun atau dengan ADB.</string>
 

@@ -134,6 +134,17 @@ static void check_container_expected(int32_t pid, const char* container) {
   munmap(page, 4096);
 }
 
+// A tool that an app such as Sileo spawns inherits the app's container and must not expect one.
+static void check_bootstrap_tools() {
+  check(proc::is_bootstrap_tool("/private/var/jb/usr/bin/apt-get") &&
+            proc::is_bootstrap_tool("/private/var/jb/bin/sh"),
+        "bootstrap tools expect no container");
+  check(!proc::is_bootstrap_tool("/private/var/jb/Applications/Sileo.app/Sileo") &&
+            !proc::is_bootstrap_tool("/private/var/jbx/usr/bin/rm") &&
+            !proc::is_bootstrap_tool("/usr/libexec/installd") && !proc::is_bootstrap_tool(""),
+        "apps and other programs are no bootstrap tools");
+}
+
 static void check_non_own_container_tokens(int32_t pid, const char* app_data_container) {
   uint64_t first = 7, second = 7;
   uint64_t args[2] = {reinterpret_cast<uint64_t>(&first), reinterpret_cast<uint64_t>(&second)};
@@ -191,6 +202,7 @@ int main() {
 
   check(!proc::has_container(), "process starts without a container");
   check_container_expected(pid, kAppC);
+  check_bootstrap_tools();
   check_non_own_container_tokens(pid, kAppA);
 
   // First container token assigns the process's own container.

@@ -561,6 +561,59 @@ public final class SileoBootstrapTest {
                     && Files.isSameFile(replaced, new File(linkDest, "realdir/item.txt").toPath()),
                     "hardlink replaces a symlink leaf pointing to target without deleting target");
 
+            // 6. Procursus launchctl stanzas place Status: well below Package: and before other
+            //    packages; ensureVirtualPackages must hold Status and pin Version strictly inside
+            //    the launchctl stanza without altering neighboring packages or launchctl-* names.
+            File statusFile = tmp.resolve("procursus-status").toFile();
+            String procursusStatus =
+                    "Package: launchctl-extra\n"
+                    + "Version: 1.0\n"
+                    + "Status: install ok installed\n\n"
+                    + "Package: launchctl\n"
+                    + "Essential: yes\n"
+                    + "Priority: required\n"
+                    + "Section: System\n"
+                    + "Architecture: iphoneos-arm64\n"
+                    + "Version: 1.2.0\n"
+                    + "Depends: libiosexec1 (>= 1.3.1)\n"
+                    + "Status: install ok installed\n\n"
+                    + "Package: dpkg\n"
+                    + "Version: 1.22.0\n"
+                    + "Status: install ok installed\n";
+            Files.write(statusFile.toPath(), procursusStatus.getBytes(StandardCharsets.UTF_8));
+            SileoBootstrap.ensureVirtualPackages(statusFile);
+            String heldStatus = new String(SileoBootstrap.readAll(statusFile), StandardCharsets.UTF_8);
+            check(heldStatus.contains("Package: launchctl-extra\nVersion: 1.0\nStatus: install ok installed\n"),
+                    "launchctl-extra stanza stays untouched");
+            check(heldStatus.contains("Package: launchctl\nEssential: yes\nPriority: required\nSection: System\n"
+                    + "Architecture: iphoneos-arm64\nVersion: 99:1.2.0-idroid\nDepends: libiosexec1 (>= 1.3.1)\n"
+                    + "Status: hold ok installed\n"),
+                    "launchctl stanza with separated Status is held and pinned: " + heldStatus);
+            check(heldStatus.contains("Package: dpkg\nVersion: 1.22.0\nStatus: install ok installed\n"),
+                    "neighboring dpkg stanza stays untouched");
+            // Idempotency: re-running must not rewrite an already-held status file.
+            check(statusFile.setLastModified(1_000_000_000_000L), "set stable mtime");
+            long heldMtime = statusFile.lastModified();
+            SileoBootstrap.ensureVirtualPackages(statusFile);
+            check(statusFile.lastModified() == heldMtime
+                    && heldStatus.equals(new String(SileoBootstrap.readAll(statusFile), StandardCharsets.UTF_8)),
+                    "ensureVirtualPackages is idempotent for already-held launchctl");
+
+            // 7. Non-installed Status values (e.g. deinstall ok config-files) are not rewritten to hold,
+            //    and a blank line terminates the launchctl stanza so a following field cannot match.
+            File deinstStatus = tmp.resolve("deinst-status").toFile();
+            String deinstInput =
+                    "Package: launchctl\n"
+                    + "Version: 1.2.0\n"
+                    + "Status: deinstall ok config-files\n\n"
+                    + "Status: install ok installed\n";
+            Files.write(deinstStatus.toPath(), deinstInput.getBytes(StandardCharsets.UTF_8));
+            SileoBootstrap.ensureVirtualPackages(deinstStatus);
+            String deinstOut = new String(SileoBootstrap.readAll(deinstStatus), StandardCharsets.UTF_8);
+            check(deinstOut.contains("Package: launchctl\nVersion: 99:1.2.0-idroid\nStatus: deinstall ok config-files\n\n"
+                    + "Status: install ok installed\n"),
+                    "non-installed Status preserved and stanza ends at blank line: " + deinstOut);
+
         } finally {
             deleteTree(tmp);
         }

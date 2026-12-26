@@ -4,6 +4,7 @@
     <string name="status_first_boot">正在首次啟動 iOS</string>
     <string name="status_first_boot_detail">大約需要一分鐘，以後啟動會更快。</string>
     <string name="status_failed">iOS 沒有啟動</string>
+    <string name="status_stopped">iOS 已停止執行</string>
     <string name="status_failed_detail">日誌在 files/ikernel.log</string>
     <string name="status_failed_phantom">可能被 Android 的 32 子程序限制終止。請在開發者選項或用 ADB 解除限制。</string>
 

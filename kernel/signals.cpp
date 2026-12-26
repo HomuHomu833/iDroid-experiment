@@ -219,28 +219,11 @@ bool live_has(const ThreadHost* th) {
   return false;
 }
 
-ThreadHost* live_find(uint32_t port) {
-  if (!port) return nullptr;
-  for (auto& slot : g_live) {
-    ThreadHost* th = slot.load(std::memory_order_acquire);
-    if (th && __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port) return th;
-  }
-  // task_threads can hand out another name for a thread whose own name was dropped, and a
-  // right moved through a message (thread_create_running's reply) comes back under a new one:
-  // each names the same port, whose stable key the thread keeps.
-  uint64_t key = ipc::kobject_key(port, mig::Kobj::kThread);
-  if (!key) return nullptr;
-  for (auto& slot : g_live) {
-    ThreadHost* th = slot.load(std::memory_order_acquire);
-    if (th && __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE) == key) return th;
-  }
-  return nullptr;
-}
-
 // The live thread whose port has the stable key `key`. A thread's own name can be stale (a
 // thread_create_running thread's is moved away by the reply, and the name can later stand for
 // another port), so only the key says which thread a port is. A thread with no key yet has
 // its own name's, as live_threads derives it.
+// Caller must hold RetiredHold so retired ThreadHost blocks cannot be unmapped or reused.
 ThreadHost* live_find_key(uint64_t key) {
   for (auto& slot : g_live) {
     ThreadHost* th = slot.load(std::memory_order_acquire);
@@ -253,6 +236,30 @@ ThreadHost* live_find_key(uint64_t key) {
     if (k == key) return th;
   }
   return nullptr;
+}
+
+// Resolves `port` to a live ThreadHost while the caller holds RetiredHold.
+// Requires a valid local kThread stable key from `ipc::kobject_key()` so a foreign task's
+// thread right or a recycled port name never resolves to a thread carrying a stale own name.
+// Checks `g_tls_th` first so self-queries still succeed even if `g_live` was full at startup.
+ThreadHost* live_find_locked(uint32_t port) {
+  if (!port) return nullptr;
+  const uint64_t key = ipc::kobject_key(port, mig::Kobj::kThread);
+  if (!key) return nullptr;
+  if (g_tls_th) {
+    const uint64_t tk = __atomic_load_n(&g_tls_th->thread_port_key, __ATOMIC_ACQUIRE);
+    if (tk ? tk == key : __atomic_load_n(&g_tls_th->thread_port, __ATOMIC_ACQUIRE) == port)
+      return g_tls_th;
+  }
+  ThreadHost* fallback = nullptr;
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (!th) continue;
+    const uint64_t tk = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
+    if (tk == key) return th;
+    if (!tk && !fallback && __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port) fallback = th;
+  }
+  return fallback;
 }
 
 long futex(int32_t* word, int op, int32_t val, const struct timespec* ts = nullptr) {
@@ -710,34 +717,64 @@ void wait_task_hold() {
   }
 }
 
+namespace {
+
+// Waits for a peer thread whose `suspend_count` was just incremented to reach
+// a stopped state (`stopped != 0` or `call_state == 2`), revalidating `(th, tid)` under
+// RetiredHold on each iteration so retirement or block reuse cannot touch another thread.
+// When `fail_if_gone` is true, returns 4 (KERN_INVALID_ARGUMENT) if the thread exits mid-wait.
+int wait_thread_suspended(ThreadHost* th, int32_t tid, bool fail_if_gone) {
+  auto gone = [&] { return !live_has(th) || th->host_tid != tid; };
+  for (int tries = 0; tries < 500; ++tries) {
+    {
+      RetiredHold h;
+      if (gone()) return fail_if_gone ? 4 : 0;
+      if (load(&th->stopped)) return 0;
+      int32_t in = 1;
+      if (__atomic_compare_exchange_n(&th->call_state, &in, 2, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ||
+          in == 2)
+        return 0;
+      if (syscall(SYS_tgkill, getpid(), tid, kSuspendSignal) != 0 && errno == ESRCH)
+        return fail_if_gone ? 4 : 0;
+    }
+    struct timespec ts = {0, 2 * 1000 * 1000};
+    futex(&th->stopped, FUTEX_WAIT_PRIVATE, 0, &ts);
+  }
+  {
+    RetiredHold h;
+    if (gone()) return fail_if_gone ? 4 : 0;
+    __atomic_fetch_sub(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+    futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
+  }
+  logf("ikernel: thread_suspend: thread %d did not stop in a second", tid);
+  return 5;  // KERN_FAILURE
+}
+
+}  // namespace
+
 int thread_suspend_port(uint32_t port) {
-  ThreadHost* th = live_find(port);
+  ThreadHost* th = nullptr;
+  int32_t tid = 0;
+  {
+    RetiredHold h;
+    th = live_find_locked(port);
+    if (th) {
+      if (th == g_tls_th) {
+        // Match XNU: a thread may suspend itself (e.g. HIServices HIExceptions.m);
+        // call_leave() parks it on syscall return until resumed or terminated.
+        __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+        return 0;
+      }
+      // Suspended already or not, it is waited for: the first to suspend it may still be waiting.
+      __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+      tid = th->host_tid;
+    }
+  }
   if (!th) {
     logf("ikernel: thread_suspend: no thread of port %#x", port);
     return 4;  // KERN_INVALID_ARGUMENT
   }
-  if (th == g_tls_th) {
-    // Match XNU: a thread may suspend itself (e.g. HIServices HIExceptions.m);
-    // call_leave() parks it on syscall return until resumed or terminated.
-    __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
-    return 0;
-  }
-  // Suspended already or not, it is waited for: the first to suspend it may still be waiting.
-  __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
-  for (int tries = 0; tries < 500; ++tries) {
-    if (load(&th->stopped)) return 0;
-    int32_t in = 1;
-    if (__atomic_compare_exchange_n(&th->call_state, &in, 2, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ||
-        in == 2)
-      return 0;
-    if (syscall(SYS_tgkill, getpid(), th->host_tid, kSuspendSignal) != 0 && errno == ESRCH) return 0;
-    struct timespec ts = {0, 2 * 1000 * 1000};
-    futex(&th->stopped, FUTEX_WAIT_PRIVATE, 0, &ts);
-  }
-  logf("ikernel: thread_suspend: thread %d did not stop in a second", th->host_tid);
-  __atomic_fetch_sub(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
-  futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
-  return 5;  // KERN_FAILURE
+  return wait_thread_suspended(th, tid, /*fail_if_gone=*/false);
 }
 
 int thread_terminate_port(uint32_t port) {
@@ -832,10 +869,7 @@ bool stop_exec_siblings() {
   return alone;
 }
 
-int thread_resume_port(uint32_t port) {
-  RetiredHold h;
-  ThreadHost* th = live_find(port);
-  if (!th) return 4;
+int thread_resume_locked(ThreadHost* th) {
   for (int32_t c = load(&th->suspend_count);;) {
     if (c - load(&th->token_count) <= 0) return 5;  // KERN_FAILURE: not suspended, or only by thread_suspend2
     if (c == 1) {
@@ -855,6 +889,13 @@ int thread_resume_port(uint32_t port) {
   }
 }
 
+int thread_resume_port(uint32_t port) {
+  RetiredHold h;
+  ThreadHost* th = live_find_locked(port);
+  if (!th) return 4;
+  return thread_resume_locked(th);
+}
+
 namespace {
 void take_back(ThreadHost* th, int32_t n) {
   if (__atomic_sub_fetch(&th->suspend_count, n, __ATOMIC_SEQ_CST) <= 0)
@@ -863,9 +904,10 @@ void take_back(ThreadHost* th, int32_t n) {
 }  // namespace
 
 int thread_suspend_token(uint32_t port) {
-  ThreadHost* th = live_find(port);
-  if (!th) return 4;
   if (int kr = thread_suspend_port(port)) return kr;
+  RetiredHold h;
+  ThreadHost* th = live_find_locked(port);
+  if (!th) return 4;
   __atomic_fetch_add(&th->token_count, 1, __ATOMIC_SEQ_CST);
   return 0;
 }
@@ -921,89 +963,126 @@ static bool thread_get_state_logged(uint32_t flavor, uint32_t count) {
 }
 
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {
-  ThreadHost* th = live_find(port);
-  if (!th) return 4;
   constexpr uint32_t kWords = 68;   // ARM_THREAD_STATE64_COUNT
   constexpr uint32_t kExcWords = 4; // ARM_EXCEPTION_STATE64_COUNT (far: u64, esr: u32, exception: u32)
   constexpr uint32_t kNeonWords = 132;  // ARM_NEON_STATE64_COUNT
   // ARM_DEBUG_STATE64_COUNT (bvr, bcr, wvr, wcr: 16 u64 each, then mdscr_el1: u64)
   constexpr uint32_t kDebugWords = 130;
-  uint32_t head = flavor == 1 ? 2 : 0;
-  if (flavor == 17 ? *count < kNeonWords
-      : flavor == 7 ? *count < kExcWords
-      : flavor == 15 ? *count < kDebugWords
-                     : ((flavor != 6 && flavor != 1) || *count < head + kWords)) {
-    if (!thread_get_state_logged(flavor, *count))
-      logf("ikernel: thread_get_state: flavor %u count %u", flavor, *count);
+  const uint32_t head = flavor == 1 ? 2 : 0;
+
+  auto copy_state = [&](ThreadHost* th, bool is_self, uint32_t* written) -> int {
+    ucontext_t* uc = is_self
+                         ? th->in_call
+                         : (load(&th->stopped) ? th->stopped_uc
+                                               : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE));
+    if (!uc) return 5;
+    auto& m = uc->uc_mcontext;
+    if (flavor == 17) {  // ARM_NEON_STATE64: v0..v31, fpsr, fpcr, two zero pad words
+      fpsimd_context* fp = find_fpsimd(m);
+      if (!fp && uc == &th->fast_uc) {
+        // A fast svc's frame carries no fpsimd record: entry.S saved the registers in fast_q
+        // and the status/control pair beside it.
+        memcpy(out, th->fast_q, sizeof th->fast_q);
+        out[128] = th->fast_fpsr;
+        out[129] = th->fast_fpcr;
+      } else if (!fp) {
+        return 5;
+      } else {
+        memcpy(out, fp->vregs, sizeof fp->vregs);
+        out[128] = fp->fpsr;
+        out[129] = fp->fpcr;
+      }
+      out[130] = out[131] = 0;
+      *written = kNeonWords;
+      return 0;
+    }
+    // arm_thread_state64: x0..x28, fp, lr, sp, pc, cpsr, flags (NO_PTRAUTH: plain pointers)
+    uint64_t st[34];
+    for (int i = 0; i < 29; ++i) st[i] = m.regs[i];
+    st[29] = m.regs[29];
+    st[30] = m.regs[30];
+    st[31] = m.sp;
+    st[32] = m.pc;
+    uint32_t tail[2] = {static_cast<uint32_t>(m.pstate), 1};
+    memcpy(&st[33], tail, 8);
+    if (head) {
+      out[0] = 6;  // ARM_THREAD_STATE64
+      out[1] = kWords;
+    }
+    memcpy(out + head, st, sizeof st);
+    *written = head + kWords;
+    return 0;
+  };
+
+  bool bad_flavor = false;
+  uint32_t bad_count = 0;
+  ThreadHost* target_th = nullptr;
+  int32_t target_tid = 0;
+  {
+    RetiredHold h;
+    ThreadHost* th = live_find_locked(port);
+    if (!th) return 4;
+    if (flavor == 17 ? *count < kNeonWords
+        : flavor == 7 ? *count < kExcWords
+        : flavor == 15 ? *count < kDebugWords
+                       : ((flavor != 6 && flavor != 1) || *count < head + kWords)) {
+      bad_flavor = true;
+      bad_count = *count;
+    } else if (flavor == 7) {
+      memset(out, 0, kExcWords * sizeof(uint32_t));
+      *count = kExcWords;
+      return 0;
+    } else if (flavor == 15) {
+      // ARM_DEBUG_STATE64: XNU answers zeros for a thread that never had debug state set, and
+      // no thread here has: nothing sets breakpoints, watchpoints or single step
+      // (thread_set_state and task_set_state are not answered).
+      memset(out, 0, kDebugWords * sizeof(uint32_t));
+      *count = kDebugWords;
+      return 0;
+    } else if (th == g_tls_th) {
+      uint32_t written = 0;
+      int rc = copy_state(th, true, &written);
+      if (rc == 0) *count = written;
+      return rc;
+    } else {
+      // Acquire the temporary suspend on this exact (ThreadHost*, host_tid) during the first
+      // locked lookup so a concurrent port rebind can never substitute another thread.
+      // Whoever suspended it before may still be waiting for it to stop: so does this.
+      __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+      target_th = th;
+      target_tid = th->host_tid;
+    }
+  }
+  if (bad_flavor) {
+    if (!thread_get_state_logged(flavor, bad_count))
+      logf("ikernel: thread_get_state: flavor %u count %u", flavor, bad_count);
     return 4;
   }
-  if (flavor == 7) {
-    memset(out, 0, kExcWords * sizeof(uint32_t));
-    *count = kExcWords;
-    return 0;
-  }
-  if (flavor == 15) {
-    // ARM_DEBUG_STATE64: XNU answers zeros for a thread that never had debug state set, and
-    // no thread here has: nothing sets breakpoints, watchpoints or single step
-    // (thread_set_state and task_set_state are not answered).
-    memset(out, 0, kDebugWords * sizeof(uint32_t));
-    *count = kDebugWords;
-    return 0;
-  }
-  ucontext_t* uc = nullptr;
-  const bool temp_suspended = th != g_tls_th;
-  if (!temp_suspended) {
-    uc = th->in_call;
-  } else {
-    if (thread_suspend_port(port) != 0) return 5;
-    uc = load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
-  }
-  if (!uc) {
-    if (temp_suspended) thread_resume_port(port);
-    return 5;
-  }
-  auto& m = uc->uc_mcontext;
-  if (flavor == 17) {  // ARM_NEON_STATE64: v0..v31, fpsr, fpcr, two zero pad words
-    fpsimd_context* fp = find_fpsimd(m);
-    if (!fp && uc == &th->fast_uc) {
-      // A fast svc's frame carries no fpsimd record: entry.S saved the registers in fast_q
-      // and the status/control pair beside it.
-      memcpy(out, th->fast_q, sizeof th->fast_q);
-      out[128] = th->fast_fpsr;
-      out[129] = th->fast_fpcr;
-    } else if (!fp) {
-      if (temp_suspended) thread_resume_port(port);
-      return 5;
+
+  // Wait for the exact target thread outside RetiredHold, then snapshot its register frame
+  // and release our temporary suspend under RetiredHold.
+  int sr = wait_thread_suspended(target_th, target_tid, /*fail_if_gone=*/true);
+  if (sr != 0) return sr == 4 ? 4 : 5;
+  uint32_t written = 0;
+  int rc = 0;
+  {
+    RetiredHold h;
+    if (!live_has(target_th) || target_th->host_tid != target_tid) {
+      rc = 4;
     } else {
-      memcpy(out, fp->vregs, sizeof fp->vregs);
-      out[128] = fp->fpsr;
-      out[129] = fp->fpcr;
+      rc = copy_state(target_th, false, &written);
+      thread_resume_locked(target_th);
     }
-    if (temp_suspended) thread_resume_port(port);
-    out[130] = out[131] = 0;
-    *count = 132;
-    return 0;
   }
-  // arm_thread_state64: x0..x28, fp, lr, sp, pc, cpsr, flags (NO_PTRAUTH: plain pointers)
-  uint64_t st[34];
-  for (int i = 0; i < 29; ++i) st[i] = m.regs[i];
-  st[29] = m.regs[29];
-  st[30] = m.regs[30];
-  st[31] = m.sp;
-  st[32] = m.pc;
-  uint32_t tail[2] = {static_cast<uint32_t>(m.pstate), 1};
-  memcpy(&st[33], tail, 8);
-  if (temp_suspended) thread_resume_port(port);
-  if (head) {
-    out[0] = 6;  // ARM_THREAD_STATE64
-    out[1] = kWords;
-  }
-  memcpy(out + head, st, sizeof st);
-  *count = head + kWords;
+  if (rc != 0) return rc;
+  *count = written;
   return 0;
 }
 
-bool thread_port_is_current(uint32_t port) { return g_tls_th && live_find(port) == g_tls_th; }
+bool thread_port_is_current(uint32_t port) {
+  RetiredHold h;
+  return g_tls_th && live_find_locked(port) == g_tls_th;
+}
 
 namespace {
 bool host_thread_runs(int32_t tid);
@@ -1012,28 +1091,36 @@ bool host_thread_runs(int32_t tid);
 int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count) {
   // XNU osfmk/kern/thread_act.c thread_set_state_internal, arm machine_thread_set_state:
   // another thread is stopped while its registers change; the caller's own change at once.
-  ThreadHost* th = live_find(port);
-  if (!th) return 4;  // KERN_INVALID_ARGUMENT
   constexpr uint32_t kWords = 68, kNeonWords = 132;
   const uint32_t head = flavor == 1 ? 2 : 0;
   if (flavor == 1 && (count < 2 || in[0] != 6 || in[1] != kWords)) return 4;
   if (flavor == 17 ? count < kNeonWords : ((flavor != 6 && flavor != 1) || count < head + kWords)) return 4;
+  ThreadHost* th;
+  int32_t tid;
+  {
+    RetiredHold h;
+    th = live_find_locked(port);
+    if (!th) return 4;  // KERN_INVALID_ARGUMENT
+    tid = th->host_tid;
+    if (th != g_tls_th) __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+  }
   const bool temp_suspended = th != g_tls_th;
-  ucontext_t* uc = nullptr;
-  if (!temp_suspended) {
-    uc = th->in_call;
-  } else {
-    if (thread_suspend_port(port) != 0) return 5;
+  if (temp_suspended) {
+    if (int kr = wait_thread_suspended(th, tid, /*fail_if_gone=*/true)) return kr;
     // A call that still runs would put its answer over the new registers: it ends first
     // (XNU's thread_stop). The answer of one that waits goes over them there too.
     // shortcut: one that waits for a lock of ikernel's counts as one that waits; tell them
     // apart if a caller loses x0 to it.
-    for (int tries = 0; tries < 500 && !load(&th->stopped) && host_thread_runs(th->host_tid); ++tries) {
+    for (int tries = 0; tries < 500 && !load(&th->stopped) && host_thread_runs(tid); ++tries) {
       struct timespec ts = {0, 2 * 1000 * 1000};
       futex(&th->stopped, FUTEX_WAIT_PRIVATE, 0, &ts);
     }
-    uc = load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
   }
+  RetiredHold h;
+  if (temp_suspended && (!live_has(th) || th->host_tid != tid)) return 4;
+  ucontext_t* uc = !temp_suspended        ? th->in_call
+                   : load(&th->stopped) ? th->stopped_uc
+                                        : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
   int kr = 0;
   if (!uc) {
     kr = 5;  // KERN_FAILURE
@@ -1060,7 +1147,7 @@ int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, ui
     // Only the condition flags: the state is user mode's whatever the caller asks.
     m.pstate = (m.pstate & ~0xf0000000ull) | (cpsr & 0xf0000000u);
   }
-  if (temp_suspended) thread_resume_port(port);
+  if (temp_suspended) thread_resume_locked(th);
   return kr;
 }
 
@@ -1191,16 +1278,21 @@ void set_dispatchqueue_offset(uint64_t off) {
 
 int thread_info_port(uint32_t port, int32_t flavor, uint32_t* out, uint32_t* count) {
   if (!out || !count) return 4;
-  ThreadHost* th = (port && g_tls_th &&
-                    __atomic_load_n(&g_tls_th->thread_port, __ATOMIC_ACQUIRE) == port)
-                       ? g_tls_th
-                       : live_find(port);
-  if (!th) return 4;  // KERN_INVALID_ARGUMENT
-
-  const bool self = (th == g_tls_th);
-  const int32_t host_tid = th->host_tid;
-  const uint64_t tsd = __atomic_load_n(&th->tsd, __ATOMIC_RELAXED);
-  const int32_t susp = load(&th->suspend_count);
+  bool self = false;
+  int32_t host_tid = 0;
+  uint64_t tsd = 0;
+  int32_t susp = 0;
+  char name[sizeof ThreadHost::name];
+  {
+    RetiredHold h;
+    ThreadHost* th = live_find_locked(port);
+    if (!th) return 4;  // KERN_INVALID_ARGUMENT
+    self = (th == g_tls_th);
+    host_tid = th->host_tid;
+    tsd = __atomic_load_n(&th->tsd, __ATOMIC_RELAXED);
+    susp = load(&th->suspend_count);
+    memcpy(name, th->name, sizeof name);
+  }
 
   if (flavor == 4) {  // THREAD_IDENTIFIER_INFO (6 words)
     constexpr uint32_t kWords = 6;
@@ -1291,7 +1383,7 @@ int thread_info_port(uint32_t port, int32_t flavor, uint32_t* out, uint32_t* cou
 
   uint8_t ext[112];  // THREAD_EXTENDED_INFO (28 words)
   fill_extended_info(ext, user_us, sys_us, run_state);
-  memcpy(ext + 48, th->name, sizeof th->name);
+  memcpy(ext + 48, name, sizeof name);
   memcpy(out, ext, sizeof ext);
   *count = 28;
   return 0;
@@ -1304,6 +1396,7 @@ void thread_retire() {
   dump_signal_mask(SIG_BLOCK);
   RetiredHold h;
   live_remove(th);
+  futex(&th->stopped, FUTEX_WAKE_PRIVATE, INT32_MAX);
   if (g_nretired == kMaxRetired) {
     // Full: give back the ones whose threads are gone.
     for (int i = 0; i < g_nretired;) {
@@ -1489,6 +1582,19 @@ void thread_mark_started(ThreadHost* th) {
   while (__atomic_exchange_n(&th->startup_lock, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
   __atomic_store_n(&th->unstarted, 0, __ATOMIC_RELEASE);
   __atomic_store_n(&th->startup_lock, 0, __ATOMIC_RELEASE);
+}
+
+void thread_startup_enter(ThreadHost* th) {
+  if (!th) return;
+  call_enter(th, &th->fast_uc);
+}
+
+void thread_startup_leave(ThreadHost* th) {
+  if (!th) return;
+  int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
+  if (__builtin_expect(was == 2 || load(&th->suspend_count) > 0 || load(&th->terminating) || task_held(), 0))
+    park(th, &th->fast_uc);
+  __atomic_store_n(&th->in_call, nullptr, __ATOMIC_RELEASE);
 }
 
 void log_guest_frames(uint64_t fp) {

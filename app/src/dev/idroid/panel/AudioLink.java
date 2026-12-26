@@ -482,10 +482,15 @@ final class AudioLink {
                     float gain = focusGain;
                     if (gain != appliedGain) {
                         try {
-                            track.setVolume(gain);
-                            appliedGain = gain;
+                            int rc = track.setVolume(gain);
+                            if (isVolumeTrackLost(rc)) {
+                                Log.w(TAG, "AudioTrack.setVolume failed: " + rc + "; reconnecting");
+                                break;
+                            }
+                            if (rc == AudioTrack.SUCCESS) appliedGain = gain;
                         } catch (IllegalStateException e) {
-                            return;  // track released under us
+                            Log.w(TAG, "AudioTrack.setVolume invalid state; reconnecting", e);
+                            break;  // track released or invalidated under us; reconnect
                         }
                     }
                     int joined = 0;
@@ -613,8 +618,17 @@ final class AudioLink {
                         // is never heard at full volume for one buffer. A denied request
                         // leaves gain at 0 and the frames are written but inaudible.
                         float startGain = focusGain;
-                        try { track.setVolume(startGain); } catch (IllegalStateException e) { return; }
-                        appliedGain = startGain;
+                        try {
+                            int rc = track.setVolume(startGain);
+                            if (isVolumeTrackLost(rc)) {
+                                Log.w(TAG, "AudioTrack.setVolume failed before play: " + rc + "; reconnecting");
+                                break;
+                            }
+                            appliedGain = rc == AudioTrack.SUCCESS ? startGain : -1f;
+                        } catch (IllegalStateException e) {
+                            Log.w(TAG, "AudioTrack.setVolume invalid state before play; reconnecting", e);
+                            break;
+                        }
                         lastHead = track.getPlaybackHeadPosition();
                         written = 0;
                         played = 0;
@@ -726,6 +740,11 @@ final class AudioLink {
         long delayMs = (presentNs - nowNs) / 1_000_000L;
         if (delayMs < queuedMs - 20 || delayMs > MAX_SYNC_MS * 2L) return -1;
         return (int) Math.max(0L, delayMs);
+    }
+
+    /** Whether {@link AudioTrack#setVolume(float)} reported a dead or uninitialized track. */
+    static boolean isVolumeTrackLost(int status) {
+        return status == AudioTrack.ERROR_INVALID_OPERATION || status == AudioTrack.ERROR_DEAD_OBJECT;
     }
 
     private static int clampSyncMs(int ms) {

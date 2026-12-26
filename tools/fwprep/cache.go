@@ -934,6 +934,12 @@ var macCodePatches = []codePatch{
 	// Finder's DesktopServicesPriv caller handles a missing result, but its helper
 	// dereferences a nil asTNode result first. Return nil directly for that input.
 	{addr: 0x1C2C1E344, expect: []uint32{0xD503237F}, words: []uint32{0xB4000760}},
+	// QuartzCore's vibrant text (CA::OGL::render_vibrant_color_matrix) loses its layer's
+	// opacity in a window drawn into a kept copy: copying the backdrop sets the current
+	// color to 1, and the function reads it only after that, so the sidebar labels of an
+	// unfocused Finder window stay bright. Read the color from the graphics state, as the
+	// caller (emit_filter) does: ldr x8, [x19, #0x2d8]; ldr d1, [x8, #0x20].
+	{addr: 0x18DEB6E6C, sum: "8827bb009e0a8b6285424166efa0775023ce98505b067fdfddf8131cb9ad65ca", words: []uint32{0xF9416E68, 0xFD401101}},
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
@@ -1675,7 +1681,8 @@ func imageAddresses(main string, names []string) ([]uint64, error) {
 // mac-3: HW cursor (CAUseSWCursor=false); mac-4: admin group darwin; mac-5: native-size CoreUI symbols.
 // mac-6: handle a missing Finder node before DesktopServicesPriv dereferences it.
 // mac-7: seed the CoreTypes Data firmlink on existing installations.
-const macCachePatchVersion = "mac-7\n"
+// mac-8: opacity of vibrant text.
+const macCachePatchVersion = "mac-8\n"
 
 // The index still points at the old, empty symbols after upgrading CoreUI.
 // Drop only the generated indexes before login. IconServices reuses the shared
@@ -1869,8 +1876,9 @@ func refreshMacCachePatches(root string) error {
 	if err := seedMacCoreTypesData(root); err != nil {
 		return err
 	}
-	// mac-4 through mac-6 already have the data repairs.
-	if string(previous) != "mac-4\n" && string(previous) != "mac-5\n" && string(previous) != "mac-6\n" {
+	// mac-4 through mac-7 already have the data repairs.
+	if string(previous) != "mac-4\n" && string(previous) != "mac-5\n" && string(previous) != "mac-6\n" &&
+		string(previous) != "mac-7\n" {
 		if err := repairMacOSData(root); err != nil {
 			return err
 		}
@@ -1887,6 +1895,12 @@ func refreshMacCachePatches(root string) error {
 			if !ready {
 				return nil // keep the old stamp so the retry state can be written next boot
 			}
+		}
+	case "mac-5\n":
+		// The indexes were invalidated by mac-5. Only retry a removal that failed then,
+		// as a boot without an upgrade does.
+		if _, err := refreshMacIconIndexes(root, false); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot retry macOS icon indexes: %v\n", err)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {

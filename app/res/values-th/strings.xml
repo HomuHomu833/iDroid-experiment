@@ -5,6 +5,7 @@
     <string name="status_first_boot">กำลังเริ่ม iOS เป็นครั้งแรก</string>
     <string name="status_first_boot_detail">ใช้เวลาประมาณหนึ่งนาที การเริ่มครั้งถัดไปจะเร็วขึ้น</string>
     <string name="status_failed">iOS ไม่สามารถเริ่มทำงานได้</string>
+    <string name="status_stopped">iOS หยุดทำงานแล้ว</string>
     <string name="status_failed_detail">บันทึกอยู่ที่ files/ikernel.log</string>
     <string name="status_failed_phantom">อาจถูกหยุดโดยขีดจำกัด 32 กระบวนการย่อยของ Android โปรดยกเลิกขีดจำกัดในตัวเลือกสำหรับนักพัฒนาหรือด้วย ADB</string>
 

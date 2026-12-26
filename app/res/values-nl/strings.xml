@@ -4,6 +4,7 @@
     <string name="status_first_boot">iOS wordt voor de eerste keer gestart</string>
     <string name="status_first_boot_detail">Dit duurt ongeveer een minuut. Latere starts zijn sneller.</string>
     <string name="status_failed">iOS is niet gestart</string>
+    <string name="status_stopped">iOS is gestopt</string>
     <string name="status_failed_detail">Het logboek is files/ikernel.log</string>
     <string name="status_failed_phantom">Waarschijnlijk gestopt door de limiet van 32 onderliggende processen van Android. Hef deze op in Opties voor ontwikkelaars of met ADB.</string>
 

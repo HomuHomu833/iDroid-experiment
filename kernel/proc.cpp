@@ -726,6 +726,15 @@ int guest_env(const char* gpath, const char** out) {
     if (path::resolve("/usr/libexec/idroid-map-snapshot.dylib", true, host) == 0 && access(host, R_OK) == 0)
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-map-snapshot.dylib";
   }
+  // AirDrop's window in the share sheet: its adapter hands what is shared to Android's Quick
+  // Share, since there is no AWDL here to find anyone with (guest/airdrop/AirDrop.m).
+  if (identity::phone() && std::string_view(gpath).ends_with("/Sharing.framework/PlugIns/AirDrop.appex/AirDrop")) {
+    for (int i = 0; i < n; ++i)
+      if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
+    char host[path::kMax];
+    if (path::resolve("/usr/libexec/idroid-airdrop.dylib", true, host) == 0 && access(host, R_OK) == 0)
+      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-airdrop.dylib";
+  }
   // The JDK's ZGC on macOS takes 47-bit addresses as given and puts its heap at 4 TiB and up
   // (from 4 to 8 TiB at the least). Guest addresses end below that (vm::guest_hi; Android's
   // 39-bit hosts have nothing there either), so a JVM asked for ZGC cannot start ("Failed to
@@ -3850,8 +3859,15 @@ bool consume_container(const char* path) {
 
 bool has_container() { return g && self().has_container.load(std::memory_order_acquire); }
 
+bool is_bootstrap_tool(const char* path) {
+  return strncmp(path, "/private/var/jb/", 16) == 0 && strncmp(path + 16, "Applications/", 13) != 0;
+}
+
 bool container_expected() {
   if (!has_container()) return false;
+  // Sileo or a terminal spawns the bootstrap's tools itself (jb_spawn), and they inherit its
+  // container. They have none of their own: told to expect one, _container_init aborts them.
+  if (is_bootstrap_tool(self().path)) return false;
   shm::Hold ch(self().container_lock);
   return self().container[0] && !self().container_from_env;
 }

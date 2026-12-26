@@ -14,7 +14,7 @@ func TestTVRegistry(t *testing.T) {
 	dt := &dtNode{props: []dtProp{{name: "name", value: []byte("device-tree")}, {name: "model", value: []byte("AppleTV14,1")}},
 		children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("arm-io")}},
 			children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("dispext0")}}}}}}}
-	var frames, keys int
+	var frames, keys, pads, buttons int
 	var visit func(*regNode)
 	visit = func(n *regNode) {
 		switch n.name {
@@ -24,6 +24,47 @@ func TestTVRegistry(t *testing.T) {
 			keys++
 			if v, _ := n.props.get("Built-In"); v != vBool(true) {
 				t.Error("panel keyboard would be hidden as a hotplug slot")
+			}
+		case "touchpad":
+			pads++
+			if v, _ := n.props.get("PrimaryUsagePage"); v != vNum(0x0D) {
+				t.Errorf("touchpad usage page = %v", v)
+			}
+			if v, _ := n.props.get("PrimaryUsage"); v != vNum(0x05) {
+				t.Errorf("touchpad usage = %v", v)
+			}
+			if v, _ := n.props.get("DisplayIntegrated"); v != vBool(false) {
+				t.Errorf("touchpad DisplayIntegrated = %v", v)
+			}
+			for key, want := range map[string]value{
+				"Built-In":               vBool(false),
+				"VendorID":               vNum(0x004C),
+				"ProductID":              vNum(0x0314),
+				"Transport":              vStr("BluetoothLowEnergy"),
+				"PhysicalDeviceUniqueID": vStr("IDROID-SIRI-REMOTE-001"),
+			} {
+				if v, _ := n.props.get(key); v != want {
+					t.Errorf("touchpad %s = %v, want %v", key, v, want)
+				}
+			}
+		case "buttons":
+			buttons++
+			if v, _ := n.props.get("PrimaryUsagePage"); v != vNum(0x0C) {
+				t.Errorf("buttons usage page = %v", v)
+			}
+			if v, _ := n.props.get("PrimaryUsage"); v != vNum(0x01) {
+				t.Errorf("buttons usage = %v", v)
+			}
+			for key, want := range map[string]value{
+				"Built-In":               vBool(false),
+				"VendorID":               vNum(0x004C),
+				"ProductID":              vNum(0x0314),
+				"Transport":              vStr("BluetoothLowEnergy"),
+				"PhysicalDeviceUniqueID": vStr("IDROID-SIRI-REMOTE-001"),
+			} {
+				if v, _ := n.props.get(key); v != want {
+					t.Errorf("buttons %s = %v, want %v", key, v, want)
+				}
 			}
 		}
 		if n.class == "IOMobileFramebufferShim" {
@@ -42,8 +83,8 @@ func TestTVRegistry(t *testing.T) {
 		}
 	}
 	visit(buildRegistry(dt, false))
-	if frames != 1 || keys != 1 {
-		t.Fatalf("got %d displays and %d keyboards", frames, keys)
+	if frames != 1 || keys != 1 || pads != 1 || buttons != 1 {
+		t.Fatalf("got %d displays, %d keyboards, %d touchpads and %d buttons", frames, keys, pads, buttons)
 	}
 }
 
@@ -165,6 +206,22 @@ func TestTVInstallerJob(t *testing.T) {
 	}
 	if ownJobs(root, lds) {
 		t.Fatal("second ownJobs call should be a no-op")
+	}
+	// Staging idroid-dns hands com.apple.dnssd.service from mDNSResponder to dev.idroid.dns.
+	mdnsServices := map[string]any{"com.apple.dnssd.service": true, "com.apple.mDNSResponder.control": true}
+	lds[mdnsJobKey] = map[string]any{"Label": "com.apple.mDNSResponder", "MachServices": mdnsServices}
+	dnsBin := filepath.Join(root, "usr/libexec/idroid-dns")
+	if err := os.WriteFile(dnsBin, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !ownJobs(root, lds) {
+		t.Fatal("tvOS root with idroid-dns should add dns job")
+	}
+	if _, ok := lds[dnsJobKey]; !ok {
+		t.Fatal("dns job missing when idroid-dns exists")
+	}
+	if mdnsServices["com.apple.dnssd.service"] != nil {
+		t.Fatal("mDNSResponder still owns com.apple.dnssd.service")
 	}
 }
 

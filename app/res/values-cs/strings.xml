@@ -5,6 +5,7 @@
     <string name="status_first_boot">První spuštění iOS</string>
     <string name="status_first_boot_detail">Trvá to asi minutu. Další spuštění jsou rychlejší.</string>
     <string name="status_failed">iOS se nespustil</string>
+    <string name="status_stopped">iOS se zastavil</string>
     <string name="status_failed_detail">Jeho protokol je v files/ikernel.log</string>
     <string name="status_failed_phantom">Pravděpodobně zastaveno limitem 32 podřízených procesů Androidu. Zrušte jej v Možnostech pro vývojáře nebo přes ADB.</string>
 

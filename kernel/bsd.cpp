@@ -1899,6 +1899,13 @@ bool mark_vnode(const struct stat& st, uint32_t mark, bool on) {
   return false;
 }
 
+// What XNU has as a vnode behind a descriptor (DTYPE_VNODE): a file, a directory, a device,
+// a FIFO that has a name. Not a pipe, a socket, or what ikernel keeps a host descriptor for.
+bool fd_of_a_file(int fd, const struct stat& st) {
+  return S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
+         (S_ISFIFO(st.st_mode) && !anonymous_pipe(fd));
+}
+
 Sys do_fcntl(Ctx& c, const uint64_t* a) {
   int fd = static_cast<int>(a[0]);
   int cmd = static_cast<int>(a[1]);
@@ -2016,6 +2023,45 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
         return Sys::fail(d::EINVAL_);
       if (!range.length || range.offset >= st.st_size) return Sys::ok();
       return host(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, range.offset, range.length));
+    }
+    case 42: {  // F_PREALLOCATE, fstore_t from Darwin sys/fcntl.h
+      // Room on the volume for what the file is about to grow by: the file's length stays,
+      // its blocks grow. XNU wants a file (EBADF of a pipe or a socket) that is open for
+      // writing (EBADF), then reads the request, sets what it allocated to nothing, and
+      // takes the room from the end of what the file has (F_PEOFPOSMODE, with no offset)
+      // or near a place on the volume (F_VOLPOSMODE, with one, which is only a wish and is
+      // not followed here). What it allocated is written back also when that failed.
+      // Not as XNU: a request counts from the file's length, so one made again before the
+      // file has grown is for the same room (bsd_fd::reserve); one that the volume has no
+      // room for is refused as a whole, also without F_ALLOCATEALL; and the room stays when
+      // the file is closed without F_ALLOCATEPERSIST (it goes when the file is truncated,
+      // as there).
+      struct Store { uint32_t flags; int32_t posmode; int64_t offset, length, bytesalloc; } store;
+      Hold guard(fd_slot(fd));
+      struct stat st;
+      if (fstat(fd, &st) != 0 || !fd_of_a_file(fd, st)) return Sys::fail(d::EBADF_);
+      const int flags = fcntl(fd, F_GETFL);
+      if (flags < 0 || (flags & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
+      if (!copy_in(&store, arg, sizeof store)) return Sys::fail(d::EFAULT_);
+      store.bytesalloc = 0;
+      if (store.posmode == 3 /* F_PEOFPOSMODE */ ? store.offset != 0
+          : store.posmode == 4 /* F_VOLPOSMODE */ ? store.offset <= 0 : true)
+        return Sys::fail(d::EINVAL_);
+      int error = 0;
+      // Only a file's file system allocates (a device's has no such operation: ENOTSUP).
+      // A directory does not come this far: none is open for writing.
+      if (!S_ISREG(st.st_mode) || fd_is_disk(fd, &st)) error = d::ENOTSUP_;
+      else if (store.length < 0) error = d::EINVAL_;
+      else if (is_log_file(fd) || sandbox::fd_denied(fd, true)) error = d::EPERM_;
+      else if (d::is_read_only_fd(fd)) error = d::EROFS_;
+      else if (store.length) error = bsd_fd::reserve(fd, store.length, &store.bytesalloc);
+      if (!copy_out(arg, &store, sizeof store) && !error) error = d::EFAULT_;
+      return error ? Sys::fail(error) : Sys::ok();
+    }
+    case 76: {  // F_SINGLE_WRITER: a hint for throttled writes, on or off; of a file only
+      struct stat st;
+      if (fstat(fd, &st) != 0 || !fd_of_a_file(fd, st)) return Sys::fail(d::EBADF_);
+      return Sys::ok();
     }
     case 41:   // F_CHKCLEAN: whether fsync left dirty pages. The host's never says so.
     case 48:   // F_NOCACHE
@@ -2253,12 +2299,10 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
       if (h < 0) return Sys::fail(d::EPERM_);
       return host(tcsetpgrp(fd, h));
     }
-    case 42:   // F_PREALLOCATE
     case 43:   // F_SETSIZE
     case 55:   // F_GLOBAL_NOCACHE
     case 58:   // F_CHECK_OPENEVT: its opens are O_EVTONLY ones (nothing to do: no unmount waits here)
     case 62:   // F_NODIRECT
-    case 76:   // F_SINGLE_WRITER
     case 112:  // F_NOCACHE_EXT
     case 40: { // F_FLUSH_DATA
       // A file's own (vnode) commands: EBADF of a pipe or a socket.
@@ -2268,41 +2312,18 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
       if (cmd == 112 && !S_ISREG(st.st_mode)) return Sys::fail(d::EBADF_);
       if (cmd == 40) return host(fdatasync(fd));
       // Caching hints: accepted, not acted on (the host page cache decides).
-      if (cmd == 62 || cmd == 76 || cmd == 112) return Sys::ok(0);
+      if (cmd == 62 || cmd == 112) return Sys::ok(0);
       // The file's own, whoever opened it, and answered with what it was.
       if (cmd == 55 || cmd == 58) return Sys::ok(mark_vnode(st, cmd == 55 ? kNoCache : kOpenEvt, arg != 0));
       const int fl = fcntl(fd, F_GETFL);
       if (fl < 0) return host(fl);
       if ((fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
-      if (cmd == 43) {
-        int64_t size;
-        if (!copy_in(&size, arg, sizeof size)) return Sys::fail(d::EFAULT_);
-        if (d::get_guest_flags(nullptr, fd) & kAppendOnly) return Sys::fail(d::EPERM_);
-        // Growing a file without zero filling is root's only (the host zero fills anyway).
-        if (proc::cred().euid) return Sys::fail(d::EACCES_);
-        return host(ftruncate(fd, size));
-      }
-      // fstore_t: flags, posmode, offset, length, bytesalloc (out).
-      struct FStore { uint32_t flags; int32_t posmode; int64_t offset, length, bytesalloc; } fs;
-      static_assert(sizeof(FStore) == 32);
-      if (!copy_in(&fs, arg, sizeof fs)) return Sys::fail(d::EFAULT_);
-      fs.bytesalloc = 0;
-      if (fs.posmode == 3 ? fs.offset != 0 : fs.posmode == 4 ? fs.offset <= 0 : true)
-        return Sys::fail(d::EINVAL_);
-      // Space past the file's end (F_PEOFPOSMODE), its size kept. shortcut: F_VOLPOSMODE's
-      // volume offset is a placement hint the host has no way to honor: allocated the same.
-      int err = 0;
-      if (fs.length > 0) {
-        if (fallocate(fd, FALLOC_FL_KEEP_SIZE, st.st_size, fs.length) == 0) {
-          const int64_t blk = st.st_blksize > 0 ? st.st_blksize : 4096;
-          fs.bytesalloc = (fs.length + blk - 1) / blk * blk;
-        } else {
-          err = errno == EOPNOTSUPP ? d::ENOTSUP_ : d::err(errno);
-        }
-      }
-      // As XNU: the space stays allocated where the answer cannot be written.
-      if (!copy_out(arg, &fs, sizeof fs) && !err) err = d::EFAULT_;
-      return err ? Sys::fail(err) : Sys::ok();
+      int64_t size;
+      if (!copy_in(&size, arg, sizeof size)) return Sys::fail(d::EFAULT_);
+      if (d::get_guest_flags(nullptr, fd) & kAppendOnly) return Sys::fail(d::EPERM_);
+      // Growing a file without zero filling is root's only (the host zero fills anyway).
+      if (proc::cred().euid) return Sys::fail(d::EACCES_);
+      return host(ftruncate(fd, size));
     }
     case 95: {  // F_SETCONFINED: every descriptor of the file is close-on-fork from here on
       if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);

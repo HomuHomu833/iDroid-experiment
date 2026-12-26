@@ -862,6 +862,52 @@ static void receive_copyout_failure() {
     check(nid2 == 71 /*MACH_NOTIFY_SEND_ONCE*/, "copyout fault: aux-failure notification is 71");
   }
 
+  // (e) MACH_RCV_LARGE / MACH_RCV_LARGE_IDENTITY writes its size and port identity fields
+  // outside g->lock using fault-safe guest writes; a fault returns MACH_RCV_INVALID_DATA
+  // while leaving the queued message intact.
+  {
+    uint8_t big[64] = {};
+    uint32_t bsz = sizeof big, bid = 0x8585;
+    memcpy(big + 20, &bid, 4);
+    check(send_raw(big, bsz, dest, false) == ipc::MACH_MSG_SUCCESS, "copyout fault: send 64B for RCV_LARGE");
+
+    // Fault on msgh_size write (buf + 4).
+    g_guest_write_fail_after = 0;
+    r = ipc::receive_into(dest, 2 | 4 | 8, reinterpret_cast<uint64_t>(rcv), 16, &got);
+    g_guest_write_fail_after = -1;
+    check(r == ipc::MACH_RCV_INVALID_DATA, "copyout fault: RCV_LARGE size write fault is MACH_RCV_INVALID_DATA");
+    check(ipc::peek(dest, &bytes) && bytes == bsz, "copyout fault: RCV_LARGE keeps message queued after size fault");
+
+    // Fault on msgh_local_port identity write (buf + 12).
+    g_guest_write_fail_after = 1;
+    r = ipc::receive_into(dest, 2 | 4 | 8, reinterpret_cast<uint64_t>(rcv), 16, &got);
+    g_guest_write_fail_after = -1;
+    check(r == ipc::MACH_RCV_INVALID_DATA,
+          "copyout fault: RCV_LARGE_IDENTITY port write fault is MACH_RCV_INVALID_DATA");
+    check(ipc::peek(dest, &bytes) && bytes == bsz,
+          "copyout fault: RCV_LARGE_IDENTITY keeps message queued after identity fault");
+
+    // Null buffer with cap >= 8 returns MACH_RCV_INVALID_DATA without faulting; cap == 0
+    // performs no guest write and returns MACH_RCV_TOO_LARGE with the needed size.
+    r = ipc::receive_into(dest, 2 | 4 | 8, 0, 16, &got);
+    check(r == ipc::MACH_RCV_INVALID_DATA, "copyout fault: RCV_LARGE null buffer with cap>=8 is MACH_RCV_INVALID_DATA");
+    r = ipc::receive_into(dest, 2 | 4, 0, 0, &got);
+    check(r == ipc::MACH_RCV_TOO_LARGE && got >= bsz,
+          "copyout fault: RCV_LARGE null buffer with cap==0 returns MACH_RCV_TOO_LARGE");
+
+    // Normal MACH_RCV_LARGE | MACH_RCV_LARGE_IDENTITY populates size & port, then full retry succeeds.
+    memset(rcv, 0, sizeof rcv);
+    r = ipc::receive_into(dest, 2 | 4 | 8, reinterpret_cast<uint64_t>(rcv), 16, &got);
+    uint32_t hdr_need = 0, hdr_on = 0;
+    memcpy(&hdr_need, rcv + 4, 4);
+    memcpy(&hdr_on, rcv + 12, 4);
+    check(r == ipc::MACH_RCV_TOO_LARGE && hdr_need == got && hdr_on == dest,
+          "copyout fault: RCV_LARGE_IDENTITY writes need and port name");
+    check(ipc::receive_into(dest, 2, reinterpret_cast<uint64_t>(rcv), sizeof rcv, &got) == ipc::MACH_MSG_SUCCESS &&
+              got == bsz,
+          "copyout fault: full receive drains the queued RCV_LARGE message");
+  }
+
   check(ipc::port_destroy(self, q) == 0 && ipc::port_destroy(self, dest) == 0 &&
             ipc::port_destroy(self, reply) == 0,
         "copyout fault: test ports destroyed");
@@ -2146,6 +2192,22 @@ static void mod_refs_bounds() {
   ipc::port_destroy(me, set);
 }
 
+// mach_port_deallocate of a port set ends the set, and nothing else of its members.
+static void deallocate_port_set() {
+  const int me = ipc::current_task();
+  const uint32_t p = ipc::port_allocate(1), set = ipc::port_allocate(3), other = ipc::port_allocate(3);
+  check(ipc::port_insert_member(p, set) == 0 && ipc::port_insert_member(p, other) == 0, "deallocate: a port in two sets");
+  check(ipc::port_deallocate(p) == 17, "deallocate: a receive right is not given up this way");
+  uint32_t type = 0, refs = 0;
+  check(ipc::port_deallocate(set) == 0 && ipc::port_type(set, &type) == 15 && ipc::port_deallocate(set) == 15,
+        "deallocate: the set and its name are gone");
+  check(ipc::port_get_refs(me, p, 1, &refs) == 0 && refs == 1 && ipc::port_get_refs(me, other, 3, &refs) == 0 && refs == 1,
+        "deallocate: its member and the other set are there");
+  check(ipc::port_extract_member(p, other) == 0, "deallocate: the port is still in the other set");
+  check(ipc::port_deallocate(other) == 0, "deallocate: an empty set");
+  ipc::port_destroy(me, p);
+}
+
 // Receive rights that lead back to their own queue: nobody can ever receive them, so the message
 // is destroyed with them and the ports end, as XNU ends them, instead of staying in the
 // system-wide table after their task. And rights nested deep, one port in the next one's queue,
@@ -2344,6 +2406,7 @@ int main(int argc, char** argv) {
   descriptor_validation(port);
   receive_copyout_failure();
   mod_refs_bounds();
+  deallocate_port_set();
   receive_rights_in_circles();
 
   sender_test(port);

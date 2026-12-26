@@ -172,9 +172,9 @@ func TestDNSJob(t *testing.T) {
 // v36 disabled the DeviceConfiguration services. v37 disabled sirittsd (#3461).
 // v38 disabled imagent (#1627).
 // v39 still disabled mediaanalysisd (#3703).
-// v40 kept com.apple.icloud.fmflocatord.
+// v40 kept com.apple.icloud.fmflocatord. v41 still disabled fitcore (Fitness stayed black).
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", "p1-2-v41\n", "p1-2-v41-noapp\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -281,7 +281,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.deviceconfigurationd", "com.apple.DeviceConfigurationAgent",
 		"com.apple.rapportd",
 		"com.apple.biomed", "com.apple.searchd", "com.apple.spotlight.IndexAgent",
-		"com.apple.accessoryd",
+		"com.apple.accessoryd", "com.apple.fitcore",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	weather := map[string]any{
@@ -1091,6 +1091,32 @@ func TestWatchKeepsAccountAndConfigurationServicesDisabled(t *testing.T) {
 	for _, label := range labels {
 		if disabled[label] != true {
 			t.Errorf("手表缺失禁用记录 %s", label)
+		}
+	}
+}
+
+// Of Fitness's daemons the phone gets only the one its first screen waits for, on demand and
+// without the service apsd would start it by at every boot. healthd asks for two of the others
+// at every boot: they would run from then on. A watch gets none.
+func TestFitcoreIsTheOnlyFitnessDaemon(t *testing.T) {
+	for _, watch := range []bool{false, true} {
+		jobs := map[string]any{"com.apple.fitcore": map[string]any{
+			"Label":        "com.apple.fitcore",
+			"MachServices": map[string]any{"com.apple.seymour": true, "com.apple.aps.seymour": true},
+			"LaunchEvents": map[string]any{"com.apple.xpc.activity": map[string]any{}},
+		}}
+		for _, label := range []string{"com.apple.fitcore.session", "com.apple.activityawardsd",
+			"com.apple.activitysharingd", "com.apple.fitnessintelligenced"} {
+			jobs[label] = map[string]any{"Label": label, "MachServices": map[string]any{label: true}}
+		}
+		pruneLaunchdDocFor(map[string]any{"LaunchDaemons": jobs}, watch)
+		want := map[string]any{}
+		if !watch {
+			want["com.apple.fitcore"] = map[string]any{"Label": "com.apple.fitcore",
+				"MachServices": map[string]any{"com.apple.seymour": true}}
+		}
+		if !reflect.DeepEqual(jobs, want) {
+			t.Errorf("watch %t: Fitness jobs = %#v, want %#v", watch, jobs, want)
 		}
 	}
 }

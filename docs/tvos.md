@@ -40,14 +40,17 @@ build/host/fwprep ota OTA.aea DEST DeviceTree.j255ap.im4p
 ## Using the remote
 
 The first boot can take a minute. The TV is landscape.
-The whole screen acts as a clickpad, including the area beside the picture.
+The whole screen acts as a Siri Remote indirect touchpad, including the area beside the picture,
+so tvOS drives native 3D parallax, smooth focus movement, and inertial scrolling.
 
 | Action | Touch | Keyboard or D-pad |
 | --- | --- | --- |
-| Move focus | Swipe once in the direction of travel | Arrow |
-| Select | Tap anywhere | Enter or center |
-| Back | Android Back | Escape |
-| TV button (Home by default) | Hold, then release | Home |
+| Move focus / parallax | Drag or flick with one finger | Arrow |
+| Select | Tap with one finger | Enter or center |
+| Long-press Select (edit mode, context menu) | Hold one finger | Hold Enter or center |
+| Back | Two-finger tap or Android Back | Escape |
+| TV button (Home) | Two-finger hold (~0.35 s, first buzz) then release, or three-/four-finger tap | Home |
+| Control Center | Keep holding two fingers (~1 s, second buzz) or hold three/four fingers | Hold Home |
 | Play/Pause | | Space or media Play/Pause |
 
 For small text, spread two fingers to magnify the entire TV picture up to 4×.

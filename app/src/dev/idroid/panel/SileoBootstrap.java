@@ -258,12 +258,7 @@ final class SileoBootstrap {
                    .append("\nDescription: ").append(pkg[2]).append("\n");
             }
         }
-        String updated = txt.replace(
-            "Package: launchctl\nStatus: install ok installed\n",
-            "Package: launchctl\nStatus: hold ok installed\n");
-        updated = updated.replaceAll(
-            "(?m)(^Package: launchctl\\n(?:[^\\n]+\\n)*?^Version: )(?!99:1\\.2\\.0-idroid$)[^\\n]+",
-            "$199:1.2.0-idroid");
+        String updated = holdLaunchctl(txt);
         if (add.length() > 0) {
             if (!updated.isEmpty() && !updated.endsWith("\n")) updated += "\n";
             updated += add.toString();
@@ -277,6 +272,26 @@ final class SileoBootstrap {
                 Files.move(tmp.toPath(), statusFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
         }
+    }
+
+    // Matches tools/fwprep/sileo.go:holdLaunchctl so real Procursus stanzas (where Status: sits
+    // several fields below Package:) are held without touching neighboring packages.
+    private static String holdLaunchctl(String txt) {
+        String[] lines = txt.split("\n", -1);
+        boolean in = false;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.isEmpty()) {
+                in = false;
+            } else if (line.startsWith("Package: ")) {
+                in = "Package: launchctl".equals(line);
+            } else if (in && "Status: install ok installed".equals(line)) {
+                lines[i] = "Status: hold ok installed";
+            } else if (in && line.startsWith("Version: ")) {
+                lines[i] = "Version: 99:1.2.0-idroid";
+            }
+        }
+        return String.join("\n", lines);
     }
 
     private static void writeWrapper(File file, byte[] wrapper, ModeSetter modes) throws IOException {

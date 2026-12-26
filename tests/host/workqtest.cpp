@@ -1916,6 +1916,225 @@ bool test_bsdthread_terminate_dropped_name_voucher() {
   return true;
 }
 
+[[noreturn]] void startup_suspend_upcall(uint64_t x0) {
+  linux_write(events[1], &x0, sizeof x0);
+  for (;;) asm volatile("wfe");
+}
+
+bool wait_thread_waiting(uint32_t port) {
+  using namespace idroid;
+  for (int i = 0; i < 2000; ++i) {
+    uint32_t info[10] = {};
+    uint32_t cnt = 10;
+    if (thread_info_port(port, 3 /* THREAD_BASIC_INFO */, info, &cnt) == 0 && info[6] == 3 /* TH_STATE_WAITING */)
+      return true;
+    usleep(1000);
+  }
+  return false;
+}
+
+bool test_unentered_worker_suspend_and_get_state() {
+  using namespace idroid;
+  ThreadHost* th = thread_prepare();
+  ucontext_t uc{};
+  trap::Ctx ctx{&uc, th};
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(startup_suspend_upcall), 16384, 0, 16, 8};
+
+  // Request a kevent worker with no deliverable events: wq_start_regs() returns false and the
+  // brand-new worker parks in park_until_request() before ever entering guest code.
+  threads::kevent_request(false);
+
+  uint32_t worker_port = 0;
+  for (int i = 0; i < 2000; ++i) {
+    LiveThread list[8]{};
+    uint32_t n = live_threads(list, 8);
+    for (uint32_t j = 0; j < n; ++j) {
+      if (list[j].port && list[j].port != th->thread_port) {
+        worker_port = list[j].port;
+        break;
+      }
+    }
+    if (worker_port) break;
+    usleep(1000);
+  }
+  if (!worker_port || !wait_thread_waiting(worker_port)) {
+    fprintf(stderr, "unentered worker: did not reach waiting state (port=%#x)\n", worker_port);
+    return false;
+  }
+
+  struct timespec t0{}, t1{};
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  int sr = thread_suspend_port(worker_port);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  const int64_t elapsed_ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+  if (sr != 0 || elapsed_ms >= 500) {
+    fprintf(stderr, "unentered worker: thread_suspend_port failed rc=%d elapsed=%lldms\n", sr,
+            static_cast<long long>(elapsed_ms));
+    return false;
+  }
+
+  uint32_t st[68] = {};
+  uint32_t cnt = 68;
+  uint64_t pc = 0, sp = 0;
+  if (thread_get_state_port(worker_port, 6 /* ARM_THREAD_STATE64 */, st, &cnt) != 0 || cnt != 68) {
+    fprintf(stderr, "unentered worker: ARM_THREAD_STATE64 failed cnt=%u\n", cnt);
+    return false;
+  }
+  memcpy(&sp, &st[62], sizeof sp);
+  memcpy(&pc, &st[64], sizeof pc);
+  if (pc != threads::g_reg.wqthread || sp == 0) {
+    fprintf(stderr, "unentered worker: unexpected state pc=%#llx sp=%#llx\n",
+            static_cast<unsigned long long>(pc), static_cast<unsigned long long>(sp));
+    return false;
+  }
+
+  uint32_t neon[132] = {};
+  uint32_t ncnt = 132;
+  if (thread_get_state_port(worker_port, 17 /* ARM_NEON_STATE64 */, neon, &ncnt) != 0 || ncnt != 132) {
+    fprintf(stderr, "unentered worker: ARM_NEON_STATE64 failed cnt=%u\n", ncnt);
+    return false;
+  }
+
+  // Wake the parked worker with real work while still suspended: thread_startup_leave() must
+  // hold it out of guest code until thread_resume_port() runs.
+  uint64_t req[4] = {0x020 /* WQOPS_QUEUE_REQTHREADS */, 0, 1, 0x80000400ull};
+  if (threads::workq_kernreturn(ctx, req).err != 0) return false;
+  pollfd p{events[0], POLLIN, 0};
+  if (poll(&p, 1, 50) != 0) {
+    fprintf(stderr, "unentered worker: ran guest upcall while suspended\n");
+    return false;
+  }
+
+  if (thread_resume_port(worker_port) != 0) {
+    fprintf(stderr, "unentered worker: thread_resume_port failed\n");
+    return false;
+  }
+  uint64_t got = 0;
+  if (poll(&p, 1, 2000) != 1 || read(events[0], &got, sizeof got) != sizeof got || got == 0) {
+    fprintf(stderr, "unentered worker: did not run guest upcall after resume\n");
+    return false;
+  }
+  return true;
+}
+
+bool test_suspended_pthread_get_state_before_resume() {
+  using namespace idroid;
+  thread_prepare();
+  threads::g_reg = {reinterpret_cast<uint64_t>(startup_suspend_upcall), 0, 16384, 0, 16, 8};
+
+  uint64_t mem = 0x170000000ull;
+  if (vm::map_anon(&mem, vm::kPage * 2, 0, 1 /* ANYWHERE */, 3) != 0) return false;
+  memset(reinterpret_cast<void*>(mem), 0, vm::kPage * 2);
+
+  uint32_t port = ipc::kobject_port(mig::Kobj::kThread, 0);
+  if (!port) return false;
+  threads::GuestRegs r{};
+  r.pc = reinterpret_cast<uint64_t>(startup_suspend_upcall);
+  r.sp = mem + vm::kPage;
+  r.x[0] = 0x1234ull;
+  r.x18 = mem + vm::kPage + 16;
+  if (threads::spawn(r, port, /*suspended=*/true) != 0) return false;
+
+  uint32_t st[68] = {};
+  uint32_t cnt = 68;
+  uint64_t x0 = 0, sp = 0, pc = 0;
+  if (thread_get_state_port(port, 6 /* ARM_THREAD_STATE64 */, st, &cnt) != 0 || cnt != 68) {
+    fprintf(stderr, "suspended pthread: ARM_THREAD_STATE64 failed\n");
+    return false;
+  }
+  memcpy(&x0, &st[0], sizeof x0);
+  memcpy(&sp, &st[62], sizeof sp);
+  memcpy(&pc, &st[64], sizeof pc);
+  if (x0 != r.x[0] || sp != r.sp || pc != r.pc) {
+    fprintf(stderr, "suspended pthread: unexpected regs x0=%#llx sp=%#llx pc=%#llx\n",
+            static_cast<unsigned long long>(x0), static_cast<unsigned long long>(sp),
+            static_cast<unsigned long long>(pc));
+    return false;
+  }
+  uint32_t neon[132] = {};
+  uint32_t ncnt = 132;
+  if (thread_get_state_port(port, 17 /* ARM_NEON_STATE64 */, neon, &ncnt) != 0 || ncnt != 132) {
+    fprintf(stderr, "suspended pthread: ARM_NEON_STATE64 failed\n");
+    return false;
+  }
+
+  pollfd p{events[0], POLLIN, 0};
+  if (thread_suspend_port(port) != 0 || thread_resume_port(port) != 0 || poll(&p, 1, 50) != 0) {
+    fprintf(stderr, "suspended pthread: nested suspend/resume misbehaved\n");
+    return false;
+  }
+  if (thread_resume_port(port) != 0) return false;
+  uint64_t got = 0;
+  if (poll(&p, 1, 2000) != 1 || read(events[0], &got, sizeof got) != sizeof got || got != r.x[0]) {
+    fprintf(stderr, "suspended pthread: did not enter guest after resume (got=%#llx)\n",
+            static_cast<unsigned long long>(got));
+    return false;
+  }
+  return true;
+}
+
+bool test_task_hold_startup_suspend_and_get_state() {
+  using namespace idroid;
+  thread_prepare();
+
+  uint64_t mem = 0x170000000ull;
+  if (vm::map_anon(&mem, vm::kPage * 2, 0, 1 /* ANYWHERE */, 3) != 0) return false;
+  memset(reinterpret_cast<void*>(mem), 0, vm::kPage * 2);
+
+  __atomic_store_n(&g_task_hold->held, 1, __ATOMIC_RELEASE);
+  uint32_t port = ipc::kobject_port(mig::Kobj::kThread, 0);
+  if (!port) return false;
+  threads::GuestState gs{};
+  gs.x[0] = 0x5678ull;
+  gs.sp = mem + vm::kPage;
+  gs.pc = reinterpret_cast<uint64_t>(startup_suspend_upcall);
+  if (threads::spawn_state(gs, port) != 0) return false;
+
+  if (!wait_thread_waiting(port)) {
+    fprintf(stderr, "task_hold startup: child did not block in wait_task_hold\n");
+    return false;
+  }
+  if (thread_suspend_port(port) != 0) {
+    fprintf(stderr, "task_hold startup: thread_suspend_port failed while blocked in wait_task_hold\n");
+    return false;
+  }
+  uint32_t st[68] = {};
+  uint32_t cnt = 68;
+  uint64_t x0 = 0, sp = 0, pc = 0;
+  if (thread_get_state_port(port, 6 /* ARM_THREAD_STATE64 */, st, &cnt) != 0 || cnt != 68) {
+    fprintf(stderr, "task_hold startup: ARM_THREAD_STATE64 failed\n");
+    return false;
+  }
+  memcpy(&x0, &st[0], sizeof x0);
+  memcpy(&sp, &st[62], sizeof sp);
+  memcpy(&pc, &st[64], sizeof pc);
+  if (x0 != gs.x[0] || sp != gs.sp || pc != gs.pc) {
+    fprintf(stderr, "task_hold startup: unexpected regs x0=%#llx sp=%#llx pc=%#llx\n",
+            static_cast<unsigned long long>(x0), static_cast<unsigned long long>(sp),
+            static_cast<unsigned long long>(pc));
+    return false;
+  }
+
+  // Release task_hold: thread must remain parked because suspend_count == 1.
+  __atomic_store_n(&g_task_hold->held, 0, __ATOMIC_RELEASE);
+  g_task_hold->seq.fetch_add(1, std::memory_order_release);
+  shm::futex_wake_all(&g_task_hold->seq);
+
+  pollfd p{events[0], POLLIN, 0};
+  if (poll(&p, 1, 50) != 0) {
+    fprintf(stderr, "task_hold startup: entered guest before thread_resume_port\n");
+    return false;
+  }
+  if (thread_resume_port(port) != 0) return false;
+  uint64_t got = 0;
+  if (poll(&p, 1, 2000) != 1 || read(events[0], &got, sizeof got) != sizeof got || got != gs.x[0]) {
+    fprintf(stderr, "task_hold startup: did not enter guest after resume (got=%#llx)\n",
+            static_cast<unsigned long long>(got));
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -1943,6 +2162,9 @@ int main() {
   if (!run_in_fork(test_bsdthread_create_setsched_and_policy_nice)) return 1;
   if (!run_in_fork(test_workq_return_clears_voucher)) return 1;
   if (!run_in_fork(test_bsdthread_terminate_dropped_name_voucher)) return 1;
+  if (!run_in_fork(test_unentered_worker_suspend_and_get_state)) return 1;
+  if (!run_in_fork(test_suspended_pthread_get_state_before_resume)) return 1;
+  if (!run_in_fork(test_task_hold_startup_suspend_and_get_state)) return 1;
   threads::g_reg = {0, reinterpret_cast<uint64_t>(manager), 16384, 0, 16, 8};
   if (!delivered(1)) return 1;
   auto child = proc::fork();

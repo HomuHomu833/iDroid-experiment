@@ -578,8 +578,10 @@ bool self_container(char* out, size_t cap);
 // Lock-free check for whether the calling process currently has a non-empty container.
 bool has_container();
 // Whether that container is one the process was given, not one only guessed from HOME or
-// CFFIXED_USER_HOME at spawn: what Sandbox call 0x43 answers.
+// CFFIXED_USER_HOME at spawn: what Sandbox call 0x43 answers. No for the bootstrap's tools.
 bool container_expected();
+// Whether `path`, canonical, is one of the rootless bootstrap's programs and not one of its apps.
+bool is_bootstrap_tool(const char* path);
 // Per-task dyld_all_image_infos for SET_DYLD_IMAGES and TASK_DYLD_INFO.
 bool update_dyld_info(uint64_t addr, uint64_t size);
 bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint64_t* size);

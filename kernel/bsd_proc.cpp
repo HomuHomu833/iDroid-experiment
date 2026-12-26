@@ -60,6 +60,12 @@ const char* exe_name(const char* path) {
   return s ? s + 1 : path;
 }
 
+void copy_comm(uint8_t* dst, size_t cap, const char* src) {
+  size_t len = strnlen(src, cap - 1);
+  memcpy(dst, src, len);
+  dst[len] = '\0';
+}
+
 time_t g_start = time(nullptr);
 
 }  // namespace
@@ -1363,8 +1369,8 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
                           static_cast<uint32_t>(target_ppid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid,
                           cr.svgid};
         memcpy(b, v, 48);
-        strncpy(reinterpret_cast<char*>(b + 48), exe_name(target_path), 16);
-        strncpy(reinterpret_cast<char*>(b + 64), exe_name(target_path), 32);
+        copy_comm(b + 48, 16, exe_name(target_path));
+        copy_comm(b + 64, 32, exe_name(target_path));
         if (d::g_macos_ssv) {
           uint32_t nfiles = visible_fd_count(pid, caller);
           memcpy(b + 96, &nfiles, 4);
@@ -1444,7 +1450,7 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
           uint32_t v[4] = {static_cast<uint32_t>(self), static_cast<uint32_t>(target_ppid),
                            static_cast<uint32_t>(self), status};
           memcpy(b, v, 16);
-          strncpy(reinterpret_cast<char*>(b + 16), exe_name(target_path), 16);
+          copy_comm(b + 16, 16, exe_name(target_path));
           uint32_t tail[7] = {0x10 /*LP64*/ | proc::pcontrol_flags(pid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
           memcpy(b + 32, tail, sizeof tail);
           return copy_out(buf, cap, b, sizeof b);

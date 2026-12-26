@@ -160,15 +160,22 @@ public class LocationFilterTest {
         check(LocationLink.shouldAcceptFix(true, 180f, t0 + 3_000_000_001L, t0), "fallback after 3s");
         check(LocationLink.shouldAcceptFix(false, 0f, t0 + 4_000_000_000L, t0), "unknown acc fallback after 3s");
 
-        // End-to-end provider switching & filtering through start/onLocationChanged/onCarPlayRouteChanged/stop.
+        // End-to-end provider switching & filtering through start/setDemanded/onLocationChanged/onCarPlayRouteChanged/stop.
         Context app = new Context();
         android.os.Build.VERSION.SDK_INT = 36;
         android.os.SystemClock.elapsedNs = t0;
         CarPlay.active = null;
         BatteryLink.posted.clear();
+        Object link1 = new Object();
+        LocationLink.attach(app, link1);
+        LocationLink.setDemanded(app, link1, false);
         LocationLink.start(app);
+        check(app.lm.activeListener == null && app.lm.registered.isEmpty(),
+                "idle guest with no location demand must not register providers: " + app.lm.registered);
+
+        LocationLink.setDemanded(app, link1, true);
         check(app.lm.registered.equals(Arrays.asList(LocationManager.FUSED_PROVIDER)),
-                "normal mode must use FUSED only: " + app.lm.registered);
+                "normal mode must use FUSED only when demanded: " + app.lm.registered);
 
         // Fresh high-precision fix is accepted and establishes the hold window.
         app.lm.activeListener.onLocationChanged(new Location(t0, true, 8f));
@@ -209,6 +216,27 @@ public class LocationFilterTest {
 
         LocationLink.stop(app);
         check(app.lm.activeListener == null && app.lm.registered.isEmpty(), "stop must remove updates");
+
+        // Demand drop while in foreground removes updates immediately; demand while stopped stays inactive.
+        LocationLink.start(app);
+        check(app.lm.registered.equals(Arrays.asList(LocationManager.FUSED_PROVIDER)),
+                "re-entering foreground while demanded must re-register");
+        // A retired PanelLink delivering a late positive update and cleanup after a replacement
+        // attaches must neither reclaim ownership nor clear the replacement's demand.
+        Object link2 = new Object();
+        LocationLink.attach(app, link2);
+        LocationLink.setDemanded(app, link2, true);
+        LocationLink.setDemanded(app, link1, true);
+        LocationLink.setDemanded(app, link1, false);
+        check(app.lm.registered.equals(Arrays.asList(LocationManager.FUSED_PROVIDER)),
+                "retired owner positive update and cleanup must not affect replacement owner's demand");
+        LocationLink.setDemanded(app, link2, false);
+        check(app.lm.activeListener == null && app.lm.registered.isEmpty(),
+                "clearing demand by current owner must remove updates");
+        LocationLink.stop(app);
+        LocationLink.setDemanded(app, link2, true);
+        check(app.lm.activeListener == null && app.lm.registered.isEmpty(),
+                "demand while stopped must not register background listeners");
 
         // Route changes while stopped must not register background listeners.
         CarPlay.active = new CarPlay.Link();
@@ -277,6 +305,7 @@ public class LocationFilterTest {
         check(app.lm.registered.equals(Arrays.asList(LocationManager.NETWORK_PROVIDER)),
                 "CarPlay coarse-only fallback must register NETWORK when FUSED fails: " + app.lm.registered);
         LocationLink.stop(app);
+        LocationLink.setDemanded(app, link2, false);
         System.out.println("LocationFilterTest: ok");
     }
 }

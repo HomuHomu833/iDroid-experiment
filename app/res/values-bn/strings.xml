@@ -4,6 +4,7 @@
     <string name="status_first_boot">প্রথমবারের মতো iOS শুরু হচ্ছে</string>
     <string name="status_first_boot_detail">এতে প্রায় এক মিনিট সময় লাগে। পরবর্তী স্টার্টগুলো দ্রুত হয়।</string>
     <string name="status_failed">iOS শুরু হয়নি</string>
+    <string name="status_stopped">iOS বন্ধ হয়ে গেছে</string>
     <string name="status_failed_detail">এর লগ হলো files/ikernel.log</string>
     <string name="status_failed_phantom">সম্ভবত Android-এর 32টি চাইল্ড-প্রসেস সীমার কারণে বন্ধ হয়েছে। ডেভেলপার অপশনে অথবা ADB দিয়ে সীমাটি তুলে দিন।</string>
 

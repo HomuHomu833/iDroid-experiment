@@ -5,6 +5,7 @@
     <string name="status_first_boot">iOS ilk kez başlatılıyor</string>
     <string name="status_first_boot_detail">Bu yaklaşık bir dakika sürer. Sonraki başlatmalar daha hızlıdır.</string>
     <string name="status_failed">iOS başlatılamadı</string>
+    <string name="status_stopped">iOS durdu</string>
     <string name="status_failed_detail">Günlüğü files/ikernel.log dosyasında</string>
 
     <!-- The first-run guide (SetupActivity). -->

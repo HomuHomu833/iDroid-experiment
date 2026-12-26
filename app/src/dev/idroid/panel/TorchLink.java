@@ -99,18 +99,54 @@ final class TorchLink {
         if (t != null && t.initialized) t.turnOffIfOwned();
     }
 
-    /** A camera is streaming. If it is the one with the LED, torch requests go to it until cameraClosed. */
-    static void cameraStreaming(String id, CameraTorch torch) {
+    private boolean matchesFlashCamera(String id, boolean hasFlash) {
+        return id.equals(cameraId) || (hasFlash && cameraId != null);
+    }
+
+    /**
+     * A camera is opening. Claim the torch slot before openCamera() triggers
+     * onTorchModeUnavailable() so guest torch requests during open/configure go to the camera
+     * session instead of failing with CAMERA_IN_USE.
+     */
+    static void cameraOpening(String id, boolean hasFlash, CameraTorch torch) {
         TorchLink t;
         synchronized (TorchLink.class) {
             t = instance;
         }
-        if (t == null || !t.initialized || !id.equals(t.cameraId)) return;
-        synchronized (t.lock) {
-            t.cameraTorch = torch;
-            t.state.setCamera(true);
+        if (t == null || !t.initialized || !t.matchesFlashCamera(id, hasFlash)) return;
+        synchronized (t.hwLock) {
+            synchronized (t.lock) {
+                t.cameraTorch = torch;
+                t.state.beginCameraTakeover();
+            }
         }
         t.publishStatus();
+    }
+
+    static boolean cameraConfigured(String id, boolean hasFlash, CameraTorch torch) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null || !t.initialized || !t.matchesFlashCamera(id, hasFlash)) return false;
+        synchronized (t.hwLock) {
+            synchronized (t.lock) {
+                if (t.cameraTorch == null) t.state.beginCameraTakeover();
+                t.cameraTorch = torch;
+                return t.state.cameraConfigured();
+            }
+        }
+    }
+
+    static boolean isCurrentCameraRequest(CameraTorch torch, boolean on) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return false;
+        synchronized (t.lock) {
+            return t.cameraTorch == torch && t.state.isCurrentCameraRequest(on);
+        }
     }
 
     /** What the camera's repeating request does with the LED, once Android took a change. */
@@ -133,10 +169,14 @@ final class TorchLink {
             t = instance;
         }
         if (t == null) return;
-        synchronized (t.lock) {
-            if (t.cameraTorch != torch) return;
-            t.cameraTorch = null;
-            t.state.setCamera(false);
+        boolean releaseStandalone;
+        synchronized (t.hwLock) {
+            synchronized (t.lock) {
+                if (t.cameraTorch != torch) return;
+                t.cameraTorch = null;
+                releaseStandalone = t.state.endCamera();
+            }
+            if (releaseStandalone) t.turnOffIfOwnedLocked();
         }
         t.publishStatus();
     }
@@ -301,6 +341,7 @@ final class TorchLink {
             synchronized (lock) {
                 if (socket != s) return;
                 torch = cameraTorch;
+                if (torch != null) state.onCameraTorchRequested(op == REQUEST_ON);
             }
             if (torch != null) {
                 torch.set(op == REQUEST_ON);
