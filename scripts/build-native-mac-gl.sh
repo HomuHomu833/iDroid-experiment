@@ -42,4 +42,6 @@ was=$(otool -L "$OUT/dist-gl/libEGL.1.dylib" | sed -n 's/^[[:space:]]*\([^ ]*lib
 [ -z "$was" ] || install_name_tool -change "$was" @loader_path/libgallium_dri.dylib "$OUT/dist-gl/libEGL.1.dylib"
 codesign -f -s - "$OUT/dist-gl/libEGL.1.dylib" "$OUT/dist-gl/libgallium_dri.dylib" "$E/GLEngineIDroid"
 lipo -info "$E/GLEngineIDroid"
-cat "$SRC/LICENSE" "$SRC/THIRD_PARTY_NOTICES.md" > "$OUT/dist-gl/NOTICE.txt"
+# Mesa's licences, and the notices radv-xclipse keeps of what is linked in (libdrm, zlib).
+cat "$SRC/docs/license.rst" "$SRC"/licenses/{MIT,SGI-B-2.0,BSL-1.0,Apache-2.0} work/src/radv-xclipse/android/NOTICE.txt \
+    > "$OUT/dist-gl/NOTICE.txt"

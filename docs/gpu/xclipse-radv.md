@@ -32,15 +32,23 @@ A program that carries MoltenVK calls it past the Vulkan loader: `ikernel` gives
 library where it opens its own copy (`--moltenvk`), which has MoltenVK's name and functions and jumps to
 RADV. One with MoltenVK linked into its own file has no copy to open, and stays on Metal.
 
-OpenGL goes the same way through Mesa's radeonsi (`gpu/patches/radeonsi-xclipse/`, the
-[radeonsi-xclipse](https://github.com/JimVulkan/radeonsi-xclipse) fork with the Xclipse 940 added).
+OpenGL goes the same way through Mesa's radeonsi, of the Mesa RADV is: `prepare.sh` in
+`gpu/patches/radeonsi-xclipse/` takes AMD's shared code from radv-xclipse, and the patches there are the
+[radeonsi-xclipse](https://github.com/JimVulkan/radeonsi-xclipse) fork's changes and what the Xclipse 940
+needs besides.
 macOS's `OpenGL.framework` loads the engine of every `GLEngine*.bundle` in its `Resources`, and an
 engine fills the table every OpenGL call goes through; `guest/gl` is one that fills it with Mesa's
 functions, so programs need not know. With RADV chosen the app puts it there in the place of Apple's,
 to which it hands every call where Mesa has no GPU, and in Apple's own programs (arm64e). With any
 other choice Apple's is put back. `IDROID_GL_LOG=1` says what becomes of windows.
 
-Checked on a Galaxy S25 FE in a booted macOS: OpenGL 4.6 through CGL, legacy and core, from two
+A shader with more values than registers keeps the rest in scratch memory, which the GPU finds through
+registers radeonsi did not write on these chips: such a shader was wrong and reset the GPU until
+`radeonsi-give-Xclipse-s-shaders-their-scratch-memory.patch`.
+
+Checked on a Galaxy S25 FE without macOS booted, Mesa 27.0-devel: scratch memory in fragment, vertex and
+compute shaders, depth, blending, 4x MSAA, mipmaps, 40 uploads between frames and 2000 draws of new
+buffers, each pixel compared. With Mesa 26.3-devel before it, in a booted macOS: OpenGL 4.6 through CGL, legacy and core, from two
 threads, and `glxgears` of XQuartz in its window. Not supported yet: drawing into pbuffers and a
 program's own memory; a texture made of an IOSurface is a copy; every frame is copied through memory.
 
