@@ -21,6 +21,7 @@
 #include <OpenGL/gliContext.h>
 #include <OpenGL/gliDispatch.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -85,13 +86,12 @@ static long none(void) { return 0; }
 #include "dispatch.inc"
 
 static bool native(void) {
-#ifdef __arm64e__
-  // Apple's own programs, for which Mesa is not built: theirs is Apple's engine.
-  return false;
-#endif
   static bool ok;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
+    // Apple's own programs are arm64e, for which Mesa is not built: theirs is Apple's engine. It is the
+    // program that counts: dyld takes this file's arm64e half in an arm64 one too, its keys off.
+    if ((_dyld_get_image_header(0)->cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) return;
     const char* path = getenv("IDROID_GL_DRIVER");
     void* lib = path && *path ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
     if (!lib) {
