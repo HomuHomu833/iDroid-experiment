@@ -209,6 +209,19 @@ void fill_startup_state(ThreadHost* th, const GuestState& st) {
   m.pstate = st.cpsr;
 }
 
+// The registers a new thread starts with, which thread_set_state may have changed while it was suspended.
+GuestState startup_state(const ThreadHost* th) {
+  auto& m = th->fast_uc.uc_mcontext;
+  GuestState st{};
+  memcpy(st.x, m.regs, sizeof st.x);
+  st.fp = m.regs[29];
+  st.lr = m.regs[30];
+  st.sp = m.sp;
+  st.pc = m.pc;
+  st.cpsr = static_cast<uint32_t>(m.pstate);
+  return st;
+}
+
 void* host_thread_main(void* arg) {
   Start s = *static_cast<Start*>(arg);
   delete static_cast<Start*>(arg);
@@ -253,27 +266,17 @@ void* host_thread_main(void* arg) {
     (void)first;
   }
   if (s.whole_state) {
+    // shortcut: NEON registers set before it runs are not loaded; do so if a program starts one with them.
     if (s.suspended) {
-      // shortcut: no NEON registers to get or set before it runs (KERN_FAILURE, no fpsimd record
-      // here); add one and load it below if a program starts a thread with them.
-      ucontext_t uc{};
-      auto& m = uc.uc_mcontext;
-      memcpy(m.regs, s.state.x, sizeof m.regs);  // x0..x28, fp, lr
-      m.sp = s.state.sp;
-      m.pc = s.state.pc;
-      m.pstate = s.state.cpsr;
-      park_new_thread(th, &uc, s.ready);
+      park_new_thread(th, &th->fast_uc, s.ready);
       s.ready = nullptr;  // the creator's, long gone
-      memcpy(s.state.x, m.regs, sizeof m.regs);
-      s.state.sp = m.sp;
-      s.state.pc = m.pc;
-      s.state.cpsr = static_cast<uint32_t>(m.pstate);
     }
     // No pthread: no TSD to publish the port in. x18 is the guest's TSD base here, which XNU
     // leaves 0 for a thread thread_create_running makes.
     if (s.ready) sem_post(s.ready);
     wait_task_hold();
     thread_startup_leave(th);
+    s.state = startup_state(th);
     idroid_enter_guest_state(&s.state.x[0]);
   }
   th->tsd = s.regs.x18;
@@ -288,10 +291,14 @@ void* host_thread_main(void* arg) {
     __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
   }
   if (s.ready) sem_post(s.ready);
-  if (hold) stop_if_suspended(th, nullptr);  // stopped, with no registers to show yet
+  if (hold) stop_if_suspended(th, &th->fast_uc);
   if (hold) thread_mark_started(th);
   wait_task_hold();
   thread_startup_leave(th);
+  if (hold) {
+    s.state = startup_state(th);
+    idroid_enter_guest_state(&s.state.x[0]);
+  }
   idroid_enter_guest_regs(&s.regs.x[0]);
 }
 
