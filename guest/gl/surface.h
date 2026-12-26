@@ -81,8 +81,10 @@ static void unpin(struct gl* c) {
 }
 
 // What is read of the bound framebuffer, into a plane of a surface. In a desktop context whose pack state
-// is the caller's to set but for the buffer, which this leaves unbound.
-static void read_into(struct gl* c, IOSurfaceRef to, size_t plane, GLsizei width, GLsizei height, GLenum format, GLenum type) {
+// is the caller's to set but for the buffer, which this leaves unbound. The GPU may be at it still where the
+// caller takes `fence`, to wait for and destroy.
+static void read_into(struct gl* c, IOSurfaceRef to, size_t plane, GLsizei width, GLsizei height, GLenum format,
+                      GLenum type, void** fence) {
   uintptr_t start;
   IOSurfaceLock(to, 0, NULL);
   const uintptr_t at = (uintptr_t)IOSurfaceGetBaseAddressOfPlane(to, plane);
@@ -91,7 +93,9 @@ static void read_into(struct gl* c, IOSurfaceRef to, size_t plane, GLsizei width
   REAL(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*), 0, 0, width, height, format, type,
        (void*)(at - start));
   REAL(void, glBindBuffer, (GLenum, GLuint), GL_PIXEL_PACK_BUFFER, 0);
-  if (buffer) REAL(void, glFinish, (void), );  // who reads the surface next knows no fence of Mesa's
+  if (fence) *fence = buffer ? egl.fence(g_display, 0x30F9 /*EGL_SYNC_FENCE*/, NULL) : NULL;
+  // Who reads the surface next knows no fence of Mesa's.
+  if (buffer && !(fence && *fence)) REAL(void, glFinish, (void), );
   IOSurfaceUnlock(to, 0, NULL);
 }
 
@@ -104,7 +108,8 @@ struct texture {
   const void* group;
   IOSurfaceRef surface;
   size_t plane;
-  GLuint name, framebuffer;  // where it is attached
+  GLuint name, framebuffer;  // where it was attached last
+  GLenum attachment;         // and is, or 0
   GLenum target, format, type;
   GLsizei width, height;
   uint32_t seed;  // the surface's, when the two were last alike
@@ -114,6 +119,7 @@ struct texture {
 };
 // The picture a window's surface shows, retained, by the surface's number. macOS's engine has it alone.
 static IOSurfaceRef (*g_front)(uint32_t window);
+static _Thread_local void* t_fence;  // of that picture, while the thread shows it: the GPU may be at it still
 static struct texture* g_textures;
 static os_unfair_lock g_textures_lock = OS_UNFAIR_LOCK_INIT;
 
@@ -157,6 +163,7 @@ static GLint row(const struct texture* t) {
 // The surface into the texture, given `internal` where it has no storage yet.
 static bool take(struct gl* c, struct texture* t, GLint internal) {
   if (!reading(c)) return use(c), false;
+  if (t->window && t_fence) egl.order(g_display, t_fence, 0);
   while (REAL(GLenum, glGetError, (void), )) {}
   uintptr_t start;
   IOSurfaceLock(t->surface, kIOSurfaceLockReadOnly, NULL);
@@ -232,7 +239,7 @@ static void give(struct gl* c) {
     REAL(void, glPixelStorei, (GLenum, GLint), 0x8758 /*GL_PACK_INVERT_MESA*/, 0);
     REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ALIGNMENT, 1);
     REAL(void, glPixelStorei, (GLenum, GLint), GL_PACK_ROW_LENGTH, row(t));
-    read_into(c, t->surface, t->plane, t->width, t->height, t->format, t->type);
+    read_into(c, t->surface, t->plane, t->width, t->height, t->format, t->type, NULL);
     REAL(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint), GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
          GL_RENDERBUFFER, 0);
     t->seed = IOSurfaceGetSeed(t->surface);
@@ -251,7 +258,7 @@ static void draws(struct gl* c) {
   while (bound) {
     os_unfair_lock_lock(&g_textures_lock);
     struct texture* t = g_textures;
-    while (t && (t->drawn || t->group != c->group || t->framebuffer != (GLuint)bound)) t = t->next;
+    while (t && (t->drawn || !t->attachment || t->group != c->group || t->framebuffer != (GLuint)bound)) t = t->next;
     if (t) t->drawn = true;
     os_unfair_lock_unlock(&g_textures_lock);
     if (!t) return;
@@ -374,23 +381,29 @@ static void bind_framebuffer(struct gl* c, GLenum target, GLuint name) {
   REAL(void, glBindFramebuffer, (GLenum, GLuint), target, name);
   c->drew = false;
 }
-// The bound framebuffer has `t` now, where that is a surface's.
-static void attached(struct gl* c, GLenum target, struct texture* t) {
+// The bound framebuffer has `t` there now, where that is a surface's, and no longer what it had: AppKit has one
+// framebuffer for all of a layer's surfaces.
+static void attached(struct gl* c, GLenum target, GLenum attachment, struct texture* t) {
   if (target == GL_READ_FRAMEBUFFER) return;
   c->drew = false;
+  if (!__atomic_load_n(&g_textures, __ATOMIC_RELAXED)) return;
   GLint bound = 0;
-  if (t) REAL(void, glGetIntegerv, (GLenum, GLint*), GL_FRAMEBUFFER_BINDING, &bound);
-  if (t) t->framebuffer = (GLuint)bound;
+  REAL(void, glGetIntegerv, (GLenum, GLint*), GL_FRAMEBUFFER_BINDING, &bound);
+  os_unfair_lock_lock(&g_textures_lock);
+  for (struct texture* o = g_textures; o; o = o->next)
+    if (o->group == c->group && o->framebuffer == (GLuint)bound && o->attachment == attachment) o->attachment = 0;
+  if (t) t->framebuffer = (GLuint)bound, t->attachment = attachment;
+  os_unfair_lock_unlock(&g_textures_lock);
 }
 static void framebuffer_texture(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name, GLint level) {
   use(c);
   REAL(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint), target, attachment, kind, name, level);
-  attached(c, target, texture_of(c, name));
+  attached(c, target, attachment, texture_of(c, name));
 }
 static void framebuffer_renderbuffer(struct gl* c, GLenum target, GLenum attachment, GLenum kind, GLuint name) {
   use(c);
   REAL(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint), target, attachment, kind, name);
-  attached(c, target, find_texture(c, name, true));
+  attached(c, target, attachment, find_texture(c, name, true));
 }
 static void delete_renderbuffers(struct gl* c, GLsizei n, const GLuint* names) {
   for (GLsizei i = 0; names && i < n; i++)

@@ -300,7 +300,7 @@ static bool copy(struct gl* c, const struct view* v) {
   const GLenum format = v->format == 'L565' ? GL_RGB : v->format == 'RGhA' ? GL_RGBA : GL_BGRA_EXT;
   const GLenum type = v->format == 'L565' ? GL_UNSIGNED_SHORT_5_6_5 : v->format == 'RGhA' ? GL_HALF_FLOAT
                       : v->format == 'l10r' ? GL_UNSIGNED_INT_2_10_10_10_REV : GL_UNSIGNED_BYTE;
-  read_into(c, to, 0, (GLsizei)IOSurfaceGetWidth(to), (GLsizei)IOSurfaceGetHeight(to), format, type);
+  read_into(c, to, 0, (GLsizei)IOSurfaceGetWidth(to), (GLsizei)IOSurfaceGetHeight(to), format, type, NULL);
   const GLenum error = REAL(GLenum, glGetError, (void), );
   if (error) LOG("a frame cannot be read: %#x\n", error);
   use(c);

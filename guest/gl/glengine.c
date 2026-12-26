@@ -65,6 +65,8 @@ struct gl {
   uint32_t picture;  // which of the two is drawn into
   int interval, parameters[32][2], n;
   uint64_t shown;  // when the last frame was
+  dispatch_queue_t shower;    // which shows the frames,
+  dispatch_semaphore_t room;  // and for how many more there is room
   IOSurfaceRef front;  // and its picture
   // AppKit's, called after each frame (its parameter 0x320): the connection, window and surface, the part that
   // changed or NULL, and whether to wait for the window. It copies the frame to the window's layer.
@@ -99,10 +101,13 @@ static IOSurfaceRef front(uint32_t window) {
   os_unfair_lock_unlock(&g_lock);
   return is;
 }
-static void set_front(struct gl* c, IOSurfaceRef to) {
+// The context's picture, or that of the one that draws into a window now, which may have gone.
+static void set_front(struct gl* c, uint32_t window, IOSurfaceRef to) {
   os_unfair_lock_lock(&g_lock);
-  IOSurfaceRef before = c->front;
-  c->front = to;
+  if (!c)
+    for (c = g_all; c && c->window[2] != window;) c = c->next;
+  IOSurfaceRef before = c ? c->front : to;
+  if (c) c->front = to;
   os_unfair_lock_unlock(&g_lock);
   if (before) CFRelease(before);
 }
@@ -191,7 +196,7 @@ struct config {
 
 static int attach(struct gl* c, uint32_t* window) {
   unpin(c);
-  set_front(c, NULL);
+  set_front(c, 0, NULL);
   c->pbuffer = 0, c->memory.base = NULL;
   if (!window) {
     if (c->drawable) IOServiceClose(c->drawable);
@@ -345,7 +350,7 @@ static void pace(struct gl* c) {
 
 // The frame into the window's picture, by the program's own context: only it has what is drawn without a
 // framebuffer of the program's.
-static void copy(struct gl* c, IOSurfaceRef to) {
+static void* copy(struct gl* c, IOSurfaceRef to) {
   static void (*geti)(GLenum, GLint*), (*store)(GLenum, GLint), (*bind)(GLenum, GLuint), (*buffer)(GLenum, GLuint),
       (*from)(GLenum);
   static dispatch_once_t once;
@@ -359,7 +364,7 @@ static void copy(struct gl* c, IOSurfaceRef to) {
     case 'BGRA': break;
     case 'l10r': type = GL_UNSIGNED_INT_2_10_10_10_REV; break;
     case 'RGhA': format = GL_RGBA, type = GL_HALF_FLOAT, size = 8; break;
-    default: return;
+    default: return NULL;
   }
   static const GLenum kStore[] = {GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS,
                                   GL_PACK_SWAP_BYTES, 0x8758 /*GL_PACK_INVERT_MESA*/};
@@ -371,11 +376,42 @@ static void copy(struct gl* c, IOSurfaceRef to) {
   const GLint is[] = {4, (GLint)IOSurfaceGetBytesPerRow(to) / size, 0, 0, 0, 1};
   for (int i = 0; i < 6; i++) store(kStore[i], is[i]);
   const int width = (int)IOSurfaceGetWidth(to), height = (int)IOSurfaceGetHeight(to);
-  read_into(c, to, 0, width < c->width ? width : c->width, height < c->height ? height : c->height, format, type);
+  void* fence = NULL;
+  read_into(c, to, 0, width < c->width ? width : c->width, height < c->height ? height : c->height, format, type, &fence);
   for (int i = 0; i < 6; i++) store(kStore[i], was[i]);
   from((GLenum)source);
   if (pack) buffer(GL_PIXEL_PACK_BUFFER, (GLuint)pack);
   if (framebuffer) bind(GL_READ_FRAMEBUFFER, (GLuint)framebuffer);
+  return fence;
+}
+
+// A frame on its way to the window. The program goes on with the next meanwhile, or it and the GPU would work by
+// turns. Nothing here is the context's, which may go before.
+struct frame {
+  uint32_t window[3], picture;
+  IOSurfaceRef surface;
+  void* fence;
+  void (*after)(uint32_t, uint32_t, uint32_t, const int*, bool);
+  dispatch_semaphore_t room;
+};
+static void show(void* of) {
+  struct frame* f = of;
+  set_front(NULL, f->window[2], f->surface);
+  // AppKit's copy goes to the GPU at once: later, the program's next frame would be before it.
+  t_fence = f->fence;
+  if (f->after) f->after(f->window[0], f->window[1], f->window[2], NULL, false);
+  t_fence = NULL;
+  if (f->fence) {
+    egl.wait(g_display, f->fence, 0, 1000000000);
+    egl.destroy_fence(g_display, f->fence);
+  }
+  const int shown = g_flush ? g_flush(f->window[0], f->window[1], f->window[2], NULL, 0, 0, f->picture) : 0;
+  if (shown) LOG("picture %u is not shown: %#x\n", f->picture, shown);
+  // AppKit's context is any thread's to use next.
+  if (t_current) egl.current(g_display, NULL, NULL, NULL), t_current = NULL;
+  dispatch_semaphore_signal(f->room);
+  dispatch_release(f->room);
+  free(f);
 }
 
 static void swap(struct gl* c) {
@@ -392,14 +428,26 @@ static void swap(struct gl* c) {
   }
   IOSurfaceRef to = IOSurfaceLookupFromMachPort((mach_port_t)port);
   mach_port_deallocate(mach_task_self(), (mach_port_t)port);
-  if (!to) return;
-  copy(c, to);
-  set_front(c, to);
-  pace(c);
-  const int shown = g_flush ? g_flush(c->window[0], c->window[1], c->window[2], NULL, 0, 0, c->picture) : 0;
-  if (shown) LOG("picture %u is not shown: %#x\n", c->picture, shown);
+  struct frame* f = to ? calloc(1, sizeof *f) : NULL;
+  if (!f) {
+    if (to) CFRelease(to);
+    return;
+  }
+  if (!c->room) {
+    // A picture is drawn into again when its frame is shown. The window itself shows it until the next is, but
+    // AppKit's shows the layer: there both can be on their way.
+    c->room = dispatch_semaphore_create(c->after ? 2 : 1);
+    c->shower = dispatch_queue_create("iDroid.OpenGL.frames",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+  }
+  REAL(void, glFlush, (void), );  // the GPU begins with this frame while the last is shown
+  // Not for ever, as AppKit may want a lock which this thread has.
+  if (dispatch_semaphore_wait(c->room, dispatch_time(DISPATCH_TIME_NOW, 250000000))) LOG("a frame takes too long\n");
+  *f = (struct frame){{c->window[0], c->window[1], c->window[2]}, c->picture, to, copy(c, to), c->after, c->room};
   c->picture ^= 1;
-  if (c->after) c->after(c->window[0], c->window[1], c->window[2], NULL, false);
+  dispatch_retain(c->room);
+  dispatch_async_f(c->shower, f, show);
+  pace(c);
 }
 
 // ---- what OpenGL.framework calls -------------------------------------------------------------------
@@ -449,7 +497,7 @@ OUT int gliDestroyContext(struct gl* c) {
   if (!native()) APPLE(int, gliDestroyContext, (void*), c);
   if (!c) return kBadContext;
   unpin(c);
-  set_front(c, NULL);
+  set_front(c, 0, NULL);
   bool last = true;
   os_unfair_lock_lock(&g_lock);
   for (struct gl** p = &g_all; *p;) {
@@ -464,6 +512,7 @@ OUT int gliDestroyContext(struct gl* c) {
   if (last) forget(c->group, 0);
   if (t_current == c) egl.current(g_display, NULL, NULL, NULL), t_current = NULL;
   if (c->drawable) IOServiceClose(c->drawable);
+  if (c->room) dispatch_release(c->shower), dispatch_release(c->room);
   egl.destroy(g_display, c->reader);
   egl.destroy(g_display, c->context);
   if (c->surface) egl.destroy_surface(g_display, c->surface);

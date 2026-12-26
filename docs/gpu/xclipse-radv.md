@@ -68,6 +68,10 @@ AppKit's OpenGL windows (`NSOpenGLView`, SDL) show no surface of the engine's: a
 the engine call it (parameter 0x320), and with a context of its own copies the window's surface, a texture
 by parameter 0x3e7, to its layer. The engine gives it the picture shown last.
 
+A frame is shown on a queue of its own while the program goes on with the next: AppKit's copy is put behind
+the frame by a fence on the GPU, and two frames may be on their way (one in XQuartz's windows, which show the
+picture itself). Before, the program stood still for the GPU in half of its time.
+
 Checked on a Galaxy S25 FE without macOS booted, Mesa 27.0-devel: scratch memory in fragment, vertex and
 compute shaders, depth, blending, 4x MSAA, mipmaps, 40 uploads between frames and 2000 draws of new
 buffers, each pixel compared; textures of IOSurfaces of three sizes, legacy and core. In a booted macOS:

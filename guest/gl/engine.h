@@ -69,6 +69,12 @@ static struct {
   unsigned (*destroy_surface)(EGLDisplay, EGLSurface);
   unsigned (*current)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
   int (*error)(void);
+  // A fence, which any thread may wait for: made (display, kind, attributes), waited for by the program or by what
+  // the GPU does next in the current context, and destroyed.
+  void* (*fence)(EGLDisplay, unsigned, const intptr_t*);
+  int (*wait)(EGLDisplay, void*, int, uint64_t);
+  unsigned (*order)(EGLDisplay, void*, int);
+  unsigned (*destroy_fence)(EGLDisplay, void*);
 } egl;
 static EGLDisplay g_display;
 static void* g_table[kSlots];
@@ -127,7 +133,9 @@ static bool native(void) {
         {"eglChooseConfig", (void**)&egl.choose}, {"eglCreateContext", (void**)&egl.context},
         {"eglDestroyContext", (void**)&egl.destroy}, {"eglCreatePbufferSurface", (void**)&egl.pbuffer},
         {"eglDestroySurface", (void**)&egl.destroy_surface}, {"eglMakeCurrent", (void**)&egl.current},
-        {"eglGetError", (void**)&egl.error}};
+        {"eglGetError", (void**)&egl.error}, {"eglCreateSync", (void**)&egl.fence},
+        {"eglClientWaitSync", (void**)&egl.wait}, {"eglWaitSync", (void**)&egl.order},
+        {"eglDestroySync", (void**)&egl.destroy_fence}};
     for (size_t i = 0; i < sizeof want / sizeof *want; i++)
       if (!(*want[i].to = dlsym(lib, want[i].name))) return;
     g_display = egl.display(0x31DD /*EGL_PLATFORM_SURFACELESS_MESA*/, NULL, NULL);
