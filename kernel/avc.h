@@ -57,7 +57,9 @@ inline unsigned mac_codecs(const char* exe) {
       path == "/System/Library/Frameworks/QuickLookUI.framework/Versions/A/XPCServices/"
               "QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService")
     return kVideo;
-  return 0;
+  // Programs the user has put there: players and games bring a player of their own that asks VideoToolbox.
+  return path.starts_with("/Applications/") || path.starts_with("/Users/") || path.starts_with("/opt/") ||
+                 path.starts_with("/usr/local/") ? kVideo : 0;
 }
 
 inline bool is_service(const char* exe) {

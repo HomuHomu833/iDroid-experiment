@@ -1310,6 +1310,23 @@ int main() {
             "SharedB stays intact after removing SharedA");
       check(kv_get(id, "", reply) == 0 && reply.size() > 20, "selector 10 empty key returns all attachments dict");
       check(kv_remove(id, "", reply) == 0 && st_word(0x28) == 0, "selector 11 empty key clears all and zeros size");
+      // CoreVideo's bridged keys, named once, go off a surface together and leave the others.
+      std::string bridged(12, '\0');  // IOSurfaceValueArgs of no surface
+      push_u32(bridged, 0xd3u);
+      push_u32(bridged, 0x80000000u | (2u << 24) | 2u);
+      push_str_tok(bridged, 9, false, "SharedA");
+      push_str_tok(bridged, 9, true, "NotThere");
+      const uint64_t whose[6] = {id};
+      check(iosurface::method(9, {}, set_dict, nullptr, out, reply) == 0, "both keys again");
+      check(iosurface::trap(8, whose) == 0 && kv_get(id, "SharedA", reply) == 0 && !reply.empty(),
+            "trap 8 removes nothing while no key is named");
+      check(iosurface::method(57, {}, bridged, nullptr, out, reply) == 0, "selector 57 names the bridged keys");
+      const uint32_t before_bridged = st_word(0x20);
+      check(iosurface::trap(8, whose) == 0 && st_word(0x20) != before_bridged, "trap 8 changes the seed");
+      check(kv_get(id, "SharedA", reply) == 0 && reply.empty(), "a bridged value is removed");
+      check(kv_get(id, "SharedB", reply) == 0 && !reply.empty(), "another stays");
+      check(iosurface::method(57, {}, std::string(16, '\0'), nullptr, out, reply) == static_cast<int32_t>(0xe00002c2),
+            "selector 57 with nothing in it is refused");
       // Leave one key present before trap(5) so rmdir(g_shm_dir) verifies drop_global unlinks ios-<id>-kv.
       check(iosurface::method(9, {}, set1, nullptr, out, reply) == 0 && at[100] == 3,
             "KV re-set before release leaves bulk attachment intact");

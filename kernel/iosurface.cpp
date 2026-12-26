@@ -1448,6 +1448,32 @@ static int32_t change_bulk_attachments(uint32_t id, const uint8_t* from, uint64_
   return 0;
 }
 
+// The values that CoreVideo keeps for a picture and copies to its surface, by their keys there: named once
+// by a process (method 57), and taken off a surface together (trap 8).
+static std::mutex g_bridged_lock;
+static std::vector<std::string> g_bridged_keys;
+
+// Takes off a surface the values whose keys `which` tells, and gives the seed that follows.
+template <typename F>
+static int32_t remove_values(uint32_t id, F which, uint32_t* seed) {
+  SurfacePin pin(id);
+  if (!pin.pinned) return kIOReturnNotFound;
+  if (!pin.state_addr) return kIOReturnNoMemory;
+  shm::Hold kh(kv_lock_for(id));
+  std::vector<KvEntry> entries;
+  if (kv_load(id, entries) == KvLoadStatus::kError) return kIOReturnNoMemory;
+  std::erase_if(entries, [&](const KvEntry& e) { return which(e.key); });
+  uint32_t dict_size = 0;
+  if (!entries.empty()) {
+    std::vector<uint8_t> dict_blob;
+    oss_build_dict(entries, dict_blob);
+    dict_size = static_cast<uint32_t>(dict_blob.size());
+  }
+  if (!kv_save(id, entries)) return kIOReturnNoMemory;
+  *seed = pin.bump_attach_state(dict_size);
+  return 0;
+}
+
 int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::string& struct_in,
                const Props* props, std::vector<uint64_t>& out, std::vector<uint8_t>& struct_out) {
   switch (selector) {
@@ -1637,27 +1663,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       size_t klen = strnlen(reinterpret_cast<const char*>(struct_in.data() + 12), max_k);
       std::string key(reinterpret_cast<const char*>(struct_in.data() + 12), klen);
       uint32_t seed = 3;
-      {
-        SurfacePin pin(id);
-        if (!pin.pinned) return kIOReturnNotFound;
-        if (!pin.state_addr) return kIOReturnNoMemory;
-        shm::Hold kh(kv_lock_for(id));
-        std::vector<KvEntry> entries;
-        if (!key.empty()) {
-          if (kv_load(id, entries) == KvLoadStatus::kError) return kIOReturnNoMemory;
-          entries.erase(std::remove_if(entries.begin(), entries.end(),
-                                       [&](const KvEntry& e) { return e.key == key; }),
-                        entries.end());
-        }
-        uint32_t dict_size = 0;
-        if (!entries.empty()) {
-          std::vector<uint8_t> dict_blob;
-          oss_build_dict(entries, dict_blob);
-          dict_size = static_cast<uint32_t>(dict_blob.size());
-        }
-        if (!kv_save(id, entries)) return kIOReturnNoMemory;
-        seed = pin.bump_attach_state(dict_size);
-      }
+      if (int32_t e = remove_values(id, [&](const std::string& k) { return key.empty() || k == key; }, &seed)) return e;
       struct_out.resize(4);
       memcpy(struct_out.data(), &seed, 4);
       return 0;
@@ -1683,6 +1689,25 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       Local l;
       if (!local(static_cast<uint32_t>(in[0]), &l)) return kIOReturnBadArgument;
       std::fill(out.begin(), out.end(), 0);
+      return 0;
+    }
+    case 57: {  // set CoreVideo's bridged keys(IOSurfaceValueArgs without a surface: 12B, OSSerializeBinary array of names)
+      if (struct_in.size() < 20) return kIOReturnBadArgument;
+      const auto* wire = reinterpret_cast<const uint8_t*>(struct_in.data()) + 12;
+      OssDecode state;
+      OssVal keys;
+      size_t off = 4;  // past the format's signature
+      bool end = false;
+      if ((wire[0] != 0xd3 && wire[0] != 0xd4) || memcmp(wire + 1, "\0\0", 3) ||
+          !oss_decode_one(wire, struct_in.size() - 12, off, 0, state, keys, &end) || (keys.type != 2 && keys.type != 3))
+        return kIOReturnBadArgument;
+      std::vector<std::string> names;
+      for (const OssVal& k : keys.items) {
+        if (k.type != 8 && k.type != 9) return kIOReturnBadArgument;
+        names.emplace_back(k.bytes.begin(), std::find(k.bytes.begin(), k.bytes.end(), 0));
+      }
+      std::lock_guard hold(g_bridged_lock);
+      g_bridged_keys = std::move(names);
       return 0;
     }
     // Properties and bookkeeping the kernel only stores: purgeable state, ownership,
@@ -1747,8 +1772,16 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       drop_global(id, true);
       return 0;
     }
-    case 8:  // remove bridged values
-      return 0;
+    case 8: {  // remove bridged values (id)
+      std::vector<std::string> keys;
+      {
+        std::lock_guard hold(g_bridged_lock);
+        keys = g_bridged_keys;
+      }
+      uint32_t seed;
+      return static_cast<uint32_t>(remove_values(
+          id, [&](const std::string& k) { return std::find(keys.begin(), keys.end(), k) != keys.end(); }, &seed));
+    }
     case 9:  // remove bulk attachments (id, which: the mask of method 27)
       return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, kBulkAttachments, p[1]));
     default:

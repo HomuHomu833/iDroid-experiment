@@ -39,7 +39,9 @@ Main 10 output needs Android 13+ and readable P010.
 
 macOS chooses a decoder in the client before starting a remote service.
 The first decompression session registers the requested factories in
-QuickTime Player, WebKit's GPU process, Photos and QuickLookUIService.
+QuickTime Player, WebKit's GPU process, Photos, QuickLookUIService and
+the programs the user has put there (`/Applications`, `/Users`, `/opt`,
+`/usr/local`), as a game with a player of its own that asks VideoToolbox.
 WallpaperAerialsExtension only takes the HEVC path below. The bridge
 leaves file recognition and demuxing to the player. A player can reject
 an MP4 containing VP9 or AV1 before making any VideoToolbox call. Apps

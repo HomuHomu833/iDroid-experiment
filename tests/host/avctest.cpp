@@ -71,6 +71,9 @@ void test_mac_codecs_and_is_service() {
                    "QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService") == kVideo,
         "QuickLookUIService gets full video set");
   check(mac_codecs("/usr/bin/true") == 0, "unrelated binary gets 0");
+  check(mac_codecs("/System/Applications/Notes.app/Contents/MacOS/Notes") == 0, "another of the system's apps gets 0");
+  check(mac_codecs("/Applications/Game.app/Contents/MacOS/Game") == kVideo, "an app of the user's gets full video codecs");
+  check(mac_codecs("/opt/homebrew/bin/ffplay") == kVideo, "a tool of the user's gets full video codecs");
 
   check(is_service(kService), "videocodecd is a service");
   check(is_service(kMacAerial), "WallpaperAerialsExtension is a service");
