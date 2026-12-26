@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# How macOS compares the names of files, held against a real Mac: the table ikernel compares them by
+# (tools/gen_fold_names.py) and the guest test of the same (tests/guest/foldnames.c).
+name: Mac file names
+on:
+  workflow_dispatch:
+  push:
+    paths: [tools/gen_fold_names.py, kernel/gen/fold_names.inc, tests/guest/foldnames.c, .github/workflows/mac-names.yml]
+permissions:
+  contents: read
+jobs:
+  names:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: sw_vers; diskutil info /System/Volumes/Data | grep -E "Personality|Type"; python3 tools/gen_fold_names.py --check
+      - if: always()
+        run: clang -O1 -Wall tests/guest/foldnames.c -o foldnames && ./foldnames

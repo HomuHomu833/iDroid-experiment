@@ -597,10 +597,6 @@ int map_prepared(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags, in
 
 namespace {
 
-// Promotes a private file-backed [addr, addr + len) range into an anonymous private mapping
-// with `target_prot` in one atomic mremap step so concurrent threads executing in the same
-// 16 KiB page never fault and Android SELinux FILE__EXECMOD denials on dirtied app_data_file
-// pages are avoided. Never used on MAP_SHARED mappings so shared alias coherence is preserved.
 // Memory for code to be written to and then put in a page's place. It is executable from the start: Linux joins a
 // new mapping with one beside it that is alike, and where that is the stack this thread is on, Android refuses to
 // make any of it executable later (SELinux, EXECSTACK).
@@ -608,6 +604,10 @@ void* map_code_copy(uint64_t len) {
   return mmap(nullptr, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 }
 
+// Promotes a private file-backed [addr, addr + len) range into an anonymous private mapping
+// with `target_prot` in one atomic mremap step so concurrent threads executing in the same
+// 16 KiB page never fault and Android SELinux FILE__EXECMOD denials on dirtied app_data_file
+// pages are avoided. Never used on MAP_SHARED mappings so shared alias coherence is preserved.
 bool promote_private_exec_anon(void* at, uint64_t addr, uint64_t len, int target_prot) {
   void* copy = map_code_copy(len);
   if (copy == MAP_FAILED) return false;
