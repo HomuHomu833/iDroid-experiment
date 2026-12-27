@@ -7,6 +7,8 @@ A cache of buffers let go keeps them for half a second, but its size was that of
 reports as dedicated and of no bytes. So each was unmapped at once, and the kernel of these chips does not
 wait for the jobs that use the pages: a texture's upload of more than 1 MB (smaller ones share a buffer)
 read zeros from its staging texture. Size the cache by the GTT there, and wait before any unmap.
+
+Upstream-Status: Pending
 ---
  src/gallium/winsys/amdgpu/drm/amdgpu_bo.c     | 9 +++++++++
  src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c | 4 +++-
