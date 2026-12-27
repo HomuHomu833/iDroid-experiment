@@ -120,6 +120,78 @@ int main() {
     printf("ok ordinary exec refreshes saved gid from effective gid\n");
   }
 
+  // SpawnPosixCred layout, validation, and group deduplication.
+  {
+    uint32_t out[cred::kMaxGroups];
+    for (uint32_t i = 0; i < cred::kMaxGroups; ++i) out[i] = 999;
+    const uint32_t dup_in[] = {20, 80, 80, 12, 20, 501};
+    const uint32_t k = cred::dedup_groups(dup_in, 6, out);
+    bool ok = k == 4 && out[0] == 20 && out[1] == 80 && out[2] == 12 && out[3] == 501;
+    for (uint32_t i = 4; i < cred::kMaxGroups; ++i) ok &= out[i] == 0;
+    if (!ok) {
+      printf("FAIL dedup_groups preserves order, drops duplicates, zeroes tail (k=%u)\n", k);
+      ++failures;
+    } else {
+      printf("ok dedup_groups preserves order, drops duplicates, zeroes tail\n");
+    }
+
+    const uint32_t k0 = cred::dedup_groups(dup_in, 0, out);
+    bool ok0 = k0 == 0;
+    for (uint32_t i = 0; i < cred::kMaxGroups; ++i) ok0 &= out[i] == 0;
+    if (!ok0) {
+      printf("FAIL dedup_groups empty list zeroes all slots (k=%u)\n", k0);
+      ++failures;
+    } else {
+      printf("ok dedup_groups empty list zeroes all slots\n");
+    }
+
+    uint32_t over[20];
+    for (uint32_t i = 0; i < 20; ++i) over[i] = 100 + i;
+    const uint32_t k16 = cred::dedup_groups(over, 20, out);
+    bool ok16 = k16 == cred::kMaxGroups && out[0] == 100 && out[15] == 115;
+    if (!ok16) {
+      printf("FAIL dedup_groups caps at 16 groups (k=%u)\n", k16);
+      ++failures;
+    } else {
+      printf("ok dedup_groups caps at 16 groups\n");
+    }
+
+    cred::SpawnPosixCred sc{};
+    sc.flags = cred::kSpawnCredGroups;
+    sc.ngroups = 0;
+    bool valid_ok = cred::valid_spawn_cred(sc);
+    sc.ngroups = 16;
+    valid_ok &= cred::valid_spawn_cred(sc);
+    sc.ngroups = 17;
+    valid_ok &= !cred::valid_spawn_cred(sc);
+    sc.flags = cred::kSpawnCredUid | cred::kSpawnCredGid;
+    valid_ok &= cred::valid_spawn_cred(sc);  // ngroups ignored without kSpawnCredGroups
+    if (!valid_ok) {
+      printf("FAIL valid_spawn_cred boundary checks\n");
+      ++failures;
+    } else {
+      printf("ok valid_spawn_cred boundary checks\n");
+    }
+
+    // change_egid_groups: replace primary when absent, swap when present, no-op when equal.
+    uint32_t gl[cred::kMaxGroups] = {0, 1, 2, 80};
+    cred::change_egid_groups(gl, 4, 501);
+    bool egid_ok = gl[0] == 501 && gl[1] == 1 && gl[2] == 2 && gl[3] == 80;
+    cred::change_egid_groups(gl, 4, 80);
+    egid_ok &= gl[0] == 80 && gl[1] == 1 && gl[2] == 2 && gl[3] == 501;
+    cred::change_egid_groups(gl, 4, 80);
+    egid_ok &= gl[0] == 80 && gl[1] == 1 && gl[2] == 2 && gl[3] == 501;
+    uint32_t single[cred::kMaxGroups] = {0};
+    cred::change_egid_groups(single, 1, 501);
+    egid_ok &= single[0] == 501;
+    if (!egid_ok) {
+      printf("FAIL change_egid_groups replace/swap semantics\n");
+      ++failures;
+    } else {
+      printf("ok change_egid_groups replace/swap semantics\n");
+    }
+  }
+
   if (failures) {
     printf("credtest: %d failed\n", failures);
     return 1;

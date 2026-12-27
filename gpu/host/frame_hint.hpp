@@ -133,8 +133,9 @@ class FrameHint {
 
   // Sub-roles within ThreadKind::kVgpu so foreground control/ring0, decoder lanes, and shared
   // support/display-reader/driver-event threads outrank sleeping boot-time per-client queues
-  // under the 31-thread session cap.
-  enum class VgpuRole : uint8_t { kControl, kLane, kOther, kQueue };
+  // and idle client-IPC workers under the 31-thread session cap, while active client-IPC
+  // workers (such as the compositor's gpu-client-* thread) promote ahead of idle peers.
+  enum class VgpuRole : uint8_t { kControl, kLane, kOther, kQueue, kClient };
 
   struct Thread {
     int32_t tid = 0;
@@ -169,7 +170,7 @@ class FrameHint {
         strncmp(comm, "rvg-surfaces-", 13) == 0 || matches_indexed(comm, "rvg-views-", 10) ||
         strncmp(comm, "rvg-into-pages-", 15) == 0 || strncmp(comm, "reims-vgpu.rt-h", 15) == 0 ||
         strncmp(comm, "reims-vgpu.page", 15) == 0 || strncmp(comm, "ImageReader-", 12) == 0 ||
-        strncmp(comm, "mali-event-hand", 15) == 0)
+        strncmp(comm, "mali-event-hand", 15) == 0 || matches_indexed(comm, "gpu-client-", 11))
       return ThreadKind::kVgpu;
     if (strncmp(comm, "reims-vgpu", 10) == 0 || strncmp(comm, "rvg-", 4) == 0)
       return ThreadKind::kLibrary;
@@ -183,6 +184,7 @@ class FrameHint {
       return VgpuRole::kControl;
     if (matches_worker(comm, "rvg-lane", 8)) return VgpuRole::kLane;
     if (matches_worker(comm, "rvg-queue", 9)) return VgpuRole::kQueue;
+    if (matches_indexed(comm, "gpu-client-", 11)) return VgpuRole::kClient;
     return VgpuRole::kOther;
   }
 
@@ -759,8 +761,8 @@ class FrameHint {
         if (c.active) return 0;
         if (c.held && fg) return 1;
         if (c.fresh && fg) return 2;
-        if (c.held && c.role != VgpuRole::kQueue) return 3;
-        if (c.fresh && c.role != VgpuRole::kQueue) return 4;
+        if (c.held && c.role != VgpuRole::kQueue && c.role != VgpuRole::kClient) return 3;
+        if (c.fresh && c.role != VgpuRole::kQueue && c.role != VgpuRole::kClient) return 4;
         if (c.held) return 5;
         return 6;
       };
@@ -851,7 +853,8 @@ class FrameHint {
         for (const ClassifiedThread& e : classified) {
           if (e.kind != ThreadKind::kVgpu || std::binary_search(tids_.begin(), tids_.end(), e.tid))
             continue;
-          if (e.tick_delta >= kPromoteTickDelta || (e.fresh_vgpu && e.role != VgpuRole::kQueue))
+          if (e.tick_delta >= kPromoteTickDelta ||
+              (e.fresh_vgpu && e.role != VgpuRole::kQueue && e.role != VgpuRole::kClient))
             promoted_vgpu.push_back(e.tid);
         }
         if (promoted_vgpu.empty()) return;

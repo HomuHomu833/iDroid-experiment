@@ -90,3 +90,9 @@ Runtime-release-a-full-command-pool-s-memory-on-Arm-.patch
 Runtime-keep-renderable-two-plane-XR10-surface-targe.patch
 Runtime-query-the-copy-aspect-for-linear-image-align.patch
 Runtime-disable-tile-image-reads-on-Mali-r49p1.patch
+Runtime-use-a-second-Vulkan-queue-for-presenting-on-.patch
+Runtime-support-external-memory-drawables-in-GENERAL.patch
+Runtime-export-Android-Shared-pool-blocks-as-mappabl.patch
+Runtime-persist-render-records-for-draw-bound-and-in.patch
+Runtime-persist-and-pre-warm-observed-line-and-point.patch
+Runtime-skip-m2v-form-helper-thread-when-pipeline-cr.patch

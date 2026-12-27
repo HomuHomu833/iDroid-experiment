@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Sun, 27 Dec 2026 11:11:36 +0800
+Subject: [PATCH] Runtime: use a second Vulkan queue for presenting on Android
+
+Android's libvulkan.so connects AImageReader's ANativeWindow with
+NATIVE_WINDOW_API_EGL, so BufferQueueProducer::queueBuffer() blocks inside
+vkQueuePresentKHR on Fence::waitForever("Throttling EGL Production") until
+the previous frame's GPU fence signals (10-38.8 ms under heavy 120 Hz load).
+
+Because metal2vulkan-runtime shares one Core::queue mutex between runtime
+submissions (m2v-submit) and Device::with_present_queue() to work around a
+Windows GTX 10-series NVIDIA 581/582 driver bug, every blocking Android
+vkQueuePresentKHR call stalled m2v-submit for its entire sleep (measured on
+Adreno 840 / Android 16: 542.4 ms of queue-lock waits in 10 s, 79.8% of
+m2v-submit's active time).
+
+On Android, request a second queue from the same queue family when the
+driver exposes at least two (e.g. Adreno 840 exposes 4) and guard it with
+its own Mutex for Device::with_present_queue(). Core::wait_idle() locks both
+queues before vkDeviceWaitIdle(). Non-Android hosts and single-queue
+families keep the existing single-queue path unchanged.
+
+Measured on Xiaomi 17 (SM8850 / Adreno 840, Android 16, 120 Hz):
+- queue-lock waits (10 s burst): 542.4 ms (max 19.8 ms) -> 0.4 ms (max 0.1 ms)
+- presenting-queue lock waits: 5.6 ms (max 3.7 ms) -> 0.2 ms (max 0.0 ms)
+- commit to scheduled: 2713.7 ms (0.92 ms/CB) -> 1389.4 ms (0.60 ms/CB)
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/device.rs | 34 ++++++++++++++++++-----
+ 1 file changed, 27 insertions(+), 7 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 1b56bf8f952c67437ffd3be3b3c2977a62dd91f3..23e45e040530da2ff4a548ecf863768db74cc83e 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -269,6 +269,10 @@ pub(crate) struct Core {
+     /// `every_device_is_made_with_one_queue_however_many_its_family_offers` and
+     /// `every_device_gets_one_queue_and_presents_and_submits_on_it` hold it.
+     pub(crate) queue: Mutex<vk::Queue>,
++    /// On Android, where `vkQueuePresentKHR` can block inside `BufferQueueProducer::queueBuffer`
++    /// (`"Throttling EGL Production"`), use a second queue of `family` when the driver offers one
++    /// so presenting does not hold the runtime's submission lock (`queue`).
++    present_queue: Option<Mutex<vk::Queue>>,
+     pub(crate) memory_types: floor::MemoryTypes,
+     /// The flushes and invalidates of Shared memory where its type is not host-coherent: the
+     /// device's atom, and the command buffers in flight that may write Shared memory
+@@ -1031,12 +1035,18 @@ impl Device {
+             }
+             None => families,
+         };
+-        // One queue on every device, however many the family offers: the consumer presents on
+-        // the queue the runtime renders on.
+-        let priorities = [1.0_f32];
++        // On Android, ask for a second queue of `family` where offered so `vkQueuePresentKHR`
++        // (which can sleep inside Android's BufferQueueProducer) does not block runtime
++        // submissions. Elsewhere, keep one queue on every device.
++        let queue_count = if cfg!(target_os = "android") {
++            families[family as usize].queue_count.min(2)
++        } else {
++            1
++        };
++        let priorities = [1.0_f32; 2];
+         let queue_info = vk::DeviceQueueCreateInfo::default()
+             .queue_family_index(family)
+-            .queue_priorities(&priorities);
++            .queue_priorities(&priorities[..queue_count as usize]);
+         // Every structure of the floor's features goes in the chain: a structure added to
+         // `floor::Features` fails to compile here until it is chained.
+         // SAFETY: as for the floor check.
+@@ -1320,8 +1330,10 @@ impl Device {
+             }
+         };
+ 
+-        // SAFETY: the device was made with one queue of `family`.
++        // SAFETY: the device was made with `queue_count` queues of `family` (1 or 2).
+         let queue = Mutex::new(unsafe { device.get_device_queue(family, 0) });
++        let present_queue =
++            (queue_count >= 2).then(|| Mutex::new(unsafe { device.get_device_queue(family, 1) }));
+         let unified_memory = matches!(
+             properties.properties.device_type,
+             vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::CPU
+@@ -1528,6 +1540,7 @@ impl Device {
+             extensions,
+             consumer_features,
+             queue,
++            present_queue,
+             memory_types,
+             coherence,
+             device_local,
+@@ -1931,7 +1944,13 @@ impl Device {
+     /// `every_device_is_made_with_one_queue_however_many_its_family_offers` and
+     /// `every_device_gets_one_queue_and_presents_and_submits_on_it` hold it.
+     pub fn with_present_queue<R>(&self, f: impl FnOnce(vk::Queue) -> R) -> R {
+-        let queue = lock(&self.shared.core.queue);
++        let queue = lock(
++            self.shared
++                .core
++                .present_queue
++                .as_ref()
++                .unwrap_or(&self.shared.core.queue),
++        );
+         f(*queue)
+     }
+ 
+@@ -3042,7 +3061,8 @@ impl Core {
+         complete::wait_through(self, || {
+             // `vkDeviceWaitIdle` needs every queue of the device externally synchronized.
+             let _queue = lock(&self.queue);
+-            // SAFETY: the device's one queue is held.
++            let _present = self.present_queue.as_ref().map(lock);
++            // SAFETY: every queue of the device is held.
+             unsafe { self.device.device_wait_idle() }
+         });
+     }

@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Sun, 27 Dec 2026 16:28:35 +0800
+Subject: [PATCH] Runtime: skip m2v-form helper thread when pipeline creations
+ are already active
+
+On devices without VK_EXT_attachment_feedback_loop_layout, RenderCompiled::make_formed
+spawned a fresh m2v-form OS thread (8 MiB stack) on every graphics pipeline
+make so both render-pass forms compiled concurrently. During multi-threaded
+compile bursts (e.g., 5 rvg-compile workers on an 8-core phone), this doubled
+concurrent vkCreateGraphicsPipelines calls hitting the driver's single
+VkPipelineCache and oversubscribed CPU cores.
+
+Only spawn the m2v-form helper when Caches::creating() == 0 (or when the
+test Meeting hook is held), preserving single-pipeline parallelism while
+running the companion form inline during concurrent compile bursts.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/cache.rs  |  1 -
+ crates/metal2vulkan-runtime/src/render.rs | 62 +++++++++++++++--------
+ 2 files changed, 41 insertions(+), 22 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
+index 9c12b1280c65c77cde44cbb4eac594614a9a6b5e..22affc366910320c6230c0b2e22038835947e1ad 100644
+--- a/crates/metal2vulkan-runtime/src/cache.rs
++++ b/crates/metal2vulkan-runtime/src/cache.rs
+@@ -1949,7 +1949,6 @@ impl Caches {
+     }
+ 
+     /// Creations that have not ended, those waiting for [`Caches::creations`] among them.
+-    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn creating(&self) -> usize {
+         self.creating.load(SeqCst)
+     }
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index fc4549360c7f667ad3b189a7ab98527f732262db..22a10890da37d3ad486eab984e3c58b1ef607e0f 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -3788,14 +3788,16 @@ impl RenderCompiled {
+     /// the feedback loop, of the other form in the same make, kept in its cells: so a draw of a
+     /// pass of either form makes nothing a draw of the other would not, and a state's
+     /// `finish_pipeline` makes both forms' main `VkPipeline`s. The two forms' makes share nothing
+-    /// but the device's pipeline cache, which creating threads share (`crate::cache`), so the
+-    /// other form's runs on one helper thread that lives only for this make, with
+-    /// [`COMPILE_STACK`](crate::device::COMPILE_STACK), beside this form's
+-    /// on the calling thread, and the make takes as long as the longer of the two. Where the
+-    /// helper cannot start, the calling thread makes the other form after its own. Where the
+-    /// other's fails permanently, that refusal stays cached on the other form's cell without
+-    /// discarding a working requested form; where it fails transiently, this form's is given back
+-    /// and the error answered. Where this form's fails, the other's stays in its cell.
++    /// but the device's pipeline cache, which creating threads share (`crate::cache`), so when no
++    /// other pipeline creation is already in flight the other form's runs on one helper thread
++    /// that lives only for this make, with [`COMPILE_STACK`](crate::device::COMPILE_STACK), beside
++    /// this form's on the calling thread, and the make takes as long as the longer of the two.
++    /// When other threads are already creating pipelines concurrently (or the helper cannot
++    /// start), the calling thread makes the other form after its own to avoid doubling driver
++    /// pipeline-cache lock contention and thread oversubscription. Where the other's fails
++    /// permanently, that refusal stays cached on the other form's cell without discarding a
++    /// working requested form; where it fails transiently, this form's is given back and the error
++    /// answered. Where this form's fails, the other's stays in its cell.
+     fn make_formed(
+         &self,
+         class: vk::PrimitiveTopology,
+@@ -3810,25 +3812,43 @@ impl RenderCompiled {
+             let make = || self.formed(|| self.make_twinned(class, raster, !inputs));
+             self.ahead(cells, (class, raster), make)
+         };
+-        let (made, other) = std::thread::scope(|scope| {
+-            let helper = std::thread::Builder::new()
+-                .name("m2v-form".into())
+-                .stack_size(crate::device::COMPILE_STACK)
+-                .spawn_scoped(scope, other);
++        let spawn_helper = self.core.caches.creating() == 0 || self.meeting_held();
++        let (made, other) = if spawn_helper {
++            std::thread::scope(|scope| {
++                let helper = std::thread::Builder::new()
++                    .name("m2v-form".into())
++                    .stack_size(crate::device::COMPILE_STACK)
++                    .spawn_scoped(scope, other);
++                let made = self.formed(|| self.make_twinned(class, raster, inputs));
++                let other = match helper {
++                    Ok(helper) => {
++                        (helper.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
++                    }
++                    Err(_) => other(),
++                };
++                (made, other)
++            })
++        } else {
+             let made = self.formed(|| self.make_twinned(class, raster, inputs));
+-            let other = match helper {
+-                Ok(helper) => {
+-                    (helper.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+-                }
+-                Err(_) => other(),
+-            };
+-            (made, other)
+-        });
++            (made, other())
++        };
+         combine_companion(made, other, |p| {
+             (self.core.reaper).give(Job::Free(Free::Pipeline(p)));
+         })
+     }
+ 
++    /// Whether the test synchronization hook [`Meeting`] is active for this content.
++    fn meeting_held(&self) -> bool {
++        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++        {
++            self.meeting.held.load(Relaxed)
++        }
++        #[cfg(not(all(test, any(m2v_gpu, m2v_cpu_icd))))]
++        {
++            false
++        }
++    }
++
+     /// `make`, one form's make of a make of both ([`make_formed`](Self::make_formed)), for the
+     /// device tests met by the other form's where the content's `Meeting` is held.
+     fn formed<T>(&self, make: impl FnOnce() -> T) -> T {

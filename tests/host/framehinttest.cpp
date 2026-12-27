@@ -2425,6 +2425,55 @@ void test_guest_cold_launch_boost() {
   }
 }
 
+void test_active_gpu_client_outranks_sleeping_queues() {
+  check(FrameHint::classify_comm("gpu-client-4") == FrameHint::ThreadKind::kVgpu,
+        "gpu-client-4 classifies as kVgpu");
+  check(FrameHint::classify_vgpu_role("gpu-client-4") == FrameHint::VgpuRole::kClient,
+        "gpu-client-4 has VgpuRole::kClient");
+  check(FrameHint::classify_comm("gpu-client-x") == FrameHint::ThreadKind::kHost,
+        "non-indexed gpu-client-x stays kHost");
+
+  Fake fake;
+  g = &fake;
+  fake.self = 100;
+  fake.threads = {100, 101, 102, 103, 104, 200, 201, 202};
+  fake.window = {101};
+  fake.frame = {102, 103, 104};
+  fake.vgpu = {200, 201, 202};
+  fake.cap = fake.refuse_above = 6;  // self + window + 3 kFrame + 1 kVgpu slot
+  std::vector<FrameHint::Thread> snap = {
+      {100, "display-link-rx", 0},
+      {101, "reims-vgpu.wind", 0},
+      {102, "m2v-submit", 0},
+      {103, "m2v-complete", 0},
+      {104, "gpu-service", 0},
+      {200, "rvg-queue-0x100", 10},
+      {201, "gpu-client-4", 10},
+      {202, "gpu-client-5", 10},
+  };
+  FrameHint hint(seam_say, test_seams(), &fake);
+  auto step = [&]() {
+    fake.now += 2000000000LL;
+    hint.offer_threads(snap);
+    hint.report(4000000, 8333333, true, true);
+  };
+  step();  // creates session (idle: rvg-queue-0x100 takes the 6th slot)
+  step();  // consumes first snapshot and records baseline ticks (all idle, delta = 0)
+  check(!fake.made.empty() && fake.made.back().size() == 6 &&
+            std::find(fake.made.back().begin(), fake.made.back().end(), 200) != fake.made.back().end() &&
+            std::find(fake.made.back().begin(), fake.made.back().end(), 201) == fake.made.back().end(),
+        "when idle, rvg-queue outranks gpu-client under cap 6");
+
+  // gpu-client-4 becomes active (delta = 5 >= kPromoteTickDelta), while rvg-queue-0x100 sleeps.
+  for (FrameHint::Thread& t : snap)
+    if (t.tid == 201) t.ticks += 5;
+  step();
+  check(!fake.set_to.empty() && fake.set_to.back().size() == 6 &&
+            std::find(fake.set_to.back().begin(), fake.set_to.back().end(), 201) != fake.set_to.back().end() &&
+            std::find(fake.set_to.back().begin(), fake.set_to.back().end(), 104) != fake.set_to.back().end(),
+        "active gpu-client-4 displaces sleeping rvg-queue without displacing core kFrame threads");
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -2471,6 +2520,7 @@ int main() {
   test_live_proc_drops_vanished_host_tid();
   test_no_import_workers_and_fresh_other_priority();
   test_guest_cold_launch_boost();
+  test_active_gpu_client_outranks_sleeping_queues();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

@@ -53,12 +53,21 @@ nav .links a { color: var(--muted); white-space: nowrap; }
 nav .links a:hover { color: var(--text); text-decoration: none; }
 .ghi { width: 16px; height: 16px; fill: currentColor; vertical-align: -2px; margin-right: 6px; }
 .btn .ghi { margin-right: 0; }
-.lang {
-  display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%;
-  border: 1px solid var(--line); color: var(--text);
+.lang { position: relative; flex: none; }
+.lang summary {
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  border: 1px solid var(--line); color: var(--text); cursor: pointer; list-style: none;
 }
+.lang summary::-webkit-details-marker { display: none; }
 .lang svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; }
-.lang:hover { border-color: var(--green-dim); color: var(--green); text-decoration: none; }
+.lang summary:hover, .lang[open] summary { border-color: var(--green-dim); color: var(--green); }
+.lang div {
+  position: absolute; right: 0; top: 44px; min-width: 150px; padding: 6px;
+  background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+}
+.lang a { display: block; padding: 9px 14px; border-radius: 9px; color: var(--text); font-size: 15px; }
+.lang a:hover { background: var(--card); text-decoration: none; }
+.lang a[aria-current] { color: var(--green); }
 nav .links a.guides, nav .links a.get { color: #04140a; border-radius: 999px; padding: 4px 14px; font-weight: 600; }
 nav .links a.guides { background: #fff; }
 nav .links a.get { background: var(--green); }
@@ -300,6 +309,20 @@ footer p { margin: 6px 0; max-width: 60em; }
 /* responsive */
 @media (max-width: 1120px) {
   nav .links .md { display: none; }
+}
+/* Russian's words are longer: closer together, and without the link to a part of the home page. */
+@media (min-width: 861px) {
+  [data-lang="ru"] nav .wrap { gap: 20px; }
+  [data-lang="ru"] nav .links { gap: 16px; }
+  [data-lang="ru"] nav .links a[href$="#how"] { display: none; }
+}
+@media (max-width: 400px) {
+  [data-lang="ru"] .stat, [data-lang="ru"] .hlcard { min-width: 0; hyphens: auto; overflow-wrap: break-word; }
+  [data-lang="ru"] .stat { padding-right: 8px; }
+  [data-lang="ru"] .req td { hyphens: auto; }
+  [data-lang="ru"] .stat .n { font-size: 26px; hyphens: none; }
+  [data-lang="ru"] .hlcard { padding: 20px; }
+  [data-lang="ru"] .hlcard h3 { font-size: 20px; }
 }
 @media (max-width: 960px) {
   .hero .wrap { grid-template-columns: minmax(0, 1fr); }

@@ -1,0 +1,558 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Russian pages of idroid.run: what each English text of theirs is in Russian
+# (scripts/build-site.py says how the file is read, docs/settings-and-translations.md how to
+# work on it). The app's own words are those of app/res/values-ru/.
+
+# ---------- the bar at the top and the footer ----------
+
+en: Systems
+ru: Системы
+en: How it works
+ru: Как это работает
+en: Devices
+ru: Устройства
+en: Install IPAs
+ru: Установка IPA
+en: Releases
+ru: Версии
+en: FAQ
+ru: Вопросы
+en: Guides
+ru: Справка
+en: Download
+ru: Скачать
+en: Language
+ru: Язык
+en: Made by
+ru: Автор
+en: Source code
+ru: Исходный код
+en: Known issues
+ru: Известные проблемы
+en: Discussions
+ru: Обсуждения
+en: About
+ru: О проекте
+en: Contact
+ru: Контакты
+en: Privacy
+ru: Конфиденциальность
+en: Terms and disclaimer
+ru: Условия и отказ от ответственности
+en: iDroid is an independent project, not affiliated with or endorsed by Apple or Google. iOS, iPhone, iPad, iPadOS, Mac, macOS, Apple Watch, watchOS, Apple TV and tvOS are trademarks of Apple Inc.; Android is a trademark of Google LLC.
+ru: iDroid — независимый проект, не связанный с Apple и Google и не одобренный ими. iOS, iPhone, iPad, iPadOS, Mac, macOS, Apple Watch, watchOS, Apple TV и tvOS — товарные знаки Apple Inc.; Android — товарный знак Google LLC.
+en: The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the
+ru: Изображение робота Android воспроизведено или изменено на основе работы, созданной и опубликованной Google, и используется на условиях лицензии
+en: . The apple is the project's own drawing.
+ru: . Яблоко нарисовано для этого проекта.
+
+# ---------- the home page ----------
+
+en: iDroid: Run iOS on Android, plus iPadOS, macOS and more
+ru: iDroid: iOS на Android, а также iPadOS, macOS и другие системы
+en: iDroid runs iOS on your Android phone inside an ordinary app, and iPadOS, macOS, watchOS and tvOS too: no flashing, no root, no emulator. Free and open source.
+ru: iDroid запускает iOS на телефоне с Android в обычном приложении, а также iPadOS, macOS, watchOS и tvOS: без перепрошивки, без root и без эмулятора. Бесплатно, с открытым кодом.
+en: Work in progress · version {{version}}
+ru: В разработке · версия {{version}}
+en: Open an app.<br>You're in <button class="sysname" type="button" data-widest="HomeView."><span><b>iOS</b>.</span></button>
+ru: Одно касание —<br>и вы в <button class="sysname" type="button" data-widest="HomeView."><span><b>iOS</b>.</span></button>
+en: Choose a system
+ru: Выберите систему
+en: The default
+ru: По умолчанию
+en: <b>No flashing. Native speed. Up to 120 FPS.</b><br>iDroid runs iOS on your Android phone as an ordinary app, and your Android stays as it is: tap it, and a real iOS boots to the Home Screen in under a minute.
+ru: <b>Без перепрошивки. Нативная скорость. До 120&nbsp;FPS.</b><br>iDroid запускает iOS на телефоне с Android как обычное приложение, а сам Android остаётся прежним: откройте его, и меньше чем через минуту настоящая iOS загрузится до экрана «Домой».
+en: Download the APK
+ru: Скачать APK
+en: Will my phone run it?
+ru: Подойдёт ли мой телефон?
+en: Source on GitHub
+ru: Код на GitHub
+en: No flashing
+ru: Без перепрошивки
+en: No root
+ru: Без root
+en: No emulation
+ru: Без эмуляции
+en: Open source
+ru: Открытый код
+en: A demo of iOS inside iDroid
+ru: Демонстрация iOS в iDroid
+en: Digital Crown
+ru: Колёсико Digital Crown
+en: A small demo of iPadOS: tap an app to open it, and the bar at the bottom to go home.
+ru: Небольшая демонстрация iPadOS: нажмите на приложение, чтобы открыть его, и на полоску внизу, чтобы вернуться на главный экран.
+en: A small demo of macOS: move the windows, close them, open others from the Dock.
+ru: Небольшая демонстрация macOS: перемещайте и закрывайте окна, открывайте другие из панели Dock.
+en: A small demo of watchOS: tap the face or the crown for the apps, the crown again to go back.
+ru: Небольшая демонстрация watchOS: нажмите на циферблат или колёсико, чтобы увидеть приложения, и ещё раз на колёсико, чтобы вернуться.
+en: A small demo of tvOS: swipe or tap to move, tap the chosen one to open it, and tap again to go back.
+ru: Небольшая демонстрация tvOS: перемещайтесь смахиванием или касанием, нажмите на выбранное, чтобы открыть, и ещё раз, чтобы вернуться.
+en: A small demo of HomeView: tap the clock for the apps, and the bar at the bottom to go back.
+ru: Небольшая демонстрация HomeView: нажмите на часы, чтобы увидеть приложения, и на полоску внизу, чтобы вернуться.
+en: iDroid's boot animation, then iOS. Tap and swipe the phone, try its side buttons: it's a demo of what the app gives you.
+ru: Сначала анимация загрузки iDroid, затем iOS. Нажимайте, смахивайте, попробуйте боковые кнопки: это демонстрация того, что даёт приложение.
+en: ↻ Replay boot
+ru: ↻ Загрузить ещё раз
+en: flashing, unlocking or root: your Android stays untouched
+ru: перепрошивок, разблокировок и root: Android остаётся нетронутым
+en: min
+ru: мин
+en: from tapping the icon to the iOS Home Screen
+ru: от нажатия на значок до экрана «Домой» в iOS
+en: on high-refresh screens, drawn by the phone's GPU
+ru: на экранах с высокой частотой обновления, силами GPU телефона
+en: Native
+ru: Нативно
+en: speed: iOS code runs straight on your CPU, no emulator
+ru: код iOS выполняется прямо на вашем процессоре, без эмулятора
+en: One app. Six systems.
+ru: Одно приложение. Шесть систем.
+en: The iPhone, the iPad, the Mac, the Apple Watch, the Apple TV and HomeView all stand on the same kernel. iDroid replaces that kernel, so it can run them all. Install the ones you want side by side, each with its own apps and data, and switch between them in Settings; one runs at a time.
+ru: iPhone, iPad, Mac, Apple Watch, Apple TV и HomeView работают на одном и том же ядре. iDroid заменяет именно это ядро, поэтому может запускать их все. Установите рядом те системы, которые вам нужны, — у каждой свои приложения и данные — и переключайтесь между ними в настройках; одновременно работает одна.
+en: The system iDroid is built around: up to 120 FPS, the phone's cameras, location, Bluetooth, and apps from IPA files.
+ru: Система, вокруг которой построен iDroid: до 120 FPS, камеры телефона, геолокация, Bluetooth и приложения из файлов IPA.
+en: 11 GB download · 50 GB free
+ru: Загрузка 11 ГБ · 50 ГБ свободного места
+en: Supported
+ru: Поддерживается
+en: iPad mini (6th generation)
+ru: iPad mini (6-го поколения)
+en: The iPad's own layout, for a tablet or an unfolded phone. It installs IPA files too.
+ru: Собственный интерфейс iPad — для планшета или раскрытого складного телефона. Файлы IPA тоже устанавливаются.
+en: 10.5 GB download · 50 GB free
+ru: Загрузка 10,5 ГБ · 50 ГБ свободного места
+en: Experiment
+ru: Эксперимент
+en: Finder, Terminal and Mac apps from disk images, with a mouse and a keyboard or just a finger.
+ru: Finder, Терминал и приложения для Mac из образов дисков — с мышью и клавиатурой или просто пальцем.
+en: 14 GB download · 65 GB free
+ru: Загрузка 14 ГБ · 65 ГБ свободного места
+en: The watch's own interface, on your phone's screen. It needs the least storage of the six.
+ru: Интерфейс часов на экране телефона. Из всех шести систем занимает меньше всего места.
+en: 5 GB download · 24 GB free
+ru: Загрузка 5 ГБ · 24 ГБ свободного места
+en: Your screen is the remote: swipe to move, tap to select. A keyboard or a D-pad works too.
+ru: Экран телефона — это пульт: смахивайте, чтобы перемещаться, нажимайте, чтобы выбрать. Подойдёт и клавиатура или крестовина.
+en: 5 GB download · 26 GB free
+ru: Загрузка 5 ГБ · 26 ГБ свободного места
+en: The square tabletop display: its clock, launcher, calendar and timers, touched directly.
+ru: Квадратный настольный дисплей: часы, список приложений, календарь и таймеры, всё управляется касанием.
+en: 7.4 GB download · 29 GB free
+ru: Загрузка 7,4 ГБ · 29 ГБ свободного места
+en: iOS is the furthest along. In an experiment, expect system services and apps that do not run yet.
+ru: Лучше всего работает iOS. В экспериментальных системах часть служб и приложений пока не запускается.
+en: Why iDroid
+ru: Почему iDroid
+en: Your Android stays. iOS is one tap away.
+ru: Android остаётся. До iOS — одно касание.
+en: No flashing. Keep your Android.
+ru: Без перепрошивки. Ваш Android на месте.
+en: Nothing is installed over your system: no unlocked bootloader, no custom ROM, no root, no wiped data. iDroid is an app like any other. Open it and you are in iOS; switch away and you are back in Android, with iOS still running behind it.
+ru: Ничего не ставится поверх вашей системы: не нужно разблокировать загрузчик, ставить стороннюю прошивку, получать root или стирать данные. iDroid — такое же приложение, как любое другое. Откройте его — и вы в iOS; переключитесь — и вы снова в Android, а iOS продолжает работать в фоне.
+en: Your Android apps and data stay as they are
+ru: Приложения и данные Android остаются как есть
+en: iOS runs inside the app's own sandbox
+ru: iOS работает в собственной песочнице приложения
+en: Don't want it any more? Uninstall the app
+ru: Больше не нужно? Просто удалите приложение
+en: Fast to start. Native to run.
+ru: Быстрый запуск. Нативная работа.
+en: There is no emulator in the way. Android phones and iPhones share the same kind of processor, so iOS's own code runs directly on yours, at full speed. It reaches the Home Screen in under a minute, and the GPU draws it at your screen's refresh rate.
+ru: Между iOS и процессором нет эмулятора. В телефонах с Android и в iPhone процессоры одного типа, поэтому код самой iOS выполняется прямо на вашем, на полной скорости. До экрана «Домой» — меньше минуты, а GPU рисует изображение с частотой обновления вашего экрана.
+en: Under a minute from tap to Home Screen
+ru: Меньше минуты от касания до экрана «Домой»
+en: Native arm64 execution: no translation
+ru: Нативное выполнение на arm64, без трансляции кода
+en: Up to 120 FPS, with Metal running on your GPU
+ru: До 120 FPS: Metal работает на вашем GPU
+en: Measured on a phone with a 120 Hz screen and a Qualcomm Adreno GPU: scrolling Settings renders 115–120 frames a second. The first boot after setup takes longer, as after restoring an iPhone.
+ru: Измерено на телефоне с экраном 120 Гц и GPU Qualcomm Adreno: при прокрутке «Настроек» — 115–120 кадров в секунду. Первый запуск после установки длится дольше, как после восстановления iPhone.
+en: See it run
+ru: Посмотрите сами
+en: A real phone. A real iOS.
+ru: Настоящий телефон. Настоящая iOS.
+en: The phone at the top of this page is a sketch to play with. The video is the real thing: iOS 27.2, running on an Android phone inside iDroid.
+ru: Телефон вверху страницы — рисунок, с которым можно поиграть. На видео всё по-настоящему: iOS 27.2 работает на телефоне с Android внутри iDroid.
+en: Watch it on YouTube
+ru: Смотреть на YouTube
+en: iOS 27.2 running on Android in an ordinary app
+ru: iOS 27.2 работает на Android в обычном приложении
+en: Only the kernel is swapped.
+ru: Заменено только ядро.
+en: Android phones and iPhones share the same kind of processor. So instead of emulating one, iDroid lets iOS's code run as it is, and replaces just the one part an Android app can't have: Apple's XNU kernel. A small program, <code>ikernel</code>, answers every request iOS makes of it. The other systems are built on XNU too, and run on the same <code>ikernel</code>.
+ru: В телефонах с Android и в iPhone процессоры одного типа. Поэтому iDroid не эмулирует процессор, а выполняет код iOS как есть и заменяет только то, чего в приложении для Android быть не может: ядро XNU от Apple. На каждый запрос iOS к ядру отвечает небольшая программа <code>ikernel</code>. Остальные системы тоже построены на XNU и работают на том же <code>ikernel</code>.
+en: On an iPhone
+ru: На iPhone
+en: Apps &amp; SpringBoard
+ru: Приложения и SpringBoard
+en: iOS frameworks &amp; daemons
+ru: Фреймворки и службы iOS
+en: Apple's kernel
+ru: ядро Apple
+en: Apple silicon
+ru: Процессор Apple
+en: With iDroid
+ru: С iDroid
+en: unmodified
+ru: без изменений
+en: stands in for XNU, inside an Android app
+ru: заменяет XNU внутри приложения для Android
+en: your phone's arm64 CPU
+ru: arm64-процессор вашего телефона
+en: ikernel plays XNU
+ru: ikernel вместо XNU
+en: Every system call iOS makes is caught by a seccomp filter and answered by ikernel: BSD calls, Mach messages and ports, kqueue, the thread workqueue, IOKit.
+ru: Каждый системный вызов iOS перехватывает фильтр seccomp, а отвечает на него ikernel: вызовы BSD, сообщения и порты Mach, kqueue, очередь рабочих потоков, IOKit.
+en: Real processes
+ru: Настоящие процессы
+en: Each iOS process is a Linux process of its own, all children of the app, inside its sandbox. The kernel state they share lives in one shared memory arena.
+ru: Каждый процесс iOS — отдельный процесс Linux; все они дочерние процессы приложения и работают в его песочнице. Общее состояние ядра хранится в одной области общей памяти.
+en: Metal on your GPU
+ru: Metal на вашем GPU
+en: iOS draws with Metal; iDroid carries it to Vulkan on the phone's GPU and hands the frames to Android's compositor without a copy, at the screen's refresh rate. Devices without such a GPU are not supported; CPU rendering can be chosen there, and is slow.
+ru: iOS рисует через Metal; iDroid переводит это в Vulkan на GPU телефона и передаёт кадры композитору Android без копирования, с частотой обновления экрана. Устройства без подходящего GPU не поддерживаются; на них можно выбрать отрисовку на CPU, но она медленная.
+en: The phone's own hardware
+ru: Оборудование самого телефона
+en: Hardware is described, not emulated: the screen, touch, buttons, speaker, cameras and motion sensors appear to iOS as its own devices. Edge swipes reach iOS as its gestures, its sound plays from your speaker, and its Camera takes pictures with your phone's.
+ru: Оборудование не эмулируется, а описывается: экран, касания, кнопки, динамик, камеры и датчики движения iOS видит как свои собственные. Смахивания от края работают как жесты iOS, звук идёт из динамика телефона, а «Камера» снимает камерой телефона.
+en: Get started
+ru: Начало работы
+en: No computer needed.
+ru: Компьютер не нужен.
+en: <a href="/download/">Download iDroid</a> and open it: it walks you through setup on the phone itself, from checking your device to the first boot.
+ru: <a href="/download/">Скачайте iDroid</a> и откройте его: он проведёт вас через установку прямо на телефоне, от проверки устройства до первого запуска.
+en: Check
+ru: Проверить
+en: The guide checks the processor, kernel, memory, storage and GPU.
+ru: Мастер установки проверит процессор, ядро, память, хранилище и GPU.
+en: Allow
+ru: Разрешить
+en: Lift Android's limit on child processes and let the app run in the background.
+ru: Снимите ограничение Android на дочерние процессы и разрешите приложению работать в фоне.
+en: The firmware comes straight from Apple's servers: only the parts needed, resumable, checked.
+ru: Прошивка загружается прямо с серверов Apple: только нужные части, с докачкой и проверкой.
+en: Prepare
+ru: Подготовить
+en: The phone unpacks and prepares the firmware itself, in about two minutes.
+ru: Телефон сам распакует и подготовит прошивку примерно за две минуты.
+en: Boot
+ru: Запустить
+en: The first boot takes a while, as after restoring an iPhone. After that, under a minute.
+ru: Первый запуск занимает некоторое время, как после восстановления iPhone. Потом — меньше минуты.
+en: Check the requirements first
+ru: Сначала проверить требования
+en: Requirements
+ru: Требования
+en: iDroid needs an arm64 phone with room to spare. It asks little of the processor beyond LSE atomics, so phones such as the Pixel 6 run it too. The setup guide checks all of this for you.
+ru: Для iDroid нужен телефон на arm64 с запасом свободного места. От процессора требуется немного — поддержка атомарных инструкций LSE, — поэтому подойдут и такие телефоны, как Pixel 6. Всё это проверит мастер установки.
+en: Processor
+ru: Процессор
+en: arm64 with LSE atomics
+ru: arm64 с атомарными инструкциями LSE
+en: (PAuth, RCpc and JSCVT are not needed)
+ru: (PAuth, RCpc и JSCVT не нужны)
+en: Kernel
+ru: Ядро
+en: or later
+ru: или новее
+en: (5.10 with PAC key control backported, 4.19 without PAuth)
+ru: (5.10 с перенесённым управлением ключами PAC, 4.19 без PAuth)
+en: Memory
+ru: Память
+en: 6 GB, 8 GB recommended. Support for 4 GB is experimental. Enable memory expansion if available.
+ru: 6 ГБ, рекомендуется 8 ГБ. Поддержка 4 ГБ экспериментальная. Включите расширение памяти, если оно есть.
+en: Free storage
+ru: Свободное место
+en: 50 GB
+ru: 50 ГБ
+en: (for iOS; about 39 GB with your own IPSW file, and 24 to 65 GB for <a href="/systems/">the other systems</a>)
+ru: (для iOS; около 39 ГБ со своим файлом IPSW и от 24 до 65 ГБ для <a href="/systems/">других систем</a>)
+en: GPU
+ru: GPU
+en: Android 11 or later and a <a href="https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md#gpu">supported GPU</a>: most Adreno, and the Mali and PowerVR models tested so far. Other devices are not supported (CPU rendering by choice)
+ru: Android 11 или новее и <a href="https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md#gpu">поддерживаемый GPU</a>: большинство Adreno, а также уже проверенные модели Mali и PowerVR. Другие устройства не поддерживаются (отрисовку на CPU можно выбрать самостоятельно)
+en: Firmware
+ru: Прошивка
+en: iOS 27.2.1 for iPhone 14 (about 11 GB), or <a href="#systems">another system's</a>, downloaded from Apple during setup or taken from a firmware file on the phone (an IPSW; for tvOS, the full OTA update)
+ru: iOS 27.2.1 для iPhone 14 (около 11 ГБ) или прошивка <a href="#systems">другой системы</a>: загружается с серверов Apple при установке или берётся из файла на телефоне (IPSW; для tvOS — полное OTA-обновление)
+en: What to expect today
+ru: Что работает сейчас
+en: Boots to the Home Screen; built-in apps such as Settings, Safari, Camera, Maps and Files open.
+ru: Загружается до экрана «Домой»; открываются встроенные приложения: «Настройки», Safari, «Камера», «Карты», «Файлы» и другие.
+en: iOS is online through your phone's network connection.
+ru: iOS выходит в интернет через подключение телефона.
+en: Touch, edge gestures, volume keys, sound and haptics work; so do the cameras, location and the motion sensors.
+ru: Работают касания, жесты от края, кнопки громкости, звук и вибрация, а также камеры, геолокация и датчики движения.
+en: Keyboards, mice and game controllers connected to Android work in iOS, and Bluetooth headsets pair from it (Android 17 or later).
+ru: Подключённые к Android клавиатуры, мыши и геймпады работают в iOS, а Bluetooth-гарнитуры подключаются прямо из неё (Android 17 или новее).
+en: Files go both ways between Android and iOS, and unencrypted <code>.ipa</code> apps install. App Store apps do not run.
+ru: Файлы передаются между Android и iOS в обе стороны, незашифрованные приложения <code>.ipa</code> устанавливаются. Приложения из App Store не запускаются.
+en: Hardware rendering at up to 120 Hz on supported GPUs: Adreno, and tested Mali and PowerVR models.
+ru: Аппаратная отрисовка до 120 Гц на поддерживаемых GPU: Adreno, а также проверенные модели Mali и PowerVR.
+en: iOS keeps running when you switch away; force-stopping the app shuts it down.
+ru: iOS продолжает работать, когда вы переключаетесь на другое приложение; принудительная остановка приложения выключает её.
+en: This list is about iOS. iPadOS is supported too; <a href="#systems">the other systems</a> are experiments.
+ru: Этот список относится к iOS. iPadOS тоже поддерживается; <a href="#systems">остальные системы</a> — эксперименты.
+en: All requirements, GPUs and tested phones
+ru: Все требования, GPU и проверенные телефоны
+en: iDroid is a work in progress: expect rough edges, things that don't work yet, and changes. This page describes version 0.12; the <a href="https://github.com/tiann/iDroid/releases">release notes</a> say what changed since.
+ru: iDroid ещё в разработке: возможны шероховатости, что-то пока не работает, многое меняется. Эта страница описывает версию 0.12; о более поздних изменениях читайте в <a href="https://github.com/tiann/iDroid/releases">примечаниях к версиям</a>.
+en: Questions
+ru: Частые вопросы
+en: Does it change my Android system?
+ru: Меняет ли он мою систему Android?
+en: No. There is no flashing and no root; iOS and its files live in the app's own storage, and uninstalling the app removes them. The one thing setup asks you to change is Android's limit on child processes, a setting that stays until you set it back.
+ru: Нет. Не нужны ни перепрошивка, ни root; iOS и её файлы лежат в хранилище самого приложения и удаляются вместе с ним. Единственное, что нужно изменить при установке, — ограничение Android на дочерние процессы; эта настройка сохраняется, пока вы не вернёте её обратно.
+en: Is iDroid an iOS emulator for Android?
+ru: iDroid — это эмулятор iOS для Android?
+en: No. Nothing translates or interprets iOS's instructions, and there is no virtual machine: no QEMU, no hypervisor. iOS's code runs directly on your phone's processor, as it would on an iPhone; only the kernel underneath is new. That is why it runs at native speed.
+ru: Нет. Инструкции iOS никто не транслирует и не интерпретирует, виртуальной машины тоже нет: ни QEMU, ни гипервизора. Код iOS выполняется прямо на процессоре телефона, как на iPhone; новое здесь только ядро под ним. Поэтому и скорость нативная.
+en: Which systems can iDroid run besides iOS?
+ru: Какие системы, кроме iOS, может запускать iDroid?
+en: iPadOS, and as experiments macOS, watchOS, tvOS and HomeView Software. Choose one in the setup guide and add others in Settings → Device. Each has its own apps and data, and one runs at a time. <a href="/systems/">Versions, downloads and storage</a>.
+ru: iPadOS, а в качестве экспериментов — macOS, watchOS, tvOS и HomeView Software. Выберите одну в мастере установки, а другие добавьте в разделе «Настройки → Устройство». У каждой свои приложения и данные, одновременно работает одна. <a href="/systems/">Версии, объём загрузки и место</a>.
+en: Does iDroid include Apple's software?
+ru: Содержит ли iDroid программы Apple?
+en: No. iDroid contains no Apple firmware and no Apple code. The app downloads the firmware from Apple's own servers on your behalf; getting it and complying with its license is up to you.
+ru: Нет. В iDroid нет ни прошивки, ни кода Apple. Приложение по вашему запросу загружает прошивку с серверов самой Apple; за её получение и соблюдение лицензии отвечаете вы.
+en: Can it run apps from the App Store?
+ru: Работают ли приложения из App Store?
+en: No. App Store apps are encrypted, and iDroid does not decrypt them. Unencrypted <code>.ipa</code> builds can be installed: share the file to iDroid from Android, or from Files in iOS. <a href="/install-ipa/">How to install an IPA</a>.
+ru: Нет. Приложения из App Store зашифрованы, и iDroid их не расшифровывает. Незашифрованные сборки <code>.ipa</code> установить можно: поделитесь файлом с iDroid из Android или из «Файлов» в iOS. <a href="/install-ipa/">Как установить IPA</a>.
+en: How do I go back, or to the Home Screen?
+ru: Как вернуться назад или на экран «Домой»?
+en: Swipe in from the left edge to go back, as on an iPhone. Swipe in from the right edge (Android's Back gesture), or press Back, to go to the Home Screen. iOS's swipe up from the bottom works too where Android leaves it to the app; Settings → Navigation and input → Android navigation bar keeps Android's bar below the screen, so that swipe always reaches iOS.
+ru: Чтобы вернуться назад, смахните от левого края, как на iPhone. Чтобы попасть на экран «Домой», смахните от правого края (жест «Назад» в Android) или нажмите «Назад». Смахивание снизу вверх, как в iOS, тоже работает, если Android отдаёт его приложению; если включить «Настройки → Навигация и ввод → Панель навигации Android», панель Android останется под экраном и этот жест всегда будет доходить до iOS.
+en: Is iDroid open source?
+ru: Открыт ли исходный код iDroid?
+en: Yes. All of iDroid's code is <a href="https://github.com/tiann/iDroid">on GitHub</a>: <code>ikernel</code>, the Android app, the firmware's preparation and the GPU path. Read how it works, build it yourself, report a problem or send a fix.
+ru: Да. Весь код iDroid — <a href="https://github.com/tiann/iDroid">на GitHub</a>: <code>ikernel</code>, приложение для Android, подготовка прошивки и работа с GPU. Можно изучить, как всё устроено, собрать приложение самому, сообщить о проблеме или прислать исправление.
+en: Do I need to root my phone?
+ru: Нужен ли root?
+en: No. iDroid is an ordinary app and every iOS process runs inside its sandbox, with its permissions. You do need to lift Android's limit on child processes once, in Developer options (Android 13 and later) or with ADB (Android 12).
+ru: Нет. iDroid — обычное приложение, и каждый процесс iOS работает в его песочнице, с его разрешениями. Нужно лишь один раз снять ограничение Android на дочерние процессы: в настройках разработчика (Android 13 и новее) или через ADB (Android 12).
+en: Which phones can run it?
+ru: На каких телефонах он работает?
+en: An arm64 phone whose processor has LSE atomics, with Linux 5.13 or later (5.10 with PAC key control backported, 4.19 without PAuth), 6 GB of memory (8 GB recommended) and 50 GB of free storage. Support for 4 GB is experimental. The processor does not need PAuth, RCpc or JSCVT, so phones such as the Pixel 6 run it too. Hardware rendering needs Android 11 or later and a supported GPU: most Adreno GPUs, and the Mali and PowerVR models tested so far. Other devices are not supported: CPU rendering can be chosen there, and is slow. Older cores without LSE atomics, such as Cortex-A53 and A73, are not supported.
+ru: На телефонах arm64, процессор которых поддерживает атомарные инструкции LSE, с ядром Linux 5.13 или новее (5.10 с перенесённым управлением ключами PAC, 4.19 без PAuth), 6 ГБ памяти (рекомендуется 8 ГБ) и 50 ГБ свободного места. Поддержка 4 ГБ экспериментальная. PAuth, RCpc и JSCVT процессору не нужны, поэтому подойдут и такие телефоны, как Pixel 6. Для аппаратной отрисовки нужны Android 11 или новее и поддерживаемый GPU: большинство Adreno, а также уже проверенные модели Mali и PowerVR. Другие устройства не поддерживаются: на них можно выбрать отрисовку на CPU, но она медленная. Старые ядра без атомарных инструкций LSE, например Cortex-A53 и A73, не поддерживаются.
+en: Why 50 GB of storage?
+ru: Зачем нужно 50 ГБ?
+en: The firmware is a whole phone's system: unpacked and prepared, iOS takes over 20 GB, and setup needs room for the download beside it while it works. With an IPSW file already on the phone there is nothing to download, and about 39 GB is enough.
+ru: Прошивка — это система целого телефона: распакованная и подготовленная iOS занимает больше 20 ГБ, а во время установки рядом должно поместиться и загруженное. Если файл IPSW уже есть на телефоне, загружать его не нужно, и хватит примерно 39 ГБ.
+en: Is this the iDroid project from 2010?
+ru: Это тот самый проект iDroid 2010 года?
+en: No. That was a different project, which ported Android to the first iPhones. This iDroid, released in 2026, does the reverse: it runs iOS and Apple's other systems on Android phones. The two share only the name.
+ru: Нет. То был другой проект, который переносил Android на первые iPhone. Этот iDroid вышел в 2026 году и делает обратное: запускает iOS и другие системы Apple на телефонах с Android. Общее у них только название.
+en: Is iDroid affiliated with Apple or Google?
+ru: Связан ли iDroid с Apple или Google?
+en: No. iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
+ru: Нет. iDroid — независимый проект, не связанный с Apple и Google и не одобренный ими.
+en: More works
+ru: Другие работы
+en: Also by <a class="author" href="https://github.com/tiann">weishu</a>
+ru: Другие проекты <a class="author" href="https://github.com/tiann">weishu</a>
+en: Systems that run where they were never meant to.
+ru: Системы там, где их не должно было быть.
+en: Twoyi
+ru: Twoyi
+en: A full Android, inside one app
+ru: Целый Android в одном приложении
+en: A separate Android system on your iPhone, iPad or Android phone, with its own home screen, apps and data. Opens in under two seconds, no jailbreak or root.
+ru: Отдельная система Android на iPhone, iPad или телефоне с Android, со своим главным экраном, приложениями и данными. Открывается меньше чем за две секунды, без джейлбрейка и root.
+en: silike
+ru: silike
+en: iOS apps, anywhere
+ru: Приложения iOS где угодно
+en: Run iOS apps in your browser, and soon on Android: what Wine is to Windows software. No iPhone, no Apple account.
+ru: Приложения iOS в браузере, а скоро и на Android: как Wine для программ Windows. Не нужны ни iPhone, ни учётная запись Apple.
+en: A kernel-based root solution for Android
+ru: Root для Android на уровне ядра
+en: Root that lives in the kernel: only the apps you allow can use or even see it, and modules change /system without touching the partition. Open source.
+ru: Root внутри ядра: пользоваться им и даже видеть его могут только разрешённые вами приложения, а модули меняют /system, не трогая сам раздел. Открытый код.
+
+# ---------- /download/ ----------
+
+en: Download iDroid APK for Android: latest official version
+ru: Скачать iDroid на Android: официальный APK, последняя версия
+en: Download the latest version of iDroid, the official APK: {{apk_mb}} MB, for arm64 phones with Android 11 or later. Free and open source, with its SHA-256 to check. There is no paid or MOD version.
+ru: Скачать последнюю версию iDroid бесплатно: официальный APK, {{apk_mb}} МБ, для телефонов arm64 с Android 11 и новее. Открытый код и SHA-256 для проверки. Платных и MOD-версий не существует.
+en: Download iDroid
+ru: Скачать iDroid
+en: iDroid is one Android app, free and open source. It installs like any other APK; the app then downloads iOS, or <a href="/systems/">another of the systems it runs</a>, from Apple's servers and prepares it on the phone.
+ru: iDroid — одно приложение для Android, бесплатное и с открытым кодом. Оно устанавливается как любой другой APK, а затем само загружает iOS (или <a href="/systems/">другую поддерживаемую систему</a>) с серверов Apple и подготавливает её на телефоне.
+en: Released {{release_date_en}} · {{apk_mb}} MB · Android, arm64
+ru: Выпущен {{release_date_ru}} · {{apk_mb}} МБ · Android, arm64
+en: Download {{apk_name}}
+ru: Скачать {{apk_name}}
+en: What's new in {{version}}
+ru: Что нового в {{version}} (на английском)
+en: The only official download
+ru: Единственный официальный источник
+en: iDroid is published in one place: the <a href="https://github.com/tiann/iDroid/releases">releases</a> of its repository on GitHub, <code>tiann/iDroid</code>. The app's update check offers new versions from there.
+ru: iDroid публикуется только в одном месте: в разделе <a href="https://github.com/tiann/iDroid/releases">Releases</a> репозитория <code>tiann/iDroid</code> на GitHub. Оттуда же приложение предлагает новые версии при проверке обновлений.
+en: It is not on Google Play, and there is no paid, "premium" or "MOD" version. An APK offered elsewhere under iDroid's name is not the project's: it may be old, changed or harmful.
+ru: В Google Play его нет; платных, «премиум» и «MOD» версий не существует. APK, который предлагают под именем iDroid на других сайтах, выпущен не проектом: он может быть устаревшим, изменённым или вредоносным.
+en: Android installs an update over iDroid only when both are signed with the same key, and the project's key is private, so a changed build cannot replace the official app. Android also refuses an older version over a newer one: a release does not install over a beta built after it, though both are the project's.
+ru: Android устанавливает обновление поверх iDroid, только если оба подписаны одним ключом, а ключ проекта закрыт, поэтому изменённая сборка не может заменить официальное приложение. Кроме того, Android не ставит более старую версию поверх новой: релиз не установится поверх бета-сборки, собранной после него, хотя обе выпущены проектом.
+en: To check a download on a computer, compare <code>sha256sum {{apk_name}}</code> with the SHA-256 above.
+ru: Чтобы проверить загруженный файл на компьютере, сравните вывод <code>sha256sum {{apk_name}}</code> с SHA-256 выше.
+en: Before you install
+ru: Перед установкой
+en: The phone needs an arm64 processor with LSE atomics, 6 GB of memory (8 GB recommended), 50 GB of free storage, and Android 11 or later with a GPU that can draw iOS. <a href="/devices/">Which phones run iDroid</a> has the details and the GPUs tested so far. For iOS the setup downloads about 11 GB from Apple: use Wi-Fi. <a href="/systems/">Other systems</a> download 5 to 14 GB and need 24 to 65 GB free.
+ru: Телефону нужны процессор arm64 с атомарными инструкциями LSE, 6 ГБ памяти (рекомендуется 8 ГБ), 50 ГБ свободного места и Android 11 или новее с GPU, который может рисовать iOS. Подробности и список проверенных GPU — на странице <a href="/devices/">«Какие телефоны подходят для iDroid»</a> (на английском). Для iOS при установке загружается около 11 ГБ с серверов Apple: используйте Wi-Fi. <a href="/systems/">Другие системы</a> загружают от 5 до 14 ГБ и требуют от 24 до 65 ГБ свободного места.
+en: Install and set up
+ru: Установка и настройка
+en: Download the APK on the phone and open it. Android asks once to let your browser or file manager install apps.
+ru: Скачайте APK на телефон и откройте его. Android один раз спросит, разрешить ли браузеру или файловому менеджеру устанавливать приложения.
+en: Open iDroid and choose the system to run. The guide checks the processor, kernel, memory, storage and GPU, then asks you to lift Android's limit on child processes (<b>Disable child process restrictions</b> in Developer options on Android 13 and later, ADB on Android 12) and to let the app run in the background.
+ru: Откройте iDroid и выберите систему. Мастер установки проверит процессор, ядро, память, хранилище и GPU, а затем попросит снять ограничение Android на дочерние процессы (<b>Отключить ограничения для дочерних процессов</b> в настройках разработчика на Android 13 и новее, ADB на Android 12) и разрешить приложению работать в фоне.
+en: It downloads the firmware from Apple's servers, resumably, and prepares it on the phone in about two minutes.
+ru: Приложение загрузит прошивку с серверов Apple (загрузку можно прервать и продолжить) и подготовит её на телефоне примерно за две минуты.
+en: The first boot takes a while, as after restoring an iPhone. After that, iOS starts in under a minute. To go back, swipe in from the left edge; for the Home Screen, swipe in from the right edge.
+ru: Первый запуск занимает некоторое время, как после восстановления iPhone. Потом iOS запускается меньше чем за минуту. Чтобы вернуться назад, смахните от левого края; чтобы попасть на экран «Домой» — от правого.
+en: Then: <a href="/install-ipa/">install apps from IPA files</a>.
+ru: Дальше: <a href="/install-ipa/">установка приложений из файлов IPA</a>.
+en: Updates and beta builds
+ru: Обновления и бета-сборки
+en: A new version installs over the one before and keeps the installed systems and their data; <b>Settings → About and updates</b> offers it. Every version and its notes: <a href="/releases/">Releases</a>.
+ru: Новая версия устанавливается поверх предыдущей, установленные системы и их данные сохраняются; её предложит раздел <b>Настройки → О приложении и обновления</b>. Все версии и примечания к ним: <a href="/releases/">Версии</a>.
+en: Between releases, every change to the code is built as a beta. This link always gets the newest one:
+ru: Между релизами из каждого изменения кода собирается бета-сборка. По этой ссылке всегда самая новая:
+en: Download the beta APK
+ru: Скачать бета-версию APK
+en: What changed since the release
+ru: Что изменилось после релиза
+en: SHA-256 file
+ru: Файл SHA-256
+en: Betas are published without being tested. For everyday use, take the release at the top of this page.
+ru: Бета-сборки публикуются без проверки. Для повседневного использования скачайте релиз в начале этой страницы.
+en: A beta installs over a release and keeps the installed systems and their data, but the older release does not install over the beta. Uninstalling iDroid to go back deletes the systems and their data.
+ru: Бета-сборка устанавливается поверх релиза, установленные системы и их данные сохраняются, но более старый релиз поверх неё уже не установится. Если ради возврата удалить iDroid, системы и их данные тоже удалятся.
+en: To be offered newer betas in the app, turn on <b>Beta builds</b> in <b>Settings → About and updates</b>. With it off, the app offers only the next release.
+ru: Чтобы приложение предлагало новые бета-сборки, включите <b>Бета-сборки</b> в разделе <b>Настройки → О приложении и обновления</b>. Если выключить, приложение предложит только следующий релиз.
+
+# ---------- /docs/install/ and the guides' menu ----------
+
+en: Install iDroid and start iOS on Android
+ru: Как установить iDroid и запустить iOS на Android
+en: Install iDroid on an Android phone step by step: check the device, lift the child-process limit, download the firmware and start iOS for the first time.
+ru: Установка iDroid на телефон с Android по шагам: проверка устройства, снятие ограничения на дочерние процессы, загрузка прошивки и первый запуск iOS.
+en: Install and first start
+ru: Установка и первый запуск
+en: All guides
+ru: Все разделы справки
+en: Getting started
+ru: Начало
+en: Storage, firmware, systems
+ru: Хранилище, прошивки, системы
+en: Using iOS
+ru: Работа с iOS
+en: Gestures and display
+ru: Жесты и экран
+en: Files and clipboard
+ru: Файлы и буфер обмена
+en: Camera, sound, Bluetooth
+ru: Камера, звук, Bluetooth
+en: Keyboards, mice, controllers
+ru: Клавиатуры, мыши, геймпады
+en: Other systems
+ru: Другие системы
+en: macOS
+ru: macOS
+en: Apple TV, HomeView, iPad, Watch
+ru: Apple TV, HomeView, iPad, Watch
+en: Problems
+ru: Проблемы
+en: iOS does not start or closes
+ru: iOS не запускается или закрывается
+en: GPU support
+ru: Поддержка GPU
+en: Network problems
+ru: Проблемы с сетью
+en: Share logs and report
+ru: Журналы и сообщения о проблемах
+en: Background
+ru: Как устроен iDroid
+en: You need no computer on Android 13 or later. Most of the time goes to one large download.
+ru: На Android 13 и новее компьютер не нужен. Больше всего времени займёт одна большая загрузка.
+en: Before you start
+ru: Перед началом
+en: Check that your phone meets the <a href="/devices/">requirements</a>.
+ru: Убедитесь, что телефон соответствует <a href="/devices/">требованиям</a>.
+en: Free up 50 GB for iOS. With the firmware file (IPSW) already on the phone, about 39 GB is enough. <a href="/systems/">Other systems</a> need 24 to 65 GB.
+ru: Освободите 50 ГБ для iOS. Если файл прошивки (IPSW) уже есть на телефоне, хватит примерно 39 ГБ. <a href="/systems/">Другим системам</a> нужно от 24 до 65 ГБ.
+en: Use Wi-Fi: iOS is a download of about 11 GB.
+ru: Используйте Wi-Fi: для iOS загружается около 11 ГБ.
+en: Connect the charger.
+ru: Подключите зарядное устройство.
+en: 1. Install the app
+ru: 1. Установите приложение
+en: Get the APK from the <a href="/download/">download page</a> and open it. Android asks once to let your browser or file manager install apps.
+ru: Скачайте APK со <a href="/download/">страницы загрузки</a> и откройте его. Android один раз спросит, разрешить ли браузеру или файловому менеджеру устанавливать приложения.
+en: 2. Check the device
+ru: 2. Проверьте устройство
+en: The welcome page, with iOS chosen
+ru: Начальный экран на английском языке, выбрана iOS
+en: Open iDroid and choose a system. iOS is the most complete. The guide then checks the processor, kernel, memory, storage and GPU. A yellow item, as below, is fine: iDroid does that part in software. A red item means this phone cannot run iDroid for now; if it is the GPU, see <a href="/docs/gpu/">GPU support</a>.
+ru: Откройте iDroid и выберите систему. Полнее всего поддерживается iOS. Затем мастер установки проверит процессор, ядро, память, хранилище и GPU. Жёлтый пункт, как на снимке ниже, не помеха: эту часть iDroid выполнит программно. Красный пункт означает, что на этом телефоне iDroid пока не работает; если дело в GPU, смотрите <a href="/docs/gpu/">«Поддержка GPU»</a>.
+en: The device check: processor, Linux kernel, memory and free storage
+ru: Проверка устройства на английском языке: процессор, ядро Linux, память и свободное место
+en: 3. Lift the child-process limit
+ru: 3. Снимите ограничение на дочерние процессы
+en: Since Android 12, the system stops apps that start many processes. iOS is made of many processes, so with the limit on, Android can close it at any moment.
+ru: Начиная с Android 12 система останавливает приложения, которые запускают много процессов. iOS состоит из множества процессов, поэтому, пока ограничение действует, Android может закрыть её в любой момент.
+en: Android 13 and later
+ru: Android 13 и новее
+en: In <b>About phone</b>, tap <b>Build number</b> seven times. On Samsung it is under Software information.
+ru: В разделе <b>О телефоне</b> нажмите на <b>Номер сборки</b> семь раз. На Samsung он находится в «Сведениях о ПО».
+en: Open <b>Developer options</b> and turn on <b>Disable child process restrictions</b>, far down the list.
+ru: Откройте <b>Настройки разработчика</b> и включите <b>Отключить ограничения для дочерних процессов</b> — это далеко внизу списка.
+en: Return to iDroid.
+ru: Вернитесь в iDroid.
+en: Android 12, or a phone without that switch
+ru: Android 12 или телефон без этого переключателя
+en: Turn on USB debugging, connect the phone to a computer with ADB, and run these three commands. On Xiaomi, Redmi and POCO phones, turn on <b>USB debugging (Security settings)</b> first.
+ru: Включите отладку по USB, подключите телефон к компьютеру с ADB и выполните эти три команды. На телефонах Xiaomi, Redmi и POCO сначала включите <b>Отладку по USB (настройки безопасности)</b>.
+en: Restarting the phone may undo this. If iOS starts closing by itself after a restart, run them again.
+ru: После перезагрузки телефона настройка может сброситься. Если iOS после этого начнёт закрываться сама, выполните команды ещё раз.
+en: Also allow iDroid to run in the background when the guide asks, or Android may stop the download.
+ru: Когда мастер установки попросит, разрешите iDroid работать в фоне, иначе Android может прервать загрузку.
+en: The background page: child process limit lifted, battery optimization off
+ru: Экран работы в фоне на английском языке: ограничение дочерних процессов снято, оптимизация батареи отключена
+en: 4. Download and prepare the firmware
+ru: 4. Загрузите и подготовьте прошивку
+en: <b>Download:</b> comes from Apple's servers. You can pause it, leave the app and continue later.
+ru: <b>Загрузка</b> идёт с серверов Apple. Её можно приостановить, выйти из приложения и продолжить позже.
+en: <b>Your own file:</b> choose <b>Open local IPSW</b> to use one on the phone. For iOS it must be the original iPhone 14 IPSW of the version the guide names. A small download of keys from Apple may still be needed.
+ru: <b>Свой файл:</b> чтобы взять файл с телефона, выберите <b>Открыть локальный IPSW</b>. Для iOS это должен быть оригинальный IPSW для iPhone 14 той версии, которую называет мастер установки. Возможно, всё равно понадобится загрузить с серверов Apple небольшой объём ключей.
+en: <b>Preparing:</b> takes about two minutes on a fast phone, longer on others.
+ru: <b>Подготовка</b> занимает около двух минут на быстром телефоне, на других — дольше.
+en: 5. The first start
+ru: 5. Первый запуск
+en: The first start can stay on the Apple logo for a few minutes, as after restoring an iPhone. Later starts usually take under a minute. If it is still there after several minutes, see <a href="/docs/startup/">iOS does not start</a>.
+ru: При первом запуске логотип Apple может оставаться на экране несколько минут, как после восстановления iPhone. Следующие запуски обычно занимают меньше минуты. Если логотип не исчезает и через несколько минут, смотрите <a href="/docs/startup/">«iOS не запускается»</a>.
+en: Finding your way
+ru: Основные действия
+en: To
+ru: Что нужно
+en: Do this
+ru: Что сделать
+en: Go back in an app
+ru: Вернуться назад в приложении
+en: Swipe in from the left edge
+ru: Смахните от левого края
+en: Go to the Home Screen
+ru: Перейти на экран «Домой»
+en: Swipe up from the bottom edge, or press Android's Back button
+ru: Смахните вверх от нижнего края или нажмите кнопку «Назад» в Android
+en: Open iDroid's settings
+ru: Открыть настройки iDroid
+en: Go to Android's home screen, long-press the iDroid icon and choose <b>Settings</b>
+ru: Перейдите на главный экран Android, нажмите и удерживайте значок iDroid и выберите <b>Настройки</b>
+en: Get a floating button for Home and quick actions
+ru: Включить плавающую кнопку для экрана «Домой» и быстрых действий
+en: In iDroid's settings: <b>Navigation and input → Floating quick actions button</b>
+ru: В настройках iDroid: <b>Навигация и ввод → Плавающая кнопка быстрых действий</b>
+en: Next: <a href="/install-ipa/">install apps from IPA files</a>.
+ru: Дальше: <a href="/install-ipa/">установка приложений из файлов IPA</a>.

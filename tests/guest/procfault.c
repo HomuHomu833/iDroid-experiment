@@ -16,7 +16,8 @@
 // - BSD_posix_spawn (244) matches B_posix_spawn in kernel/gen/trap_names.inc, generated from
 //   XNU's syscall table by tools/gen_trap_names.py.
 // - The (size, pointer) pair order in `ad` follows XNU's struct _posix_spawn_args_desc
-//   (bsd/sys/spawn_internal.h: attr, file_actions, port_actions) as read by kernel/proc.cpp.
+//   (bsd/sys/spawn_internal.h: attr, file_actions, port_actions, ..., posix_cred_info) as
+//   read by kernel/proc.cpp.
 #define BSD_posix_spawn 244
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -156,6 +157,13 @@ int main(int argc, char** argv) {
   ad[5] = (uint64_t)bad;
   errno = 0;
   assert(sys_posix_spawn(&out_pid, argv[0], ad, good_argv, good_envp) == -1 && errno == EFAULT);
+
+  memset(ad, 0, sizeof ad);
+  ad[12] = 340;  // posix_cred_info_size
+  ad[13] = (uint64_t)bad;
+  errno = 0;
+  assert(sys_posix_spawn(&out_pid, argv[0], ad, good_argv, good_envp) == -1 &&
+         errno == (geteuid() == 0 ? EFAULT : EPERM));
 
   // Unmapped or read-only pid*: XNU spawns the child and ignores the failed pid copyout
   // without crashing the kernel.

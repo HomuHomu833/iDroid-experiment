@@ -112,6 +112,13 @@ struct SpawnPolicy {
 int read_spawn_attr(uint64_t attr, uint64_t attr_size, uint8_t out[16], uint32_t& proc_type,
                     SpawnPolicy* policy = nullptr);
 
+// Copy and validate a guest _posix_spawn_posix_cred_info block (XNU bsd/sys/spawn_internal.h).
+// A zero size or null pointer leaves *present false and returns 0. Otherwise returns ERANGE
+// for a size mismatch, EPERM when !privileged, EFAULT on copy_in failure, or EINVAL when
+// POSIX_SPAWN_POSIX_CRED_GROUPS names more than 16 groups.
+int read_spawn_posix_cred(uint64_t addr, uint64_t size, bool privileged,
+                          idroid::cred::SpawnPosixCred* out, bool* present);
+
 // Resolves the executable path for posix_spawn, copying and validating guest
 // _posix_spawn_file_actions via trap::copy_in and applying PSFA_CHDIR sequentially.
 // When `actions_out` is non-null, writes the validated action snapshot into it so the
@@ -145,6 +152,12 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a);
 // keeps from the process before it, as XNU keeps a task's. XNU starts such a process's main
 // thread at user-interactive QoS; a daemon's at the legacy class.
 bool spawned_as_app();
+// True for interactive system UI shells (SpringBoard, Carousel, PineBoard) whose main thread
+// drives animations and gesture handling at user-interactive QoS alongside apps.
+bool is_ui_shell(const char* path);
+// Whether the current process's main thread should start at user-interactive QoS (apps and
+// interactive UI shells).
+bool interactive_main_thread();
 // True once exec_image_impl has already registered the launching app's main thread with gpu-host.
 bool frame_thread_sent();
 trap::Sys execve(trap::Ctx& c, const uint64_t* a);
@@ -671,22 +684,16 @@ Cred& cred();
 // Under the process lock (as set_ids), so fork and spawn copy the old list or the new one
 // whole, and groups_seq around the change, so group_list reads one or the other.
 int set_groups(const uint32_t* gids, uint32_t n);
+// Apply validated _posix_spawn_posix_cred_info overrides (gid, groups, uid) to `cr`.
+// Caller holds the process table lock (or operates on an unpublished child credential).
+void adopt_posix_cred(Cred& cr, const idroid::cred::SpawnPosixCred& info);
 // Decide and commit under the process lock; result is the selected credential after commit.
 bool set_ids(bool gid, idroid::cred::Which which, uint32_t a, uint32_t b, Cred* result);
 inline constexpr uint32_t kAuthIdNone = UINT32_MAX - 100;  // Darwin KAUTH_UID_NONE / KAUTH_GID_NONE
-// XNU bsd/sys/spawn_internal.h struct _posix_spawn_posix_cred_info and its flags.
-struct SpawnCred {
-  uint32_t flags, uid, gid, ngroups;
-  uint32_t groups[16];  // NGROUPS
-  uint32_t gmuid;
-  char login[256];  // MAXLOGNAME + 1
-};
-static_assert(sizeof(SpawnCred) == 340);
-inline constexpr uint32_t kPosixCredUid = 0x10000, kPosixCredGid = 0x20000, kPosixCredGroups = 0x40000;
 // A spawned child's credentials c (a copy of its parent's): POSIX_SPAWN_RESETIDS makes every
 // id the real one with no other groups; then pc's gid, groups and uid, each set as the child
 // would set it (XNU spawn_posix_cred_adopt). 0 or a Darwin errno (EPERM).
-int spawn_creds(Cred& c, bool reset_ids, const SpawnCred* pc);
+int spawn_creds(Cred& c, bool reset_ids, const idroid::cred::SpawnPosixCred* pc);
 // settid: the calling thread takes uid/gid as its identity, or goes back to the
 // process's when uid is kAuthIdNone. Returns 0 or a Darwin errno.
 int assume_identity(uint32_t uid, uint32_t gid);

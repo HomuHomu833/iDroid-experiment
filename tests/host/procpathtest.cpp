@@ -371,6 +371,86 @@ int main() {
                 got.priority == 0);
       check("jetsam fields crossing the guard page return EFAULT",
             proc::read_spawn_attr(guard_addr - 68, 92, attr_buf, proc_type, &got) == darwin::EFAULT_);
+
+      // _posix_spawn_posix_cred_info validation, privilege order, and guard-page copy_in checks.
+      {
+        cred::SpawnPosixCred pc{};
+        bool present = false;
+        auto call_read = [&](uint64_t addr, uint64_t sz, bool priv) {
+          memset(&pc, 0xaa, sizeof pc);
+          present = true;
+          return proc::read_spawn_posix_cred(addr, sz, priv, &pc, &present);
+        };
+        auto is_zeroed = [&] {
+          const auto* b = reinterpret_cast<const uint8_t*>(&pc);
+          for (size_t i = 0; i < sizeof pc; ++i)
+            if (b[i] != 0) return false;
+          return true;
+        };
+        check("posix_cred zero size ignores address",
+              call_read(0x1000, 0, false) == 0 && !present && is_zeroed());
+        check("posix_cred null pointer ignores size",
+              call_read(0, sizeof pc, false) == 0 && !present && is_zeroed());
+        check("posix_cred null pointer with bad size is still ignored",
+              call_read(0, 16, false) == 0 && !present && is_zeroed());
+        check("posix_cred short size returns ERANGE before EPERM",
+              call_read(fa_addr, sizeof(pc) - 4, false) == darwin::ERANGE_ && !present &&
+                  is_zeroed());
+        check("posix_cred oversized block returns ERANGE before EPERM",
+              call_read(fa_addr, sizeof(pc) + 4, false) == darwin::ERANGE_ && !present &&
+                  is_zeroed());
+        check("posix_cred non-root returns EPERM before copy_in",
+              call_read(guard_addr, sizeof pc, false) == darwin::EPERM_ && !present &&
+                  is_zeroed());
+        check("posix_cred root PROT_NONE returns EFAULT",
+              call_read(guard_addr, sizeof pc, true) == darwin::EFAULT_ && !present &&
+                  is_zeroed());
+        check("posix_cred root crossing guard page returns EFAULT",
+              call_read(guard_addr - sizeof(pc) + 4, sizeof pc, true) == darwin::EFAULT_ &&
+                  !present && is_zeroed());
+        check("posix_cred root out-of-guest returns EFAULT",
+              call_read(0x1000, sizeof pc, true) == darwin::EFAULT_ && !present && is_zeroed());
+        check("posix_cred accepts null out and present pointers",
+              proc::read_spawn_posix_cred(0, 0, false, nullptr, nullptr) == 0 &&
+                  proc::read_spawn_posix_cred(guard_addr, sizeof pc, false, nullptr, nullptr) ==
+                      darwin::EPERM_);
+
+        cred::SpawnPosixCred src{};
+        src.flags = cred::kSpawnCredUid | cred::kSpawnCredGid | cred::kSpawnCredGroups;
+        src.uid = 501;
+        src.gid = 20;
+        src.ngroups = 3;
+        src.groups[0] = 20;
+        src.groups[1] = 80;
+        src.groups[2] = 12;
+        src.gmuid = 501;
+        snprintf(src.login, sizeof src.login, "%s", "mobile");
+
+        const uint64_t edge_pc = guard_addr - sizeof(src);
+        memcpy(reinterpret_cast<void*>(edge_pc), &src, sizeof src);
+        check("posix_cred root at exact page edge copies full block",
+              call_read(edge_pc, sizeof src, true) == 0 && present && pc.flags == src.flags &&
+                  pc.uid == 501 && pc.gid == 20 && pc.ngroups == 3 && pc.groups[0] == 20 &&
+                  pc.groups[1] == 80 && pc.groups[2] == 12 && pc.gmuid == 501 &&
+                  strcmp(pc.login, "mobile") == 0);
+        check("posix_cred valid block with null out and present succeeds",
+              proc::read_spawn_posix_cred(edge_pc, sizeof src, true, nullptr, nullptr) == 0);
+
+        src.ngroups = 0;
+        memcpy(fa_bytes, &src, sizeof src);
+        check("posix_cred root allows zero groups",
+              call_read(fa_addr, sizeof src, true) == 0 && present && pc.ngroups == 0);
+
+        src.ngroups = 17;
+        memcpy(fa_bytes, &src, sizeof src);
+        check("posix_cred root rejects >16 groups with EINVAL",
+              call_read(fa_addr, sizeof src, true) == darwin::EINVAL_ && !present && is_zeroed());
+
+        src.flags = cred::kSpawnCredUid;
+        memcpy(fa_bytes, &src, sizeof src);
+        check("posix_cred root ignores ngroups when GROUPS flag unset",
+              call_read(fa_addr, sizeof src, true) == 0 && present && pc.uid == 501);
+      }
       auto set_hdr = [&](int count) {
         memset(fa_bytes, 0, vm::kPage);
         memcpy(fa_bytes, &count, 4);

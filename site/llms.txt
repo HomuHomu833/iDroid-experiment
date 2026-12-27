@@ -52,13 +52,13 @@ Chosen in the setup guide or added later in Settings → Device. They are instal
 
 ## Pages
 
-- [Website](https://idroid.run/): overview, how it works, setup steps, requirements and FAQ. In Chinese: https://idroid.run/zh/
-- [Download](https://idroid.run/download/): the latest release's APK, its SHA-256, and the only official source.
+- [Website](https://idroid.run/): overview, how it works, setup steps, requirements and FAQ. In Chinese: https://idroid.run/zh/ In Russian: https://idroid.run/ru/
+- [Download](https://idroid.run/download/): the latest release's APK, its SHA-256, and the only official source; also the newest [beta build](https://idroid.run/download/#beta), made from every change and published untested. In Russian: https://idroid.run/ru/download/
 - [Apple systems you can run on Android](https://idroid.run/systems/): what works and what does not in iOS, iPadOS, macOS, watchOS, tvOS and HomeView Software, with each one's download and storage. In Chinese: https://idroid.run/zh/systems/
 - [Which phones run iDroid](https://idroid.run/devices/): requirements, the GPUs tested and phones it has run on.
 - [Install IPA apps](https://idroid.run/install-ipa/): what can be installed, from Android or from inside iOS, and what an install's errors mean.
 - [Guides](https://idroid.run/docs/): how to use iDroid. In Chinese: https://idroid.run/zh/docs/
-- [Install and first start](https://idroid.run/docs/install/): the setup guide step by step, lifting Android's child-process limit, the first boot.
+- [Install and first start](https://idroid.run/docs/install/): the setup guide step by step, lifting Android's child-process limit, the first boot. In Russian: https://idroid.run/ru/docs/install/
 - [Storage, firmware, systems](https://idroid.run/docs/storage/): IPSW files, updates, switching and deleting.
 - [Gestures and display](https://idroid.run/docs/controls/): Home, back, the floating button and picture settings.
 - [Files and clipboard](https://idroid.run/docs/files/): move files and text between Android and iOS.

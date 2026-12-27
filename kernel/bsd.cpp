@@ -6567,7 +6567,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       uint8_t data[56] = {};
       const size_t given = a[3] ? std::min<uint64_t>(a[4], sizeof data) : 0;
       if (given && !copy_in(data, a[3], given)) return Sys::fail(d::EFAULT_);
-      const bool app = proc::spawned_as_app();
+      const bool app = proc::interactive_main_thread();
       if (given == sizeof data) {
         // main_qos: the main thread's QoS as a pthread priority (1 << (8 + class - 1), the
         // relative priority 0xff). As XNU starts it: user-interactive (class 6) where the

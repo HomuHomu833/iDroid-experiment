@@ -104,6 +104,23 @@ For example, a translation of the information button goes in
   changes only the app, while the separate Guest system language row defaults to
   Follow Android and is the explicit guest override.
 
+## The website
+
+A page in `site/` holds its English and its Chinese. Other languages have some of the
+pages, made from the English ones with the translations in `site/_lang/`: Russian has
+the home page, the download page and the install guide (`site/_lang/ru.txt`, pairs of an
+`en:` and a `ru:` line).
+
+- Change English in `site/` freely. A text whose English changed is shown in English in
+  the other language until its entry is updated. `scripts/build-site.py` names every text
+  without a translation and every entry no page uses any more.
+- A translation keeps the tags and links of its English. Use the app's words for the
+  app's own buttons and settings (`app/res/values-ru/`).
+- To translate another page, add its path to `CATALOGS` in `scripts/build-site.py`, build,
+  and translate the texts the build names.
+- To add a language, add it to `CATALOGS` and the tables beside it, to `day` (how a date
+  is written) and as `site/_lang/LANGUAGE.txt`. Look at the pages on a narrow phone too.
+
 ## Checks
 
 ```sh

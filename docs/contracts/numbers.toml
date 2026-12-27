@@ -330,6 +330,8 @@ kFrameThread = 17
 kSurfacePoll = 18
 kSurfaceClientGone = 19
 kSurfacePublish = 20
+kMethodNoReply = 21
+kAttachShmRpc = 22
 
 # Panel sensor numbers (kernel/hostlink.h, enum Sensor).
 [sensor]

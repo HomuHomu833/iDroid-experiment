@@ -27,19 +27,29 @@
 <script>
 (function () {
   // A language picked here is kept: the redirect in the head reads it.
-  var l = document.querySelector('a.lang');
-  if (l) {
+  var menu = document.querySelector('details.lang');
+  if (menu) {
+    var langs = [].slice.call(menu.querySelectorAll('a'));
     // Keep the section of a translated page, not a fragment on the fallback home page.
-    if (l.origin === location.origin && document.querySelector('link[rel="alternate"][hreflang]')) {
-      function keepSection() {
+    function keepSection() {
+      langs.forEach(function (l) {
+        if (!l.hasAttribute('data-same')) return;
         l.search = location.search;
         l.hash = location.hash;
-      }
-      keepSection();
-      window.addEventListener('hashchange', keepSection);
+      });
     }
-    l.addEventListener('click', function () {
-      try { localStorage.setItem('lang', l.getAttribute('data-lang-to')); } catch (e) {}
+    keepSection();
+    window.addEventListener('hashchange', keepSection);
+    langs.forEach(function (l) {
+      l.addEventListener('click', function () {
+        try { localStorage.setItem('lang', l.getAttribute('data-lang-to')); } catch (e) {}
+      });
+    });
+    document.addEventListener('click', function (e) { if (!menu.contains(e.target)) menu.open = false; });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || !menu.open) return;
+      menu.open = false;
+      menu.querySelector('summary').focus();
     });
   }
   var els = document.querySelectorAll('.reveal');

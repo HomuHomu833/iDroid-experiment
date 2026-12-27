@@ -522,6 +522,7 @@ int main() {
       cpu_set_t online{};    // kernel cpu_active_mask / /sys/devices/system/cpu/online
       cpu_set_t fallback{};  // cpuset fallback if all CPUs in mask go offline
       bool online_ok = true;
+      bool p_faster = true;
       bool fail_next_set = false;
       int set_calls = 0;
       void (*on_set)(FakeAff&) = nullptr;        // runs at start of next setaffinity()
@@ -584,6 +585,9 @@ int main() {
       if (!fake.online_ok) return false;
       *m = fake.online;
       return true;
+    };
+    launch_boost::seams().p_faster_now = [](const cpu_set_t&, const cpu_set_t&) {
+      return fake.p_faster;
     };
 
     const cpu_topo::Policy sm8850_p[] = {
@@ -956,6 +960,20 @@ int main() {
     fake.online_ok = true;
     fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6, 7}));
 
+    // 7) Live frequency guard: skip narrowing when vendor thermal/power caps hold P <= other.
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.p_faster = false;
+    const int sets_before_throttled = fake.set_calls;
+    check(!launch_boost::begin_with(sm8850) && !launch_boost::active() &&
+              fake.set_calls == sets_before_throttled &&
+              has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "begin_with skips pinning when live scaling_max_freq caps P cluster <= other CPUs");
+    fake.p_faster = true;
+    check(launch_boost::begin_with(sm8850) && launch_boost::active() &&
+              has_exact_cpus(fake.effective(), {6, 7}),
+          "begin_with activates again once P cluster live frequency exceeds other CPUs");
+    launch_boost::end();
+
     launch_boost::seams() = saved_seams;
 
     // Live kernel affinity test on heterogeneous hosts (e.g. pudding SM8850).
@@ -963,24 +981,38 @@ int main() {
     cpu_set_t live_fast{};
     if (sched_getaffinity(0, sizeof orig, &orig) == 0 &&
         home_cores::choose(cpu_topo::info(), orig, &live_fast)) {
-      check(launch_boost::begin("/Applications/Preferences.app/Preferences", true),
-            "live launch_boost activates on heterogeneous host");
-      cpu_set_t cur{};
-      check(sched_getaffinity(0, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, &live_fast),
-            "live main thread affinity matches p_mask");
-      cpu_set_t child_mask{};
-      {
-        launch_boost::CloneGuard guard;
-        std::thread worker([&] { sched_getaffinity(0, sizeof child_mask, &child_mask); });
-        worker.join();
+      static bool observed_p_faster = false;
+      static int p_faster_calls = 0;
+      observed_p_faster = false;
+      p_faster_calls = 0;
+      auto& live_seams = launch_boost::seams();
+      live_seams.p_faster_now = [](const cpu_set_t& fast, const cpu_set_t& other) {
+        ++p_faster_calls;
+        observed_p_faster = launch_boost::sys_p_faster_now(fast, other);
+        return observed_p_faster;
+      };
+      const bool boosted = launch_boost::begin("/Applications/Preferences.app/Preferences", true);
+      live_seams = saved_seams;
+      check(p_faster_calls == 1 && boosted == observed_p_faster,
+            "live launch_boost activation matches the scaling_max_freq sample taken during begin");
+      if (boosted) {
+        cpu_set_t cur{};
+        check(sched_getaffinity(0, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, &live_fast),
+              "live main thread affinity matches p_mask");
+        cpu_set_t child_mask{};
+        {
+          launch_boost::CloneGuard guard;
+          std::thread worker([&] { sched_getaffinity(0, sizeof child_mask, &child_mask); });
+          worker.join();
+        }
+        check(CPU_EQUAL(&child_mask, &orig), "live spawned worker thread inherits full original mask");
+        check(sched_getaffinity(0, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, &live_fast),
+              "live main thread resumes p_mask after worker spawn");
+        launch_boost::end();
+        check(!launch_boost::active() && sched_getaffinity(0, sizeof cur, &cur) == 0 &&
+                  CPU_EQUAL(&cur, &orig),
+              "live launch_boost::end restores exact original affinity");
       }
-      check(CPU_EQUAL(&child_mask, &orig), "live spawned worker thread inherits full original mask");
-      check(sched_getaffinity(0, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, &live_fast),
-            "live main thread resumes p_mask after worker spawn");
-      launch_boost::end();
-      check(!launch_boost::active() && sched_getaffinity(0, sizeof cur, &cur) == 0 &&
-                CPU_EQUAL(&cur, &orig),
-            "live launch_boost::end restores exact original affinity");
     }
   }
 

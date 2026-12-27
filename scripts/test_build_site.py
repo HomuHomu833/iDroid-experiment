@@ -66,10 +66,55 @@ class Languages(unittest.TestCase):
     def test_chinese_links_only_to_chinese_pages(self):
         src = ('<a href="/devices/#gpu">a</a><a href="/releases/0.6/">b</a><a href="https://idroid.run/">c</a>'
                '<a href="/devices/?tab=gpu#gpu">d</a>')
-        out = site.zh_links(src, {"/", "/devices/"})
+        out = site.own_links(src, "zh", {"/", "/devices/"})
         self.assertEqual(out, '<a href="/zh/devices/#gpu">a</a><a href="/releases/0.6/">b</a>'
                               '<a href="https://idroid.run/">c</a>'
                               '<a href="/zh/devices/?tab=gpu#gpu">d</a>')
+        self.assertEqual(site.own_links(src, "en", {"/", "/devices/"}), src)
+
+
+class Translations(unittest.TestCase):
+    TEXT = """# a note
+en: Hello, <b>phone</b>
+ru: Привет, <b>телефон</b>
+
+en: A picture
+ru: Картинка
+en: Menu
+ru: Меню
+"""
+
+    def test_elements_and_attributes_are_translated(self):
+        catalog = site.Catalog("ru", self.TEXT)
+        src = ('<p class="x"><span class="en">Hello,\n  <b>phone</b></span><span class="zh">你好</span></p>'
+               '<img class="shot en" src="/en.webp" alt="A picture"><img class="shot zh" src="/zh.webp" alt="图">'
+               '<a href="https://a/" data-zh-href="https://a/zh/" title="Menu" data-zh-title="菜单">iOS</a>')
+        self.assertEqual(site.translated(src, catalog),
+                         '<p class="x"><span class="ru">Привет, <b>телефон</b></span></p>'
+                         '<img class="shot ru" src="/en.webp" alt="Картинка">'
+                         '<a href="https://a/" title="Меню">iOS</a>')
+        self.assertEqual((catalog.missing, catalog.table.keys() - catalog.used), ({}, set()))
+
+    def test_text_without_a_translation_stays_english_and_is_named(self):
+        catalog = site.Catalog("ru", self.TEXT)
+        src = '<p class="en">New <i>text</i></p><img src="/a.png" alt="Not marked">'
+        self.assertEqual(site.translated(src, catalog),
+                         '<p class="ru">New <i>text</i></p><img src="/a.png" alt="Not marked">')
+        self.assertEqual(list(catalog.missing), ["New <i>text</i>"])
+
+    def test_scripts_are_left_alone(self):
+        src = '<script>x = \'<p class="en">Menu</p>\';</script>'
+        self.assertEqual(site.translated(src, site.Catalog("ru", self.TEXT)), src)
+
+    def test_a_broken_file_is_refused(self):
+        for text, why in (("en: <b>A</b>\nru: Б\n", "not the tags"),
+                          ('en: <a href="/a/">A</a>\nru: <a href="/b/">Б</a>\n', "not the tags"),
+                          ("en: A\nen: B\nru: Б\n", "not an"),
+                          ("ru: Б\n", "not an"),
+                          ("en: A\n", "no translation of"),
+                          ("en: A\nru: Б\nen: A\nru: В\n", "a second translation")):
+            with self.subTest(text=text), self.assertRaisesRegex(SystemExit, why):
+                site.Catalog("ru", text)
 
 
 class Output(unittest.TestCase):
@@ -213,7 +258,25 @@ class SiteBuild(unittest.TestCase):
                 self.assertIn(f'href="/releases/{version}/"', index)
             notes = (out / "releases/0.11/index.html").read_text(encoding="utf-8")
             self.assertIn("Notes for 0.11", notes)
+            self.russian(out, apk_url)
             self.assertNotIn(apk_url, notes)
+
+    def russian(self, out, apk_url):
+        page = (out / "ru/download/index.html").read_text(encoding="utf-8")
+        for part in ('<html lang="ru" data-lang="ru">', "<title>Скачать iDroid ", f'href="{apk_url}"',
+                     "17 декабря 2026 г.", '<link rel="canonical" href="https://idroid.run/ru/download/">',
+                     # Its own pages where there are Russian ones, else the English ones.
+                     'class="brand" href="/ru/"', 'href="/devices/"', 'href="/releases/0.10/"'):
+            self.assertIn(part, page)
+        for path in ("download", "zh/download", "ru/download"):
+            page = (out / path / "index.html").read_text(encoding="utf-8")
+            for tag, address in (("en", "/"), ("zh-Hans", "/zh/"), ("ru", "/ru/"), ("x-default", "/")):
+                self.assertIn(f'hreflang="{tag}" href="https://idroid.run{address}download/">', page, path)
+        # A page that Russian does not have: no hreflang of it, and the menu leads to its home page.
+        page = (out / "devices/index.html").read_text(encoding="utf-8")
+        self.assertNotIn('hreflang="ru" href="https://', page)
+        self.assertIn('<a href="/ru/" hreflang="ru" lang="ru" data-lang-to="ru">Русский</a>', page)
+        self.assertFalse((out / "ru/devices").exists())
 
     def test_no_release_with_an_apk_is_refused(self):
         with self.assertRaises(SystemExit):

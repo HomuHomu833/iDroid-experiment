@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// FigRemoteQueue sets F_SETNOSIGPIPE on a nonblocking pipe before passing video frames.
+// FigRemoteQueue sets F_SETNOSIGPIPE on a nonblocking pipe before passing video frames. A FIFO
+// with a name takes it as well: a package manager sets it on one before it writes there, so
+// that a reader that is gone is an error and not its end.
 #include "abi.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 
 static void broken(void) {
@@ -126,7 +130,44 @@ static void external(void) {
   REC("external signal", "%d", (int)received);
 }
 
+static char fifo[64];
+
+static void named(void) {
+  signal(SIGPIPE, SIG_DFL);
+  int r = open(fifo, O_RDONLY | O_NONBLOCK);
+  int w = open(fifo, O_WRONLY | O_NONBLOCK);
+  if (r < 0 || w < 0) _exit(1);
+  int other = dup(w);
+  REC("named, default", "%d", fcntl(w, F_GETNOSIGPIPE));
+  REC("named, set", "%d", fcntl(w, F_SETNOSIGPIPE, 1));
+  REC("named, alias", "%d", fcntl(other, F_GETNOSIGPIPE));
+  REC("named, other end", "%d", fcntl(r, F_GETNOSIGPIPE));
+  REC("named, F_SETFL", "%d", fcntl(other, F_SETFL, 0));
+  REC("named, after F_SETFL", "%d", fcntl(w, F_GETNOSIGPIPE));
+  char byte = 7, got = 0;
+  ssize_t n = write(w, &byte, 1);
+  REC("named, write", "%zd", n);
+  n = read(r, &got, 1);
+  REC("named, read", "%zd byte %d", n, got);
+  close(r);
+  n = write(w, &byte, 1);
+  REC("named, write, no reader", "%zd errno %d", n, n < 0 ? errno : 0);
+  // The flag is the open file's, not the FIFO's.
+  int again = open(fifo, O_RDONLY | O_NONBLOCK), second = open(fifo, O_WRONLY);
+  REC("named, opened again", "%d", fcntl(second, F_GETNOSIGPIPE));
+  close(again);
+  REC("named, clear", "%d", fcntl(w, F_SETNOSIGPIPE, 0));
+  write(w, &byte, 1);
+}
+
 int main(void) {
+  char dir[] = "/tmp/nosigpipe.XXXXXX";
+  if (!mkdtemp(dir)) return 1;
+  snprintf(fifo, sizeof fifo, "%s/fifo", dir);
+  if (mkfifo(fifo, 0600)) return 1;
+  abi_child("named, write after clear", named);
+  unlink(fifo);
+  rmdir(dir);
   abi_child("live pipe", external);
   abi_child("reader shutdown", partial);
   abi_child("concurrent flags", aliases);

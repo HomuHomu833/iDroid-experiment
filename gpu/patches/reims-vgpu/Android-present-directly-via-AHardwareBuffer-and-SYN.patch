@@ -1,0 +1,2407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Sun, 27 Dec 2026 11:37:28 +0800
+Subject: [PATCH] Android: present directly via AHardwareBuffer and SYNC_FD
+
+Android's libvulkan.so connects AImageReader's ANativeWindow with
+NATIVE_WINDOW_API_EGL, causing android::BufferQueueProducer::queueBuffer()
+to unconditionally block inside vkQueuePresentKHR on
+Fence::waitForever("Throttling EGL Production") until the previous frame's
+GPU fence signals (10-38.8 ms under heavy 120 Hz load; 1056-1567 ms over
+10 s on Adreno 840 / Android 16).
+
+Because gpu-host's DisplayOut already forwards AHardwareBuffers and their
+acquire/release SYNC_FD fences asynchronously to SurfaceFlinger via
+ASurfaceTransaction_setBufferWithRelease, the AImageReader BufferQueue and
+its CPU-side EGL production throttle are redundant.
+
+Add a direct Android AHardwareBuffer + SYNC_FD presenter (RtAhbSwapchain):
+- Enable VK_ANDROID_external_memory_android_hardware_buffer in shared_options
+  on Android when both it and VK_EXT_queue_family_foreign are listed.
+- Expose RvgAndroidAhbSink / rvg_android_set_ahb_sink in reims-vgpu-c so
+  the Android host can register direct present and ring-teardown callbacks
+  beside rvg_android_set_native_window.
+- Allocate a ring of AHardwareBuffers imported via
+  VK_ANDROID_external_memory_android_hardware_buffer and wrapped as
+  external-memory metal2vulkan-runtime drawables
+  (Device::new_external_drawable_texture, transitioning to and from
+  VK_IMAGE_LAYOUT_GENERAL instead of swapchain-only PRESENT_SRC_KHR).
+- Transfer queue-family ownership between the runtime family and
+  VK_QUEUE_FAMILY_FOREIGN_EXT in GENERAL, exporting the acquire SYNC_FD via
+  vkGetSemaphoreFdKHR without blocking on the GPU, importing unsignaled
+  release SYNC_FDs with ALL_COMMANDS wait stage, and recording
+  CommandBuffer::acquire_drawable at the start of the draw+present command
+  buffer so acquisition and rendering withdraw atomically on recoverable OOM.
+- Retire the ring on disconnect with outstanding buffers, unscheduled/Error
+  committed presentations, or non-recoverable semaphore/fence errors so
+  the presenter recreates fresh buffers and semaphores.
+- Fall back automatically to the existing VK_KHR_swapchain path whenever
+  no sink is registered or the driver lacks the required extensions/features.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h      |   26 +
+ crates/reims-vgpu-c/src/window.rs             |   88 +
+ crates/reims-vgpu-vulkan/src/rt_platform.rs   |    2 +
+ .../src/rt_platform/ahb_swapchain.rs          | 1445 +++++++++++++++++
+ .../src/rt_platform/device.rs                 |    7 +
+ crates/reims-vgpu-window/src/lib.rs           |    4 +-
+ crates/reims-vgpu-window/src/native.rs        |    2 +-
+ .../reims-vgpu-window/src/native/android.rs   |   59 +-
+ crates/reims-vgpu-window/src/present.rs       |   10 +
+ crates/reims-vgpu/src/graphics/rt_window.rs   |  219 ++-
+ crates/reims-vgpu/src/graphics/sink.rs        |  106 +-
+ crates/reims-vgpu/src/lib.rs                  |    6 +
+ 12 files changed, 1917 insertions(+), 57 deletions(-)
+ create mode 100644 crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 75b04f8b8dee3c1faf8f77c0728f58ade5cf79f2..41042130d22b2c14a740d6e884c66cbd0c62f884 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -1079,6 +1079,32 @@ void rvg_android_set_native_window(void *a_native_window);
+  * alive while the display uses it. False means the display did not take the window. */
+ bool rvg_android_replace_native_window(void *a_native_window);
+ 
++/* Direct Android AHardwareBuffer + SYNC_FD presentation sink, bypassing AImageReader
++ * and VK_KHR_swapchain when the Vulkan driver supports AHB external memory and SYNC_FD
++ * semaphores. Falls back automatically to rvg_android_set_native_window otherwise. */
++typedef void (*RvgAndroidAhbReleaseFn)(void *ctx, int32_t release_fence, bool abandoned);
++typedef void (*RvgAndroidAhbPresentFn)(void *ctx,
++                                       const void *ring_token,
++                                       void *ahb,
++                                       int32_t acquire_fence,
++                                       int64_t queued_ns,
++                                       RvgAndroidAhbReleaseFn release_cb,
++                                       void *release_ctx);
++typedef void (*RvgAndroidAhbRetireRingFn)(void *ctx, const void *ring_token);
++
++typedef struct RvgAndroidAhbSink {
++    uint32_t struct_size;
++    void *ctx;
++    uint32_t width;
++    uint32_t height;
++    uint64_t usage;
++    uint32_t max_images;
++    RvgAndroidAhbPresentFn present;
++    RvgAndroidAhbRetireRingFn retire_ring;
++} RvgAndroidAhbSink;
++
++void rvg_android_set_ahb_sink(const RvgAndroidAhbSink *sink);
++
+ // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+ // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+ // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
+diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
+index 8ad0cfa30ccaeb165feb141031e3e3fac1d964ef..944db9b48ab2dacb21bd641a32f906f8438456ed 100644
+--- a/crates/reims-vgpu-c/src/window.rs
++++ b/crates/reims-vgpu-c/src/window.rs
+@@ -421,5 +421,93 @@ pub unsafe extern "C" fn rvg_android_replace_native_window(a_native_window: *mut
+     })
+ }
+ 
++/// Callback invoked by the host when a presented Android `AHardwareBuffer` has been released
++/// (or dropped/disconnected), transferring `release_fence` (`SYNC_FD` or `-1`). When
++/// `abandoned` is true (e.g. socket disconnect while frames are still outstanding on the
++/// compositor), the slot must be quarantined rather than returned to the free ring.
++pub type RvgAndroidAhbReleaseFn =
++    Option<unsafe extern "C" fn(ctx: *mut c_void, release_fence: i32, abandoned: bool)>;
++
++/// Callback invoked by the library to hand a rendered `AHardwareBuffer` and its `acquire_fence`
++/// (`SYNC_FD` or `-1`) directly to the host display link.
++pub type RvgAndroidAhbPresentFn = Option<
++    unsafe extern "C" fn(
++        ctx: *mut c_void,
++        ring_token: *const c_void,
++        ahb: *mut c_void,
++        acquire_fence: i32,
++        queued_ns: i64,
++        release_cb: unsafe extern "C" fn(*mut c_void, i32, bool),
++        release_ctx: *mut c_void,
++    ),
++>;
++
++/// Optional callback invoked when a direct AHB ring is destroyed so the host can release any
++/// per-ring state (such as Android 11 fallback buffer IDs).
++pub type RvgAndroidAhbRetireRingFn =
++    Option<unsafe extern "C" fn(ctx: *mut c_void, ring_token: *const c_void)>;
++
++/// Host callback table for direct Android `AHardwareBuffer` + `SYNC_FD` presentation
++/// (`rvg_android_set_ahb_sink`).
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct RvgAndroidAhbSink {
++    /// `sizeof(RvgAndroidAhbSink)` as the host was compiled.
++    pub struct_size: u32,
++    /// Opaque context pointer passed to `present` and `retire_ring`.
++    pub ctx: *mut c_void,
++    /// Display width in pixels.
++    pub width: u32,
++    /// Display height in pixels.
++    pub height: u32,
++    /// `AHardwareBuffer` usage flags (`AHARDWAREBUFFER_USAGE_*`).
++    pub usage: u64,
++    /// Number of buffers in the ring (clamped to `[4, 16]`).
++    pub max_images: u32,
++    /// Present callback; NULL disables the direct AHB sink.
++    pub present: RvgAndroidAhbPresentFn,
++    /// Ring teardown callback; optional (NULL skips teardown notification).
++    pub retire_ring: RvgAndroidAhbRetireRingFn,
++}
++
++/// Registers (or clears, if NULL or `present == NULL`) the direct Android `AHardwareBuffer`
++/// presentation sink for the next display window. On non-Android hosts it does nothing.
++///
++/// # Safety
++/// `sink` is NULL or points to a valid `RvgAndroidAhbSink` whose `ctx`, `present`, and
++/// `retire_ring` remain live for the lifetime of the graphics device.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_android_set_ahb_sink(sink: *const RvgAndroidAhbSink) {
++    ffi::export(|| {
++        #[cfg(target_os = "android")]
++        {
++            if sink.is_null() {
++                reims_vgpu::set_android_ahb_sink(None);
++                return;
++            }
++            // SAFETY: caller guarantees `sink` is a valid `RvgAndroidAhbSink`.
++            let s = unsafe { *sink };
++            if (s.struct_size as usize) < size_of::<RvgAndroidAhbSink>() {
++                reims_vgpu::set_android_ahb_sink(None);
++                return;
++            }
++            let converted = s.present.map(|present| reims_vgpu::AndroidAhbSink {
++                ctx: s.ctx,
++                width: s.width,
++                height: s.height,
++                usage: s.usage,
++                max_images: s.max_images,
++                present,
++                retire_ring: s.retire_ring,
++            });
++            reims_vgpu::set_android_ahb_sink(converted);
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            let _ = sink;
++        }
++    })
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+index 3cd2121172fb32cbb9e4db739ba8856680c5df40..6302dd74de47db1556ac6ce37f2dc7ed5040bf55 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+@@ -40,6 +40,8 @@
+ //! KosmicKrisp (`os/macos/rt_driver.rs`).
+ 
+ mod again;
++#[cfg(target_os = "android")]
++pub mod ahb_swapchain;
+ pub mod answers;
+ pub mod argument;
+ pub mod blit;
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb121c5dc09
+--- /dev/null
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
+@@ -0,0 +1,1445 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++
++//! Direct Android `AHardwareBuffer` + `SYNC_FD` presenter (`RtAhbSwapchain`): bypasses
++//! `AImageReader`, `VK_KHR_swapchain`, and `BufferQueueProducer::queueBuffer()`'s blocking
++//! `"Throttling EGL Production"` wait on the previous frame's GPU fence.
++//!
++//! Each slot in the ring owns an `AHardwareBuffer` imported into a Vulkan `VkImage` via
++//! `VK_ANDROID_external_memory_android_hardware_buffer`, wrapped as an external-memory
++//! `rt::Texture` drawable (`Device::new_external_drawable_texture`). When a frame is presented:
++//!
++//! 1. The draw command buffer runs `present_drawable` (transitioning `home -> GENERAL`
++//!    and signaling `ready_sem`).
++//! 2. Once scheduled, a pre-recorded single-barrier command buffer runs on `with_present_queue`
++//!    to release ownership from `family` to `VK_QUEUE_FAMILY_FOREIGN_EXT` (`GENERAL -> GENERAL`),
++//!    signaling `export_sem` (`VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT`) and
++//!    `release_done_fence`.
++//! 3. `vkGetSemaphoreFdKHR` exports the kernel `sync_fd` without blocking on the GPU and hands
++//!    `(ring_token, ahb, acquire_fence_fd)` directly to the host's `AndroidAhbSink` (`DisplayOut`).
++//! 4. When the app/SurfaceFlinger releases the buffer, the sink invokes
++//!    `release_cb(release_fence, abandoned)`. Normal releases return the slot to the free queue;
++//!    disconnects with frames still outstanding pass `abandoned = true`, quarantining those slots
++//!    and retiring the ring so the presenter rebuilds with fresh buffers. On reuse, any unsignaled
++//!    `release_fence` is imported into `release_wait_sem` (`SYNC_FD` temporary import) and waited
++//!    on at `ALL_COMMANDS` before the pre-recorded `FOREIGN_EXT -> family` (`GENERAL -> GENERAL`)
++//!    acquire barrier, and `CommandBuffer::acquire_drawable` is recorded at the start of the
++//!    draw+present command buffer itself so `GENERAL -> home`, rendering, and `present_drawable`
++//!    submit and withdraw atomically on recoverable OOM.
++
++use std::collections::VecDeque;
++use std::ffi::c_void;
++use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
++use std::ptr;
++use std::sync::Arc;
++use std::time::{Duration, Instant};
++
++use ash::{android, khr, vk};
++use metal2vulkan_runtime as rt;
++
++use crate::core::long_waits;
++use crate::core::platform::Handle as _;
++use crate::core::sync::{Condvar, Mutex};
++use crate::core::trace;
++use crate::swapchain::{Acquired, Early, Frame, Present, Refused, USAGE, refused};
++
++use super::RtObj;
++use super::command::RtCommandBuffer;
++use super::device::RtDevice;
++use super::texture::{self, RtTexture};
++use super::unbuilt::{class, classed, rt_refused};
++use super::window_times;
++
++const TARGET: &str = "reims_vgpu_vulkan::rt_ahb";
++const NEXT_DRAWABLE: &str = "nextDrawable";
++const PRESENT_DRAWABLE: &str = "presentDrawable:";
++
++/// Maximum time `acquire_deferred` waits for a released slot before answering `Acquired::Retry`.
++const ACQUIRE_WAIT: Duration = Duration::from_millis(33);
++
++/// Maximum time the fallback `poll()` waits for an unsignaled release fence when
++/// `vkImportSemaphoreFdKHR` fails before returning the slot with its fence intact and answering
++/// `Acquired::Retry`.
++const RELEASE_POLL_WAIT: Duration = Duration::from_millis(50);
++
++/// `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM`.
++const AHB_FORMAT_R8G8B8A8_UNORM: u32 = 1;
++/// `AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER` (`AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT`).
++const AHB_USAGE_GPU_FRAMEBUFFER: u64 = 1 << 9;
++
++/// Callback invoked by the host when a presented `AHardwareBuffer` has been released by the
++/// consumer (or dropped/disconnected). Ownership of `release_fence` (or `-1`) transfers here.
++/// When `abandoned` is true, the consumer may still be reading the buffer (e.g. socket disconnect),
++/// so the slot is quarantined and the ring is retired instead of reusing it.
++pub type AhbReleaseFn = unsafe extern "C" fn(ctx: *mut c_void, release_fence: i32, abandoned: bool);
++
++/// Callback invoked by `RtAhbSwapchain` to deliver a rendered `AHardwareBuffer` and its
++/// `acquire_fence` `SYNC_FD` (or `-1`) directly to the host display link.
++pub type AhbPresentFn = unsafe extern "C" fn(
++    ctx: *mut c_void,
++    ring_token: *const c_void,
++    ahb: *mut c_void,
++    acquire_fence: i32,
++    queued_ns: i64,
++    release_cb: AhbReleaseFn,
++    release_ctx: *mut c_void,
++);
++
++/// Optional callback invoked when a direct AHB ring is destroyed so the host can release any
++/// per-ring fallback buffer IDs and retained `AHardwareBuffer` references.
++pub type AhbRetireRingFn = unsafe extern "C" fn(ctx: *mut c_void, ring_token: *const c_void);
++
++/// Host callback table for direct Android `AHardwareBuffer` presentation.
++#[derive(Clone, Copy, Debug)]
++pub struct AndroidAhbSink {
++    /// Opaque context pointer passed back to `present` and `retire_ring`.
++    pub ctx: *mut c_void,
++    /// Display width in pixels.
++    pub width: u32,
++    /// Display height in pixels.
++    pub height: u32,
++    /// `AHardwareBuffer` usage flags.
++    pub usage: u64,
++    /// Number of buffers in the ring.
++    pub max_images: u32,
++    /// Present callback invoked once per rendered frame.
++    pub present: AhbPresentFn,
++    /// Optional teardown callback invoked when a ring is dropped.
++    pub retire_ring: Option<AhbRetireRingFn>,
++}
++
++// SAFETY: the host callback table is thread-safe (`DisplayOut` synchronizes internally).
++unsafe impl Send for AndroidAhbSink {}
++// SAFETY: as above.
++unsafe impl Sync for AndroidAhbSink {}
++
++#[repr(C)]
++struct AHardwareBufferDesc {
++    width: u32,
++    height: u32,
++    layers: u32,
++    format: u32,
++    usage: u64,
++    stride: u32,
++    rfu0: u32,
++    rfu1: u64,
++}
++
++#[link(name = "android")]
++unsafe extern "C" {
++    fn AHardwareBuffer_allocate(desc: *const AHardwareBufferDesc, out: *mut *mut c_void) -> i32;
++    fn AHardwareBuffer_release(buffer: *mut c_void);
++}
++
++struct RingState {
++    free: VecDeque<(usize, Option<OwnedFd>)>,
++    /// Ring has been retired (e.g. display disconnect with frames outstanding or terminal
++    /// semaphore/fence error) and must be torn down and recreated with fresh buffers.
++    retired: bool,
++    closed: bool,
++}
++
++struct RingSync {
++    state: Mutex<RingState>,
++    wake: Condvar,
++}
++
++struct ReleaseCtx {
++    ring: Arc<RingSync>,
++    index: usize,
++}
++
++unsafe extern "C" fn release_trampoline(ctx: *mut c_void, release_fence: i32, abandoned: bool) {
++    // SAFETY: `ctx` was produced by `Box::into_raw(Box::new(ReleaseCtx { .. }))` once per present.
++    let boxed = unsafe { Box::from_raw(ctx.cast::<ReleaseCtx>()) };
++    let fence = if release_fence >= 0 {
++        // SAFETY: `release_fence` is a valid fd transferred from the host.
++        Some(unsafe { OwnedFd::from_raw_fd(release_fence) })
++    } else {
++        None
++    };
++    let mut state = boxed.ring.state.lock();
++    if state.closed {
++        // Ring is tearing down; dropping `fence` closes the fd.
++        return;
++    }
++    if abandoned {
++        // Consumer may still be scanning out this buffer: quarantine it permanently and retire
++        // the ring so the presenter rebuilds with fresh buffers.
++        state.retired = true;
++        state.free.clear();
++        boxed.ring.wake.notify_all();
++        return;
++    }
++    if state.retired {
++        return;
++    }
++    state.free.push_back((boxed.index, fence));
++    boxed.ring.wake.notify_one();
++}
++
++fn mono_ns() -> i64 {
++    let mut ts = libc::timespec {
++        tv_sec: 0,
++        tv_nsec: 0,
++    };
++    // SAFETY: valid pointer to `timespec`.
++    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
++    (ts.tv_sec as i64)
++        .saturating_mul(1_000_000_000)
++        .saturating_add(ts.tv_nsec as i64)
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum PollResult {
++    Signaled,
++    TimedOut,
++    Error,
++}
++
++/// Non-blocking check whether a sync_fd has already signaled cleanly.
++fn fd_signaled(fd: RawFd) -> bool {
++    let mut pfd = libc::pollfd {
++        fd,
++        events: libc::POLLIN,
++        revents: 0,
++    };
++    // SAFETY: valid single pollfd.
++    let r = unsafe { libc::poll(&mut pfd, 1, 0) };
++    r > 0
++        && (pfd.revents & libc::POLLIN) != 0
++        && (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) == 0
++}
++
++/// Waits for `fd` to signal within `timeout` using a monotonic deadline, retrying `EINTR`.
++fn poll_fd_signaled(fd: RawFd, timeout: Duration) -> PollResult {
++    if fd < 0 {
++        return PollResult::Error;
++    }
++    let deadline = Instant::now() + timeout;
++    loop {
++        let now = Instant::now();
++        let rem_ms = if now >= deadline {
++            0
++        } else {
++            let ms = deadline.saturating_duration_since(now).as_millis();
++            ms.clamp(1, i32::MAX as u128) as libc::c_int
++        };
++        let mut pfd = libc::pollfd {
++            fd,
++            events: libc::POLLIN,
++            revents: 0,
++        };
++        // SAFETY: valid single pollfd.
++        let r = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
++        if r < 0 {
++            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
++                if Instant::now() >= deadline {
++                    return PollResult::TimedOut;
++                }
++                continue;
++            }
++            return PollResult::Error;
++        }
++        if r == 0 {
++            return PollResult::TimedOut;
++        }
++        if (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
++            return PollResult::Error;
++        }
++        if (pfd.revents & libc::POLLIN) != 0 {
++            return PollResult::Signaled;
++        }
++        if Instant::now() >= deadline {
++            return PollResult::TimedOut;
++        }
++    }
++}
++
++struct Slot {
++    ahb: *mut c_void,
++    image: vk::Image,
++    memory: vk::DeviceMemory,
++    texture: RtObj<RtTexture>,
++    ready_sem: vk::Semaphore,
++    export_sem: vk::Semaphore,
++    release_wait_sem: vk::Semaphore,
++    acquired_sem: vk::Semaphore,
++    acquire_cb: vk::CommandBuffer,
++    release_cb: vk::CommandBuffer,
++    release_done_fence: vk::Fence,
++    last_cb: Option<rt::CommandBuffer>,
++    /// Binary semaphore signaled by `acquire_cb` and waiting to be consumed by
++    /// `CommandBuffer::acquire_drawable` at the start of the draw+present command buffer.
++    pending_acquire_sem: Option<vk::Semaphore>,
++    in_foreign: bool,
++    submitted_release: bool,
++    acquired: bool,
++}
++
++// SAFETY: `Slot` is owned exclusively by `RtAhbSwapchain` on the window's render thread;
++// `ahb` is an Android `AHardwareBuffer*` whose refcount is thread-safe.
++unsafe impl Send for Slot {}
++
++/// Direct Android `AHardwareBuffer` + `SYNC_FD` presenter.
++pub struct RtAhbSwapchain {
++    device: RtObj<RtDevice>,
++    vk: ash::Device,
++    sem_fd_api: khr::external_semaphore_fd::Device,
++    pool: vk::CommandPool,
++    sink: AndroidAhbSink,
++    slots: Vec<Slot>,
++    ring: Arc<RingSync>,
++    pending: Option<(usize, Option<OwnedFd>)>,
++    held: Option<usize>,
++    settling: Option<rt::CommandQueue>,
++}
++
++impl RtAhbSwapchain {
++    /// Creates a direct AHB presenter ring over `device` for `sink`, or returns `Err(Refused)` so
++    /// the caller can seamlessly fall back to `RtSwapchain`.
++    pub fn new(device: &RtObj<RtDevice>, sink: AndroidAhbSink) -> Result<Self, Refused> {
++        if sink.width == 0 || sink.height == 0 {
++            return Err(Refused("AHB sink has zero dimensions".into()));
++        }
++        let rt_dev = device.rt();
++        let has_ext =
++            |wanted: &std::ffi::CStr| rt_dev.extensions().iter().any(|e| e.as_c_str() == wanted);
++        if !has_ext(android::external_memory_android_hardware_buffer::NAME) {
++            return Err(Refused(
++                "VK_ANDROID_external_memory_android_hardware_buffer not enabled".into(),
++            ));
++        }
++        if !has_ext(ash::ext::queue_family_foreign::NAME) {
++            return Err(Refused("VK_EXT_queue_family_foreign not enabled".into()));
++        }
++        if !has_ext(khr::external_semaphore_fd::NAME) {
++            return Err(Refused("VK_KHR_external_semaphore_fd not enabled".into()));
++        }
++
++        let raw = rt_dev.raw();
++        let instance = raw.instance;
++        let physical = raw.physical_device;
++        let vk_dev = raw.device.clone();
++        let family = raw.queue_family_index;
++
++        // Verify SYNC_FD binary semaphore export + import support.
++        let ext_sem_info = vk::PhysicalDeviceExternalSemaphoreInfo::default()
++            .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
++        let mut ext_sem_props = vk::ExternalSemaphoreProperties::default();
++        // SAFETY: live instance and physical device.
++        unsafe {
++            instance.get_physical_device_external_semaphore_properties(
++                physical,
++                &ext_sem_info,
++                &mut ext_sem_props,
++            );
++        }
++        let needed_sem = vk::ExternalSemaphoreFeatureFlags::EXPORTABLE
++            | vk::ExternalSemaphoreFeatureFlags::IMPORTABLE;
++        if !ext_sem_props
++            .external_semaphore_features
++            .contains(needed_sem)
++        {
++            return Err(Refused(
++                "driver lacks SYNC_FD semaphore export/import support".into(),
++            ));
++        }
++
++        let ahb_api =
++            android::external_memory_android_hardware_buffer::Device::new(instance, &vk_dev);
++        let sem_fd_api = khr::external_semaphore_fd::Device::new(instance, &vk_dev);
++
++        // Compute supported VkImageUsageFlags for R8G8B8A8_UNORM optimal tiling.
++        // SAFETY: live instance and physical device.
++        let fmt_props = unsafe {
++            instance.get_physical_device_format_properties(physical, vk::Format::R8G8B8A8_UNORM)
++        };
++        let optimal = fmt_props.optimal_tiling_features;
++        if !optimal.contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT) {
++            return Err(Refused(
++                "R8G8B8A8_UNORM lacks COLOR_ATTACHMENT optimal tiling".into(),
++            ));
++        }
++        let mut img_usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
++        if optimal.contains(vk::FormatFeatureFlags::TRANSFER_SRC) {
++            img_usage |= vk::ImageUsageFlags::TRANSFER_SRC;
++        }
++        if optimal.contains(vk::FormatFeatureFlags::TRANSFER_DST) {
++            img_usage |= vk::ImageUsageFlags::TRANSFER_DST;
++        }
++        if optimal.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE) {
++            img_usage |= vk::ImageUsageFlags::SAMPLED;
++        }
++        img_usage &= USAGE;
++
++        // SAFETY: live instance and physical device.
++        let mem_props = unsafe { instance.get_physical_device_memory_properties(physical) };
++
++        let pool_info = vk::CommandPoolCreateInfo::default().queue_family_index(family);
++        // SAFETY: live device and valid queue family.
++        let pool = unsafe { vk_dev.create_command_pool(&pool_info, None) }
++            .map_err(|e| refused("vkCreateCommandPool", e))?;
++
++        let count = sink.max_images.clamp(4, 16) as usize;
++        let mut slots = Vec::with_capacity(count);
++
++        let result: Result<(), Refused> = (|| {
++            let descriptor =
++                texture::drawable_descriptor(sink.width, sink.height, vk::Format::R8G8B8A8_UNORM);
++            let reached = texture::reaches(descriptor.usage, descriptor.pixel_format);
++
++            let cb_alloc = vk::CommandBufferAllocateInfo::default()
++                .command_pool(pool)
++                .level(vk::CommandBufferLevel::PRIMARY)
++                .command_buffer_count((count * 2) as u32);
++            // SAFETY: live device and pool.
++            let cbs = unsafe { vk_dev.allocate_command_buffers(&cb_alloc) }
++                .map_err(|e| refused("vkAllocateCommandBuffers", e))?;
++
++            let ahb_desc = AHardwareBufferDesc {
++                width: sink.width,
++                height: sink.height,
++                layers: 1,
++                format: AHB_FORMAT_R8G8B8A8_UNORM,
++                usage: sink.usage | AHB_USAGE_GPU_FRAMEBUFFER,
++                stride: 0,
++                rfu0: 0,
++                rfu1: 0,
++            };
++
++            for i in 0..count {
++                let mut ahb: *mut c_void = ptr::null_mut();
++                // SAFETY: valid descriptor and out pointer.
++                let alloc_rc = unsafe { AHardwareBuffer_allocate(&ahb_desc, &mut ahb) };
++                if alloc_rc != 0 || ahb.is_null() {
++                    return Err(Refused(format!(
++                        "AHardwareBuffer_allocate failed ({alloc_rc})"
++                    )));
++                }
++
++                let mut ahb_fmt = vk::AndroidHardwareBufferFormatPropertiesANDROID::default();
++                let (alloc_size, memory_type_bits) = {
++                    let mut ahb_props = vk::AndroidHardwareBufferPropertiesANDROID::default()
++                        .push_next(&mut ahb_fmt);
++                    // SAFETY: valid device and live AHardwareBuffer.
++                    if let Err(e) = unsafe {
++                        ahb_api.get_android_hardware_buffer_properties(
++                            ahb.cast::<vk::AHardwareBuffer>(),
++                            &mut ahb_props,
++                        )
++                    } {
++                        unsafe { AHardwareBuffer_release(ahb) };
++                        return Err(refused("vkGetAndroidHardwareBufferPropertiesANDROID", e));
++                    }
++                    (ahb_props.allocation_size, ahb_props.memory_type_bits)
++                };
++                if ahb_fmt.format != vk::Format::R8G8B8A8_UNORM {
++                    unsafe { AHardwareBuffer_release(ahb) };
++                    return Err(Refused(format!(
++                        "AHB format mismatch: expected R8G8B8A8_UNORM, got {}",
++                        ahb_fmt.format.as_raw()
++                    )));
++                }
++
++                let Some(mem_type) = choose_memory_type(&mem_props, memory_type_bits) else {
++                    unsafe { AHardwareBuffer_release(ahb) };
++                    return Err(Refused(
++                        "no compatible memory type for AHardwareBuffer".into(),
++                    ));
++                };
++
++                let mut ext_img = vk::ExternalMemoryImageCreateInfo::default().handle_types(
++                    vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID,
++                );
++                let img_info = vk::ImageCreateInfo::default()
++                    .push_next(&mut ext_img)
++                    .image_type(vk::ImageType::TYPE_2D)
++                    .format(vk::Format::R8G8B8A8_UNORM)
++                    .extent(vk::Extent3D {
++                        width: sink.width,
++                        height: sink.height,
++                        depth: 1,
++                    })
++                    .mip_levels(1)
++                    .array_layers(1)
++                    .samples(vk::SampleCountFlags::TYPE_1)
++                    .tiling(vk::ImageTiling::OPTIMAL)
++                    .usage(img_usage)
++                    .sharing_mode(vk::SharingMode::EXCLUSIVE)
++                    .initial_layout(vk::ImageLayout::UNDEFINED);
++                // SAFETY: valid image create info on live device.
++                let image = match unsafe { vk_dev.create_image(&img_info, None) } {
++                    Ok(img) => img,
++                    Err(e) => {
++                        unsafe { AHardwareBuffer_release(ahb) };
++                        return Err(refused("vkCreateImage(AHB)", e));
++                    }
++                };
++
++                let mut import_info = vk::ImportAndroidHardwareBufferInfoANDROID::default()
++                    .buffer(ahb.cast::<vk::AHardwareBuffer>());
++                let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
++                let alloc_info = vk::MemoryAllocateInfo::default()
++                    .push_next(&mut import_info)
++                    .push_next(&mut dedicated)
++                    .allocation_size(alloc_size)
++                    .memory_type_index(mem_type);
++                // SAFETY: live device, image, and AHardwareBuffer.
++                let memory = match unsafe { vk_dev.allocate_memory(&alloc_info, None) } {
++                    Ok(mem) => mem,
++                    Err(e) => {
++                        unsafe {
++                            vk_dev.destroy_image(image, None);
++                            AHardwareBuffer_release(ahb);
++                        }
++                        return Err(refused("vkAllocateMemory(AHB)", e));
++                    }
++                };
++
++                // SAFETY: dedicated allocation matches image.
++                if let Err(e) = unsafe { vk_dev.bind_image_memory(image, memory, 0) } {
++                    unsafe {
++                        vk_dev.destroy_image(image, None);
++                        vk_dev.free_memory(memory, None);
++                        AHardwareBuffer_release(ahb);
++                    }
++                    return Err(refused("vkBindImageMemory(AHB)", e));
++                }
++
++                let Some((tex_index, own)) = device.index_for(NEXT_DRAWABLE, reached, 0) else {
++                    unsafe {
++                        vk_dev.destroy_image(image, None);
++                        vk_dev.free_memory(memory, None);
++                        AHardwareBuffer_release(ahb);
++                    }
++                    return Err(Refused("no texture index for AHB drawable".into()));
++                };
++                // SAFETY: image is bound on rt's device with matching format, extent, and usage.
++                let made = unsafe {
++                    rt_dev.new_external_drawable_texture(
++                        &descriptor,
++                        tex_index,
++                        image,
++                        vk::Format::R8G8B8A8_UNORM,
++                        img_usage,
++                    )
++                };
++                let texture = match made {
++                    Ok(made) => texture::drawable(device, made, own),
++                    Err(e) => {
++                        if let Some(own) = own {
++                            device.indices().give_back(own);
++                        }
++                        rt_refused(NEXT_DRAWABLE, &e);
++                        unsafe {
++                            vk_dev.destroy_image(image, None);
++                            vk_dev.free_memory(memory, None);
++                            AHardwareBuffer_release(ahb);
++                        }
++                        return Err(Refused(format!("new_drawable_texture: {}", classed(&e))));
++                    }
++                };
++
++                let plain_sem = vk::SemaphoreCreateInfo::default();
++                let mut export_sem_ext = vk::ExportSemaphoreCreateInfo::default()
++                    .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
++                let export_sem_info =
++                    vk::SemaphoreCreateInfo::default().push_next(&mut export_sem_ext);
++
++                let ready_sem = unsafe { vk_dev.create_semaphore(&plain_sem, None) };
++                let export_sem = unsafe { vk_dev.create_semaphore(&export_sem_info, None) };
++                let release_wait_sem = unsafe { vk_dev.create_semaphore(&plain_sem, None) };
++                let acquired_sem = unsafe { vk_dev.create_semaphore(&plain_sem, None) };
++                let release_done_fence =
++                    unsafe { vk_dev.create_fence(&vk::FenceCreateInfo::default(), None) };
++
++                let (ready_sem, export_sem, release_wait_sem, acquired_sem, release_done_fence) =
++                    match (
++                        ready_sem,
++                        export_sem,
++                        release_wait_sem,
++                        acquired_sem,
++                        release_done_fence,
++                    ) {
++                        (Ok(a), Ok(b), Ok(c), Ok(d), Ok(f)) => (a, b, c, d, f),
++                        (a, b, c, d, f) => {
++                            let err = a
++                                .err()
++                                .or(b.err())
++                                .or(c.err())
++                                .or(d.err())
++                                .or(f.err())
++                                .unwrap_or(vk::Result::ERROR_INITIALIZATION_FAILED);
++                            unsafe {
++                                if let Ok(s) = a {
++                                    vk_dev.destroy_semaphore(s, None);
++                                }
++                                if let Ok(s) = b {
++                                    vk_dev.destroy_semaphore(s, None);
++                                }
++                                if let Ok(s) = c {
++                                    vk_dev.destroy_semaphore(s, None);
++                                }
++                                if let Ok(s) = d {
++                                    vk_dev.destroy_semaphore(s, None);
++                                }
++                                if let Ok(f) = f {
++                                    vk_dev.destroy_fence(f, None);
++                                }
++                                drop(texture);
++                                vk_dev.destroy_image(image, None);
++                                vk_dev.free_memory(memory, None);
++                                AHardwareBuffer_release(ahb);
++                            }
++                            return Err(refused("vkCreateSemaphore/Fence(AHB)", err));
++                        }
++                    };
++
++                let acquire_cb = cbs[i * 2];
++                let release_cb = cbs[i * 2 + 1];
++                if let Err(e) = record_barrier_cbs(&vk_dev, family, image, acquire_cb, release_cb) {
++                    unsafe {
++                        vk_dev.destroy_semaphore(ready_sem, None);
++                        vk_dev.destroy_semaphore(export_sem, None);
++                        vk_dev.destroy_semaphore(release_wait_sem, None);
++                        vk_dev.destroy_semaphore(acquired_sem, None);
++                        vk_dev.destroy_fence(release_done_fence, None);
++                        drop(texture);
++                        vk_dev.destroy_image(image, None);
++                        vk_dev.free_memory(memory, None);
++                        AHardwareBuffer_release(ahb);
++                    }
++                    return Err(refused("record AHB barrier CBs", e));
++                }
++
++                slots.push(Slot {
++                    ahb,
++                    image,
++                    memory,
++                    texture,
++                    ready_sem,
++                    export_sem,
++                    release_wait_sem,
++                    acquired_sem,
++                    acquire_cb,
++                    release_cb,
++                    release_done_fence,
++                    last_cb: None,
++                    pending_acquire_sem: None,
++                    in_foreign: false,
++                    submitted_release: false,
++                    acquired: false,
++                });
++            }
++            Ok(())
++        })();
++
++        if let Err(e) = result {
++            for slot in slots {
++                destroy_slot(&vk_dev, slot);
++            }
++            // SAFETY: pool is unused.
++            unsafe { vk_dev.destroy_command_pool(pool, None) };
++            return Err(e);
++        }
++
++        let mut free = VecDeque::with_capacity(count);
++        for i in 0..count {
++            free.push_back((i, None));
++        }
++        let ring = Arc::new(RingSync {
++            state: Mutex::new(RingState {
++                free,
++                retired: false,
++                closed: false,
++            }),
++            wake: Condvar::new(),
++        });
++
++        log::info!(
++            target: TARGET,
++            "a window's AHB ring presents directly, {} images ({}x{}) of R8G8B8A8_UNORM",
++            count,
++            sink.width,
++            sink.height
++        );
++
++        Ok(RtAhbSwapchain {
++            device: device.clone_ref(),
++            vk: vk_dev,
++            sem_fd_api,
++            pool,
++            sink,
++            slots,
++            ring,
++            pending: None,
++            held: None,
++            settling: None,
++        })
++    }
++
++    /// Whether this ring has been retired (e.g. disconnect with outstanding buffers or a
++    /// non-recoverable semaphore/fence failure) and must be dropped and recreated.
++    pub fn is_retired(&self) -> bool {
++        self.ring.state.lock().retired
++    }
++
++    fn retire(&self) {
++        let mut state = self.ring.state.lock();
++        state.retired = true;
++        state.free.clear();
++        self.ring.wake.notify_all();
++    }
++
++    /// Acquires a free AHB ring slot, waiting up to [`ACQUIRE_WAIT`] before returning `Retry`.
++    pub fn acquire_deferred(&mut self, _size: (u64, u64)) -> Acquired<Early> {
++        if self.device.is_lost() {
++            return Acquired::Lost;
++        }
++        if self.is_retired() {
++            return Acquired::Failed;
++        }
++        if let Some(idx) = self.held {
++            return Acquired::Image(Early::at(idx as u32));
++        }
++        if let Some((idx, _)) = self.pending {
++            return Acquired::Image(Early::at(idx as u32));
++        }
++        let counted = window_times::on();
++        let began = counted.then(trace::now);
++        let deadline = Instant::now() + ACQUIRE_WAIT;
++        let mut state = self.ring.state.lock();
++        let (retired, taken) = loop {
++            if state.retired {
++                break (true, None);
++            }
++            if let Some(entry) = state.free.pop_front() {
++                break (false, Some(entry));
++            }
++            let now = Instant::now();
++            if now >= deadline {
++                break (false, None);
++            }
++            self.ring.wake.wait_for(&mut state, deadline - now);
++        };
++        drop(state);
++        if let Some(began) = began {
++            window_times::acquired(trace::now().saturating_sub(began));
++        }
++        if retired {
++            return Acquired::Failed;
++        }
++        match taken {
++            Some((idx, fence)) => {
++                self.pending = Some((idx, fence));
++                Acquired::Image(Early::at(idx as u32))
++            }
++            None => Acquired::Retry,
++        }
++    }
++
++    /// Direct AHB presentation does not block behind `BufferQueueProducer`, so never ahead-encodes.
++    pub fn behind(&self, _early: &Early, _encode_time: u64) -> bool {
++        false
++    }
++
++    /// Drawable texture of an acquired early slot.
++    pub fn early_texture(&self, early: &Early) -> Option<&RtObj<RtTexture>> {
++        self.slots.get(early.index() as usize).map(|s| &s.texture)
++    }
++
++    /// Always ready without extra acquire polling.
++    pub fn there_soon(&mut self, _early: &Early) -> bool {
++        true
++    }
++
++    /// Prepares the slot for rendering, importing any unsignaled release fence and submitting
++    /// `FOREIGN_EXT -> family` ownership acquire (`slot.acquire_cb`, signaling `slot.acquired_sem`).
++    /// The matching `CommandBuffer::acquire_drawable` is recorded in [`Self::encode_acquire`] at
++    /// the start of the draw+present command buffer so both withdraw together on recoverable OOM.
++    pub fn wait_ready(&mut self, early: Early) -> Acquired<Frame> {
++        if self.device.is_lost() {
++            return Acquired::Lost;
++        }
++        if self.is_retired() {
++            self.pending = None;
++            return Acquired::Failed;
++        }
++        let idx = early.index() as usize;
++        if self.held == Some(idx) {
++            return Acquired::Image(Frame::at(idx as u32));
++        }
++        let Some((pending_idx, release_fence)) = self.pending.take() else {
++            return Acquired::Retry;
++        };
++        debug_assert_eq!(pending_idx, idx);
++        let Some(slot) = self.slots.get_mut(idx) else {
++            return Acquired::Failed;
++        };
++
++        // Ensure previous draw_cb/release_cb for this slot completed before reusing its static
++        // command buffers and semaphores. Normally already signaled long before.
++        if slot.submitted_release {
++            let fences = [slot.release_done_fence];
++            // SAFETY: live device and fence.
++            let waited = unsafe { self.vk.wait_for_fences(&fences, true, u64::MAX) };
++            if let Err(e) = waited {
++                self.note("vkWaitForFences(AHB)", e);
++                self.retire();
++                return if self.device.is_lost() {
++                    Acquired::Lost
++                } else {
++                    Acquired::Failed
++                };
++            }
++            // SAFETY: fence is signaled and not in use.
++            if let Err(e) = unsafe { self.vk.reset_fences(&fences) } {
++                self.note("vkResetFences(AHB)", e);
++                self.retire();
++                return if self.device.is_lost() {
++                    Acquired::Lost
++                } else {
++                    Acquired::Failed
++                };
++            }
++            slot.submitted_release = false;
++            slot.last_cb = None;
++        }
++
++        if !slot.in_foreign {
++            // First acquisition: image is in UNDEFINED and owned by our family.
++            drop(release_fence);
++            // SAFETY: slot is free and never presented yet.
++            match unsafe { slot.texture.rt().drawable_acquired() } {
++                Ok(()) => {
++                    slot.pending_acquire_sem = None;
++                    slot.acquired = true;
++                    self.held = Some(idx);
++                    Acquired::Image(Frame::at(idx as u32))
++                }
++                Err(e) => {
++                    rt_refused(NEXT_DRAWABLE, &e);
++                    self.retire();
++                    if self.device.is_lost() {
++                        Acquired::Lost
++                    } else {
++                        Acquired::Failed
++                    }
++                }
++            }
++        } else {
++            // Returning from SurfaceFlinger: import any unsignaled release_fence and submit the
++            // static FOREIGN_EXT -> family acquire barrier signaling `slot.acquired_sem`.
++            let wait_sem = match release_fence {
++                Some(fd) if !fd_signaled(fd.as_raw_fd()) => {
++                    let raw_fd = fd.into_raw_fd();
++                    let import = vk::ImportSemaphoreFdInfoKHR::default()
++                        .semaphore(slot.release_wait_sem)
++                        .flags(vk::SemaphoreImportFlags::TEMPORARY)
++                        .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
++                        .fd(raw_fd);
++                    // SAFETY: `release_wait_sem` is idle; on Ok Vulkan takes ownership of `raw_fd`.
++                    match unsafe { self.sem_fd_api.import_semaphore_fd(&import) } {
++                        Ok(()) => Some(slot.release_wait_sem),
++                        Err(e) => {
++                            // Import failed: we still own `raw_fd`. Require a confirmed signal
++                            // before proceeding; preserve the fd on timeout or retire on error.
++                            let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
++                            match poll_fd_signaled(owned.as_raw_fd(), RELEASE_POLL_WAIT) {
++                                PollResult::Signaled => {
++                                    log::warn!(
++                                        target: TARGET,
++                                        "vkImportSemaphoreFdKHR failed ({e}); release fence signaled via poll"
++                                    );
++                                    None
++                                }
++                                PollResult::TimedOut => {
++                                    log::warn!(
++                                        target: TARGET,
++                                        "vkImportSemaphoreFdKHR failed ({e}); release fence still unsignaled, retrying"
++                                    );
++                                    self.return_slot(idx, Some(owned));
++                                    return Acquired::Retry;
++                                }
++                                PollResult::Error => {
++                                    log::warn!(
++                                        target: TARGET,
++                                        "vkImportSemaphoreFdKHR failed ({e}); poll error on release fence, retiring ring"
++                                    );
++                                    self.retire();
++                                    return Acquired::Failed;
++                                }
++                            }
++                        }
++                    }
++                }
++                Some(fd) => {
++                    drop(fd);
++                    None
++                }
++                None => None,
++            };
++
++            let wait_info = wait_sem.map(|sem| {
++                vk::SemaphoreSubmitInfo::default()
++                    .semaphore(sem)
++                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++            });
++            let wait_slice = wait_info.as_slice();
++            let cmd_info = [vk::CommandBufferSubmitInfo::default().command_buffer(slot.acquire_cb)];
++            let sig_info = [vk::SemaphoreSubmitInfo::default()
++                .semaphore(slot.acquired_sem)
++                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
++            let submit_info = [vk::SubmitInfo2::default()
++                .wait_semaphore_infos(wait_slice)
++                .command_buffer_infos(&cmd_info)
++                .signal_semaphore_infos(&sig_info)];
++
++            let vk_dev = &self.vk;
++            let submitted = self.device.rt().with_present_queue(|queue| {
++                // SAFETY: `acquire_cb`, `release_wait_sem`, and `acquired_sem` are idle; `queue`
++                // is held exclusively by `with_present_queue`.
++                unsafe { vk_dev.queue_submit2(queue, &submit_info, vk::Fence::null()) }
++            });
++            if let Err(e) = submitted {
++                self.note("vkQueueSubmit2(AHB acquire)", e);
++                self.retire();
++                return if self.device.is_lost() {
++                    Acquired::Lost
++                } else {
++                    Acquired::Failed
++                };
++            }
++
++            // Defer `acquire_drawable(texture, acquired_sem)` to the draw+present command buffer
++            // so a recoverable OOM withdrawal drops both acquisition and rendering together.
++            slot.pending_acquire_sem = Some(slot.acquired_sem);
++            slot.acquired = false;
++            self.held = Some(idx);
++            Acquired::Image(Frame::at(idx as u32))
++        }
++    }
++
++    /// Drawable texture for `frame`.
++    pub fn texture(&self, frame: Frame) -> Option<&RtObj<RtTexture>> {
++        self.slots.get(frame.index() as usize).map(|s| &s.texture)
++    }
++
++    /// Records `CommandBuffer::acquire_drawable` at the start of the draw+present command buffer
++    /// when `frame` returned from `FOREIGN_EXT` and still owes its GPU binary-semaphore acquire.
++    /// Dropping `command_buffer` uncommitted rolls back the runtime drawable turn so a later draw
++    /// attempt can re-record against the same `pending_acquire_sem`.
++    pub fn encode_acquire(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
++        let Some(slot) = self.slots.get(frame.index() as usize) else {
++            return false;
++        };
++        let Some(wait_sem) = slot.pending_acquire_sem else {
++            return true;
++        };
++        // SAFETY: `wait_sem` has a pending signal from `slot.acquire_cb`, and `command_buffer`
++        // has no open encoder yet so `GENERAL -> home` runs before any rendering into `texture`.
++        match unsafe {
++            command_buffer
++                .rt()
++                .acquire_drawable(slot.texture.rt(), wait_sem)
++        } {
++            Ok(()) => true,
++            Err(e) => {
++                rt_refused(NEXT_DRAWABLE, &e);
++                self.retire();
++                false
++            }
++        }
++    }
++
++    /// Registers `present_drawable` on `command_buffer` to transition and signal `ready_sem`.
++    pub fn encode_ready(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
++        let Some(slot) = self.slots.get(frame.index() as usize) else {
++            return false;
++        };
++        // SAFETY: `slot.ready_sem` is idle; `slot.texture` is acquired.
++        match unsafe {
++            command_buffer
++                .rt()
++                .present_drawable(slot.texture.rt(), slot.ready_sem)
++        } {
++            Ok(()) => true,
++            Err(e) => {
++                rt_refused(PRESENT_DRAWABLE, &e);
++                false
++            }
++        }
++    }
++
++    /// Waits for `command_buffer` to be scheduled, releases the AHB image to `FOREIGN_EXT`,
++    /// exports its `SYNC_FD` acquire fence, and hands the frame directly to the host sink.
++    pub fn present(&mut self, frame: Frame, command_buffer: &RtCommandBuffer) -> Present {
++        let raw = command_buffer.rt().clone();
++        if matches!(
++            raw.status(),
++            rt::CommandBufferStatus::NotEnqueued | rt::CommandBufferStatus::Enqueued
++        ) {
++            return Present::Nothing;
++        }
++        self.held = None;
++        let idx = frame.index() as usize;
++        let Some(slot) = self.slots.get_mut(idx) else {
++            return Present::Nothing;
++        };
++        slot.last_cb = Some(raw.clone());
++        slot.pending_acquire_sem = None;
++        slot.acquired = false;
++
++        let began = long_waits::begin();
++        let scheduled = raw.wait_until_scheduled();
++        began.end("window-scheduled");
++        if scheduled.is_err() || raw.status() == rt::CommandBufferStatus::Error {
++            let kind = match &scheduled {
++                Ok(()) => "a status of Error".to_owned(),
++                Err(e) => class(e),
++            };
++            return self.on_unscheduled_present(&kind);
++        }
++        if self.device.is_lost() {
++            return Present::Nothing;
++        }
++
++        let wait_info = [vk::SemaphoreSubmitInfo::default()
++            .semaphore(slot.ready_sem)
++            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
++        let cmd_info = [vk::CommandBufferSubmitInfo::default().command_buffer(slot.release_cb)];
++        let sig_info = [vk::SemaphoreSubmitInfo::default()
++            .semaphore(slot.export_sem)
++            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
++        let submit_info = [vk::SubmitInfo2::default()
++            .wait_semaphore_infos(&wait_info)
++            .command_buffer_infos(&cmd_info)
++            .signal_semaphore_infos(&sig_info)];
++
++        let counted = window_times::on();
++        let locking = counted.then(trace::now);
++        let mut called = 0u64;
++        let mut call_returned = 0u64;
++        let vk_dev = &self.vk;
++        let fence = slot.release_done_fence;
++        let submitted = self.device.rt().with_present_queue(|queue| {
++            if counted {
++                called = trace::now();
++            }
++            // SAFETY: `slot.ready_sem` has a pending signal from the scheduled draw CB;
++            // `slot.release_cb`, `slot.export_sem`, and `fence` are idle.
++            let r = unsafe { vk_dev.queue_submit2(queue, &submit_info, fence) };
++            if counted {
++                call_returned = trace::now();
++            }
++            r
++        });
++        if let Err(e) = submitted {
++            self.note("vkQueueSubmit2(AHB release)", e);
++            // `slot.ready_sem` still has a pending signal from the scheduled draw CB; retire the
++            // ring instead of recycling a binary semaphore in an indeterminate state.
++            self.retire();
++            return if self.device.is_lost() {
++                Present::Nothing
++            } else {
++                Present::Unshown
++            };
++        }
++
++        slot.in_foreign = true;
++        slot.submitted_release = true;
++
++        let fd_info = vk::SemaphoreGetFdInfoKHR::default()
++            .semaphore(slot.export_sem)
++            .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
++        // SAFETY: `slot.export_sem` has a pending signal from `release_cb`.
++        let acquire_fence = match unsafe { self.sem_fd_api.get_semaphore_fd(&fd_info) } {
++            Ok(fd) => fd,
++            Err(e) => {
++                self.note("vkGetSemaphoreFdKHR(AHB)", e);
++                // `slot.export_sem` still has a pending signal that `release_done_fence` does not
++                // reset; retire the ring so the presenter rebuilds with fresh semaphores.
++                self.retire();
++                return if self.device.is_lost() {
++                    Present::Nothing
++                } else {
++                    Present::Unshown
++                };
++            }
++        };
++
++        let queued_ns = mono_ns();
++        let ahb = slot.ahb;
++        let ring_token = Arc::as_ptr(&self.ring).cast::<c_void>();
++        let release_ctx = Box::into_raw(Box::new(ReleaseCtx {
++            ring: Arc::clone(&self.ring),
++            index: idx,
++        }))
++        .cast::<c_void>();
++
++        // SAFETY: host callback is live while the window exists; ownership of `acquire_fence`
++        // and `release_ctx` transfers to the sink, which invokes `release_trampoline` once.
++        unsafe {
++            (self.sink.present)(
++                self.sink.ctx,
++                ring_token,
++                ahb,
++                acquire_fence,
++                queued_ns,
++                release_trampoline,
++                release_ctx,
++            );
++        }
++
++        if let Some(locking) = locking {
++            let ended = trace::now();
++            window_times::presented(
++                called.saturating_sub(locking),
++                ended
++                    .saturating_sub(called)
++                    .max(call_returned.saturating_sub(called)),
++            );
++        }
++
++        Present::Taken
++    }
++
++    fn on_unscheduled_present(&mut self, kind: &str) -> Present {
++        if self.device.is_lost() {
++            return Present::Nothing;
++        }
++        log::warn!(
++            target: TARGET,
++            "an AHB window frame ended without running ({kind}): retiring ring"
++        );
++        // `commit()` already moved the drawable to `Turn::Engine`, so re-holding the slot would
++        // loop on `DrawableNotAcquired`. Retire the ring so the presenter rebuilds cleanly.
++        retire_on_unscheduled_present(&self.ring, &mut self.held)
++    }
++
++    fn return_slot(&self, idx: usize, fence: Option<OwnedFd>) {
++        let mut state = self.ring.state.lock();
++        if !state.closed && !state.retired {
++            state.free.push_back((idx, fence));
++            self.ring.wake.notify_one();
++        }
++    }
++
++    fn note(&self, what: &'static str, result: vk::Result) {
++        if result == vk::Result::ERROR_DEVICE_LOST {
++            self.device.rt().report_loss(rt::DeviceLoss {
++                call: what,
++                result,
++                fault: None,
++            });
++        } else {
++            log::warn!(target: TARGET, "{what}: {result}");
++        }
++    }
++
++    fn drain_present_queue(&self) {
++        if self.device.is_lost() {
++            return;
++        }
++        let vk_dev = &self.vk;
++        let _ = self
++            .device
++            .rt()
++            .with_present_queue(|queue| unsafe { vk_dev.queue_wait_idle(queue) });
++    }
++
++    fn clear_held(&mut self, texture: &RtObj<RtTexture>) -> Result<(), rt::Error> {
++        let queue = match &self.settling {
++            Some(q) => q.clone(),
++            None => {
++                let q = self.device.rt().new_command_queue(1)?;
++                self.settling = Some(q.clone());
++                q
++            }
++        };
++        let cb = queue.command_buffer()?;
++        let mut pass = rt::RenderPassDescriptor::default();
++        let att = &mut pass.color_attachments[0];
++        att.texture = Some(texture.rt().clone());
++        att.load_action = rt::LoadAction::Clear;
++        att.store_action = rt::StoreAction::Store;
++        cb.render_command_encoder(&pass)?.end_encoding();
++        cb.commit()?;
++        cb.wait_until_completed()
++    }
++}
++
++impl Drop for RtAhbSwapchain {
++    fn drop(&mut self) {
++        {
++            let mut state = self.ring.state.lock();
++            state.closed = true;
++            state.free.clear();
++        }
++        self.pending = None;
++
++        if !self.device.is_lost() {
++            if let Some(idx) = self.held.take()
++                && let Some(slot) = self.slots.get_mut(idx)
++                && slot.acquired
++                && slot.pending_acquire_sem.is_none()
++            {
++                slot.acquired = false;
++                let tex = slot.texture.clone_ref();
++                if let Err(e) = self.clear_held(&tex) {
++                    log::warn!(target: TARGET, "clear_held on AHB drop failed: {e}");
++                }
++            }
++            for slot in &mut self.slots {
++                if let Some(cb) = slot.last_cb.take() {
++                    let _ = cb.wait_until_completed();
++                }
++                if slot.submitted_release {
++                    let fences = [slot.release_done_fence];
++                    let _ = unsafe { self.vk.wait_for_fences(&fences, true, u64::MAX) };
++                    slot.submitted_release = false;
++                }
++            }
++            self.drain_present_queue();
++        }
++
++        if let Some(retire_ring) = self.sink.retire_ring {
++            let ring_token = Arc::as_ptr(&self.ring).cast::<c_void>();
++            // SAFETY: `self.ring` is still alive so `ring_token` cannot collide with a future ring.
++            unsafe { retire_ring(self.sink.ctx, ring_token) };
++        }
++
++        let slots = std::mem::take(&mut self.slots);
++        for slot in slots {
++            destroy_slot(&self.vk, slot);
++        }
++        // SAFETY: all command buffers from `self.pool` are idle.
++        unsafe { self.vk.destroy_command_pool(self.pool, None) };
++    }
++}
++
++fn destroy_slot(vk_dev: &ash::Device, slot: Slot) {
++    let Slot {
++        ahb,
++        image,
++        memory,
++        texture,
++        ready_sem,
++        export_sem,
++        release_wait_sem,
++        acquired_sem,
++        release_done_fence,
++        ..
++    } = slot;
++    drop(texture);
++    // SAFETY: all GPU work referencing these objects has completed.
++    unsafe {
++        vk_dev.destroy_semaphore(ready_sem, None);
++        vk_dev.destroy_semaphore(export_sem, None);
++        vk_dev.destroy_semaphore(release_wait_sem, None);
++        vk_dev.destroy_semaphore(acquired_sem, None);
++        vk_dev.destroy_fence(release_done_fence, None);
++        vk_dev.destroy_image(image, None);
++        vk_dev.free_memory(memory, None);
++        AHardwareBuffer_release(ahb);
++    }
++}
++
++fn retire_on_unscheduled_present(ring: &RingSync, held: &mut Option<usize>) -> Present {
++    *held = None;
++    let mut state = ring.state.lock();
++    state.retired = true;
++    state.free.clear();
++    ring.wake.notify_all();
++    Present::Unshown
++}
++
++fn choose_memory_type(props: &vk::PhysicalDeviceMemoryProperties, type_bits: u32) -> Option<u32> {
++    if type_bits == 0 {
++        return None;
++    }
++    let count = props.memory_type_count.min(32);
++    for i in 0..count {
++        if (type_bits & (1 << i)) != 0
++            && props.memory_types[i as usize]
++                .property_flags
++                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
++        {
++            return Some(i);
++        }
++    }
++    let first = type_bits.trailing_zeros();
++    (first < count).then_some(first)
++}
++
++fn record_barrier_cbs(
++    vk_dev: &ash::Device,
++    family: u32,
++    image: vk::Image,
++    acquire_cb: vk::CommandBuffer,
++    release_cb: vk::CommandBuffer,
++) -> Result<(), vk::Result> {
++    let range = vk::ImageSubresourceRange::default()
++        .aspect_mask(vk::ImageAspectFlags::COLOR)
++        .base_mip_level(0)
++        .level_count(1)
++        .base_array_layer(0)
++        .layer_count(1);
++
++    let begin = vk::CommandBufferBeginInfo::default();
++
++    // Acquire: FOREIGN_EXT -> family in GENERAL (matching the release layout and
++    // `metal2vulkan-runtime`'s external-drawable `acquire_barrier` expecting `GENERAL`).
++    let acq_barrier = [vk::ImageMemoryBarrier2::default()
++        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++        .src_access_mask(vk::AccessFlags2::NONE)
++        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++        .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
++        .old_layout(vk::ImageLayout::GENERAL)
++        .new_layout(vk::ImageLayout::GENERAL)
++        .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
++        .dst_queue_family_index(family)
++        .image(image)
++        .subresource_range(range)];
++    let acq_dep = vk::DependencyInfo::default().image_memory_barriers(&acq_barrier);
++    // SAFETY: valid freshly allocated command buffer and live image.
++    unsafe {
++        vk_dev.begin_command_buffer(acquire_cb, &begin)?;
++        vk_dev.cmd_pipeline_barrier2(acquire_cb, &acq_dep);
++        vk_dev.end_command_buffer(acquire_cb)?;
++    }
++
++    // Release: family -> FOREIGN_EXT in GENERAL (the external-memory handoff layout set by
++    // `metal2vulkan-runtime`'s `present_drawable` on external drawables).
++    let rel_barrier = [vk::ImageMemoryBarrier2::default()
++        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++        .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
++        .dst_stage_mask(vk::PipelineStageFlags2::NONE)
++        .dst_access_mask(vk::AccessFlags2::NONE)
++        .old_layout(vk::ImageLayout::GENERAL)
++        .new_layout(vk::ImageLayout::GENERAL)
++        .src_queue_family_index(family)
++        .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
++        .image(image)
++        .subresource_range(range)];
++    let rel_dep = vk::DependencyInfo::default().image_memory_barriers(&rel_barrier);
++    // SAFETY: as above.
++    unsafe {
++        vk_dev.begin_command_buffer(release_cb, &begin)?;
++        vk_dev.cmd_pipeline_barrier2(release_cb, &rel_dep);
++        vk_dev.end_command_buffer(release_cb)?;
++    }
++
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn make_ring() -> Arc<RingSync> {
++        Arc::new(RingSync {
++            state: Mutex::new(RingState {
++                free: VecDeque::new(),
++                retired: false,
++                closed: false,
++            }),
++            wake: Condvar::new(),
++        })
++    }
++
++    #[test]
++    fn abandoned_release_quarantines_slot_and_retires_ring() {
++        let ring = make_ring();
++        ring.state.lock().free.push_back((0, None));
++        let ctx = Box::into_raw(Box::new(ReleaseCtx {
++            ring: Arc::clone(&ring),
++            index: 3,
++        }))
++        .cast::<c_void>();
++        // SAFETY: freshly allocated ReleaseCtx, no fence.
++        unsafe { release_trampoline(ctx, -1, true) };
++        let state = ring.state.lock();
++        assert!(state.retired);
++        assert!(state.free.is_empty());
++    }
++
++    #[test]
++    fn normal_release_returns_slot_unless_retired() {
++        let ring = make_ring();
++        let ctx1 = Box::into_raw(Box::new(ReleaseCtx {
++            ring: Arc::clone(&ring),
++            index: 2,
++        }))
++        .cast::<c_void>();
++        // SAFETY: freshly allocated ReleaseCtx, no fence.
++        unsafe { release_trampoline(ctx1, -1, false) };
++        {
++            let state = ring.state.lock();
++            assert!(!state.retired);
++            assert_eq!(state.free.len(), 1);
++            assert_eq!(state.free[0].0, 2);
++        }
++        ring.state.lock().retired = true;
++        let ctx2 = Box::into_raw(Box::new(ReleaseCtx {
++            ring: Arc::clone(&ring),
++            index: 5,
++        }))
++        .cast::<c_void>();
++        // SAFETY: freshly allocated ReleaseCtx, no fence.
++        unsafe { release_trampoline(ctx2, -1, false) };
++        assert_eq!(ring.state.lock().free.len(), 1);
++    }
++
++    #[test]
++    fn poll_fd_signaled_distinguishes_signaled_timeout_and_error() {
++        let mut fds = [-1i32; 2];
++        // SAFETY: valid 2-int array.
++        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
++        // SAFETY: valid pipe fds.
++        let r = unsafe { OwnedFd::from_raw_fd(fds[0]) };
++        let w = unsafe { OwnedFd::from_raw_fd(fds[1]) };
++
++        assert_eq!(
++            poll_fd_signaled(r.as_raw_fd(), Duration::from_millis(5)),
++            PollResult::TimedOut
++        );
++        let byte = 1u8;
++        // SAFETY: valid fd and 1-byte buffer.
++        assert_eq!(
++            unsafe { libc::write(w.as_raw_fd(), (&byte as *const u8).cast(), 1) },
++            1
++        );
++        assert_eq!(
++            poll_fd_signaled(r.as_raw_fd(), Duration::from_millis(50)),
++            PollResult::Signaled
++        );
++        assert_eq!(
++            poll_fd_signaled(-1, Duration::from_millis(5)),
++            PollResult::Error
++        );
++        let closed_fd = r.as_raw_fd();
++        drop(r);
++        assert_eq!(
++            poll_fd_signaled(closed_fd, Duration::from_millis(5)),
++            PollResult::Error
++        );
++    }
++
++    #[test]
++    fn withdrawn_presentation_retires_ring_without_reholding_slot() {
++        let ring = make_ring();
++        ring.state.lock().free.push_back((1, None));
++        let mut held = Some(0);
++        // After a committed draw ends in Error / OOM withdrawal, `held` must stay cleared and the
++        // ring must retire so the presenter rebuilds rather than retrying `DrawableNotAcquired`.
++        assert_eq!(
++            retire_on_unscheduled_present(&ring, &mut held),
++            Present::Unshown
++        );
++        assert_eq!(held, None);
++        let state = ring.state.lock();
++        assert!(state.retired);
++        assert!(state.free.is_empty());
++    }
++}
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index c3bb64cb789bd05ea088e4d8fd06b7c19df7fdc5..00c8729c40501f438df6e369a26fa0a7044caf77 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -3244,6 +3244,13 @@ pub(crate) fn shared_options(
+         };
+         (options.extensions).push(rt::DeviceExtension::with_features(name, wanted, needs));
+     }
++    #[cfg(target_os = "android")]
++    {
++        let ahb = ash::android::external_memory_android_hardware_buffer::NAME;
++        if lists(ahb) && lists(ash::ext::queue_family_foreign::NAME) {
++            options.extensions.push(rt::DeviceExtension::new(ahb));
++        }
++    }
+     (options, fences)
+ }
+ 
+diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
+index e75f1d56e049057e0f76f6e5124b1b5f5f66328b..3879e20a7e9fc2845540e4c4bae97269ebe45c86 100644
+--- a/crates/reims-vgpu-window/src/lib.rs
++++ b/crates/reims-vgpu-window/src/lib.rs
+@@ -111,12 +111,12 @@ pub use config::{
+ };
+ pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
+ pub use keys::{guest_resumed, guest_started};
+-#[cfg(target_os = "android")]
+-pub use native::replace_native_window;
+ /// On Android, the host's `ANativeWindow` for the window of the next display that opens one
+ /// (`native/android.rs`).
+ #[cfg(target_os = "android")]
+ pub use native::set_native_window;
++#[cfg(target_os = "android")]
++pub use native::{replace_native_window, set_ahb_sink};
+ pub use present::{Drawn, Look, Presenter, VulkanTarget, WindowSystem};
+ pub use screens::HostScreen;
+ 
+diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
+index ad6a53229d9b93cf85b52d6f64093ae1540ff6ee..763f23eae78ee13aaedeb10706fd929b23089d4e 100644
+--- a/crates/reims-vgpu-window/src/native.rs
++++ b/crates/reims-vgpu-window/src/native.rs
+@@ -43,7 +43,7 @@ pub(crate) use android::{
+     Surface, close, cursor_changed, guest_mode_changed, host_screens, now, open, pointer_dropped,
+ };
+ #[cfg(target_os = "android")]
+-pub use android::{replace_native_window, set_native_window};
++pub use android::{replace_native_window, set_ahb_sink, set_native_window};
+ #[cfg(all(target_os = "macos", feature = "macos-sdl"))]
+ pub(crate) use macos::sdl as sdl_os;
+ #[cfg(target_os = "macos")]
+diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
+index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d1497cd25bb7 100644
+--- a/crates/reims-vgpu-window/src/native/android.rs
++++ b/crates/reims-vgpu-window/src/native/android.rs
+@@ -47,6 +47,7 @@ use reims_vgpu_vulkan::core::rt::spawn_named;
+ use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+ use reims_vgpu_vulkan::exit_gate;
+ use reims_vgpu_vulkan::os::{OsClock, OsThreads};
++use reims_vgpu_vulkan::rt_platform::ahb_swapchain::AndroidAhbSink;
+ 
+ use crate::geometry::{self, Insets};
+ use crate::handle::Window;
+@@ -159,10 +160,13 @@ impl VulkanTarget for NativeWindow {
+     }
+ }
+ 
+-/// What the host gave the library ([`set_native_window`]).
++/// What the host gave the library ([`set_native_window`], [`set_ahb_sink`]).
+ struct Given {
+     /// The window, until a display's window takes it at its opening ([`open`]).
+     window: Option<NativeWindow>,
++    /// Optional direct `AHardwareBuffer` sink, used in preference to `ANativeWindow` swapchain
++    /// when the driver supports AHB external memory and `SYNC_FD` semaphores.
++    ahb_sink: Option<AndroidAhbSink>,
+     /// Its size in pixels as it was given: the host's one screen's ([`host_screens`]).
+     pixels: Option<(u32, u32)>,
+     /// The display using the host's window, while its render thread lives.
+@@ -172,10 +176,43 @@ struct Given {
+ /// The window the host gave last, and its size.
+ static GIVEN: Mutex<Given> = Mutex::new(Given {
+     window: None,
++    ahb_sink: None,
+     pixels: None,
+     active: Weak::new(),
+ });
+ 
++/// Registers or clears the direct Android `AHardwareBuffer` sink for the next display window.
++pub fn set_ahb_sink(sink: Option<AndroidAhbSink>) {
++    let mut given = GIVEN.lock();
++    if let Some(s) = sink
++        && given.pixels.is_none()
++        && s.width > 0
++        && s.height > 0
++    {
++        given.pixels = Some((s.width, s.height));
++    }
++    given.ahb_sink = sink;
++}
++
++struct AndroidTarget {
++    native: NativeWindow,
++    ahb_sink: Option<AndroidAhbSink>,
++}
++
++impl VulkanTarget for AndroidTarget {
++    fn create_surface(
++        &self,
++        get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
++        instance: vk::Instance,
++    ) -> Option<vk::SurfaceKHR> {
++        self.native.create_surface(get_instance_proc_addr, instance)
++    }
++
++    fn android_ahb_sink(&self) -> Option<AndroidAhbSink> {
++        self.ahb_sink
++    }
++}
++
+ /// The host gives `window`, its `ANativeWindow`, for the window of the next display that opens
+ /// one (the module doc): the library takes a reference of its own to it, and lets go of the one
+ /// it took to a window given before that no display took. Null gives none, and takes back one
+@@ -293,7 +330,9 @@ impl Surface {
+     /// for the last draw again after the delay the presenter gave, or as soon as a newer one is asked for.
+     fn next(&self, retry: Option<Duration>) -> Option<Work> {
+         let mut state = self.state.lock();
+-        if let Some(delay) = retry.filter(|_| !state.closed && !state.dirty && state.replacement.is_none()) {
++        if let Some(delay) =
++            retry.filter(|_| !state.closed && !state.dirty && state.replacement.is_none())
++        {
+             self.wake.wait_for(&mut state, delay);
+             state.dirty = true;
+         }
+@@ -325,23 +364,25 @@ pub(crate) fn open(window: &Arc<Window>) {
+         );
+         return;
+     };
++    let ahb_sink = given.ahb_sink.take();
+     given.active = Arc::downgrade(window);
+     drop(given);
+     window.surface().request_draw();
+     let window = Arc::clone(window);
++    let target = AndroidTarget { native, ahb_sink };
+     spawn_named(
+         &OsThreads::new(),
+         "reims-vgpu.window",
+         STACK,
+         Box::new(()),
+-        move || run(&window, native),
++        move || run(&window, target),
+     );
+ }
+ 
+-/// The render thread's body: draws into `native` until the window's end, then lets its
++/// The render thread's body: draws into `target` until the window's end, then lets its
+ /// presenter go, and with it the swapchain and the surface, and only then its reference to
+ /// `native`, so the surface always goes before the window under it.
+-fn run(window: &Window, mut native: NativeWindow) {
++fn run(window: &Window, mut target: AndroidTarget) {
+     let surface = window.surface();
+     let mut presenting = Presenting::new(window.port());
+     let mut retry = None;
+@@ -355,7 +396,7 @@ fn run(window: &Window, mut native: NativeWindow) {
+         if let Work::Replace(next) = work {
+             // The host can delete the old reader once the last producer has gone.
+             drop(presenting);
+-            drop(std::mem::replace(&mut native, next.native));
++            drop(std::mem::replace(&mut target.native, next.native));
+             presenting = Presenting::new(window.port());
+             let _ = next.done.send(());
+             continue;
+@@ -365,9 +406,9 @@ fn run(window: &Window, mut native: NativeWindow) {
+             let Some(sink) = window.sink() else {
+                 continue;
+             };
+-            presenting.make(|| sink.presenter(&native), || None);
++            presenting.make(|| sink.presenter(&target), || None);
+         }
+-        let (width, height) = native.pixels();
++        let (width, height) = target.native.pixels();
+         let layout = geometry::layout(
+             (f64::from(width), f64::from(height)),
+             1.0,
+@@ -386,7 +427,7 @@ fn run(window: &Window, mut native: NativeWindow) {
+         }
+     }
+     drop(presenting);
+-    drop(native);
++    drop(target);
+ }
+ 
+ /// The guest of window `id` set a mode: the window keeps its size, and its next draw, which the
+diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
+index a82fe6d6d94c6005c82ae998ef5a65d021c103cc..2538e07ffae2f9bd1061ecd893bbcf80dfc19e71 100644
+--- a/crates/reims-vgpu-window/src/present.rs
++++ b/crates/reims-vgpu-window/src/present.rs
+@@ -173,6 +173,16 @@ pub trait VulkanTarget {
+     fn direct_plane(&self) -> Option<Box<dyn crate::direct::DirectPlane>> {
+         None
+     }
++
++    /// Direct Android `AHardwareBuffer` sink registered by the host (`set_ahb_sink`), bypassing
++    /// `AImageReader` and `VK_KHR_swapchain` when the Vulkan driver supports AHB import and
++    /// `SYNC_FD` semaphores.
++    #[cfg(target_os = "android")]
++    fn android_ahb_sink(
++        &self,
++    ) -> Option<reims_vgpu_vulkan::rt_platform::ahb_swapchain::AndroidAhbSink> {
++        None
++    }
+ }
+ 
+ /// A render thread's presenter, made of the sink at the first draw and made again after one ends,
+diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
+index d3c78b8ffc8aff1850f7818c01402fe8aa41b406..f92dab214e40ef760dc9d979d035522ab70c7333 100644
+--- a/crates/reims-vgpu/src/graphics/rt_window.rs
++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
+@@ -81,9 +81,11 @@ use reims_vgpu_vulkan::core::platform::Handle;
+ use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
+ use reims_vgpu_vulkan::core::raise::OnFault;
+ use reims_vgpu_vulkan::core::trace;
++#[cfg(target_os = "android")]
++use reims_vgpu_vulkan::rt_platform::ahb_swapchain::RtAhbSwapchain;
+ use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
+ use reims_vgpu_vulkan::rt_platform::window_times;
+-use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
++use reims_vgpu_vulkan::swapchain::{Acquired, Early, Frame, Present, Refused};
+ use reims_vgpu_window::{
+     Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, Presenter, VulkanTarget, WindowSystem,
+ };
+@@ -168,10 +170,32 @@ impl FrameSink for RtScanoutSink {
+             return None;
+         }
+         self.log_route(target);
++        #[cfg(target_os = "android")]
++        if let Some(sink) = target.android_ahb_sink() {
++            match entry::run(|_| RtAhbSwapchain::new(&self.draw.device, sink)) {
++                Ok(ahb) => {
++                    return Some(Box::new(RtPresenter {
++                        draw: Arc::clone(&self.draw),
++                        swapchain: DisplayChain::Ahb(ahb),
++                        last_present: None,
++                        encode_time: 0,
++                        showed: None,
++                        direct: target.direct_plane().map(super::direct::DirectRoute::new),
++                        presented_size: None,
++                    }));
++                }
++                Err(refused) => {
++                    log::info!(
++                        target: "reims_vgpu::graphics",
++                        "direct AHB presenter unavailable ({refused}); falling back to Vulkan swapchain"
++                    );
++                }
++            }
++        }
+         match swapchain_over(&self.draw, target) {
+             Ok(swapchain) => Some(Box::new(RtPresenter {
+                 draw: Arc::clone(&self.draw),
+-                swapchain,
++                swapchain: DisplayChain::Swapchain(swapchain),
+                 last_present: None,
+                 encode_time: 0,
+                 showed: None,
+@@ -216,14 +240,125 @@ fn swapchain_over(
+     })
+ }
+ 
++/// Backing presentation chain for [`RtPresenter`]: a standard `VK_KHR_swapchain` or, on
++/// Android when supported, a direct `AHardwareBuffer` + `SYNC_FD` ring.
++enum DisplayChain {
++    Swapchain(RtSwapchain),
++    #[cfg(target_os = "android")]
++    Ahb(RtAhbSwapchain),
++}
++
++impl DisplayChain {
++    fn acquire_deferred(&mut self, drawable: (u64, u64)) -> Acquired<Early> {
++        match self {
++            DisplayChain::Swapchain(s) => s.acquire_deferred(drawable),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.acquire_deferred(drawable),
++        }
++    }
++
++    fn behind(&self, early: &Early, encode_time: u64) -> bool {
++        match self {
++            DisplayChain::Swapchain(s) => s.behind(early, encode_time),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.behind(early, encode_time),
++        }
++    }
++
++    fn early_texture(
++        &self,
++        early: &Early,
++    ) -> Option<&reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::RtTexture>>
++    {
++        match self {
++            DisplayChain::Swapchain(s) => s.early_texture(early),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.early_texture(early),
++        }
++    }
++
++    fn there_soon(&mut self, early: &Early) -> bool {
++        match self {
++            DisplayChain::Swapchain(s) => s.there_soon(early),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.there_soon(early),
++        }
++    }
++
++    fn wait_ready(&mut self, early: Early) -> Acquired<Frame> {
++        match self {
++            DisplayChain::Swapchain(s) => s.wait_ready(early),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.wait_ready(early),
++        }
++    }
++
++    fn texture(
++        &self,
++        frame: Frame,
++    ) -> Option<&reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::RtTexture>>
++    {
++        match self {
++            DisplayChain::Swapchain(s) => s.texture(frame),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.texture(frame),
++        }
++    }
++
++    fn encode_acquire(
++        &self,
++        #[cfg_attr(not(target_os = "android"), allow(unused_variables))] frame: Frame,
++        #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
++        command_buffer: &reims_vgpu_vulkan::rt_platform::RtCommandBuffer,
++    ) -> bool {
++        match self {
++            DisplayChain::Swapchain(_) => true,
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.encode_acquire(frame, command_buffer),
++        }
++    }
++
++    fn encode_ready(
++        &self,
++        frame: Frame,
++        command_buffer: &reims_vgpu_vulkan::rt_platform::RtCommandBuffer,
++    ) -> bool {
++        match self {
++            DisplayChain::Swapchain(s) => s.encode_ready(frame, command_buffer),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.encode_ready(frame, command_buffer),
++        }
++    }
++
++    fn present(
++        &mut self,
++        frame: Frame,
++        command_buffer: &reims_vgpu_vulkan::rt_platform::RtCommandBuffer,
++    ) -> Present {
++        match self {
++            DisplayChain::Swapchain(s) => s.present(frame, command_buffer),
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.present(frame, command_buffer),
++        }
++    }
++
++    fn is_retired(&self) -> bool {
++        match self {
++            DisplayChain::Swapchain(_) => false,
++            #[cfg(target_os = "android")]
++            DisplayChain::Ahb(a) => a.is_retired(),
++        }
++    }
++}
++
+ /// A graphics window's presenter on the rt platform: the scanout's draw and the window's
+ /// swapchain, on its render thread, and on Linux the window's direct route, where its window
+ /// system gives it a plane (`super::direct`).
+ struct RtPresenter {
+     /// The scanout's buffer, the queue and the scanout.
+     draw: Arc<ScanoutDraw<RtPlatform>>,
+-    /// The swapchain.
+-    swapchain: RtSwapchain,
++    /// The swapchain or direct Android AHB ring.
++    swapchain: DisplayChain,
+     /// The latest guest `PRESENT_SURFACE` number shown by the window's previous swapchain present,
+     /// or `None` when the previous present showed a scanout or none has been presented yet.
+     last_present: Option<u64>,
+@@ -350,7 +485,11 @@ impl Presenter for RtPresenter {
+                         let began = trace::now();
+                         showed = Some(self.draw.showing());
+                         let texture = swapchain.texture(frame)?;
+-                        let drawn = self.draw.encode(texture, place, cursor, overlay)?;
++                        let drawn =
++                            self.draw
++                                .encode_with(texture, place, cursor, overlay, |cb| {
++                                    swapchain.encode_acquire(frame, cb)
++                                })?;
+                         *encode_time = trace::now().saturating_sub(began);
+                         drawn
+                     }
+@@ -374,33 +513,46 @@ impl Presenter for RtPresenter {
+                 Some((command_buffer, latest))
+             });
+             let Some((command_buffer, latest)) = committed else {
+-                return Drawn::Nothing;
++                return if self.swapchain.is_retired() {
++                    Drawn::Ended
++                } else {
++                    Drawn::Nothing
++                };
+             };
+             let presented = self.swapchain.present(frame, &command_buffer);
+             drop(unshown);
+-            match presented {
+-                Present::Taken => {
+-                    self.showed = showed;
+-                    if is_surface_redraw(self.last_present, latest) {
+-                        window_times::redraw();
+-                    }
+-                    self.last_present = latest;
+-                    #[cfg(any(target_os = "linux", target_os = "android"))]
+-                    {
+-                        self.presented_size = Some(drawable);
+-                        if let Some(route) = self.direct.as_mut() {
+-                            self.draw.presented_own(route);
+-                        }
++            present_to_drawn(presented, self.swapchain.is_retired(), || {
++                self.showed = showed;
++                if is_surface_redraw(self.last_present, latest) {
++                    window_times::redraw();
++                }
++                self.last_present = latest;
++                #[cfg(any(target_os = "linux", target_os = "android"))]
++                {
++                    self.presented_size = Some(drawable);
++                    if let Some(route) = self.direct.as_mut() {
++                        self.draw.presented_own(route);
+                     }
+-                    Drawn::Presented
+                 }
+-                Present::Unshown => Drawn::Unshown,
+-                Present::Nothing => Drawn::Nothing,
+-            }
++            })
+         })
+     }
+ }
+ 
++/// Maps a [`DisplayChain::present`] answer to [`Drawn`]; an unshown frame on a retired chain
++/// ends the presenter so the render thread drops it and recreates fresh buffers and semaphores.
++fn present_to_drawn(presented: Present, retired: bool, on_taken: impl FnOnce()) -> Drawn {
++    match presented {
++        Present::Taken => {
++            on_taken();
++            Drawn::Presented
++        }
++        Present::Unshown if retired => Drawn::Ended,
++        Present::Unshown => Drawn::Unshown,
++        Present::Nothing => Drawn::Nothing,
++    }
++}
++
+ /// Whether a swapchain present showing guest surface `latest` redrew the same presented guest
+ /// surface as the window's `previous` swapchain present: scanout draws (`None`) and new guest
+ /// presents are not surface redraws.
+@@ -430,6 +582,27 @@ mod tests {
+         assert!(!is_surface_redraw(Some(42), Some(0)));
+     }
+ 
++    /// A withdrawn presentation on a retired chain ends the presenter so the window rebuilds and
++    /// the subsequent draw on the fresh presenter succeeds.
++    #[test]
++    fn withdrawn_presentation_on_retired_chain_rebuilds_and_presents() {
++        let mut taken_count = 0u32;
++        assert_eq!(
++            present_to_drawn(Present::Unshown, true, || taken_count += 1),
++            Drawn::Ended
++        );
++        assert_eq!(taken_count, 0);
++        assert_eq!(
++            present_to_drawn(Present::Unshown, false, || taken_count += 1),
++            Drawn::Unshown
++        );
++        assert_eq!(
++            present_to_drawn(Present::Taken, false, || taken_count += 1),
++            Drawn::Presented
++        );
++        assert_eq!(taken_count, 1);
++    }
++
+     /// A window that makes no surface, counting the surfaces asked of it.
+     #[derive(Default)]
+     struct Counting(AtomicU32);
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index 39b717c187e06971812137fee24d47575059ed17..3df57dc3c3b28438bc63a4d58fb058624dc1c36c 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -1152,18 +1152,39 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+     /// refused it, nothing committed, and its presents are answered at the next refresh. So it is
+     /// where the platform refused a pass or a command of it with no death, counted (the module
+     /// doc, "A refused encode"): the window keeps its last complete frame.
++    #[allow(dead_code)]
+     pub(crate) fn encode(
+         &self,
+         texture: &P::Texture,
+         place: impl Into<ImagePlace>,
+         cursor: Option<&DrawnCursor>,
+         overlay: Option<&DrawnOverlay>,
++    ) -> Option<(P::CommandBuffer, DrawnPresents<P>)> {
++        self.encode_with(texture, place, cursor, overlay, |_| true)
++    }
++
++    /// Like [`Self::encode`], running `before_encode` on each freshly created command buffer
++    /// before any render, blit, or clear encoder is opened on it (e.g. `acquire_drawable` so the
++    /// drawable acquisition and draw live in one command buffer and withdraw together on OOM).
++    pub(crate) fn encode_with(
++        &self,
++        texture: &P::Texture,
++        place: impl Into<ImagePlace>,
++        cursor: Option<&DrawnCursor>,
++        overlay: Option<&DrawnOverlay>,
++        before_encode: impl Fn(&P::CommandBuffer) -> bool,
+     ) -> Option<(P::CommandBuffer, DrawnPresents<P>)> {
+         self.scoped(|| {
+             let presents = self.presented.drawn();
+             let latest = presents.latest();
+-            let (command_buffer, hold) =
+-                self.encode_frame(texture, place.into(), cursor, overlay, latest)?;
++            let (command_buffer, hold) = self.encode_frame(
++                texture,
++                place.into(),
++                cursor,
++                overlay,
++                latest,
++                &before_encode,
++            )?;
+             Some((command_buffer, presents.over(hold)))
+         })
+     }
+@@ -1185,7 +1206,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             let latest = self.presented.answers.ahead();
+             let showed = self.showing();
+             let (command_buffer, hold) =
+-                self.encode_frame(texture, place.into(), cursor, overlay, latest)?;
++                self.encode_frame(texture, place.into(), cursor, overlay, latest, &|_| true)?;
+             Some(Ahead {
+                 command_buffer,
+                 hold,
+@@ -1257,9 +1278,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         cursor: Option<&DrawnCursor>,
+         overlay: Option<&DrawnOverlay>,
+         latest: (Option<u64>, u64),
++        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
+     ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
+         let mut recorded = Encoded::RECORDED;
+-        let shown = self.encode_shown(texture, place, &mut recorded);
++        let shown = self.encode_shown_with(texture, place, &mut recorded, before_encode);
+         if !recorded.recorded() {
+             return frame_refused();
+         }
+@@ -1267,7 +1289,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             Some(shown) => shown,
+             None if overlay.is_some() => {
+                 // Nothing of the display's: the overlay over black (the module doc).
+-                let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
++                let command_buffer = self.new_command_buffer(before_encode)?;
+                 fold(&mut recorded, self.clear(&command_buffer, texture));
+                 (command_buffer, None)
+             }
+@@ -1558,6 +1580,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         texture: &P::Texture,
+         place: impl Into<ImagePlace>,
+         recorded: &mut Encoded,
++    ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
++        self.encode_shown_with(texture, place, recorded, &|_| true)
++    }
++
++    fn encode_shown_with(
++        &self,
++        texture: &P::Texture,
++        place: impl Into<ImagePlace>,
++        recorded: &mut Encoded,
++        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
+     ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
+         let place = place.into();
+         // The whole frame's rectangle, what the drawable's edges cut off it included.
+@@ -1565,7 +1597,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         self.forget_if_recovered();
+         if self.shown.asleep() {
+             // The display's panel is off: black, whatever the guest shows.
+-            let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
++            let command_buffer = self.new_command_buffer(before_encode)?;
+             fold(recorded, self.clear(&command_buffer, texture));
+             return Some((command_buffer, None));
+         }
+@@ -1589,10 +1621,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 return None;
+             };
+             let drawn = match &color {
+-                Some((changes, color)) => {
+-                    self.encode_colored(*changes, color, read, texture, place, recorded)
+-                }
+-                None => self.encode_converted(read, texture, place, recorded),
++                Some((changes, color)) => self.encode_colored(
++                    *changes,
++                    color,
++                    read,
++                    texture,
++                    place,
++                    recorded,
++                    before_encode,
++                ),
++                None => self.encode_converted(read, texture, place, recorded, before_encode),
+             };
+             if let Some(drawn) = drawn {
+                 return Some((drawn, Some(hold)));
+@@ -1601,7 +1639,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         }
+         if self.shown.black_undriven && self.shown.scanout.lock().is_none() {
+             // A display the guest does not drive: black (the module doc).
+-            let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
++            let command_buffer = self.new_command_buffer(before_encode)?;
+             fold(recorded, self.clear(&command_buffer, texture));
+             return Some((command_buffer, None));
+         }
+@@ -1613,7 +1651,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             // a drawable pixel for each (the module doc, "The display's colour").
+             Some((changes, color)) if unscaled => {
+                 self.note_route("the scanout, drawn through its colour", frame, image);
+-                self.encode_scanout_colored(*changes, color, texture, place.region, recorded)
++                self.encode_scanout_colored(
++                    *changes,
++                    color,
++                    texture,
++                    place.region,
++                    recorded,
++                    before_encode,
++                )
+             }
+             // Otherwise a pass samples it over its place, whatever its size, through a texture
+             // over its pixels (the module doc, "Sizes").
+@@ -1621,19 +1666,33 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 self.note_route("the scanout, sampled", frame, image);
+                 let read = self.scanout_texture(&scanout)?;
+                 match &color {
+-                    Some((changes, color)) => {
+-                        self.encode_colored(*changes, color, &read, texture, place, recorded)
+-                    }
+-                    None => self.encode_converted(&read, texture, place, recorded),
++                    Some((changes, color)) => self.encode_colored(
++                        *changes,
++                        color,
++                        &read,
++                        texture,
++                        place,
++                        recorded,
++                        before_encode,
++                    ),
++                    None => self.encode_converted(&read, texture, place, recorded, before_encode),
+                 }
+             }
+         }?;
+         Some((command_buffer, None))
+     }
+ 
+-    /// A command buffer of the sink's queue for a draw of a presented surface.
+-    fn surface_command_buffer(&self) -> Option<P::CommandBuffer> {
+-        no_catch(self.queue.command_buffer(OnFault::Die))
++    /// A freshly created command buffer of the sink's queue with `before_encode` run before any
++    /// encoder opens on it.
++    fn new_command_buffer(
++        &self,
++        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
++    ) -> Option<P::CommandBuffer> {
++        let cb = no_catch(self.queue.command_buffer(OnFault::Die))?;
++        if !before_encode(&cb) {
++            return None;
++        }
++        Some(cb)
+     }
+ 
+     /// A command buffer of the sink's queue with the scanout drawn into `texture` at `region`
+@@ -1649,6 +1708,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         texture: &P::Texture,
+         region: PixelRect,
+         recorded: &mut Encoded,
++        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
+     ) -> Option<P::CommandBuffer> {
+         let scanout = (*self.shown.scanout.lock())?;
+         let (buffer, source_offset) = self.scanout_buffer(&scanout)?;
+@@ -1675,7 +1735,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             width,
+             height,
+         };
+-        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
++        let command_buffer = self.new_command_buffer(before_encode)?;
+         self.encode_color_pass(
+             &command_buffer,
+             changes,
+@@ -1701,8 +1761,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         texture: &P::Texture,
+         place: ImagePlace,
+         recorded: &mut Encoded,
++        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
+     ) -> Option<P::CommandBuffer> {
+-        let command_buffer = self.surface_command_buffer()?;
++        let command_buffer = self.new_command_buffer(before_encode)?;
+         let region = place.region;
+         let (texture_width, texture_height) = (texture.width(), texture.height());
+         let x = region.x.min(texture_width);
+@@ -2255,11 +2316,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         texture: &P::Texture,
+         place: ImagePlace,
+         recorded: &mut Encoded,
++        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
+     ) -> Option<P::CommandBuffer> {
+         let region = place.region;
+         let converter = self.converter()?;
+         let pipeline = converter.pipelines.pipeline_for(texture.pixel_format())?;
+-        let command_buffer = self.surface_command_buffer()?;
++        let command_buffer = self.new_command_buffer(before_encode)?;
+         let (texture_width, texture_height) = (texture.width(), texture.height());
+         let x = region.x.min(texture_width);
+         let y = region.y.min(texture_height);
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index 62322f0566e34ef0f8ebc8874b527bd2d452715e..4d4d7545de8fe743859ced557caa24425236ad28 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -63,11 +63,17 @@ pub use snapshot_bytes::{SnapshotRead, SnapshotWrite};
+ 
+ /// The platform every handle is made on: `RtPlatform`, over metal2vulkan-runtime.
+ pub type DefaultPlatform = RtPlatform;
++#[cfg(target_os = "android")]
++pub use reims_vgpu_vulkan::rt_platform::ahb_swapchain::{
++    AhbPresentFn, AhbReleaseFn, AhbRetireRingFn, AndroidAhbSink,
++};
+ /// The shape a display's window keeps (`WindowConfig::shape`), why a ratio is none, and the
+ /// most pixels its step may be either way.
+ pub use reims_vgpu_window::geometry::{SHAPE_STEP_MAX, Shape, ShapeRefused};
+ #[cfg(target_os = "android")]
+ pub use reims_vgpu_window::replace_native_window as replace_android_native_window;
++#[cfg(target_os = "android")]
++pub use reims_vgpu_window::set_ahb_sink as set_android_ahb_sink;
+ /// On Android, gives the library the host's `ANativeWindow`, which the window of the next
+ /// device made with one draws into (`reims-vgpu-window`'s `native/android.rs`); the C API's
+ /// `rvg_android_set_native_window`.

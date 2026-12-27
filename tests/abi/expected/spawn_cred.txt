@@ -1,0 +1,22 @@
+non-root same uid: err=1
+non-root uid 0: err=1
+non-root same gid: err=1
+non-root gid 0: err=1
+non-root groups: err=1
+non-root login: err=1
+setexec same uid: exit 1
+setexec same gid: exit 1
+setexec groups: exit 1
+raw null ptr size 340: err=0
+raw null ptr size 16: err=0
+raw zero size bad ptr: err=0
+raw size 336: err=34
+raw size 344: err=34
+raw non-root bad ptr: err=1
+raw non-root flags 0: err=1
+raw non-root missing path: err=1
+raw bad fa ptr + non-root pcred: err=14
+raw bad fa ptr + bad pcred size: err=14
+raw short fa size + non-root pcred: err=22
+raw bad chdir + non-root pcred: err=1
+end: reached

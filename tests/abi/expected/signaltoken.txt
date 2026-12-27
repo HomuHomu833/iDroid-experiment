@@ -1,0 +1,27 @@
+a token's pid: 1
+signal, no buffer: r=-1 errno=22
+signal, a buffer too small: r=-1 errno=22
+signal, a buffer too large: r=-1 errno=22
+signal, a bad address: r=-1 errno=14
+signal 0: r=-1 errno=22
+signal 32: r=-1 errno=22
+signal -1: r=-1 errno=22
+signal, another idversion: r=-1 errno=3
+terminate, another idversion: r=-1 errno=3
+signal 0, another idversion: r=-1 errno=22
+signal, pid 0: r=-1 errno=3
+signal, a process group: r=-1 errno=3
+signal, only pid and idversion: r=0 errno=0
+terminate, no buffer: r=-1 errno=22
+terminate, a buffer too small: r=-1 errno=22
+terminate itself: r=-1 errno=1
+delegate signal: r=-1 errno=1
+delegate terminate: r=-1 errno=1
+delegate signal, no buffer: r=-1 errno=1
+still there: 1
+signal: r=0 errno=0
+signalled: signal 30
+signal, a process that is gone: r=-1 errno=3
+terminate, a process that is gone: r=-1 errno=3
+terminate returns the signal it sent: 1
+end: reached
