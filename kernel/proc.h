@@ -138,7 +138,7 @@ int resolve_spawn_path(const char* gpath, uint64_t fa, uint64_t fa_size,
 // Reports exit; the parent releases kernel objects after confirming host process death.
 void on_exit(int status);
 // Records a suspected culprit tweak .dylib from a SpringBoard crash backtrace (or loaded list)
-// so the safe-mode fallback notice can report which tweak to remove in Sileo.
+// so the safe-mode fallback notice can report which tweak to remove.
 void note_tweak_culprit(const char* dylib_name, bool from_backtrace);
 
 // Safe to check while holding a shared lock. Never park a thread with a lock held.
@@ -709,7 +709,7 @@ extern int g_nguest_env;
 // Optional comma-separated executable names for cluster affinity.
 extern const char* g_p_core_programs;
 extern const char* g_e_core_programs;
-extern bool g_sileo_enabled;  // read-only boot decision for the installer
+extern bool g_packages_enabled;  // read-only boot decision for the installer
 extern bool g_tweaks_enabled;
 // --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
 // added to the environment of every program.

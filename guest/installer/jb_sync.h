@@ -25,46 +25,11 @@ static inline NSString* replaceIPA(NSString* tracking, NSString* entry, NSString
   if (!absent(tracking)) {
     NSDictionary* owners = installDictionary(tracking);
     if (![owners isKindOfClass:NSDictionary.class])
-      return @"Cannot check Sileo package ownership. Retry after restarting the guest.";
+      return @"Cannot check which apps belong to packages. Retry after restarting the guest.";
     if (owners[ident])
-      return @"Sileo manages this app. Remove it in Sileo before installing the IPA.";
+      return @"A package manages this app. Remove it in Irisin before installing the IPA.";
   }
   return replaceInstall(entry, dir, ident, next, registered, info, rebuild, report);
-}
-
-// Atomically installs the peer-authenticated idroid-pkgclient binary at dstPath, sets mode 0755,
-// and signs it via signFn. Returns NO on any read, write, chmod, signing, or rename failure.
-static inline BOOL installPkgClientBinaryAt(NSString* dstPath, NSString* clientSrcPath,
-                                            JBSignBinary signFn,
-                                            NSMutableDictionary<NSString*, id>* infoCache) {
-  if (!dstPath.length || !clientSrcPath.length) return NO;
-  NSData* client = [NSData dataWithContentsOfFile:clientSrcPath];
-  if (!client.length) return NO;
-  NSData* existing = [NSData dataWithContentsOfFile:dstPath];
-  if (existing && [existing isEqualToData:client]) {
-    if (chmod(dstPath.fileSystemRepresentation, 0755) != 0) return NO;
-    if (signFn && signFn(dstPath, infoCache) == ADHOC_SIGN_ERROR) return NO;
-    return YES;
-  }
-  NSString* tmp = [dstPath stringByAppendingString:@".new"];
-  unlink(tmp.fileSystemRepresentation);
-  if (![client writeToFile:tmp atomically:NO]) {
-    unlink(tmp.fileSystemRepresentation);
-    return NO;
-  }
-  if (chmod(tmp.fileSystemRepresentation, 0755) != 0) {
-    unlink(tmp.fileSystemRepresentation);
-    return NO;
-  }
-  if (signFn && signFn(tmp, infoCache) == ADHOC_SIGN_ERROR) {
-    unlink(tmp.fileSystemRepresentation);
-    return NO;
-  }
-  if (rename(tmp.fileSystemRepresentation, dstPath.fileSystemRepresentation) != 0) {
-    unlink(tmp.fileSystemRepresentation);
-    return NO;
-  }
-  return YES;
 }
 
 static inline void extractTrackedJBEntry(id raw, NSString* jbAppsDir, NSString** outContainer,
@@ -178,7 +143,7 @@ static inline BOOL saveJBOwners(NSString* path, NSDictionary* records) {
 }
 
 static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlistPath,
-                                     NSString* pkgClientSrcPath, JBContainerLookup lookupContainer,
+                                     JBContainerLookup lookupContainer,
                                      JBSignBinary signFn, RegisterBundle rebuild,
                                      JBIsInstalled isInstalled) {
   NSFileManager* fm = NSFileManager.defaultManager;
@@ -235,14 +200,6 @@ static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlis
         continue;
       }
 
-      const BOOL isSileo = [bundleID isEqualToString:@"org.coolstar.SileoStore"];
-      NSMutableDictionary<NSString*, id>* srcCache = [NSMutableDictionary dictionary];
-      srcCache[srcApp] = info;
-      if (isSileo) {
-        (void)installPkgClientBinaryAt([srcApp stringByAppendingPathComponent:@"giveMeRoot"],
-                                       pkgClientSrcPath, signFn, srcCache);
-      }
-
       NSError* err = nil;
       NSURL* bundle = lookupContainer ? lookupContainer(bundleID, &err) : nil;
       if (!bundle || !bundle.path.length || !realDirectory(bundle.path)) {
@@ -277,16 +234,8 @@ static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlis
           lstat([dstApp stringByAppendingPathComponent:exe].fileSystemRepresentation, &dstSt) == 0 &&
           S_ISREG(dstSt.st_mode) && [record isEqual:prevTracked[bundleID]];
       if (upToDate) {
-        NSMutableDictionary<NSString*, id>* dstCache = [NSMutableDictionary dictionary];
-        dstCache[dstApp] = info;
-        BOOL clientOk = !isSileo ||
-                        installPkgClientBinaryAt([dstApp stringByAppendingPathComponent:@"giveMeRoot"],
-                                                 pkgClientSrcPath, signFn, dstCache);
-        if (clientOk && isInstalled && isInstalled(bundleID, dstApp, info)) {
-          tracked[bundleID] = record;
-          continue;
-        }
-        if (clientOk && rebuild && rebuild(bundleID, dstApp, YES, info)) {
+        if ((isInstalled && isInstalled(bundleID, dstApp, info)) ||
+            (rebuild && rebuild(bundleID, dstApp, YES, info))) {
           tracked[bundleID] = record;
           continue;
         }
@@ -327,13 +276,6 @@ static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlis
               break;
             }
           }
-        }
-      }
-      if (!signFailed && isSileo) {
-        if (!installPkgClientBinaryAt([stagingApp stringByAppendingPathComponent:@"giveMeRoot"],
-                                      pkgClientSrcPath, signFn, infoCache)) {
-          NSLog(@"JB app %@: failed to stage giveMeRoot helper", bundleID);
-          signFailed = YES;
         }
       }
       if (signFailed) {

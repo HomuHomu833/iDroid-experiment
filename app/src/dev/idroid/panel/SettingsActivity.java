@@ -872,7 +872,7 @@ public final class SettingsActivity extends Activity {
         else if (titleRes == R.string.safe_start) summaryRes = R.string.safe_detail;
         else if (titleRes == R.string.settings_delete_system) summaryRes = R.string.settings_delete_system_detail;
         else if (titleRes == R.string.settings_serial) summaryRes = R.string.settings_serial_detail;
-        else if (titleRes == R.string.settings_sileo) summaryRes = R.string.settings_sileo_detail;
+        else if (titleRes == R.string.settings_packages) summaryRes = R.string.settings_packages_detail;
         else if (titleRes == R.string.settings_tweaks) summaryRes = R.string.settings_tweaks_detail;
         else if (titleRes == R.string.settings_mac_keyboard_button)
             summaryRes = R.string.settings_mac_keyboard_button_detail;
@@ -943,18 +943,18 @@ public final class SettingsActivity extends Activity {
         indexSetting(R.string.settings_download_connections,
                 "download connection firmware parallel 下载 连接数 固件 并行", Page.DEVICE,
                 R.drawable.ic_ui_home_device, grey);
-        boolean sileoVisible = phone;
-        if (sileoVisible) {
-            indexSetting(R.string.settings_sileo,
-                    "sileo jailbreak procursus dpkg apt rootless 越狱 插件 包管理", Page.DEVICE,
+        boolean packagesVisible = phone;
+        if (packagesVisible) {
+            indexSetting(R.string.settings_packages,
+                    "irisin sileo cydia jailbreak procursus dpkg apt rootless 越狱 插件 包管理", Page.DEVICE,
                     R.drawable.ic_ui_home_device, grey);
             java.io.File home = Kernel.home(this);
-            boolean sileoThere = SileoBootstrap.isInstalled(new java.io.File(home, "root"))
-                    || SileoDownload.ready(SileoDownload.dir(home));
+            boolean packagesThere = PackageBootstrap.isInstalled(new java.io.File(home, "root"))
+                    || PackageDownload.ready(PackageDownload.dir(home));
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            boolean sileoOn = sileoThere
-                    && prefs.getBoolean(SileoBootstrap.ENABLED + current.model, false);
-            if (sileoOn) {
+            boolean packagesOn = packagesThere
+                    && prefs.getBoolean(PackageBootstrap.ENABLED + current.model, false);
+            if (packagesOn) {
                 indexSetting(R.string.settings_tweaks,
                         "tweaks injection substrate 插件 注入 越狱", Page.DEVICE,
                         R.drawable.ic_ui_home_device, grey);
@@ -1494,17 +1494,17 @@ public final class SettingsActivity extends Activity {
                 v -> FirmwareConnectionChooser.show(this, ui, this::render));
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            String key = SileoBootstrap.ENABLED + Device.current(this).model;
+            String key = PackageBootstrap.ENABLED + Device.current(this).model;
             java.io.File home = Kernel.home(this);
             // Neither is in the APK: the setting is on once they are installed or downloaded.
-            boolean sileoThere = SileoBootstrap.isInstalled(new java.io.File(home, "root"))
-                    || SileoDownload.ready(SileoDownload.dir(home));
-            boolean sileoOn = sileoThere && prefs.getBoolean(key, false);
-            String tweaksKey = SileoBootstrap.TWEAKS_ENABLED + Device.current(this).model;
-            boolean tweaksOn = sileoOn && prefs.getBoolean(tweaksKey, false);
+            boolean packagesThere = PackageBootstrap.isInstalled(new java.io.File(home, "root"))
+                    || PackageDownload.ready(PackageDownload.dir(home));
+            boolean packagesOn = packagesThere && prefs.getBoolean(key, false);
+            String tweaksKey = PackageBootstrap.TWEAKS_ENABLED + Device.current(this).model;
+            boolean tweaksOn = packagesOn && prefs.getBoolean(tweaksKey, false);
             LinearLayout jbGroup = group(null);
-            ui.switchRow(jbGroup, getString(R.string.settings_sileo),
-                    getString(R.string.settings_sileo_detail), sileoOn,
+            ui.switchRow(jbGroup, getString(R.string.settings_packages),
+                    getString(R.string.settings_packages_detail), packagesOn,
                     (button, checked) -> {
                         if (!checked) {
                             prefs.edit().putBoolean(key, false).putBoolean(tweaksKey, false).apply();
@@ -1512,20 +1512,23 @@ public final class SettingsActivity extends Activity {
                             return;
                         }
                         button.setChecked(false);
+                        String warning = getString(R.string.settings_packages_warning);
+                        if (PackageBootstrap.isOlder(new java.io.File(home, "root")))
+                            warning = getString(R.string.settings_packages_replace) + "\n\n" + warning;
                         Dialogs.builder(this)
-                                .setTitle(R.string.settings_sileo_confirm)
-                                .setMessage(R.string.settings_sileo_warning)
+                                .setTitle(R.string.settings_packages_confirm)
+                                .setMessage(warning)
                                 .setNegativeButton(android.R.string.cancel, null)
-                                .setPositiveButton(R.string.settings_sileo_enable, (dialog, which) -> {
-                                    if (sileoThere) {
+                                .setPositiveButton(R.string.settings_packages_enable, (dialog, which) -> {
+                                    if (packagesThere) {
                                         prefs.edit().putBoolean(key, true).apply();
                                         render();
                                     } else {
-                                        downloadSileo(home, prefs, key);
+                                        downloadPackages(home, prefs, key);
                                     }
                                 }).show();
                     });
-            if (sileoOn) {
+            if (packagesOn) {
                 ui.switchRow(jbGroup, getString(R.string.settings_tweaks),
                         getString(R.string.settings_tweaks_detail), tweaksOn,
                         (button, checked) -> {
@@ -1553,12 +1556,12 @@ public final class SettingsActivity extends Activity {
                     v -> deleteSystem());
     }
 
-    /** Fetches the bootstrap and Sileo from their projects; the setting goes on when both are there. */
-    private void downloadSileo(java.io.File home, android.content.SharedPreferences prefs, String key) {
+    /** Fetches the bootstrap and Irisin from their projects; the setting goes on when both are there. */
+    private void downloadPackages(java.io.File home, android.content.SharedPreferences prefs, String key) {
         java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         Dialogs.Modal progress = Dialogs.builder(this)
-                .setTitle(R.string.settings_sileo)
-                .setMessage(getString(R.string.settings_sileo_downloading, 0))
+                .setTitle(R.string.settings_packages)
+                .setMessage(getString(R.string.settings_packages_downloading, 0))
                 .setCancelable(false)
                 .setNegativeButton(android.R.string.cancel, (dialog, which) -> cancelled.set(true))
                 .show();
@@ -1568,13 +1571,13 @@ public final class SettingsActivity extends Activity {
             String error = null;
             try {
                 int[] shown = {0};
-                SileoDownload.fetch(SileoDownload.items(fwprep), SileoDownload.dir(home),
-                        SileoDownload.https(agent), (done, total) -> {
+                PackageDownload.fetch(PackageDownload.items(fwprep), PackageDownload.dir(home),
+                        PackageDownload.https(agent), (done, total) -> {
                             int percent = (int) (done * 100 / total);
                             if (percent == shown[0]) return;
                             shown[0] = percent;
                             runOnUiThread(() -> progress.setMessage(
-                                    getString(R.string.settings_sileo_downloading, percent)));
+                                    getString(R.string.settings_packages_downloading, percent)));
                         }, cancelled);
             } catch (java.io.IOException e) {
                 error = e.getMessage() != null ? e.getMessage() : e.toString();
@@ -1588,13 +1591,13 @@ public final class SettingsActivity extends Activity {
                     render();
                 } else if (!cancelled.get()) {
                     Dialogs.builder(this)
-                            .setTitle(R.string.settings_sileo)
-                            .setMessage(getString(R.string.settings_sileo_download_failed, failure))
+                            .setTitle(R.string.settings_packages)
+                            .setMessage(getString(R.string.settings_packages_download_failed, failure))
                             .setPositiveButton(android.R.string.ok, null)
                             .show();
                 }
             });
-        }, "sileo-download").start();
+        }, "package-download").start();
     }
 
     private void display() {

@@ -748,7 +748,7 @@ bool accepting(const std::string& cls);
 // under IOResources, as the services no hardware stands behind are. A package's service is
 // one the system does not have: a class a node already has, or stands for, is left out.
 void add_package_services() {
-  if (!proc::g_sileo_enabled) return;
+  if (!proc::g_packages_enabled) return;
   char hp[path::kMax];
   if (path::resolve("/System/Library/Caches/idroid/package-services.bin", true, hp) != 0) return;
   int fd = open(hp, O_RDONLY | O_CLOEXEC);

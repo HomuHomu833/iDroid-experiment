@@ -16,7 +16,7 @@ package main
 //	                   service (launchd.go, launchdDisabledLabels) and that are to run
 //	                   again with it, on demand as the firmware's other daemons do
 //
-// `fwprep job -packages`, which the app runs before a boot with the Sileo setting on,
+// `fwprep job -packages`, which the app runs before a boot with the package manager on,
 // makes of the manifests the file ikernel reads when a process first asks for the
 // registry; without -packages the file is removed. ikernel has no reader of property
 // lists, and decides itself which classes the system already has: a manifest for one of

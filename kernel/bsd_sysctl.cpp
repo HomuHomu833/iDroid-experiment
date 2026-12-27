@@ -1298,8 +1298,8 @@ const Entry kEntries[] = {
     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
     {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(1); }},
-    // The package tree survives disabling Sileo. Only the boot option authorizes its service.
-    {"kern.idroid.packages", {0}, [] { return i32(proc::g_sileo_enabled); }},
+    // The package tree survives turning the package manager off. Only the boot option authorizes its service.
+    {"kern.idroid.packages", {0}, [] { return i32(proc::g_packages_enabled); }},
     {"kern.idroid.bluetooth", {0}, [] { return i32(bluetooth::socket_path != nullptr); }},
     {"security.mac.sandbox.sentinel", {0}, [] { return str(".sb-00000000"); }},
     // Numbers that Apple's programs ask for, each with the value XNU's source gives it

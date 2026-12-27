@@ -98,11 +98,11 @@ fi
 # Scans ikernel CLI options up to the guest executable and sets:
 #   IDROID_ISLAND_FILL     "1" when the last --dynamic-island is "always", else ""
 #   IDROID_ISLAND_SCRATCH  "1" when --scratch is given (leave shared root plist alone)
-#   IDROID_ISLAND_SILEO    "1" when --sileo is given
+#   IDROID_ISLAND_PACKAGES    "1" when --packages is given
 resolve_island_fill() {
   IDROID_ISLAND_FILL=""
   IDROID_ISLAND_SCRATCH=""
-  IDROID_ISLAND_SILEO=""
+  IDROID_ISLAND_PACKAGES=""
   while [ $# -gt 0 ]; do
     opt=$1
     case "$opt" in
@@ -110,8 +110,8 @@ resolve_island_fill() {
       *) break ;;
     esac
     case "$opt" in
-      --sileo)
-        IDROID_ISLAND_SILEO=1
+      --packages)
+        IDROID_ISLAND_PACKAGES=1
         ;;
       --avc-decoder|--hevc-decoder|--vp9-decoder|--av1-decoder|--pacga-trap|\
       --direct-lookup|--carplay|--carplay-bluetooth|--home-cores|--adaptive-phase|--no-frame-pace|--tweaks|--no-qos-nice)

@@ -1109,7 +1109,7 @@ int main() {
       const int64_t t0 = 1000 * kSec;
       const char* news = "/Applications/News.app/News";
       const char* prefs = "/Applications/Preferences.app/Preferences";
-      const char* sileo = "/private/var/containers/Bundle/Application/UUID/Sileo.app/Sileo";
+      const char* irisin = "/private/var/containers/Bundle/Application/UUID/irisin.app/irisin";
       const char* container_service = "/private/var/containers/Bundle/Application/UUID/CloudViewService.app/CloudViewService";
       const char* widget_renderer = "/Applications/WidgetRenderer_Default.app/WidgetRenderer_Default";
       const char* sticker_picker = "/Applications/StickerPickerService.app/StickerPickerService";
@@ -1118,7 +1118,7 @@ int main() {
       const char* ids_app = "/System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/identityservicesd";
       if (!proc::is_sheddable_suspended_app(news, true, t0 - 65 * kSec, t0, 60 * kSec) ||
           !proc::is_sheddable_suspended_app(prefs, true, t0 - 65 * kSec, t0, 60 * kSec) ||
-          !proc::is_sheddable_suspended_app(sileo, true, t0 - 60 * kSec, t0, 60 * kSec) ||
+          !proc::is_sheddable_suspended_app(irisin, true, t0 - 60 * kSec, t0, 60 * kSec) ||
           !proc::is_sheddable_suspended_app(container_service, true, t0 - 60 * kSec, t0, 60 * kSec)) {
         printf("is_sheddable_suspended_app(eligible): FAILED\n");
         failures++;
@@ -1148,7 +1148,7 @@ int main() {
           proc::is_sheddable_suspended_helper_app(widget_renderer, false, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_helper_app(widget_renderer, true, t0 - 59 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_helper_app(prefs, true, t0 - 120 * kSec, t0, 60 * kSec) ||
-          proc::is_sheddable_suspended_helper_app(sileo, true, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_helper_app(irisin, true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_helper_app(container_service, true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_helper_app(ids_app, true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_helper_app("/Applications/PosterBoard.app/PosterBoard", true, t0 - 120 * kSec, t0, 60 * kSec)) {

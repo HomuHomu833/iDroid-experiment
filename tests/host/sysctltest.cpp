@@ -60,7 +60,7 @@ bool start_time_of(int32_t, int64_t*, int32_t*) { return false; }
 // What the entries table refers to, for the checks that look entries up by name.
 uint32_t idroid::loader::g_platform = 2;  // iOS
 char idroid::g_exe_path[1024];
-bool idroid::proc::g_sileo_enabled = false;
+bool idroid::proc::g_packages_enabled = false;
 int64_t idroid::commpage::boot_us() { return 0; }
 const idroid::identity::Identity& idroid::identity::get() { static const Identity id{}; return id; }
 bool idroid::identity::ios() { return true; }

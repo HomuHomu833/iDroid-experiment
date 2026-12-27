@@ -247,7 +247,7 @@ host scripts. To add a new patch to the shared cache:
   keeps their Mach services available on demand. A subsequent boot with
   CarPlay off removes them unless a package still requests them. For the
   connection procedure see [wireless setup](../guest/carplay/README.md#wireless-setup).
-- **Launch daemons of packages (experimental):** with the Sileo setting on, the app runs
+- **Launch daemons of packages (experimental):** with the package manager (Irisin) on, the app runs
   `fwprep job -packages`, which copies the jobs packages have put in
   `/var/jb/Library/LaunchDaemons/*.plist` into that cache (`tools/fwprep/pkgjobs.go`), under
   keys in `/System/Library/LaunchDaemons/`: launchd starts no job whose key is elsewhere. A
@@ -261,7 +261,7 @@ host scripts. To add a new patch to the shared cache:
   `/var/jb/Library/idroid/IOKitServices/`, names the class (`IOClass`), the Unix socket under
   `/var/jb` the daemon listens on (`Socket`) and, if wanted, `IOUserClientClass` and other
   `Properties` (`tools/fwprep/iokitsvc.go`). The same `fwprep job -packages` makes of the
-  manifests `/System/Library/Caches/idroid/package-services.bin`, and `ikernel --sileo` adds
+  manifests `/System/Library/Caches/idroid/package-services.bin`, and `ikernel --packages` adds
   the services under `IOResources` and passes what a client asks of one (open, methods with
   scalars and structures, close) to the daemon; `kernel/iokit_package.h` has what crosses the
   socket. Not passed on: asynchronous methods, notifications, mapped memory, traps. A class

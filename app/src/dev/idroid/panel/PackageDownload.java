@@ -25,14 +25,14 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Procursus's rootless bootstrap and Sileo, from their projects' servers. iDroid does not
- * carry them: the user who turns the Sileo setting on downloads them, to
- * {@code HOME/sileo-download}, and the next boot installs them (SileoBootstrap) and removes
+ * Procursus's rootless bootstrap and Irisin, from their projects' servers. iDroid does not
+ * carry them: the user who turns the package manager on downloads them, to
+ * {@code HOME/package-download}, and the next boot installs them (PackageBootstrap) and removes
  * the downloads. Which files they are, with their sizes and SHA-256, is fwprep's to say
- * ({@code fwprep sileo list}, tools/fwprep/sileo.go); a file that is not the one named is
+ * ({@code fwprep bootstrap list}, tools/fwprep/bootstrap.go); a file that is not the one named is
  * not kept, and fwprep checks both again before it unpacks them.
  */
-final class SileoDownload {
+final class PackageDownload {
     static final class Item {
         final String name, sha256, url;
         final long size;
@@ -54,10 +54,10 @@ final class SileoDownload {
         InputStream open(String url) throws IOException;
     }
 
-    private SileoDownload() { }
+    private PackageDownload() { }
 
     static File dir(File home) {
-        return new File(home, "sileo-download");
+        return new File(home, "package-download");
     }
 
     /** Are both files there, whole and checked? */
@@ -108,7 +108,7 @@ final class SileoDownload {
     }
 
     static List<Item> items(File fwprep) throws IOException {
-        Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "sileo", "list")).start();
+        Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "bootstrap", "list")).start();
         try (InputStream in = p.getInputStream()) {
             java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[4096];
@@ -119,9 +119,9 @@ final class SileoDownload {
             } catch (InterruptedException e) {
                 p.destroyForcibly();
                 Thread.currentThread().interrupt();
-                throw new InterruptedIOException("interrupted waiting for fwprep sileo list");
+                throw new InterruptedIOException("interrupted waiting for fwprep bootstrap list");
             }
-            if (status != 0) throw new IOException("fwprep sileo list failed (exit " + status + ")");
+            if (status != 0) throw new IOException("fwprep bootstrap list failed (exit " + status + ")");
             return parse(new String(all.toByteArray(), StandardCharsets.UTF_8));
         } finally {
             p.destroy();
@@ -231,10 +231,10 @@ final class SileoDownload {
     }
 
     /** The archive fwprep makes of the downloads, or null when they are not there. */
-    static SileoBootstrap.Archive archive(File fwprep, File dir) {
+    static PackageBootstrap.Archive archive(File fwprep, File dir) {
         if (!ready(dir)) return null;
         return () -> {
-            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "sileo", "tar", dir.getPath()))
+            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "bootstrap", "tar", dir.getPath()))
                     .redirectError(new File(dir, "fwprep.log")).start();
             return new FilterInputStream(p.getInputStream()) {
                 @Override public void close() throws IOException {
@@ -248,7 +248,7 @@ final class SileoDownload {
                         try {
                             int status = p.waitFor();
                             if (closeErr == null && status != 0) {
-                                closeErr = new IOException("fwprep sileo tar failed (" + dir + "/fwprep.log)");
+                                closeErr = new IOException("fwprep bootstrap tar failed (" + dir + "/fwprep.log)");
                             }
                         } catch (InterruptedException e) {
                             p.destroyForcibly();

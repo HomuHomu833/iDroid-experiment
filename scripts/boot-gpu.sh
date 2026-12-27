@@ -100,7 +100,7 @@ if [ -z "$IDROID_ISLAND_SCRATCH" ]; then
     island_arg=no
     [ -n "$IDROID_ISLAND_FILL" ] && island_arg=yes
     pkg_arg=""
-    [ -n "$IDROID_ISLAND_SILEO" ] && pkg_arg="-packages"
+    [ -n "$IDROID_ISLAND_PACKAGES" ] && pkg_arg="-packages"
     "$REPO/scripts/build-fwprep.sh" android >/dev/null
     dput "$REPO/build/android/fwprep" "$DEV/fwprep"
     adb shell "$DEV/fwprep job -root $D/root $pkg_arg -island-fill $island_arg" >/dev/null

@@ -82,11 +82,11 @@ public class BootStatsTest {
             throw new AssertionError("effective panel override wins over portrait preference");
         slowBoot();
         carPlay(BootStats.CarPlayMode.DISPLAY, "", "");
-        carPlay(BootStats.CarPlayMode.DISPLAY, "--sileo --panel 1x1@1", "--sileo --panel 1x1@1");
-        carPlay(BootStats.CarPlayMode.DISPLAY, "--carplay --sileo --carplay", "--sileo");
+        carPlay(BootStats.CarPlayMode.DISPLAY, "--packages --panel 1x1@1", "--packages --panel 1x1@1");
+        carPlay(BootStats.CarPlayMode.DISPLAY, "--carplay --packages --carplay", "--packages");
         carPlay(BootStats.CarPlayMode.DISPLAY, "--carplay-bluetooth --carplay", "");
-        carPlay(BootStats.CarPlayMode.BLUETOOTH, "--sileo --carplay-bluetooth", "--sileo");
-        carPlay(BootStats.CarPlayMode.OFF, "--no-carplay --sileo", "--sileo");
+        carPlay(BootStats.CarPlayMode.BLUETOOTH, "--packages --carplay-bluetooth", "--packages");
+        carPlay(BootStats.CarPlayMode.OFF, "--no-carplay --packages", "--packages");
         carPlay(BootStats.CarPlayMode.OFF, "--carplay --no-carplay --carplay-bluetooth", "");
         // An option's value is not an option, whatever it says.
         carPlay(BootStats.CarPlayMode.DISPLAY, "--serial --no-carplay", "--serial --no-carplay");
@@ -94,27 +94,27 @@ public class BootStatsTest {
                 "--serial --carplay-bluetooth --keyboard 0 1 2 3 4 --no-carplay");
         // Neither a guest program nor its arguments start CarPlay.
         carPlay(BootStats.CarPlayMode.OFF, "/bin/test", "/bin/test");
-        carPlay(BootStats.CarPlayMode.OFF, "--carplay --sileo /bin/test --carplay", "--sileo /bin/test --carplay");
+        carPlay(BootStats.CarPlayMode.OFF, "--carplay --packages /bin/test --carplay", "--packages /bin/test --carplay");
         carPlay(BootStats.CarPlayMode.OFF, "--carplay-bluetooth -- --carplay", "-- --carplay");
         carPlay(BootStats.CarPlayMode.OFF, "--serial", "--serial");  // ikernel refuses these
         java.util.List<String> filtered = BootStats.withoutPhonePackageFlags(java.util.Arrays.asList(
-                "--sileo", "--guest-env", "VALUE=--tweaks", "--tweaks", "--gpu", "@host",
-                "/bin/example", "--sileo"));
+                "--packages", "--guest-env", "VALUE=--tweaks", "--tweaks", "--gpu", "@host",
+                "/bin/example", "--packages"));
         if (!filtered.equals(java.util.Arrays.asList("--guest-env", "VALUE=--tweaks",
-                "--gpu", "@host", "/bin/example", "--sileo")))
+                "--gpu", "@host", "/bin/example", "--packages")))
             throw new AssertionError("phone-only flags must not leak to iPad or consume option values");
         for (String flag : new String[]{"--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder",
                 "--pacga-trap", "--home-cores"}) {
             filtered = BootStats.withoutPhonePackageFlags(java.util.Arrays.asList(
-                    flag, "--sileo", "--tweaks", "--gpu", "@host"));
+                    flag, "--packages", "--tweaks", "--gpu", "@host"));
             if (!filtered.equals(java.util.Arrays.asList(flag, "--gpu", "@host")))
                 throw new AssertionError("package flags after " + flag + " must be removed");
         }
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--root", "dir", "--gpu", "@host")))
             throw new AssertionError("GPU host");
-        if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--sileo", "--gpu", "@host")))
+        if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--packages", "--gpu", "@host")))
             throw new AssertionError("GPU after package flag");
-        if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--sileo", "--tweaks", "--gpu", "@host")))
+        if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--packages", "--tweaks", "--gpu", "@host")))
             throw new AssertionError("GPU after tweak flag");
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--dynamic-island", "always", "--gpu", "@host")))
             throw new AssertionError("GPU after the Dynamic Island's mode");
@@ -184,7 +184,7 @@ public class BootStatsTest {
         checkPanelSpec(base, java.util.Arrays.asList("--panel", "5000x1080@160"), base);
         checkPanelSpec(base, java.util.Arrays.asList("--panel"), base);
         checkPanelSpec(base, java.util.Arrays.asList(
-                "--sileo", "--panel", "1920x1080@160"), "1920x1080@160");
+                "--packages", "--panel", "1920x1080@160"), "1920x1080@160");
         checkPanelSpec(base, java.util.Arrays.asList(
                 "--home-cores", "--panel", "1920x1080@160"), "1920x1080@160");
         checkPanelSpec(base, java.util.Arrays.asList(
@@ -213,7 +213,7 @@ public class BootStatsTest {
                     "ikernel", flag, "0", "1", "2", "3", "uuid", "name", "--gpu", "@host"));
             if (!BootStats.requestsGpu(cmd)) throw new AssertionError("GPU after " + flag);
             java.util.List<String> deviceFiltered = BootStats.withoutPhonePackageFlags(java.util.Arrays.asList(
-                    flag, "0", "1", "2", "3", "uuid", "name", "--sileo", "--tweaks", "--gpu", "@host"));
+                    flag, "0", "1", "2", "3", "uuid", "name", "--packages", "--tweaks", "--gpu", "@host"));
             if (!deviceFiltered.equals(java.util.Arrays.asList(
                     flag, "0", "1", "2", "3", "uuid", "name", "--gpu", "@host")))
                 throw new AssertionError("device args after " + flag + ": " + deviceFiltered);

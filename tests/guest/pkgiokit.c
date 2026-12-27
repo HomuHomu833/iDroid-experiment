@@ -14,7 +14,7 @@
 //     <key>Properties</key><dict><key>Answer</key><integer>42</integer></dict>
 //   </dict></plist>
 //
-// run `fwprep job -root ROOT -packages` and then `ikernel --sileo ... /usr/local/bin/pkgiokit`.
+// run `fwprep job -root ROOT -packages` and then `ikernel --packages ... /usr/local/bin/pkgiokit`.
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>

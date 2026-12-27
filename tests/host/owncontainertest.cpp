@@ -134,12 +134,12 @@ static void check_container_expected(int32_t pid, const char* container) {
   munmap(page, 4096);
 }
 
-// A tool that an app such as Sileo spawns inherits the app's container and must not expect one.
+// A tool that an app such as a terminal spawns inherits the app's container and must not expect one.
 static void check_bootstrap_tools() {
   check(proc::is_bootstrap_tool("/private/var/jb/usr/bin/apt-get") &&
             proc::is_bootstrap_tool("/private/var/jb/bin/sh"),
         "bootstrap tools expect no container");
-  check(!proc::is_bootstrap_tool("/private/var/jb/Applications/Sileo.app/Sileo") &&
+  check(!proc::is_bootstrap_tool("/private/var/jb/Applications/irisin.app/irisin") &&
             !proc::is_bootstrap_tool("/private/var/jbx/usr/bin/rm") &&
             !proc::is_bootstrap_tool("/usr/libexec/installd") && !proc::is_bootstrap_tool(""),
         "apps and other programs are no bootstrap tools");

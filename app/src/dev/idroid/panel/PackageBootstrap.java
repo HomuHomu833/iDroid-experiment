@@ -12,63 +12,94 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Set;
 
 /**
- * Opt-in Procursus rootless bootstrap and Sileo runtime management under {@code private/var/jb},
+ * Opt-in Procursus rootless bootstrap and Irisin, its package manager, under {@code private/var/jb},
  * isolated from Android framework APIs so host unit tests can exercise extraction, upgrade
  * preservation and virtual package repair directly. Neither is part of iDroid or of its APK:
- * SileoDownload fetches them from their projects when the user turns the setting on.
+ * PackageDownload fetches them from their projects when the user turns the setting on.
  */
-final class SileoBootstrap {
-    static final String ENABLED = "sileo_enabled_";
+final class PackageBootstrap {
+    static final String ENABLED = "packages_enabled_";
     static final String TWEAKS_ENABLED = "tweaks_enabled_";
 
     /**
      * Where the first installation comes from: the tar archive of what goes under
-     * {@code private/var/jb}, made by {@code fwprep sileo tar} of the files SileoDownload
+     * {@code private/var/jb}, made by {@code fwprep bootstrap tar} of the files PackageDownload
      * fetched. Its {@code close} fails for an archive that was not written whole.
      */
     interface Archive {
         InputStream open() throws IOException;
     }
 
+    private static final String SHELL = "#!/var/jb/bin/sh\n"
+            + "PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH\n";
+    // HomeReady.java restarts iOS when this comes.
+    private static final String RESTART = "cd /private/var/idroid && echo restart > reboot-request.tmp"
+            + " && exec mv -f reboot-request.tmp reboot-request\n";
+
+    /**
+     * Scripts in place of the bootstrap's commands: its launchctl wants a symbol iOS 27 no
+     * longer has, apps are idroid-installd's to register (which has the uicache one as well),
+     * and a restart is the Android app's to do. Its sbreload works as it is.
+     */
+    private static final String[][] SHIMS = {
+        {"usr/bin/uicache", "if [ -p /private/var/mobile/Media/iDroidInbox/.wake ]; then\n"
+                + "  printf '1' > /private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n"
+                + "fi\n"
+                + "exit 0\n"},
+        {"usr/bin/ldrestart", RESTART},
+        {"sbin/reboot", RESTART},
+        {"usr/bin/launchctl", "case \"$*\" in\n"
+                + "  reboot*) exec /var/jb/sbin/reboot ;;\n"
+                + "  kickstart*[Ss]pring[Bb]oard*|stop*[Ss]pring[Bb]oard*) exec /var/jb/usr/bin/sbreload ;;\n"
+                + "esac\n"
+                + "exit 0\n"},
+    };
+
     interface ModeSetter {
         void setMode(File f, int mode, boolean directory) throws IOException;
     }
 
-    private SileoBootstrap() { }
+    private PackageBootstrap() { }
 
-    private static File pending(File root) {
-        return new File(root.getParentFile(), ".sileo-installing");
+    /** Written last: a tree without it is not whole, or not this bootstrap. */
+    private static File installed(File root) {
+        return new File(root, "private/var/jb/.idroid-packages");
     }
 
     static boolean isInstalled(File root) {
-        File jb = new File(root, "private/var/jb");
-        if (Files.exists(pending(root).toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
-        return new File(jb, "Library/dpkg/status").isFile()
-                || new File(jb, ".installed_dopamine").isFile();
+        return installed(root).isFile();
+    }
+
+    /** Is there the bootstrap of an earlier iDroid, with Sileo? Installing replaces it. */
+    static boolean isOlder(File root) {
+        return !isInstalled(root) && new File(root, "private/var/jb/.installed_dopamine").exists();
     }
 
     static void installOrRefresh(Archive archive, File root, boolean enabled) throws IOException {
-        installOrRefresh(archive, root, enabled, SileoBootstrap::setPosixMode);
+        installOrRefresh(archive, root, enabled, PackageBootstrap::setPosixMode);
     }
 
     /**
      * Installs the downloaded rootless bootstrap on first opt-in ({@code archive}, null when
-     * nothing is downloaded), or refreshes only iDroid's managed runtime shims when
-     * {@code private/var/jb} is already initialized so user-removed packages, repositories,
-     * and even an uninstalled Sileo.app are never restored on upgrade.
+     * nothing is downloaded), in place of whatever tree was there, or refreshes only iDroid's
+     * managed runtime shims when the bootstrap is already installed, so that packages and
+     * repositories the user removed, Irisin among them, are never restored on upgrade.
      */
     static void installOrRefresh(Archive archive, File root, boolean enabled, ModeSetter modes)
             throws IOException {
@@ -78,14 +109,8 @@ final class SileoBootstrap {
 
         if (!initialized) {
             if (archive == null) return;
-            if (!jb.isDirectory() && !jb.mkdirs()) {
-                throw new IOException("cannot create " + jb);
-            }
-            // An archive can contain dpkg/status long before the last entry.
-            // Mark only first extraction. Never replay it on an existing install.
-            File installing = pending(root);
-            Files.createDirectories(installing.getParentFile().toPath());
-            if (!installing.isFile()) Files.createFile(installing.toPath());
+            deleteTree(jb.toPath());
+            if (!jb.mkdirs()) throw new IOException("cannot create " + jb);
             modes.setMode(jb, 0755, true);
             try (InputStream in = new BufferedInputStream(archive.open(), 65536)) {
                 extractTar(in, jb, modes);
@@ -96,7 +121,23 @@ final class SileoBootstrap {
         }
 
         refreshManagedRuntime(root, jb, modes);
-        if (!initialized) Files.delete(pending(root).toPath());
+        if (!initialized) Files.createFile(installed(root).toPath());
+    }
+
+    private static void deleteTree(Path tree) throws IOException {
+        if (!Files.exists(tree, LinkOption.NOFOLLOW_LINKS)) return;
+        Files.walkFileTree(tree, new SimpleFileVisitor<Path>() {  // (does not follow links)
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes a) throws IOException {
+                Files.delete(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override public FileVisitResult postVisitDirectory(Path dir, IOException e) throws IOException {
+                if (e != null) throw e;
+                Files.delete(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     static void refreshManagedRuntime(File root, File jb, ModeSetter modes) throws IOException {
@@ -119,16 +160,9 @@ final class SileoBootstrap {
             if (!dir.isDirectory()) dir.mkdirs();
             if (dir.isDirectory()) modes.setMode(dir, 0755, true);
         }
-        String[] mobileCacheDirs = {
-            "var/lib/apt/sileolists",
-            "var/lib/apt/sileolists/partial",
-            "tmp",
-        };
-        for (String rel : mobileCacheDirs) {
-            File dir = new File(jb, rel);
-            if (!dir.isDirectory()) dir.mkdirs();
-            if (dir.isDirectory()) modes.setMode(dir, 0777, true);
-        }
+        File tmp = new File(jb, "tmp");
+        if (!tmp.isDirectory()) tmp.mkdirs();
+        if (tmp.isDirectory()) modes.setMode(tmp, 0777, true);
         File marker = new File(jb, ".installed_dopamine");
         if (!marker.exists()) {
             if (marker.createNewFile()) modes.setMode(marker, 0644, false);
@@ -137,33 +171,12 @@ final class SileoBootstrap {
         ensureVirtualPackages(new File(jb, "Library/dpkg/status"));
         normalizeTweakInjectLayout(jb, modes);
 
-        byte[] uicacheShim = (
-            "#!/var/jb/bin/sh\n"
-            + "if [ -p /private/var/mobile/Media/iDroidInbox/.wake ]; then\n"
-            + "  printf '1' > /private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n"
-            + "fi\n"
-            + "exit 0\n"
-        ).getBytes(StandardCharsets.UTF_8);
-        File usrBin = new File(jb, "usr/bin");
-        if (!usrBin.isDirectory()) usrBin.mkdirs();
-        if (usrBin.isDirectory()) modes.setMode(usrBin, 0755, true);
-        File sbin = new File(jb, "sbin");
-        if (!sbin.isDirectory()) sbin.mkdirs();
-        if (sbin.isDirectory()) modes.setMode(sbin, 0755, true);
-        writeWrapper(new File(usrBin, "uicache"), uicacheShim, modes);
-
-        File pkgClient = new File(root, "usr/libexec/idroid-pkgclient");
-        if (pkgClient.isFile()) {
-            byte[] clientBytes = readAll(pkgClient);
-            writeWrapper(new File(usrBin, "sbreload"), clientBytes, modes);
-            writeWrapper(new File(usrBin, "ldrestart"), clientBytes, modes);
-            writeWrapper(new File(sbin, "reboot"), clientBytes, modes);
-            writeWrapper(new File(usrBin, "launchctl"), clientBytes, modes);
-
-            File jbSileo = new File(jb, "Applications/Sileo.app");
-            if (jbSileo.isDirectory()) {
-                writeWrapper(new File(jbSileo, "giveMeRoot"), clientBytes, modes);
-            }
+        for (String[] shim : SHIMS) {
+            File dst = new File(jb, shim[0]);
+            File dir = dst.getParentFile();
+            if (!dir.isDirectory()) dir.mkdirs();
+            if (dir.isDirectory()) modes.setMode(dir, 0755, true);
+            writeWrapper(dst, (SHELL + shim[1]).getBytes(StandardCharsets.UTF_8), modes);
         }
 
         if (new File(jb, "bin/sh").exists()) {
@@ -274,8 +287,9 @@ final class SileoBootstrap {
         }
     }
 
-    // Matches tools/fwprep/sileo.go:holdLaunchctl so real Procursus stanzas (where Status: sits
-    // several fields below Package:) are held without touching neighboring packages.
+    // Does what tools/fwprep/bootstrap.go:pinStatus did for launchctl, so real Procursus stanzas
+    // (where Status: sits several fields below Package:) are held without touching neighboring
+    // packages.
     private static String holdLaunchctl(String txt) {
         String[] lines = txt.split("\n", -1);
         boolean in = false;

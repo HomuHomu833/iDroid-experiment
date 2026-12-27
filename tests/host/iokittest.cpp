@@ -130,7 +130,7 @@ Transfers& transfers() {
   static Transfers t{};
   return t;
 }
-bool g_sileo_enabled = true;  // the packages' IOKit services are published
+bool g_packages_enabled = true;  // the packages' IOKit services are published
 int32_t self_pid() { return 4242; }
 }  // namespace proc
 

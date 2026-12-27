@@ -2,16 +2,16 @@
 
 package main
 
-// The rootless bootstrap of the opt-in Sileo setting. iDroid carries neither Procursus's
-// bootstrap nor Sileo: the app downloads both from their projects when the user turns the
-// setting on, and this file says which files those are (sileoInputs: where each comes from,
-// its size and its SHA-256) and makes of the two one tar archive of what goes under
-// /private/var/jb, which the app unpacks (SileoBootstrap.java).
+// The rootless bootstrap of the opt-in package manager setting. iDroid carries neither
+// Procursus's bootstrap nor the package manager, Irisin: the app downloads both from their
+// projects when the user turns the setting on, and this file says which files those are
+// (bootstrapInputs: where each comes from, its size and its SHA-256) and makes of the two one
+// tar archive of what goes under /private/var/jb, which the app unpacks (PackageBootstrap.java).
 //
 // The archive is the bootstrap's var/jb, then the package's var/jb over it, with the
-// package entered in dpkg's status database and its file list, as dpkg would have left
-// them, and commands for restarting SpringBoard that work in iDroid for a root without
-// idroid-pkgclient (the app replaces them with it when it is there).
+// package entered in dpkg's status database, its file list and its maintainer scripts, as
+// dpkg would have left them. The package's postinst is not run: launchd gets Irisin's daemon
+// from pkgjobs.go, and idroid-installd registers the app.
 
 import (
 	"archive/tar"
@@ -32,7 +32,7 @@ import (
 	"github.com/ulikunitz/xz"
 )
 
-type sileoInput struct {
+type bootstrapInput struct {
 	name   string // the file's name in the directory of downloads
 	size   int64
 	sha256 string
@@ -40,7 +40,7 @@ type sileoInput struct {
 }
 
 // A new version of either is a new URL with its size and checksum, together.
-var sileoInputs = []sileoInput{
+var bootstrapInputs = []bootstrapInput{
 	{
 		name:   "bootstrap-iphoneos-arm64.tar.zst",
 		size:   20772810,
@@ -48,24 +48,24 @@ var sileoInputs = []sileoInput{
 		url:    "https://apt.procurs.us/bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst",
 	},
 	{
-		name:   "org.coolstar.sileo_2.5.1_iphoneos-arm64.deb",
-		size:   2909972,
-		sha256: "8e3c90e5a7d32f4ca207a0ac30d3cfa8a13dca86a2b4e11cb3f9e5c68d7bc97a",
-		url:    "https://github.com/Sileo/Sileo/releases/download/2.5.1/org.coolstar.sileo_2.5.1_iphoneos-arm64.deb",
+		name:   "wiki.qaq.irisin_5.2.2_iphoneos-arm64.deb",
+		size:   5046132,
+		sha256: "d018308216dba42ee084eea5a18617efee920c101fa2736b1c53690eb726111c",
+		url:    "https://github.com/Lakr233/Irisin/releases/download/v5.2.2/wiki.qaq.irisin_5.2.2_iphoneos-arm64.deb",
 	},
 }
 
-func sileoCmd(args []string) error {
+func bootstrapCmd(args []string) error {
 	switch {
 	case len(args) == 1 && args[0] == "list":
-		for _, in := range sileoInputs {
+		for _, in := range bootstrapInputs {
 			fmt.Printf("%s\t%d\t%s\t%s\n", in.name, in.size, in.sha256, in.url)
 		}
 		return nil
 	case len(args) == 2 && args[0] == "tar":
 		// Standard output is the archive: an error is not to be written into it (main does).
 		out := bufio.NewWriterSize(os.Stdout, 1<<20)
-		err := sileoTar(args[1], sileoInputs, out)
+		err := bootstrapTar(args[1], bootstrapInputs, out)
 		if err == nil {
 			err = out.Flush()
 		}
@@ -79,14 +79,14 @@ func sileoCmd(args []string) error {
 	return nil
 }
 
-// sileoTar writes the archive of /private/var/jb made of the downloads in dir. Nothing is
-// written before both files are known to be the ones sileoInputs names.
-func sileoTar(dir string, inputs []sileoInput, w io.Writer) error {
+// bootstrapTar writes the archive of /private/var/jb made of the downloads in dir. Nothing is
+// written before both files are known to be the ones bootstrapInputs names.
+func bootstrapTar(dir string, inputs []bootstrapInput, w io.Writer) error {
 	if len(inputs) != 2 {
-		return fmt.Errorf("expected 2 sileo inputs, got %d", len(inputs))
+		return fmt.Errorf("expected 2 bootstrap inputs, got %d", len(inputs))
 	}
 	for _, in := range inputs {
-		if err := sileoVerify(filepath.Join(dir, in.name), in); err != nil {
+		if err := bootstrapVerify(filepath.Join(dir, in.name), in); err != nil {
 			return err
 		}
 	}
@@ -94,7 +94,7 @@ func sileoTar(dir string, inputs []sileoInput, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	stanza, err := debControl(control)
+	pkg, err := debControl(control)
 	if err != nil {
 		return err
 	}
@@ -115,11 +115,11 @@ func sileoTar(dir string, inputs []sileoInput, w io.Writer) error {
 		if name != "Library/dpkg/status" {
 			return nil
 		}
-		body = holdLaunchctl(body)
-		if bytes.Contains(body, []byte("Package: org.coolstar.sileo\n")) {
+		body = pinStatus(body, pkg.name)
+		if bytes.Contains(append([]byte("\n"), body...), []byte("\nPackage: "+pkg.name+"\n")) {
 			return body
 		}
-		return appendStanza(body, stanza)
+		return appendStanza(body, pkg.stanza)
 	}); err != nil {
 		return fmt.Errorf("%s: %w", inputs[0].name, err)
 	}
@@ -138,18 +138,22 @@ func sileoTar(dir string, inputs []sileoInput, w io.Writer) error {
 	for _, f := range files {
 		list += "/var/jb/" + f + "\n"
 	}
-	if err := tarFile(tw, "Library/dpkg/info/org.coolstar.sileo.list", 0644, []byte(list)); err != nil {
+	info := "Library/dpkg/info/" + pkg.name + "."
+	if err := tarFile(tw, info+"list", 0644, []byte(list)); err != nil {
 		return err
 	}
-	for _, s := range sileoShims {
-		if err := tarFile(tw, s.name, 0755, []byte(s.body)); err != nil {
+	if err := updateTrigger(tw); err != nil {
+		return err
+	}
+	for _, s := range pkg.scripts {
+		if err := tarFile(tw, info+s.name, 0755, s.body); err != nil {
 			return err
 		}
 	}
 	return tw.Close()
 }
 
-func sileoVerify(path string, in sileoInput) error {
+func bootstrapVerify(path string, in bootstrapInput) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -256,22 +260,54 @@ func tarFile(tw *tar.Writer, name string, mode int64, body []byte) error {
 	return err
 }
 
-// holdLaunchctl keeps apt from putting the bootstrap's launchctl back over the command that
-// works here: the package is held, at a version no repository has.
-func holdLaunchctl(status []byte) []byte {
+// pinStatus holds two packages of the bootstrap at versions no repository has, so that nothing
+// puts the repository's back: launchctl, whose command here is one that works, and essential,
+// which wants one of the package managers it knows of or else an SSH server. The one that is
+// installed counts too, and like the others is kept from being the last to go.
+func pinStatus(status []byte, manager string) []byte {
+	versions := map[string]string{"launchctl": "99:1.2.0-idroid", "essential": "99:0-5-idroid"}
 	lines := strings.Split(string(status), "\n")
-	in := false
+	pkg := ""
 	for i, line := range lines {
-		switch {
-		case strings.HasPrefix(line, "Package: "):
-			in = line == "Package: launchctl"
-		case in && line == "Status: install ok installed":
+		if name, ok := strings.CutPrefix(line, "Package: "); ok {
+			pkg = name
+		}
+		if versions[pkg] == "" {
+			continue
+		}
+		if line == "Status: install ok installed" {
 			lines[i] = "Status: hold ok installed"
-		case in && strings.HasPrefix(line, "Version: "):
-			lines[i] = "Version: 99:1.2.0-idroid"
+		} else if strings.HasPrefix(line, "Version: ") {
+			lines[i] = "Version: " + versions[pkg]
+		} else if depends, ok := strings.CutPrefix(line, "Depends: "); ok && pkg == "essential" {
+			lines[i] = "Depends: " + manager + " | " + depends
 		}
 	}
 	return []byte(strings.Join(lines, "\n"))
+}
+
+// updateTrigger gives the held launchctl package a dpkg trigger that has idroid-installd look
+// at the apps when Irisin was updated, which irisind's replacement says. Irisin leaves its own
+// app out of what it registers, for the updated app to ask for as it exits; but irisind serves
+// the app only while its bundle is the package's, and here the app that asks still runs from
+// idroid-installd's copy of the one before. Until that copy is made again, Irisin can install
+// nothing. dpkg itself reads the interests from triggers/File, which the bootstrap does not
+// have, so uikittools' goes there too.
+func updateTrigger(tw *tar.Writer) error {
+	const daemon = "/var/jb/usr/libexec/irisind"
+	for _, f := range []struct {
+		name, body string
+		mode       int64
+	}{
+		{"info/launchctl.triggers", "interest-noawait " + daemon + "\n", 0644},
+		{"info/launchctl.postinst", "#!/var/jb/bin/sh\n[ \"$1\" = triggered ] && /var/jb/usr/bin/uicache -a\nexit 0\n", 0755},
+		{"triggers/File", "/var/jb/Applications uikittools\n" + daemon + " launchctl/noawait\n", 0644},
+	} {
+		if err := tarFile(tw, "Library/dpkg/"+f.name, f.mode, []byte(f.body)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // appendStanza adds a package's stanza to a status database, a blank line between stanzas.
@@ -354,84 +390,63 @@ func decompressed(name string, body []byte) (io.ReadCloser, error) {
 	return nil, fmt.Errorf("%s: compression not known", name)
 }
 
-const sileoMaxControlSize = 1 << 20
+const debMaxControlSize = 1 << 20
 
-// debControl is the package's stanza for dpkg's status database: its control file, as installed.
-func debControl(control debMember) (string, error) {
+// debInfo is what dpkg keeps of an installed package besides its files.
+type debInfo struct {
+	name    string
+	stanza  string      // for the status database: the control file, as installed
+	scripts []debMember // the maintainer scripts: what an upgrade or a removal runs
+}
+
+var debScripts = map[string]bool{"preinst": true, "postinst": true, "prerm": true, "postrm": true}
+
+func debControl(control debMember) (debInfo, error) {
+	var pkg debInfo
 	r, err := decompressed(control.name, control.body)
 	if err != nil {
-		return "", err
+		return pkg, err
 	}
 	defer r.Close()
 	tr := tar.NewReader(r)
 	for {
 		h, err := tr.Next()
-		if err != nil {
-			return "", errors.New("Debian package without a control file")
+		if err == io.EOF {
+			break
 		}
-		if (h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA) || filepath.Clean(h.Name) != "control" {
+		if err != nil {
+			return pkg, err
+		}
+		name := filepath.Clean(h.Name)
+		if (h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA) || (name != "control" && !debScripts[name]) {
 			continue
 		}
-		raw, err := io.ReadAll(io.LimitReader(tr, sileoMaxControlSize+1))
+		raw, err := io.ReadAll(io.LimitReader(tr, debMaxControlSize+1))
 		if err != nil {
-			return "", err
+			return pkg, err
 		}
-		if len(raw) > sileoMaxControlSize {
-			return "", errors.New("Debian package control file is too large")
+		if len(raw) > debMaxControlSize {
+			return pkg, fmt.Errorf("Debian package %s file is too large", name)
+		}
+		if name != "control" {
+			pkg.scripts = append(pkg.scripts, debMember{name, raw})
+			continue
 		}
 		var b strings.Builder
 		for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
 			b.WriteString(line + "\n")
-			if strings.HasPrefix(line, "Package:") {
+			if value, ok := strings.CutPrefix(line, "Package:"); ok {
+				pkg.name = strings.TrimSpace(value)
 				b.WriteString("Status: install ok installed\n")
 			}
 		}
-		return strings.TrimRight(b.String(), "\n"), nil
+		pkg.stanza = strings.TrimRight(b.String(), "\n")
 	}
-}
-
-const sileoKillProc = `#!/var/jb/bin/sh
-export PATH="/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH"
-kill_proc() {
-  name="$1"
-  hit=0
-  if command -v killall >/dev/null 2>&1; then
-    killall -9 "$name" 2>/dev/null && hit=1 || true
-  fi
-  if [ "$hit" = "0" ] && command -v pkill >/dev/null 2>&1; then
-    pkill -9 -x "$name" 2>/dev/null && hit=1 || true
-  fi
-  if [ "$hit" = "0" ]; then
-    for pid in $(ps -ax -o pid=,comm= 2>/dev/null | awk -v n="$name" '$2 == n || $2 ~ ("/" n "$") { print $1 }'); do
-      kill -9 "$pid" 2>/dev/null || true
-    done
-  fi
-}
-`
-
-const sileoRestartAll = sileoKillProc + "kill_proc Preferences\nkill_proc SpringBoard\nkill_proc Sileo\nexit 0\n"
-
-// The bootstrap's own sbreload, ldrestart, reboot and launchctl ask launchd for what this
-// system's launchd does not do. These end the processes instead.
-var sileoShims = []struct{ name, body string }{
-	{"usr/bin/sbreload", sileoKillProc + "kill_proc SpringBoard\nexit 0\n"},
-	{"usr/bin/ldrestart", sileoRestartAll},
-	{"sbin/reboot", sileoRestartAll},
-	{"usr/bin/launchctl", `#!/var/jb/bin/sh
-export PATH="/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH"
-case "${1:-}" in
-  reboot)
-    exec /var/jb/usr/bin/ldrestart
-    ;;
-  kickstart|stop)
-    if printf '%s' "$*" | grep -qi "SpringBoard"; then
-      exec /var/jb/usr/bin/sbreload
-    fi
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`},
+	if pkg.stanza == "" {
+		return pkg, errors.New("Debian package without a control file")
+	}
+	if pkg.name == "" || strings.ContainsAny(pkg.name, "/\x00") {
+		return pkg, fmt.Errorf("Debian package named %q", pkg.name)
+	}
+	return pkg, nil
 }

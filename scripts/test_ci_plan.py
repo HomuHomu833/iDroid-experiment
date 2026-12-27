@@ -72,7 +72,7 @@ class TestPlan(unittest.TestCase):
         actual = self.gates('guest/installer/adhoc_sign.h')
         for gate in ('guest', 'bench', 'host'):
             self.assertEqual(actual[gate], 'true')
-        other = self.gates('guest/installer/pkg_spawn.h')
+        other = self.gates('guest/installer/jb_sync.h')
         self.assertEqual(other['bench'], 'false')
 
     def test_a_docker_script_selects_the_bash_32_check(self):

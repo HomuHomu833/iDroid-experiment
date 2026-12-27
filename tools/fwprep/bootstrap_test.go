@@ -72,7 +72,7 @@ func makeDeb(members map[string][]byte, order []string) []byte {
 	return buf.Bytes()
 }
 
-func sileoFixture(t *testing.T) (string, []sileoInput) {
+func bootstrapFixture(t *testing.T) (string, []bootstrapInput) {
 	t.Helper()
 	dir := t.TempDir()
 	bootstrap := makeTar(t, []tarEntry{
@@ -81,8 +81,9 @@ func sileoFixture(t *testing.T) (string, []sileoInput) {
 		{name: "./var/jb/usr/bin/dash", kind: tar.TypeReg, mode: 0755, body: "dash"},
 		{name: "./var/jb/usr/sbin/setuid", kind: tar.TypeReg, mode: 04755, body: "s"},
 		{name: "./var/jb/bin/sh", kind: tar.TypeSymlink, mode: 0777, link: "/var/jb/usr/bin/dash"},
-		{name: "./var/jb/usr/bin/ldrestart", kind: tar.TypeReg, mode: 0755, body: "stock"},
-		{name: "./var/jb/Library/dpkg/status", kind: tar.TypeReg, mode: 0644, body: "Package: launchctl\nVersion: 1:1.1.1\nStatus: install ok installed\n\nPackage: dpkg\nStatus: install ok installed\n"},
+		{name: "./var/jb/Library/dpkg/status", kind: tar.TypeReg, mode: 0644, body: "Package: launchctl\nVersion: 1:1.1.1\nDepends: libiosexec1\nStatus: install ok installed\n\n" +
+			"Package: essential\nVersion: 0-5\nPre-Depends: dpkg\nDepends: cydia | openssh-server\nStatus: install ok installed\n\n" +
+			"Package: dpkg\nVersion: 1.22.6\nDepends: tar\nStatus: install ok installed\n"},
 		{name: "./etc/outside", kind: tar.TypeReg, mode: 0644, body: "no"},
 		{name: "./var/jb/../../escape", kind: tar.TypeReg, mode: 0644, body: "no"},
 	})
@@ -92,11 +93,13 @@ func sileoFixture(t *testing.T) (string, []sileoInput) {
 	zw.Close()
 
 	control := makeTar(t, []tarEntry{
-		{name: "./control", kind: tar.TypeReg, mode: 0644, body: "Package: org.coolstar.sileo\nVersion: 2.5.1\n"},
+		{name: "./control", kind: tar.TypeReg, mode: 0644, body: "Package: wiki.qaq.irisin\nVersion: 5.2.2\n"},
+		{name: "./postinst", kind: tar.TypeReg, mode: 0755, body: "after"},
+		{name: "./prerm", kind: tar.TypeReg, mode: 0755, body: "before"},
 	})
 	data := makeTar(t, []tarEntry{
 		{name: "./var/jb/Applications/", kind: tar.TypeDir, mode: 0755},
-		{name: "./var/jb/Applications/Sileo.app/Sileo", kind: tar.TypeReg, mode: 0755, body: "odd"},
+		{name: "./var/jb/Applications/irisin.app/irisin", kind: tar.TypeReg, mode: 0755, body: "odd"},
 	})
 	deb := makeDeb(map[string][]byte{
 		"debian-binary":  []byte("2.0\n"),
@@ -104,10 +107,10 @@ func sileoFixture(t *testing.T) (string, []sileoInput) {
 		"data.tar.xz":    makeXZ(t, data),
 	}, []string{"debian-binary", "control.tar.xz", "data.tar.xz"})
 
-	var inputs []sileoInput
+	var inputs []bootstrapInput
 	for i, body := range [][]byte{zst.Bytes(), deb} {
 		sum := sha256.Sum256(body)
-		in := sileoInput{name: sileoInputs[i].name, size: int64(len(body)), sha256: hex.EncodeToString(sum[:]), url: "https://example.invalid/"}
+		in := bootstrapInput{name: bootstrapInputs[i].name, size: int64(len(body)), sha256: hex.EncodeToString(sum[:]), url: "https://example.invalid/"}
 		if err := os.WriteFile(filepath.Join(dir, in.name), body, 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -116,10 +119,10 @@ func sileoFixture(t *testing.T) (string, []sileoInput) {
 	return dir, inputs
 }
 
-func TestSileoTar(t *testing.T) {
-	dir, inputs := sileoFixture(t)
+func TestBootstrapTar(t *testing.T) {
+	dir, inputs := bootstrapFixture(t)
 	var out bytes.Buffer
-	if err := sileoTar(dir, inputs, &out); err != nil {
+	if err := bootstrapTar(dir, inputs, &out); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]string{}
@@ -141,25 +144,32 @@ func TestSileoTar(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]string{
-		"usr/bin/dash":                 "dash",
-		"bin/sh":                       "/var/jb/usr/bin/dash",
-		"Applications/Sileo.app/Sileo": "odd",
-		"Library/dpkg/status": "Package: launchctl\nVersion: 99:1.2.0-idroid\nStatus: hold ok installed\n\n" +
-			"Package: dpkg\nStatus: install ok installed\n\n" +
-			"Package: org.coolstar.sileo\nStatus: install ok installed\nVersion: 2.5.1\n",
-		"Library/dpkg/info/org.coolstar.sileo.list": "/var\n/var/jb\n/var/jb/Applications\n" +
-			"/var/jb/Applications/Sileo.app/Sileo\n",
+		"usr/bin/dash":                   "dash",
+		"bin/sh":                         "/var/jb/usr/bin/dash",
+		"Applications/irisin.app/irisin": "odd",
+		"Library/dpkg/status": "Package: launchctl\nVersion: 99:1.2.0-idroid\nDepends: libiosexec1\nStatus: hold ok installed\n\n" +
+			"Package: essential\nVersion: 99:0-5-idroid\nPre-Depends: dpkg\nDepends: wiki.qaq.irisin | cydia | openssh-server\nStatus: hold ok installed\n\n" +
+			"Package: dpkg\nVersion: 1.22.6\nDepends: tar\nStatus: install ok installed\n\n" +
+			"Package: wiki.qaq.irisin\nStatus: install ok installed\nVersion: 5.2.2\n",
+		"Library/dpkg/info/wiki.qaq.irisin.list": "/var\n/var/jb\n/var/jb/Applications\n" +
+			"/var/jb/Applications/irisin.app/irisin\n",
+		"Library/dpkg/info/wiki.qaq.irisin.postinst": "after",
+		"Library/dpkg/info/wiki.qaq.irisin.prerm":    "before",
+		"Library/dpkg/info/launchctl.triggers":       "interest-noawait /var/jb/usr/libexec/irisind\n",
+		"Library/dpkg/triggers/File": "/var/jb/Applications uikittools\n" +
+			"/var/jb/usr/libexec/irisind launchctl/noawait\n",
 	} {
 		if got[name] != want {
 			t.Errorf("%s = %q, want %q", name, got[name], want)
 		}
 	}
+	for _, pkg := range []string{"wiki.qaq.irisin", "launchctl"} {
+		if mode := modes["Library/dpkg/info/"+pkg+".postinst"]; mode != 0755 {
+			t.Errorf("%s's postinst mode = %o", pkg, mode)
+		}
+	}
 	if modes["usr/sbin/setuid"] != 04755 {
 		t.Errorf("setuid mode = %o", modes["usr/sbin/setuid"])
-	}
-	// The command that works here comes after the bootstrap's, so it is the one left.
-	if !strings.Contains(got["usr/bin/ldrestart"], "kill_proc SpringBoard") {
-		t.Errorf("ldrestart = %q", got["usr/bin/ldrestart"])
 	}
 	for _, name := range []string{"etc/outside", "escape", "outside"} {
 		if _, ok := got[name]; ok {
@@ -168,14 +178,14 @@ func TestSileoTar(t *testing.T) {
 	}
 }
 
-func TestSileoTarRefusesOtherFiles(t *testing.T) {
-	dir, inputs := sileoFixture(t)
+func TestBootstrapTarRefusesOtherFiles(t *testing.T) {
+	dir, inputs := bootstrapFixture(t)
 	path := filepath.Join(dir, inputs[1].name)
 	raw, _ := os.ReadFile(path)
 	raw[len(raw)-1] ^= 1
 	os.WriteFile(path, raw, 0644)
 	var out bytes.Buffer
-	if err := sileoTar(dir, inputs, &out); err == nil {
+	if err := bootstrapTar(dir, inputs, &out); err == nil {
 		t.Fatal("a changed package was accepted")
 	}
 	if out.Len() != 0 {
@@ -216,12 +226,13 @@ func TestDebControlHardening(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	stanza, err := debControl(debMember{name: "control.tar.zst", body: zst.Bytes()})
+	pkg, err := debControl(debMember{name: "control.tar.zst", body: zst.Bytes()})
 	if err != nil {
 		t.Fatalf("debControl zst failed: %v", err)
 	}
-	if !strings.Contains(stanza, "Package: com.example.test\nStatus: install ok installed\n") {
-		t.Fatalf("unexpected stanza: %q", stanza)
+	if pkg.name != "com.example.test" ||
+		!strings.Contains(pkg.stanza, "Package: com.example.test\nStatus: install ok installed\n") {
+		t.Fatalf("unexpected package: %+v", pkg)
 	}
 
 	var gz bytes.Buffer
@@ -237,7 +248,7 @@ func TestDebControlHardening(t *testing.T) {
 	}
 
 	huge := makeTar(t, []tarEntry{
-		{name: "control", kind: tar.TypeReg, mode: 0644, body: strings.Repeat("A", sileoMaxControlSize+1)},
+		{name: "control", kind: tar.TypeReg, mode: 0644, body: strings.Repeat("A", debMaxControlSize+1)},
 	})
 	if _, err := debControl(debMember{name: "control.tar", body: huge}); err == nil {
 		t.Fatal("debControl accepted an oversized control file")
@@ -247,8 +258,8 @@ func TestDebControlHardening(t *testing.T) {
 func TestCopyJBSafety(t *testing.T) {
 	// Fewer than 2 inputs must return an error without panicking.
 	var out bytes.Buffer
-	if err := sileoTar(t.TempDir(), nil, &out); err == nil {
-		t.Fatal("sileoTar accepted 0 inputs")
+	if err := bootstrapTar(t.TempDir(), nil, &out); err == nil {
+		t.Fatal("bootstrapTar accepted 0 inputs")
 	}
 
 	// Empty symlink target must be rejected.
