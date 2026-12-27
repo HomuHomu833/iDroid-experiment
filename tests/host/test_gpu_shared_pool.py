@@ -77,6 +77,7 @@ class GpuSharedPoolLifecycleTest(unittest.TestCase):
 #include "kernel/gpu_link.h"
 
 namespace idroid {
+namespace gl { void reset() {} }
 namespace gpulink {
 struct ShmRpc { uint8_t pad[64]; };
 inline void shm_rpc_close(ShmRpc*) {}

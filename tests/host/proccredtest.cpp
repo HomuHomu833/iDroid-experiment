@@ -356,6 +356,7 @@ int main() {
       proc::cred() = {0, 0, 0, 0, 0, 0, tainted};
       const uint32_t root_groups[] = {0, 1, 2, 80};
       proc::set_groups(root_groups, 4);
+      proc::cred().sugid = tainted;  // which setgroups set
     };
 
     reset_root_with_groups(false);
