@@ -77,7 +77,7 @@ constexpr bool is_io(int16_t filter) { return is_read(filter) || filter == EVFIL
 
 // EVFILT_VNODE (XNU bsd/sys/event.h)
 constexpr uint32_t NOTE_DELETE = 0x1, NOTE_WRITE = 0x2, NOTE_EXTEND = 0x4, NOTE_ATTRIB = 0x8, NOTE_LINK = 0x10,
-                   NOTE_RENAME = 0x20;
+                   NOTE_RENAME = 0x20, NOTE_REVOKE = 0x40;
 constexpr int32_t kManagerQos = 0x02000000;  // _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG
 bool is_manager(int32_t qos) { return qos & kManagerQos; }
 constexpr uint32_t MACH_RCV_MSG = 0x2;

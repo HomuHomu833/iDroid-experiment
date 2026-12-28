@@ -48,8 +48,11 @@ namespace darwin {
 int err(int e) { return e; }
 }  // namespace darwin
 
+namespace bpf { int minor_of(int) { return -1; } int readable(int) { return -1; } }  // no capture device
+namespace leases { uint32_t events(const struct stat&, uint64_t*) { return 0; } }  // no lease
 namespace trap {
 bool icmp_poll_err_is_readable(int) { return false; }
+int socket_event_error(int, bool) { return 0; }
 bool necp_has_route_watch() { return false; }
 void necp_route_event() {}
 void necp_route_tick() {}
@@ -69,6 +72,8 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
 
 namespace proc {
 int32_t self_pid() { return 1; }
+uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL
+void fs_changes(uint32_t* mounts, uint32_t* unmounts) { *mounts = *unmounts = 0; }
 std::atomic<uint32_t>* events_word() { return nullptr; }
 bool poll_children() { return false; }
 void unwatch_exit(ExitWatch*) {}

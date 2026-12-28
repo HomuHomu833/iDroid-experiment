@@ -239,14 +239,16 @@ wait_pool() {
   done
   PIDS=""
   NJOBS=0
-  [ "$pool_fail" = 0 ] || exit 1
+  # A test that does not build is told with the others: only the last pool ends the script.
+  [ "$pool_fail" = 0 ] || BUILD_FAILED=1
+  [ "${1:-}" = more ] || [ -z "${BUILD_FAILED:-}" ] || exit 1
 }
 spawn() {
   "$@" &
   PIDS="$PIDS $!"
   NJOBS=$((NJOBS + 1))
   if [ "$NJOBS" -ge "$JOBS" ]; then
-    wait_pool
+    wait_pool more
   fi
 }
 OBJ="$(mktemp -d)"

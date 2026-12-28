@@ -94,7 +94,10 @@ void* slot(const char*, size_t n) {
 void Lock::lock() {}
 void Lock::unlock() {}
 }  // namespace shm
+namespace loader { uint32_t g_platform = 2; }  // iOS
+namespace trap { bool fd_confined(int) { return false; } }
 namespace mig {
+uint64_t task_limit_bytes() { return 128ull * 1024 * 1024; }
 uint64_t self_limit_bytes_remaining() { return 128ull * 1024 * 1024; }
 }  // namespace mig
 namespace ipc {
@@ -133,6 +136,13 @@ int copy(uint64_t, bool* duplicated) {
 }
 }  // namespace fileport
 namespace proc {
+int coalition_policy_get(uint64_t, uint32_t, uint32_t*) { return darwin::ESRCH_; }
+bool memstat_state(int32_t, uint32_t, uint32_t, uint32_t*) { return false; }
+int memstat_entries(int32_t, MemstatEntry*, int) { return 0; }
+bool set_memlimits(int32_t, int32_t, int32_t, bool, bool) { return false; }
+bool memlimits_of(int32_t, int32_t[4]) { return false; }
+bool jetsam_lenient(int) { return false; }
+uint32_t memorystatus_pressure() { return 0x1; }
 void* shared_slot(const char* name, size_t) {
   static uint8_t kAuditBuf[1 << 16];
   static uint8_t kPersonaBuf[1 << 16];

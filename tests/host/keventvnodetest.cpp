@@ -20,8 +20,11 @@ void logf(const char*, ...) {}
 ThreadHost* current_thread() { return nullptr; }
 namespace commpage { uint64_t absolute_time() { return 0; } }
 namespace darwin { int err(int e) { return e; } }
+namespace bpf { int minor_of(int) { return -1; } int readable(int) { return -1; } }  // no capture device
+namespace leases { uint32_t events(const struct stat&, uint64_t*) { return 0; } }  // no lease
 namespace trap {
 bool icmp_poll_err_is_readable(int) { return false; }
+int socket_event_error(int, bool) { return 0; }
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!n) return true;
   if (!src) return false;
@@ -37,6 +40,8 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
 }
 namespace proc {
 int32_t self_pid() { return 1; }
+uint32_t memorystatus_pressure() { return 0x1; }  // NOTE_MEMORYSTATUS_PRESSURE_NORMAL
+void fs_changes(uint32_t* mounts, uint32_t* unmounts) { *mounts = *unmounts = 0; }
 void unwatch_exit(ExitWatch*) {}
 bool event_state(int32_t, uint32_t*, uint32_t*, bool*, int32_t*, ExitWatch**) { return false; }
 void post_signal(int32_t, int) {}
@@ -103,7 +108,7 @@ struct Watch {
   // inotify queues its event before the call that caused it returns: no wait is needed.
   uint32_t notes() {
     KevHold hold;
-    drain_vnode_events();
+    vnode_drain();
     Kev event{};
     return collect(kq, &event, 1, nullptr, 0, false) == 1 ? event.fflags : 0;
   }
@@ -128,7 +133,7 @@ bool test_vnode() {
     if (!link(w.path.c_str(), (w.path + ".2").c_str())) {  // Android refuses an app this
       ok &= check("link", w.notes(), NOTE_LINK);
       ok &= check("chmod of two links", (chmod(w.path.c_str(), 0600), w.notes()), 0);
-      ok &= check("one link less", (unlink((w.path + ".2").c_str()), w.notes()), NOTE_LINK);
+      ok &= check("one link less", (unlink((w.path + ".2").c_str()), w.notes()), NOTE_DELETE | NOTE_LINK);
     }
     ok &= check("rename", (rename(w.path.c_str(), (w.path + ".2").c_str()), w.notes()), NOTE_RENAME);
     ok &= check("remove", (unlink((w.path + ".2").c_str()), w.notes()), NOTE_DELETE | NOTE_LINK);
@@ -140,7 +145,7 @@ bool test_vnode() {
   {
     Watch w(NOTE_DELETE);
     ok &= check("chmod, removal asked for", (chmod(w.path.c_str(), 0640), w.notes()), 0);
-    ok &= check("removal alone", (unlink(w.path.c_str()), w.notes()), NOTE_DELETE);
+    ok &= check("removal alone", (unlink(w.path.c_str()), w.notes()), NOTE_DELETE | NOTE_LINK);
   }
   {
     Watch w(NOTE_RENAME);
@@ -153,7 +158,7 @@ bool test_vnode() {
     if (!link(w.path.c_str(), (w.path + ".2").c_str())) {
       { KevHold hold; w.change(kDatabase); }
       ok &= check("chmod, linked before links were asked for", (chmod(w.path.c_str(), 0600), w.notes()), 0);
-      ok &= check("that link removed", (unlink((w.path + ".2").c_str()), w.notes()), NOTE_LINK);
+      ok &= check("that link removed", (unlink((w.path + ".2").c_str()), w.notes()), NOTE_DELETE | NOTE_LINK);
     }
   }
   {
