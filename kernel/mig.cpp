@@ -2872,54 +2872,6 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     }
     case 3225:  // mach_port_kernel_object (32-bit object_addr)
-    case gen::MIG_mach_port_kobject_from_user: {  // 3230 (64-bit object_addr)
-      if (kind != Kobj::kTask || rq.data_size < 4 || static_cast<int>(rq.kobj_data) != ipc::current_task()) {
-        n = r.simple(KERN_INVALID_ARGUMENT);
-        return 0;
-      }
-      const uint32_t name = arg<uint32_t>(rq, 0);
-      uint32_t ptype = 0;
-      if (int kr = ipc::port_type(name, &ptype)) {
-        n = r.simple(kr);
-        return 0;
-      }
-      uint64_t kdata = 0;
-      const Kobj ko = ipc::kobject_of(name, &kdata);
-      // XNU osfmk/kern/ipc_kobject.h IKOT_* values.
-      uint32_t ikot = 0;  // IKOT_NONE
-      switch (ko) {
-        case Kobj::kThread: ikot = 1; break;             // IKOT_THREAD_CONTROL
-        case Kobj::kTask: ikot = 2; break;               // IKOT_TASK_CONTROL
-        case Kobj::kHost: ikot = 3; break;               // IKOT_HOST
-        case Kobj::kHostPriv: ikot = 4; break;           // IKOT_HOST_PRIV
-        case Kobj::kClock: ikot = 25; break;             // IKOT_CLOCK
-        case Kobj::kSemaphore: ikot = 27; break;         // IKOT_SEMAPHORE
-        case Kobj::kIoMain:
-        case Kobj::kIoObject:
-        case Kobj::kIoIterator:
-        case Kobj::kIoConnect: ikot = 29; break;         // IKOT_IOKIT_OBJECT
-        case Kobj::kMemEntry: ikot = 32; break;          // IKOT_NAMED_ENTRY
-        case Kobj::kTaskName: ikot = 37; break;          // IKOT_TASK_NAME
-        case Kobj::kVoucher: ikot = 39; break;           // IKOT_VOUCHER
-        case Kobj::kTaskIdentityToken: ikot = 50; break; // IKOT_TASK_ID_TOKEN
-        case Kobj::kKcdata: ikot = 52; break;            // IKOT_KCDATA
-        default: ikot = 0; break;
-      }
-      if (rq.id == 3225) {
-        struct {
-          uint32_t type;
-          uint32_t addr;
-        } out_v{ikot, 0};
-        n = r.simple(KERN_SUCCESS, &out_v, sizeof out_v);
-      } else {
-        struct {
-          uint32_t type;
-          uint64_t addr;
-        } __attribute__((packed)) out_v{ikot, 0};
-        n = r.simple(KERN_SUCCESS, &out_v, sizeof out_v);
-      }
-      return 0;
-    }
     case gen::MIG_task_map_kcdata_object_64: {
       if (kind != Kobj::kTask || static_cast<int>(rq.kobj_data) != ipc::current_task() || rq.nports != 1) {
         n = r.simple(KERN_INVALID_ARGUMENT);
