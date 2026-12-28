@@ -37,8 +37,8 @@ A program that carries MoltenVK calls it past the Vulkan loader: `ikernel` gives
 library where it opens its own copy (`--moltenvk`), which has MoltenVK's name and functions and jumps to
 RADV. One with MoltenVK linked into its own file, or an app's into another library of its own (beside the
 program or in `Frameworks`), has no copy to open: where the file names MoltenVK's functions the library is
-put in beside it (`DYLD_INSERT_LIBRARIES`) and turns each to its own (`guest/vulkan/builtin.c`). One
-stripped of the names cannot be told, and stays on Metal.
+put in beside it (`DYLD_INSERT_LIBRARIES`) and turns each to its own (`guest/vulkan/builtin.c`; its test,
+`builtin_test.c`, is a program of 145 MB). One stripped of the names cannot be told, and stays on Metal.
 
 OpenGL goes the same way through Mesa's radeonsi, of the Mesa RADV is: `prepare.sh` in
 `gpu/patches/radeonsi-xclipse/` takes AMD's shared code from radv-xclipse, and the patches there are the
