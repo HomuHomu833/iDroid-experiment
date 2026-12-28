@@ -58,14 +58,14 @@ static void control_targets(const char* dir) {
   CHECK(!syscall(SYS_ffsctl, g_dir, role, &by_fd, 0));
   CHECK(by_path && by_path == by_fd);
 
-  // The compatibility reply needs no spare fd. Exhaust only the child's
+  // The query is not known here and says so (no made-up answer), which needs no spare fd. Exhaust only the child's
   // table, as in csreplace, and retain the original directory descriptor.
   pid_t child = fork();
   CHECK(child >= 0);
   if (!child) {
     while (dup(g_dir) >= 0) {}
     if (errno != EMFILE) _exit(1);
-    if (syscall(SYS_ffsctl, g_dir, query, &value, 0) || value) _exit(2);
+    if (syscall(SYS_ffsctl, g_dir, query, &value, 0) != -1 || errno != ENOTTY || value != UINT64_MAX) _exit(2);
     _exit(0);
   }
   int status;
