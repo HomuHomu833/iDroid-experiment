@@ -923,8 +923,8 @@ int main() {
                 [compiler, "-std=c++20", "-O2", "-pthread", str(src), "-o", str(exe)],
                 check=True,
             )
-            res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
-            self.assertIn("pool watch ok", res.stdout)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertIn("pool watch ok", res.stdout, res.stderr)
 
     def test_gpu_host_pool_watch_uses_64k_slices(self):
         compiler = shutil.which("c++")

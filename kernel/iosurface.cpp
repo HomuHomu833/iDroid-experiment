@@ -1552,7 +1552,10 @@ static int32_t remove_values(uint32_t id, F which, uint32_t* seed) {
   shm::Hold kh(kv_lock_for(id));
   std::vector<KvEntry> entries;
   if (kv_load(id, entries) == KvLoadStatus::kError) return kIOReturnNoMemory;
-  std::erase_if(entries, [&](const KvEntry& e) { return which(e.key); });
+  if (!std::erase_if(entries, [&](const KvEntry& e) { return which(e.key); })) {
+    *seed = pin.read_attach_seed();  // nothing changed: an empty dictionary shown (change_bulk_attachments) stays
+    return 0;
+  }
   uint32_t dict_size = 0;
   if (!entries.empty()) {
     std::vector<uint8_t> dict_blob;

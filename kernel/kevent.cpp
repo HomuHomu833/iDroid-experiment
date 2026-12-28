@@ -1913,6 +1913,7 @@ int apply(int kq, const Kev& c) {
   if (is_io(c.filter) || c.filter == EVFILT_VNODE || c.filter == EVFILT_FS) {
     const bool moved = k.in_epoll && k.kev.fflags != c.fflags;
     remarked = is_io(c.filter) && low_water(k.kev) != low_water(c);
+    if (k.vnode) vnode_drain();  // what came before is judged by what was asked for then
     k.kev.fflags = c.fflags;
     if (is_io(c.filter)) k.kev.data = c.data;
     struct stat st;

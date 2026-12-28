@@ -2118,7 +2118,7 @@ static void exception_raise_replies() {
         s.remote = m[2];
         s.id = static_cast<int32_t>(m[5]);
         s.buf = reinterpret_cast<uint64_t>(m);
-        check(ipc::mach_msg(ctx, s) == 0, "exception_raise: the reply is sent");
+        check(task_msg(ctx, s) == 0, "exception_raise: the reply is sent");
       }
     }
     for (int i = 0; i < 5000 && !r.done; ++i) usleep(1000);
