@@ -2871,7 +2871,6 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &refs, sizeof refs);
       return 0;
     }
-    case 3225:  // mach_port_kernel_object (32-bit object_addr)
     case gen::MIG_task_map_kcdata_object_64: {
       if (kind != Kobj::kTask || static_cast<int>(rq.kobj_data) != ipc::current_task() || rq.nports != 1) {
         n = r.simple(KERN_INVALID_ARGUMENT);
@@ -3389,6 +3388,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.spec(sp);
       return 0;
     }
+    case 3225:  // mach_port_kernel_object (32-bit object_addr)
     case gen::MIG_mach_port_kobject_from_user:
     case gen::MIG_mach_port_kobject_description_from_user: {
       // (name) -> object_type, object_addr[, description]: XNU osfmk/ipc/mach_debug.c. A release
@@ -3428,6 +3428,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
           case Kobj::kTaskName: type = 20; break;
           case Kobj::kProcessor: type = 5; break;
           case Kobj::kThreadResume: type = 54; break;
+          case Kobj::kKcdata: type = 52; break;
           default: break;
         }
       }
@@ -3439,7 +3440,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       } out{type, 0, 0, 1, {}};
       // shortcut: the description is empty (XNU fills it for IOKit objects, identity tokens,
       // named entries and thread resume ports); fill it when a tool shows it.
-      n = r.simple(KERN_SUCCESS, &out, rq.id == gen::MIG_mach_port_kobject_from_user ? 12 : sizeof out);
+      n = r.simple(KERN_SUCCESS, &out, rq.id == 3225 ? 8 : rq.id == gen::MIG_mach_port_kobject_from_user ? 12 : sizeof out);
       return 0;
     }
     case gen::MIG_mach_port_get_service_port_info: {
