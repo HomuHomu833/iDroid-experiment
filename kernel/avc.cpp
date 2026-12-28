@@ -130,7 +130,12 @@ struct Api {
 
   int connect(unsigned codec) const {
     const char* path = codec == kVp9 ? kVp9Device : codec == kAv1 ? kAv1Device : codec == kHevc ? kHevcDevice : kDevice;
-    return open(path, 2);  // O_RDWR
+    // The name goes to the guest's open, and ikernel reads one only from the guest's memory: its stack.
+    char name[32];
+    Size n = 0;
+    while (path[n] && n < sizeof name - 1) name[n] = path[n], ++n;
+    name[n] = 0;
+    return open(name, 2);  // O_RDWR
   }
 };
 
