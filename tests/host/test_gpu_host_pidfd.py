@@ -49,6 +49,7 @@ class GpuHostPidfdTest(unittest.TestCase):
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -102,9 +103,16 @@ void post_sigsys_to_caller() {}
 struct Sys { int err; static Sys ok() { return {0}; } static Sys fail(int e) { return {e}; } };
 bool is_open_receiver(int) { return false; }
 bool net_is_internal_fd(int) { return false; }
+bool is_internal_exec_fd(int fd) {
+  return proc::is_image_fd(fd) || fileport::is_internal_fd(fd) ||
+         kevent::is_internal_fd(fd) || wifi::is_internal_fd(fd) || gpu::is_host_pidfd(fd) ||
+         is_open_receiver(fd) || net_is_internal_fd(fd);
+}
 void net_fd_closed(int) {}
 void necp_duplicated(int, int) {}
 void note_exec_pipe(int) {}
+uint64_t exec_fd_gen(int) { return 0; }
+void forget_exec_fd(int, uint64_t) {}
 int spawn_open(const char*, int, unsigned) { std::abort(); }
 Lock g_open_lock, g_pipe_exec_lock, fd_slots[256];
 std::vector<int> g_pending_opens, g_pending_pipe_dups;

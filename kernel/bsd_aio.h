@@ -77,7 +77,8 @@ struct Ops {
 };
 
 // Dispatches Darwin BSD syscalls 313..320 and 421. Returns true when handled.
-bool call(int num, const uint64_t* a, trap::Sys* out, const Ops& ops);
+bool call(int num, const uint64_t* a, trap::Sys* out, const Ops& ops,
+          idroid::ThreadHost* th = nullptr);
 
 // The finished request of `uaiocbp` was collected by its kevent: aio_return no longer finds it.
 void collected(uint64_t uaiocbp);

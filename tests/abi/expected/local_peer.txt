@@ -1,0 +1,83 @@
+stream cred: r=0 len=76 ver=0 uid=1 egid=1 ng=1 groups=1 pad0=1 trail0=1
+stream pid: r=0 len=4 match=1
+stream epid: r=0 len=4 match=1
+stream token: r=0 len=32 match=1
+stream getpeereid: r=0 errno=0 uid=1 gid=1
+dgram pair cred: r=-1 errno=22 len=76
+dgram pair pid: r=0 len=4 match=1
+dgram pair epid: r=0 len=4 match=1
+dgram pair token: r=0 len=32 match=1
+dgram pair getpeereid: r=-1 errno=22
+unconn stream cred: r=-1 errno=57 len=76
+unconn stream pid: r=-1 errno=57 len=4
+unconn stream epid: r=-1 errno=57 len=4
+unconn stream token: r=-1 errno=57 len=32
+unconn stream getpeereid: r=-1 errno=57
+unconn dgram cred: r=-1 errno=22 len=76
+unconn dgram pid: r=-1 errno=57 len=4
+unconn dgram epid: r=-1 errno=57 len=4
+unconn dgram token: r=-1 errno=57 len=32
+unconn dgram getpeereid: r=-1 errno=22
+cred larger: r=0 errno=0 len=76
+cred smaller: r=0 errno=0 len=75
+cred zero: r=0 errno=0 len=0
+cred neg len: r=0 errno=0 len=76
+cred null val: r=0 errno=0 len=0
+cred null len: r=-1 errno=14
+cred null both conn: r=-1 errno=14
+cred null both unconn: r=-1 errno=57
+cred set conn: r=-1 errno=102
+cred set unconn: r=-1 errno=102
+cred set null: r=-1 errno=102
+cred set null nonzero: r=-1 errno=14
+pid larger: r=0 errno=0 len=4
+pid smaller: r=0 errno=0 len=3
+pid zero: r=0 errno=0 len=0
+pid neg len: r=0 errno=0 len=4
+pid null val: r=0 errno=0 len=0
+pid null len: r=-1 errno=14
+pid null both conn: r=-1 errno=14
+pid null both unconn: r=-1 errno=57
+pid set conn: r=-1 errno=102
+pid set unconn: r=-1 errno=102
+pid set null: r=-1 errno=102
+pid set null nonzero: r=-1 errno=14
+epid larger: r=0 errno=0 len=4
+epid smaller: r=0 errno=0 len=3
+epid zero: r=0 errno=0 len=0
+epid neg len: r=0 errno=0 len=4
+epid null val: r=0 errno=0 len=0
+epid null len: r=-1 errno=14
+epid null both conn: r=-1 errno=14
+epid null both unconn: r=-1 errno=57
+epid set conn: r=-1 errno=102
+epid set unconn: r=-1 errno=102
+epid set null: r=-1 errno=102
+epid set null nonzero: r=-1 errno=14
+token larger: r=0 errno=0 len=32
+token smaller: r=0 errno=0 len=31
+token zero: r=0 errno=0 len=0
+token neg len: r=0 errno=0 len=32
+token null val: r=0 errno=0 len=0
+token null len: r=-1 errno=14
+token null both conn: r=-1 errno=14
+token null both unconn: r=-1 errno=57
+token set conn: r=-1 errno=102
+token set unconn: r=-1 errno=102
+token set null: r=-1 errno=102
+token set null nonzero: r=-1 errno=14
+cred conn val ro: r=-1 errno=14 len=76
+cred conn len ro: r=-1 errno=14
+cred conn len na: r=-1 errno=14
+cred conn val null len ro: r=-1 errno=14
+cred unconn val ro: r=-1 errno=57 len=76
+cred unconn len ro: r=-1 errno=57
+cred unconn len na: r=-1 errno=14
+cred dgram len null: r=-1 errno=14
+cred dgram null both: r=-1 errno=22
+cred dgram val ro: r=-1 errno=22 len=76
+cred dgram len ro: r=-1 errno=22
+cred dgram len na: r=-1 errno=14
+peer closed cred: r=0 len=76 uid=1
+peer closed pid: r=-1 errno=57 len=4
+end: reached

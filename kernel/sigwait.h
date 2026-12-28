@@ -98,7 +98,8 @@ Found lowest(uint32_t set, uint32_t thread_soft, uint32_t process_soft, const si
 // one signal); of two that come in the same instant the host hands out the lower by its
 // own numbering.
 template <class Env>
-int take(uint32_t set, uint32_t* thread_soft, uint32_t* process_soft, Env& env) {
+int take(uint32_t set, uint32_t* thread_soft, uint32_t* process_soft, Env& env,
+         int wake_lsig = 0) {
   auto linux_of = [&](int dsig) { return env.linux_of(dsig); };
   sigset_t waitable;
   sigemptyset(&waitable);
@@ -106,6 +107,7 @@ int take(uint32_t set, uint32_t* thread_soft, uint32_t* process_soft, Env& env) 
     const int lsig = (set & bit(dsig)) ? linux_of(dsig) : 0;
     if (lsig > 0) sigaddset(&waitable, lsig);
   }
+  if (wake_lsig > 0) sigaddset(&waitable, wake_lsig);
   for (;;) {
     if (env.interrupted()) return 0;
     sigset_t held;

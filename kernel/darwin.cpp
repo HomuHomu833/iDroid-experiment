@@ -92,6 +92,11 @@ int open_flags_to_linux(int d, const char* host_path) {
   if (d & O_DIRECTORY_) l |= O_DIRECTORY;
   if (d & O_DSYNC_) l |= O_DSYNC;
   if (d & O_CLOEXEC_) l |= O_CLOEXEC;
+  if ((d & O_EVTONLY_) && (d & O_ACCMODE_) == O_RDONLY_ && !(d & (O_CREAT_ | O_TRUNC_))) {
+    // O_EVTONLY opens a vnode descriptor solely for event/stat queries without
+    // requiring read permission and with read()/write() returning EBADF, matching O_PATH.
+    l |= O_PATH;
+  }
   if (d & O_SYMLINK_) {
     // O_SYMLINK opens regular files normally. O_PATH would make fremovexattr
     // fail with EBADF when BrowserEngineKit marks a completed download syncable.
@@ -146,10 +151,14 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
   struct ::stat st;
   int r = fd >= 0 ? fstat(fd, &st) : (follow ? stat(host_path, &st) : lstat(host_path, &st));
   if (r != 0) return err(errno);
-  if (S_ISLNK(st.st_mode)) return 0;  // symlink modes do not matter on Linux
   if (proc::set_pty_mode && S_ISCHR(st.st_mode) && major(st.st_rdev) == 136)
     return proc::set_pty_mode(minor(st.st_rdev), mode & 07777) ? 0 : EPERM_;
   uint32_t perms = mode & 07777;
+  if (S_ISLNK(st.st_mode)) {
+    if (g_set_symlink_mode)
+      g_set_symlink_mode(st.st_dev, st.st_ino, static_cast<uint16_t>(perms));
+    return 0;
+  }
   uint32_t host_perms = (perms & 0777) | (S_ISDIR(st.st_mode) ? 0700 : 0600);
   // The host's sticky bit on a file is ikernel's own (path.h link_body), not the guest's.
   const uint32_t kept = S_ISREG(st.st_mode) ? st.st_mode & S_ISVTX : 0;
@@ -482,8 +491,17 @@ bool is_macos_sealed_guest_path(const char* guest_path) {
   // package managers write there.
   return (pfx("/System", 7) && !pfx("/System/Volumes/Data", 20) &&
           !pfx("/System/Volumes/Hardware", 24) &&
-          !pfx(kMacCoreTypesData, sizeof(kMacCoreTypesData) - 1)) ||
-         (pfx("/usr", 4) && !pfx("/usr/local", 10)) || pfx("/bin", 4) || pfx("/sbin", 5);
+          !pfx("/System/Library/Caches", 22) &&
+          !pfx("/System/Library/Assets", 22) &&
+          !pfx("/System/Library/PreinstalledAssets", 34) &&
+          !pfx("/System/Library/AssetsV2", 24) &&
+          !pfx("/System/Library/PreinstalledAssetsV2", 36) &&
+          !pfx("/System/Library/CoreServices/CoreTypes.bundle/Contents/Library", 62) &&
+          !pfx("/System/Library/Speech", 22)) ||
+         (pfx("/usr", 4) && !pfx("/usr/local", 10) &&
+          !pfx("/usr/libexec/cups", 17) &&
+          !pfx("/usr/share/snmp", 15)) ||
+         pfx("/bin", 4) || pfx("/sbin", 5);
 }
 
 bool is_macos_sealed_host_path(const char* host_path) {
@@ -517,6 +535,9 @@ void sealed_volume_times(const char* host_path, struct ::stat& st) {
 
 bool (*g_read_only_folders)() = nullptr;
 bool (*g_on_attached_volume)(const char* host_path) = nullptr;
+void (*g_set_symlink_mode)(uint64_t dev, uint64_t ino, uint16_t mode) = nullptr;
+bool (*g_get_symlink_mode)(uint64_t dev, uint64_t ino, uint16_t* mode) = nullptr;
+void (*g_forget_symlink_mode)(uint64_t dev, uint64_t ino) = nullptr;
 
 bool is_read_only_host_path(const char* host_path) {
   return host_path && (is_macos_sealed_host_path(host_path) ||
@@ -884,7 +905,15 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       if (st.st_uid == 0 && S_ISDIR(st.st_mode) && is_macos_admin_dir(host_path, fd)) st.st_gid = 80;
     }
   }
-  if (!need_mode || S_ISLNK(st.st_mode)) return;
+  if (!need_mode) return;
+  if (S_ISLNK(st.st_mode)) {
+    if (g_get_symlink_mode) {
+      uint16_t v = 0;
+      if (g_get_symlink_mode(st.st_dev, st.st_ino, &v))
+        st.st_mode = (st.st_mode & S_IFMT) | (v & 07777);
+    }
+    return;
+  }
   uint16_t v;
   ssize_t n = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
                       : (follow ? getxattr(host_path, kModeAttr, &v, 2) : lgetxattr(host_path, kModeAttr, &v, 2));

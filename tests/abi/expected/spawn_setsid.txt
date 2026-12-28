@@ -1,0 +1,18 @@
+immediate loop: err=10/10 sid=10/10 pgid=10/10 new_sid=10/10 child=10/10
+immediate kill -child: kr=5/5 term=5/5
+setsid+setsigdef kill -child: kr=5/5 term=5/5
+setsid+setsigmask kill -child: kr=5/5 masked=5/5
+setsid+setpgroup pgroup=0: err=1
+setsid+setpgroup pgroup=self: err=0 sid=1 pgid=1 child=1
+setsid+setpgroup pgroup=-1: err=22
+setsid+setpgroup pgroup=999999: err=1
+setexec non-leader: exit 42
+setexec pgroup leader: signal 9
+setexec session leader: signal 9
+setexec setsid+setpgroup 0: signal 9
+setexec setsid+setpgroup self: exit 42
+setexec setsid+setpgroup -1: signal 9
+setexec enoent as leader: exit 2
+setexec zombie in pgrp: signal 9
+start suspended: err=0 sid=1 pgid=1 probe=1 cont=1 child=1
+end: reached

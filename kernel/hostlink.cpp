@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -446,6 +447,24 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
 #endif
   for (uint32_t y = 0; y < p.height; ++y) {
     const uint8_t* s = p.pixels + y * p.bytes_per_row;
+    if (p.bgr10xr) {
+      // Extended range: 384 is 0 and 894 is 1 (Metal's BGR10_XR), in the sRGB curve already.
+      static const auto kXr = [] {
+        std::array<uint8_t, 1024> t{};
+        for (int v = 0; v < 1024; ++v) t[v] = v <= 384 ? 0 : v >= 894 ? 255 : static_cast<uint8_t>(((v - 384) * 255 + 255) / 510);
+        return t;
+      }();
+      for (uint32_t x = 0; x < p.width; ++x, s += 4, d += 4) {
+        uint32_t px;
+        memcpy(&px, s, 4);
+        d[0] = kXr[(px >> 20) & 0x3ff];
+        d[1] = kXr[(px >> 10) & 0x3ff];
+        d[2] = kXr[px & 0x3ff];
+        d[3] = 0xff;
+        h0 = (h0 ^ px) * kPrime;
+      }
+      continue;
+    }
     if (p.rgba16f) {
       for (uint32_t x = 0; x < p.width; ++x, s += 8, d += 4) {
         __fp16 ch[4];
@@ -2284,6 +2303,29 @@ void cursor_pos(int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t panel_w, 
     pthread_cond_broadcast(&g_cond);
   }
   pthread_mutex_unlock(&g_lock);
+}
+
+bool is_internal_fd(int fd) {
+  if (fd < 0) return false;
+  {
+    std::lock_guard<std::mutex> hold(g_battery_fds_lock);
+    if (fd == g_battery_listener || fd == g_battery_client) return true;
+  }
+  {
+    std::lock_guard<std::mutex> hold(g_wifi_fds_lock);
+    if (fd == g_wifi_listener || fd == g_wifi_client || fd == g_wifi_wake) return true;
+  }
+  {
+    std::lock_guard<std::mutex> hold(g_torch_fds_lock);
+    if (fd == g_torch_listener || fd == g_torch_client || fd == g_torch_wake ||
+        fd == g_torch_owner_pidfd)
+      return true;
+  }
+  {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    if (fd == g_volume_listener) return true;
+  }
+  return false;
 }
 
 }  // namespace idroid::hostlink

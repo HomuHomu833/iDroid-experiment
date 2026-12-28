@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
 #include <sys/mman.h>
@@ -293,7 +294,74 @@ static int host_port(void) {
   return !ok;
 }
 
-int main(void) {
+// A UDP socket and an alias marked FD_CLOEXEC before private loopback conversion
+// must still close across exec and release the private port while the replacement
+// image is still running.
+static int cloexec_converted(const char* prog) {
+  int ok = 0;
+  int srv = socket(AF_INET, SOCK_DGRAM, 0);
+  int other = srv >= 0 ? dup(srv) : -1;
+  int sync[2] = {-1, -1};
+  struct sockaddr_in addr = loopback(855);
+  if (srv >= 0 && other >= 0 &&
+      fcntl(srv, F_SETFD, FD_CLOEXEC) == 0 && fcntl(other, F_SETFD, FD_CLOEXEC) == 0 &&
+      bind(srv, (struct sockaddr*)&addr, sizeof addr) == 0 &&
+      fcntl(srv, F_GETFD) == FD_CLOEXEC && fcntl(other, F_GETFD) == FD_CLOEXEC &&
+      socketpair(AF_UNIX, SOCK_STREAM, 0, sync) == 0) {
+    pid_t child = fork();
+    if (child == 0) {
+      close(sync[0]);
+      char s0[16], s1[16], s2[16];
+      snprintf(s0, sizeof s0, "%d", sync[1]);
+      snprintf(s1, sizeof s1, "%d", srv);
+      snprintf(s2, sizeof s2, "%d", other);
+      char* args[] = {(char*)prog, "cloexec-check", s0, s1, s2, NULL};
+      execv(prog, args);
+      _exit(127);
+    } else if (child > 0) {
+      close(sync[1]);
+      sync[1] = -1;
+      close(srv);
+      close(other);
+      srv = other = -1;
+      char reply_byte = 0;
+      if (ready(sync[0]) && read(sync[0], &reply_byte, 1) == 1 && reply_byte == 'y') {
+        // While the replacement image is still alive, port 855 must be free again.
+        int rebound = server(855);
+        if (rebound >= 0) {
+          close(rebound);
+          ok = 1;
+        } else {
+          printf("cloexec converted: port 855 still occupied while child is alive\n");
+        }
+      } else {
+        printf("cloexec converted: child reported inherited fd (%d)\n", reply_byte);
+      }
+      (void)write(sync[0], "g", 1);
+      int status = 0;
+      if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        ok = 0;
+    }
+  }
+  if (sync[0] >= 0) close(sync[0]);
+  if (sync[1] >= 0) close(sync[1]);
+  if (srv >= 0) close(srv);
+  if (other >= 0) close(other);
+  if (!ok) printf("cloexec across loopback conversion: failed\n");
+  return !ok;
+}
+
+int main(int argc, char** argv) {
+  if (argc == 5 && strcmp(argv[1], "cloexec-check") == 0) {
+    int gate = atoi(argv[2]);
+    int fd1 = atoi(argv[3]);
+    int fd2 = atoi(argv[4]);
+    char ok = (fcntl(fd1, F_GETFD) < 0 && errno == EBADF &&
+               fcntl(fd2, F_GETFD) < 0 && errno == EBADF) ? 'y' : 'n';
+    if (write(gate, &ok, 1) != 1) return 1;
+    char go = 0;
+    return read(gate, &go, 1) != 1 || ok != 'y';
+  }
   int bad = 0;
   int srv = server(53);
   if (srv < 0) {
@@ -324,6 +392,7 @@ int main(void) {
   bad |= connected();
   bad |= early_client();
   bad |= host_port();
+  bad |= cloexec_converted(argv[0]);
   // The port is free again once its server has closed it.
   srv = server(53);
   if (srv < 0) bad = 1;

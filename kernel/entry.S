@@ -500,4 +500,45 @@ idroid_guest_word_recover:
     mov w0, #-1
     ret
 
+// Zero-window cancelable Linux syscall helper, in its own section so host tests linking
+// entry.S with --gc-sections do not pull it in unless referenced.
+// long idroid_cancel_syscall(const uint32_t* cancel_flags, long num,
+//                            long a0, long a1, long a2, long a3, long a4, long a5)
+// Checks (flags & (UT_NOTCANCELPT|UT_CANCELDISABLE|UT_CANCEL|UT_CANCELED)) == UT_CANCEL
+// ((flags & 0x3c) == 0x08) immediately before `svc #0`. Any kCancelSignal delivered while
+// PC is in [idroid_cancel_syscall_lo, idroid_cancel_syscall_hi) redirects PC to
+// idroid_cancel_syscall_eintr (-EINTR), closing the lost-wakeup window before kernel entry.
+    .section .text.cancel_syscall,"ax",@progbits
+    .p2align 2
+    .globl idroid_cancel_syscall
+    .globl idroid_cancel_syscall_lo
+    .globl idroid_cancel_syscall_hi
+    .globl idroid_cancel_syscall_eintr
+    .type idroid_cancel_syscall, %function
+idroid_cancel_syscall:
+    mov  x9, x0
+    mov  x8, x1
+    mov  x0, x2
+    mov  x1, x3
+    mov  x2, x4
+    mov  x3, x5
+    mov  x4, x6
+    mov  x5, x7
+    cbz  x9, .Lcs_plain
+idroid_cancel_syscall_lo:
+    ldar w10, [x9]
+    and  w10, w10, #0x3c
+    cmp  w10, #0x08
+    b.eq idroid_cancel_syscall_eintr
+    svc  #0
+idroid_cancel_syscall_hi:
+    ret
+.Lcs_plain:
+    svc  #0
+    ret
+idroid_cancel_syscall_eintr:
+    mov  x0, #-4                // -EINTR
+    ret
+    .size idroid_cancel_syscall, .-idroid_cancel_syscall
+
     .section .note.GNU-stack,"",%progbits

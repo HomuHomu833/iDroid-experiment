@@ -73,7 +73,7 @@ jobs:
         run: |
           INPUTS=$(git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh scripts/build-airplay.sh \
             scripts/build-audio.sh scripts/build-gamepad.sh scripts/build-installer.sh scripts/build-dns.sh \
-            scripts/build-location.sh scripts/build-cellular.sh scripts/build-stopwatch.sh \
+            scripts/build-location.sh scripts/build-hooks.sh scripts/build-daemon.sh scripts/build-stopwatch.sh \
             scripts/test-ftvc.sh tests/host/FtvcEncoderTest.m tests/host/ftvctimingtest.c \
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
@@ -138,7 +138,7 @@ jobs:
             build/gpu/bundle-mac/reims-graphics.bundle
           key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
 
-      - name: Camera provider, mirroring encoder, speaker driver, IPA installer, DNS bridge, location and cellular daemons
+      - name: Guest hooks, unified daemon, camera provider, mirroring encoder, speaker driver, and helpers
         run: |
           scripts/build-camera.sh
           scripts/build-airplay.sh
@@ -147,7 +147,8 @@ jobs:
           scripts/build-installer.sh
           scripts/build-dns.sh
           scripts/build-location.sh
-          scripts/build-cellular.sh
+          scripts/build-hooks.sh
+          scripts/build-daemon.sh
       - name: CarPlay display encoder tests
         run: scripts/test-ftvc.sh
       - name: Metal bundles
@@ -161,7 +162,7 @@ jobs:
         run: |
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-airplay guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
-            guest-location guest-cellular guest-stopwatch \
+            guest-location guest-hooks guest-daemon guest-stopwatch \
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios
@@ -441,6 +442,12 @@ jobs:
             grep -q "lib/arm64-v8a/$lib\$" build/apk-contents.txt ||
               { echo "::error::APK has no lib/arm64-v8a/$lib"; exit 1; }
           done
+          for asset in assets/daemons/idroid-daemon assets/daemons-tv/idroid-daemon \
+                       assets/hooks-ios/launchdhook-idroid.dylib assets/hooks-ios/SystemHook-idroid.dylib \
+                       assets/hooks-tvos/launchdhook-idroid.dylib assets/hooks-tvos/SystemHook-idroid.dylib; do
+            grep -q "$asset\$" build/apk-contents.txt ||
+              { echo "::error::APK has no $asset"; exit 1; }
+          done
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
@@ -457,14 +464,21 @@ jobs:
             java -cp "build/hid-tests:$CP" "dev.idroid.panel.${test}Test"
           done
 
-      - name: GPU driver selection and guest failure diagnostics
+      - name: GPU driver selection, guest failure diagnostics and Send to iOS
         run: |
           CP="build/apk/classes:$ANDROID_HOME/platforms/android-37.0/android.jar"
           mkdir -p build/panel-tests
-          for test in GpuDriver ExitArchive; do
+          for test in GpuDriver ExitArchive SendActivity; do
             javac --release 8 -Xlint:-options -cp "$CP" -d build/panel-tests "tests/android/${test}Test.java"
             java -cp "build/panel-tests:$CP" "dev.idroid.panel.${test}Test"
           done
+
+      - name: Send to iOS copy
+        run: |
+          CP="build/apk/classes:$ANDROID_HOME/platforms/android-37.0/android.jar"
+          mkdir -p build/panel-tests
+          javac --release 8 -Xlint:-options -cp "$CP" -d build/panel-tests tests/android/SendActivityStreamTest.java
+          java -cp "build/panel-tests:$CP" dev.idroid.panel.SendActivityStreamTest
 
       - name: TV remote
         run: |
@@ -477,6 +491,13 @@ jobs:
         with:
           name: ${{ env.NAME }}
           path: out/
+          if-no-files-found: error
+      # ikernel with its debug information, which the APK's has not: gives the lines of the host
+      # frames in a log from this build (llvm-addr2line).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ikernel-${{ env.NAME }}
+          path: build/android/ikernel
           if-no-files-found: error
 
   # Both publishing jobs say build's result themselves: the implicit success() looks at every job

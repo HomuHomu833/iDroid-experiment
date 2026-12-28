@@ -110,6 +110,21 @@ int exception_ports_set(ExcTarget target, uint64_t target_id, int32_t expected_p
 int exception_ports_swap(ExcTarget target, uint64_t target_id, int32_t expected_pid, uint32_t mask,
                          uint32_t new_port_name, int32_t behavior, int32_t flavor,
                          ExceptionPorts* out);
+// Raises an exception of the calling thread (its port's kobject_key, its thread id): `type` is
+// EXC_* and `code` its two codes. The thread's, the task's and the host's handler are asked in
+// turn, as XNU's exception_triage does; each gets a message and is waited for. True: one handled
+// it, and `state` (arm_thread_state64, sent to those that ask for the state) is what it replied.
+// False: none is set or none handled it, or the thread was ended meanwhile.
+inline constexpr uint32_t kThreadState64Words = 68;  // ARM_THREAD_STATE64_COUNT
+bool exception_raise(uint64_t thread_key, uint64_t thread_id, uint32_t type, const int64_t code[2],
+                     uint32_t state[kThreadState64Words]);
+// Whether a handler is set for it: a fault of a program with none needs no more than this.
+bool exception_has_handler(uint64_t thread_key, uint32_t type);
+
+// Lightweight corpse exception delivery (host_exc[EXC_CORPSE_NOTIFY] with
+// MACH_EXCEPTION_BACKTRACE_PREFERRED -> mach_exception_raise_backtrace).
+bool has_corpse_backtrace_handler();
+bool deliver_corpse_backtrace(uint64_t kcdata_slot, int64_t code0, int64_t code1);
 
 // Per-thread adopted Mach voucher (bsdthread_ctl SET_SELF, workqueue return,
 // thread_{get,set}_mach_voucher, and persona GET/INFO).
@@ -124,8 +139,10 @@ uint64_t semaphore_destroy(uint32_t name);
 uint64_t semaphore_signal(uint32_t name, bool all);
 uint64_t semaphore_signal_thread(uint32_t name, uint32_t thread);
 // timeout_ns < 0: forever. A supplied signal name (even zero) must be checked before waiting.
+// `thread_key`: the waiting thread's port, for semaphore_signal_thread. `cancel_th`: when non-null
+// (cancelable __semwait_signal), aborts with KERN_ABORTED if marked canceled before or during the wait.
 uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns, std::optional<uint32_t> signal_name = std::nullopt,
-                        uint64_t thread_key = 0);
+                        uint64_t thread_key = 0, idroid::ThreadHost* cancel_th = nullptr);
 // How many threads are in semaphore_wait on it, asleep or about to be (tests/host); -1: no semaphore.
 int semaphore_waiters(uint32_t name);
 
@@ -151,6 +168,8 @@ uint64_t eventlink_wait(uint32_t name, uint64_t* count, bool signal, int64_t tim
 uint32_t kobject_port(mig::Kobj kind, uint64_t data);
 // A send right to IOKit's main port, the same port for every task.
 uint32_t io_main_port();
+// A send right to the wall-clock service (CALENDAR_CLOCK), one port like the main port above.
+uint32_t calendar_clock_port();
 // Includes rights queued in messages, not just names in a task's space.
 bool audit_session_has_port(int32_t asid);
 // A send right to the one port of the registry entry `node` (kernel/iokit.cpp's index); returns

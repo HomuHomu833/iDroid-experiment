@@ -102,6 +102,9 @@ bool is_inherited_writable(int fd);
 // SCM_RIGHTS cannot transfer opener-scoped torch write access to another process.
 bool is_writable_fd(int fd);
 
+// True if fd refers to an internal worker/wake descriptor owned by /dev/idroid-torch.
+bool is_internal_fd(int fd);
+
 void before_fork();
 void after_fork(bool child);
 

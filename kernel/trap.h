@@ -9,15 +9,20 @@
 //   positive        BSD syscall; on error PSTATE.C is set and x0 = errno
 #pragma once
 #include <atomic>
+#include <sys/types.h>
 #include <cstddef>
 #include <cstdint>
 #include <ucontext.h>
+#include <vector>
 
 #include "fsevents.h"
 
 namespace idroid {
 struct ThreadHost;
 namespace shm { class Lock; }
+namespace proc {
+struct ResponsibleProcess;
+}
 }
 
 namespace idroid::trap {
@@ -53,12 +58,19 @@ uint64_t mach(Ctx& c, int num, const uint64_t* a);
 int bank_recipe(uint8_t* out, uint32_t* size);
 int create_voucher(const uint8_t* recipes, uint64_t size, uint32_t* name);
 
-// In a forked child: forget the parent's psynch mutex handoffs.
-void reset_sync_after_fork();
+// In a forked child, or on exec once the other threads have ended: forget the old psynch
+// mutex handoffs.
+void reset_sync_after_fork(bool exec = false);
 bool synthetic_device(const char* host_path);
 bool is_anonymous_pipe(int fd);
 int guest_pipe2(int* fds, int flags);
 void close_exec_pipes();
+void begin_in_flight_cloexec() __attribute__((weak));
+void end_in_flight_cloexec() __attribute__((weak));
+void record_exec_cloexec(int fd) __attribute__((weak));
+void forget_exec_fd(int fd, uint64_t gen = 0) __attribute__((weak));
+void reconcile_exec_fds_after_fork() __attribute__((weak));
+int replace_matching_slot(int source, int target, dev_t old_dev, ino_t old_ino) __attribute__((weak));
 
 // NECP result readiness and lifetime (bsd_net.cpp) and effective en0 IPv4 (bsd_if.cpp).
 uint32_t net_ipv4_source();
@@ -81,6 +93,7 @@ extern shm::Lock* g_status_lock;
 Sys set_package_exts(uint32_t req, uint64_t arg);  // FSIOC_SET_PACKAGE_EXTS (bsd.cpp)
 bool fd_confined(int fd);
 void net_fd_closed(int fd);
+void net_fd_received(int fd);
 bool net_is_internal_fd(int fd);
 // net.inet.{tcp,udp,raw}.pcblist_n (a sysctl's arguments) and .pcbcount, by IPPROTO_TCP,
 // IPPROTO_UDP or IPPROTO_RAW (bsd_proc.cpp).
@@ -118,7 +131,6 @@ int take_socket_error(int fd, bool peek = false);
 bool ended_socket_write(int fd, int err);
 bool socket_nosigpipe(int fd);  // SO_NOSIGPIPE
 bool set_socket_nosigpipe(int fd, bool on);
-void adopt_socket(int fd);  // a descriptor another process passed: the options it brought
 bool never_connected(int fd);
 ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, uint32_t offender_ip,
                                     uint32_t orig_dst_ip, const uint8_t* err_payload,
@@ -144,11 +156,29 @@ bool file_signature(const char* guest_path, uint8_t cdhash[20], bool* platform);
 const char* kernel_version();
 // Every string of a string or list-of-strings entitlement, each ending in NUL in out: how many.
 int entitlement_strings(const char* guest_path, const char* key, char* out, size_t cap);
+// Code-signature metadata and raw XML entitlements (without the 8-byte 0xfade7171 blob
+// header) for Quarantine call 182 (responsibility_get_attribution_for_audittoken).
+struct ResponsibilityCodeInfo {
+  char ident[256];
+  char team[64];
+  uint32_t platform;
+  uint32_t sdk;
+  uint32_t csflags;
+  bool is_platform;
+  std::vector<uint8_t> entitlements_xml;
+};
+bool responsibility_code_info(int32_t pid, ResponsibilityCodeInfo* out);
 void codesign_before_fork();
 void codesign_after_fork(bool child);
 
 // Shared lock for file status flag changes, initialized before the first fork.
 void init_status_lock();
+Sys set_fd_nosigpipe(int fd, bool on);
+// Hook registered by bsd.cpp so bsd_fs.cpp resolves fixed APFS volume UUIDs from IOKit
+// without pulling iokit.cpp into standalone host tests.
+using VolumeUuidFn = bool (*)(const char* bsd, uint8_t out[16]);
+void set_volume_uuid_resolver(VolumeUuidFn fn);
+void reset_volume_uuid_cache_after_fork();
 int spawn_open(const char* name, int flags, unsigned mode);
 Sys checked_truncate(const char* name, int64_t length);
 bool is_open_receiver(int fd);
@@ -310,10 +340,17 @@ void event_created(const char* host);
 // The audit user id (auid) for an audit session id (bsd_misc.cpp), or -1 (AU_DEFAUDITID).
 int32_t audit_auid_of(int32_t asid);
 
+// The persona a voucher received in a message has for this process (bsd_misc.cpp), given
+// the one it was sent with.
+uint32_t received_persona(uint32_t sent);
+
 // Snapshot membership and metadata across session adoption/reclamation. Call outside
 // the IPC lock; message construction already pins its lookup with that lock.
 struct AuditIdentity { int32_t asid, auid; };
 AuditIdentity audit_identity_of_pid(int32_t pid);
+// The same for the process that answers for pid (proc::responsible_process_of), with its
+// session's auid. false: no such process.
+bool responsible_identity(int32_t pid, proc::ResponsibleProcess* out, int32_t* auid);
 
 // fchmod_extended(fd, uid, gid, mode, xsecurity) (bsd_fs.cpp): the owner and the mode of a
 // descriptor together, an id or a mode of -1 leaving it alone, ACLs not kept; the superuser
@@ -322,6 +359,7 @@ int fchmod_extended(int fd, uint32_t uid, uint32_t gid, int32_t mode);
 
 // POSIX named semaphores (bsd_fs.cpp).
 Sys named_sem_open(const char* name, int oflag, uint32_t value);
+Sys freadlink(int fd, uint64_t buf, size_t cap);
 Sys named_sem_unlink(const char* name);
 
 // APFS fsctl/ffsctl handlers, path getattrlist, and fd setattrlist (bsd_fs.cpp).
@@ -337,5 +375,7 @@ Sys fsetattrlist_fd(int fd, uint64_t alist, uint64_t buf, size_t size, uint64_t 
 
 const char* bsd_name(int num);
 const char* mach_name(int num);
+bool is_internal_exec_fd(int fd);
+void reset_darwin_proc_prio();
 
 }  // namespace idroid::trap

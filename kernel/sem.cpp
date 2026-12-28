@@ -14,7 +14,9 @@ int wait(std::atomic<uint32_t>* value) {
     if (v > 0) {
       if (value->compare_exchange_weak(v, v - 1)) return 0;
     } else {
-      shm::wait(value, 0, -1);
+      bool interrupted = false;
+      shm::wait(value, 0, -1, &interrupted);
+      if (interrupted) return darwin::EINTR_;
     }
   }
   return darwin::EINTR_;

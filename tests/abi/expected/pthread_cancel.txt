@@ -1,0 +1,44 @@
+raw canceled(0) initial: -22
+raw canceled(3) unmarked: -22
+raw canceled(-1) unmarked: -22
+raw canceled(2) disable: 0
+raw markcancel self while disabled: 0
+raw canceled(0) while disabled: -22
+raw canceled(1) enable: 0
+raw canceled(0) first after enable: 0
+raw canceled(0) second: -22
+raw markcancel self after canceled: 0
+raw canceled(0) after re-mark: -22
+raw canceled(2) after canceled: 0
+raw canceled(1) after canceled: 0
+raw canceled(3) marked: first=0 second=-22
+raw canceled(-1) marked: first=0 second=-22
+disable_threadsignal on a marked thread: mark=0 disable=0 read=-9 canceled(0)=-22 mark=0 canceled(0)=-22 canceled(1)=0 canceled(0)=0
+markcancel null port: -3
+markcancel -1 port: -3
+markcancel task port: -3
+markcancel receive port: -3
+markcancel destroyed port: -3
+markcancel exited thread port: -3
+raw marked read vs nocancel: mark=0 read=-4 nocancel=1
+raw marked poll vs nocancel: poll=-4 nocancel=1
+raw marked ulock cancel_pt vs plain: cancel_pt=-4 plain=0
+raw disabled read then re-enabled: dis=0 read=1 en=0 read=-4 ack=0 after=1
+raw marked semwait_signal precedence: bad=-22 empty_mut=-4 mut_sig=1 ready=0 left=0
+raw marked ulock_wait errno vs no_errno: errno=(4,c=1) no_errno=(4,c=1)
+raw marked ulock_wait2 errno vs no_errno: errno=(4,c=1) no_errno=(4,c=1)
+raw blocked ulock_wait no_errno: x0=-4 c=0
+child thread inherits disable: 0
+fork clears UT_CANCELDISABLE: exit=0
+fork clears UT_CANCEL: exit=0
+cancel polling testcancel: cancel=0 join=0 canceled=yes
+cancel disabled then enabled: cancel=0 join=0 old_dis=enable old_en=disable survived=1 canceled=yes
+cancel blocked usleep: cancel=0 join=0 canceled=yes
+cancel blocked pipe read: cancel=0 join=0 canceled=yes
+cancel blocked cond_wait cleanup: cancel=0 join=0 cleanup=1 unlocked=1 canceled=yes
+cancel blocked pthread_join: cancel=0 join=0 canceled=yes sleeper_join=0 sleeper_val=1
+self cancel cleanup: join=0 cleanup=1 canceled=yes
+cancel blocked open O_EXLOCK: cancel=0 join=0 canceled=yes
+cancel blocked fifo open: mkfifo=0 cancel=0 join=0 canceled=yes
+cancel cleanup blocking read_nocancel: ok=16/16
+end: reached

@@ -1,0 +1,56 @@
+pf_system event initial getfd: 0
+shm_open initial getfd: 1
+fileport_makefd initial getfd: 1
+execve reg O_CLOEXEC: open=0 getfd=-1 errno=9
+execve reg plain: open=1 getfd=0 errno=0
+execve dir O_CLOEXEC: open=0 getfd=-1 errno=9
+execve devnull F_SETFD: open=0 getfd=-1 errno=9
+execve reg cleared: open=1 getfd=0 errno=0
+execve reg FIOCLEX: open=0 getfd=-1 errno=9
+execve reg FIONCLEX: open=1 getfd=0 errno=0
+execve reg F_DUPFD_CLOEXEC: open=0 getfd=-1 errno=9
+execve dup of cloexec: open=1 getfd=0 errno=0
+execve dup2 other: open=1 getfd=0 errno=0
+execve dup2 self: open=0 getfd=-1 errno=9
+execve dup3 O_CLOEXEC: open=0 getfd=-1 errno=9
+execve dup3 clear: open=1 getfd=0 errno=0
+execve unix F_SETFD: open=0 getfd=-1 errno=9
+execve unix cleared: open=1 getfd=0 errno=0
+execve tcp F_SETFD: open=0 getfd=-1 errno=9
+execve pf_system event plain: open=1 getfd=0 errno=0
+execve pf_system event F_SETFD: open=0 getfd=-1 errno=9
+execve shm_open default: open=0 getfd=-1 errno=9
+execve shm_open cleared: open=1 getfd=0 errno=0
+execve fileport_makefd default: open=0 getfd=-1 errno=9
+execve fileport_makefd cleared: open=1 getfd=0 errno=0
+execve pipe2 O_CLOEXEC read: open=0 getfd=-1 errno=9
+execve pipe2 O_CLOEXEC write: open=0 getfd=-1 errno=9
+execve pipe2 cleared read: open=1 getfd=0 errno=0
+spawn reg O_CLOEXEC: open=0 getfd=-1 errno=9
+spawn reg plain: open=1 getfd=0 errno=0
+spawn devnull F_SETFD: open=0 getfd=-1 errno=9
+spawn reg F_DUPFD_CLOEXEC: open=0 getfd=-1 errno=9
+spawn tcp F_SETFD: open=0 getfd=-1 errno=9
+spawn shm_open default: open=0 getfd=-1 errno=9
+spawn fileport_makefd default: open=0 getfd=-1 errno=9
+spawn fileport_makefd cleared: open=1 getfd=0 errno=0
+spawn inherit reg: open=1 getfd=0 errno=0
+spawn inherit unix: open=1 getfd=0 errno=0
+spawn dup2 other: open=1 getfd=0 errno=0
+spawn dup2 self: open=0 getfd=-1 errno=9
+spawn default inherit cloexec: open=1 getfd=0 errno=0
+spawn default dup2 self plain: open=1 getfd=0 errno=0
+spawn default unnamed plain: open=0 getfd=-1 errno=9
+spawn default unnamed cloexec: open=0 getfd=-1 errno=9
+setexec reg O_CLOEXEC: open=0 getfd=-1 errno=9
+setexec reg plain: open=1 getfd=0 errno=0
+setexec devnull F_SETFD: open=0 getfd=-1 errno=9
+setexec unix F_SETFD: open=0 getfd=-1 errno=9
+setexec tcp F_SETFD: open=0 getfd=-1 errno=9
+setexec shm_open default: open=0 getfd=-1 errno=9
+spawn open direct O_CLOEXEC: open=0 getfd=-1 errno=9
+spawn open dup O_CLOEXEC: open=1 getfd=0 errno=0
+spawn open direct plain: open=1 getfd=0 errno=0
+spawn default open direct O_CLOEXEC: open=0 getfd=-1 errno=9
+spawn default open dup O_CLOEXEC: open=1 getfd=0 errno=0
+end: reached

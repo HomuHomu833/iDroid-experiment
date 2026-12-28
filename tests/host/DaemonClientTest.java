@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.idroid.panel;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+
+public final class DaemonClientTest {
+    private static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+
+    private static byte[] httpJson(int status, String json) {
+        byte[] body = json.getBytes(StandardCharsets.UTF_8);
+        String head = "HTTP/1.1 " + status + (status == 200 ? " OK" : " Bad Request") + "\r\n"
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + body.length + "\r\n"
+                + "Connection: close\r\n"
+                + "\r\n";
+        byte[] headBytes = head.getBytes(StandardCharsets.ISO_8859_1);
+        byte[] out = new byte[headBytes.length + body.length];
+        System.arraycopy(headBytes, 0, out, 0, headBytes.length);
+        System.arraycopy(body, 0, out, headBytes.length, body.length);
+        return out;
+    }
+
+    private static final class MockTransport implements DaemonClient.Transport {
+        final List<String> requests = new ArrayList<>();
+        final Deque<Object> replies = new ArrayDeque<>();
+
+        void enqueueJson(int status, String json) {
+            replies.addLast(httpJson(status, json));
+        }
+
+        void enqueueRaw(byte[] raw) {
+            replies.addLast(raw);
+        }
+
+        void enqueueError(IOException error) {
+            replies.addLast(error);
+        }
+
+        @Override
+        public byte[] exchange(byte[] request, int timeoutMs) throws IOException {
+            requests.add(new String(request, StandardCharsets.UTF_8));
+            Object next = replies.pollFirst();
+            if (next == null) throw new AssertionError("No queued reply for request #" + requests.size());
+            if (next instanceof IOException) throw (IOException) next;
+            return (byte[]) next;
+        }
+    }
+
+    private static void testHttpFramingAndRequestBuild() throws Exception {
+        byte[] req = DaemonClient.buildRpcRequest("bootstrap.install",
+                Collections.<String, Object>singletonMap("layout", "roothide"), "42");
+        String text = new String(req, StandardCharsets.UTF_8);
+        int sep = text.indexOf("\r\n\r\n");
+        check(sep > 0, "request must have CRLFCRLF separator");
+        String headers = text.substring(0, sep);
+        String body = text.substring(sep + 4);
+        check(headers.startsWith("POST /v1/rpc HTTP/1.1\r\n"), "request line: " + headers);
+        check(headers.contains("Host: vphoned\r\n"), "Host header missing");
+        check(headers.contains("Content-Type: application/json\r\n"), "Content-Type missing");
+        check(headers.endsWith("\r\nConnection: close"), "Connection close missing");
+        check(!headers.contains("Origin:"), "must not send Origin header");
+        int expectedLen = body.getBytes(StandardCharsets.UTF_8).length;
+        check(headers.contains("Content-Length: " + expectedLen + "\r\n"), "exact Content-Length");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> decoded = (Map<String, Object>) DaemonClient.Json.parse(body);
+        check("bootstrap.install".equals(decoded.get("method")), "method in JSON");
+        check("42".equals(decoded.get("id")), "id in JSON");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> params = (Map<String, Object>) decoded.get("params");
+        check("roothide".equals(params.get("layout")), "layout param in JSON");
+
+        // Guard against vphoned closeAfterPeer(): readHttpMessage must stop immediately at Content-Length.
+        final byte[] wire = httpJson(200, "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"phase\":\"idle\"}}");
+        InputStream failPastEnd = new InputStream() {
+            int pos = 0;
+
+            @Override
+            public int read() {
+                if (pos >= wire.length) {
+                    throw new AssertionError("read past Content-Length would block on closeAfterPeer()");
+                }
+                return wire[pos++] & 0xff;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (pos >= wire.length) {
+                    throw new AssertionError("read(byte[]) past Content-Length would block on closeAfterPeer()");
+                }
+                int n = Math.min(len, wire.length - pos);
+                System.arraycopy(wire, pos, b, off, n);
+                pos += n;
+                return n;
+            }
+        };
+        byte[] read = DaemonClient.readHttpMessage(failPastEnd);
+        check(Arrays.equals(wire, read), "readHttpMessage exact bytes");
+
+        // Chunked transfer-encoding support.
+        String chunkedRaw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "a\r\n{\"result\":\r\n"
+                + "e\r\n{\"ok\":true}}}\r\n\r\n"
+                + "0\r\n\r\n";
+        // Fix exact chunk lengths: "{\"result\":" is 10 (0xa), "{\"ok\":true}}" is 12 (0xc).
+        chunkedRaw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "a\r\n{\"result\":\r\n"
+                + "c\r\n{\"ok\":true}}\r\n"
+                + "0\r\n\r\n";
+        byte[] chunkedRead = DaemonClient.readHttpMessage(
+                new ByteArrayInputStream(chunkedRaw.getBytes(StandardCharsets.ISO_8859_1)));
+        DaemonClient.HttpResponse chunkedResp = DaemonClient.parseHttpResponse(chunkedRead);
+        check(chunkedResp.status == 200, "chunked status");
+        check("{\"result\":{\"ok\":true}}".equals(new String(chunkedResp.body, StandardCharsets.UTF_8)),
+                "chunked body decoded");
+    }
+
+    private static void testInspectAndStatus() throws Exception {
+        MockTransport mock = new MockTransport();
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"installed\":true,"
+                        + "\"layout\":\"roothide\","
+                        + "\"jbroot\":\"/private/var/containers/Bundle/Application/.jbroot-000114514191980C\","
+                        + "\"roots\":[\"/private/var/containers/Bundle/Application/.jbroot-000114514191980C\"]}}");
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"2\",\"result\":{\"phase\":\"downloading\","
+                        + "\"layout\":\"roothide\",\"tag\":\"v1.4.0\","
+                        + "\"downloaded_bytes\":5242880,\"total_bytes\":10485760}}");
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"3\",\"result\":{\"phase\":\"failed\","
+                        + "\"error\":\"network error\",\"packages\":[\"owngoal-bootstrap-vphone\"]}}");
+
+        DaemonClient client = new DaemonClient(mock, 1L, 200L);
+        DaemonClient.BootstrapInfo info = client.installedBootstrap();
+        check(info.installed && info.isCompleted() && info.isRootHide(), "installed roothide");
+        check(DaemonClient.ROOTHIDE_ROOT.equals(info.jbroot), "jbroot path");
+        check(info.roots.size() == 1 && DaemonClient.ROOTHIDE_ROOT.equals(info.roots.get(0)), "roots list");
+        check(mock.requests.get(0).contains("\"method\":\"bootstrap.inspect\""), "calls bootstrap.inspect");
+
+        DaemonClient.BootstrapStatus dl = client.bootstrapStatus();
+        check("downloading".equals(dl.phase), "downloading phase");
+        check(dl.downloadedBytes == 5242880L && dl.totalBytes == 10485760L, "download byte counts");
+        check(dl.packages == null, "non-package status has null packages");
+
+        DaemonClient.BootstrapStatus failed = client.bootstrapStatus();
+        check("failed".equals(failed.phase), "failed phase");
+        check("network error".equals(failed.message), "error fallback to message");
+        check(failed.packages != null && failed.packages.equals(Collections.singletonList("owngoal-bootstrap-vphone")),
+                "packages array parsed");
+    }
+
+    private static void testInstallAndUninstallFlows() throws Exception {
+        // 1. RootHide + OwnGoal Bootstrap direct success.
+        MockTransport mock = new MockTransport();
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"layout\":\"roothide\","
+                        + "\"jbroot\":\"" + DaemonClient.ROOTHIDE_ROOT + "\","
+                        + "\"version\":\"1.2.3\",\"tag\":\"v1.2.3\"}}");
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"2\",\"result\":{\"packages\":[\"owngoal-bootstrap-vphone\"],"
+                        + "\"jbroot\":\"" + DaemonClient.ROOTHIDE_ROOT + "\"}}");
+        DaemonClient client = new DaemonClient(mock, 1L, 500L);
+        DaemonClient.InstallResult res = client.installBootstrap("roothide", true, null);
+        check("roothide".equals(res.layout) && "1.2.3".equals(res.version), "install version/layout");
+        check(res.packagesAttempted && res.packagesError == null && res.packagesSkipped == null, "packages ok");
+        check(res.installedPackages.equals(Collections.singletonList("owngoal-bootstrap-vphone")), "installed packages");
+        check(mock.requests.get(0).contains("\"method\":\"bootstrap.install\""), "step 1 install");
+        check(mock.requests.get(1).contains("\"method\":\"bootstrap.packages\""), "step 2 packages");
+
+        // 2. Local deb + rootless + OwnGoal off.
+        mock = new MockTransport();
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"layout\":\"rootless\","
+                        + "\"jbroot\":\"/var/jb\",\"version\":\"1.0.0\",\"tag\":\"local\"}}");
+        client = new DaemonClient(mock, 1L, 500L);
+        res = client.installBootstrap("rootless", false, "/var/root/irisin.deb");
+        check("rootless".equals(res.layout) && !res.packagesAttempted, "rootless without packages");
+        check(mock.requests.get(0).contains("\"package_path\":\"/var/root/irisin.deb\""), "package_path sent");
+        check(mock.requests.size() == 1, "only bootstrap.install called");
+
+        // 3. Long-running bootstrap.packages times out -> polls bootstrap.status ignoring stale non-package status.
+        mock = new MockTransport();
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"layout\":\"roothide\","
+                        + "\"jbroot\":\"" + DaemonClient.ROOTHIDE_ROOT + "\",\"version\":\"1.2.3\"}}");
+        mock.enqueueError(new SocketTimeoutException("read timed out"));
+        // Stale Irisin completed status (no packages key) must be ignored!
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"3\",\"result\":{\"phase\":\"completed\",\"layout\":\"roothide\"}}");
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"4\",\"result\":{\"phase\":\"packages\","
+                        + "\"packages\":[\"owngoal-bootstrap-vphone\"]}}");
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"5\",\"result\":{\"phase\":\"completed\","
+                        + "\"packages\":[\"owngoal-bootstrap-vphone\"]}}");
+        final List<String> observedPhases = new ArrayList<>();
+        client = new DaemonClient(mock, 1L, 2_000L);
+        res = client.installBootstrap("roothide", true, null, s -> observedPhases.add(s.phase));
+        check(res.packagesError == null, "timeout fallback recovered");
+        check(res.installedPackages.equals(Collections.singletonList("owngoal-bootstrap-vphone")), "polled packages");
+        check(observedPhases.equals(Arrays.asList("completed", "packages", "completed")),
+                "ignored stale completed and waited for packages completed");
+
+        // 4. Irisin succeeds, bootstrap.packages skipped on tvOS.
+        mock = new MockTransport();
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"layout\":\"roothide\","
+                        + "\"jbroot\":\"" + DaemonClient.ROOTHIDE_ROOT + "\",\"version\":\"1.2.3\"}}");
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"2\",\"result\":{\"packages\":[],"
+                        + "\"skipped\":\"Irisin's Apple TV package has no irisin-cli\"}}");
+        client = new DaemonClient(mock, 1L, 500L);
+        res = client.installBootstrap("roothide", true, null);
+        check(res.packagesAttempted && res.packagesError == null
+                && "Irisin's Apple TV package has no irisin-cli".equals(res.packagesSkipped), "tvOS skipped");
+
+        // 5. Irisin succeeds, bootstrap.packages returns RPC error -> partial success preserved.
+        mock = new MockTransport();
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"layout\":\"roothide\","
+                        + "\"jbroot\":\"" + DaemonClient.ROOTHIDE_ROOT + "\",\"version\":\"1.2.3\"}}");
+        mock.enqueueJson(400,
+                "{\"type\":\"response\",\"id\":\"2\",\"error\":{\"code\":\"operation_failed\","
+                        + "\"message\":\"irisin-cli install exited with status 1\"}}");
+        client = new DaemonClient(mock, 1L, 500L);
+        res = client.installBootstrap("roothide", true, null);
+        check(DaemonClient.ROOTHIDE_ROOT.equals(res.jbroot), "jbroot preserved when packages fail");
+        check("irisin-cli install exited with status 1".equals(res.packagesError), "packagesError preserved");
+
+        // 6. Already installed error detection.
+        mock = new MockTransport();
+        mock.enqueueJson(400,
+                "{\"type\":\"response\",\"id\":\"1\",\"error\":{\"code\":\"bootstrap_already_installed\","
+                        + "\"message\":\"Irisin bootstrap already completed in /var/jb (rootless)\"}}");
+        client = new DaemonClient(mock, 1L, 500L);
+        boolean caughtAlready = false;
+        try {
+            client.installBootstrap("roothide", false, null);
+        } catch (DaemonClient.RpcException e) {
+            caughtAlready = e.isAlreadyInstalled() && e.httpStatus == 400;
+        }
+        check(caughtAlready, "bootstrap_already_installed detected");
+
+        // 5. Uninstall with force=true and reboot flag.
+        mock = new MockTransport();
+        mock.enqueueJson(200,
+                "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"roots\":[\""
+                        + DaemonClient.ROOTHIDE_ROOT + "\"],\"deleted\":true,\"reboot_scheduled\":true}}");
+        client = new DaemonClient(mock, 1L, 500L);
+        DaemonClient.UninstallResult unres = client.uninstallBootstrap(
+                Collections.singletonList(DaemonClient.ROOTHIDE_ROOT), true);
+        check(unres.deleted && unres.rebootScheduled && unres.roots.size() == 1, "uninstall result");
+        check(mock.requests.get(0).contains("\"method\":\"bootstrap.uninstall\""), "bootstrap.uninstall method");
+        check(mock.requests.get(0).contains("\"force\":true"), "force:true sent");
+        check(mock.requests.get(0).contains("\"reboot\":true"), "reboot:true sent");
+    }
+
+    private static void testLocalPlistAndLegacyCleanup() throws Exception {
+        Path tmp = Files.createTempDirectory("daemon-client-test-");
+        try {
+            File root = tmp.toFile();
+            check(DaemonClient.readLocalBootstrap(root) == null, "empty root has no bootstrap");
+            check(!DaemonClient.hasLegacyBootstrap(root), "empty root has no legacy bootstrap");
+
+            // Create legacy /var/jb plus a symlink pointing outside root (must NOT follow!).
+            File outside = new File(tmp.toFile().getParentFile(), "outside-sentinel-" + System.nanoTime());
+            Files.write(outside.toPath(), "keep".getBytes(StandardCharsets.UTF_8));
+            try {
+                File jb = new File(root, "private/var/jb");
+                check(jb.mkdirs(), "mkdir jb");
+                Files.write(new File(jb, ".idroid-packages").toPath(), new byte[0]);
+                Files.createSymbolicLink(new File(jb, "escape-link").toPath(), outside.toPath());
+                File binDir = new File(root, "bin");
+                check(binDir.mkdirs(), "mkdir bin");
+                Files.createSymbolicLink(new File(binDir, "sh").toPath(), Paths.get("/var/jb/bin/sh"));
+
+                check(DaemonClient.hasLegacyBootstrap(root), "detects legacy .idroid-packages");
+                check(DaemonClient.deleteLegacyBootstrap(root), "deletes legacy bootstrap");
+                check(!Files.exists(jb.toPath(), LinkOption.NOFOLLOW_LINKS), "jb tree gone");
+                check(!Files.exists(new File(binDir, "sh").toPath(), LinkOption.NOFOLLOW_LINKS),
+                        "legacy /bin/sh symlink cleaned");
+                check(outside.isFile(), "symlink target outside root was NOT deleted");
+                check(!DaemonClient.hasLegacyBootstrap(root), "legacy gone after delete");
+            } finally {
+                outside.delete();
+            }
+
+            // Write valid RootHide bootstrap.plist (with Apple DTD header to ensure no network access).
+            File record = new File(root, DaemonClient.BOOTSTRAP_RECORD_REL);
+            check(record.getParentFile().mkdirs(), "mkdir idroid db");
+            String roothidePlist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+                    + "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    + "<plist version=\"1.0\">\n<dict>\n"
+                    + "\t<key>jbroot</key>\n"
+                    + "\t<string>" + DaemonClient.ROOTHIDE_ROOT + "</string>\n"
+                    + "\t<key>layout</key>\n"
+                    + "\t<string>roothide</string>\n"
+                    + "\t<key>tag</key>\n"
+                    + "\t<string>v1.5.0</string>\n"
+                    + "</dict>\n</plist>\n";
+            Files.write(record.toPath(), roothidePlist.getBytes(StandardCharsets.UTF_8));
+
+            DaemonClient.BootstrapInfo local = DaemonClient.readLocalBootstrap(root);
+            check(local != null && local.installed && local.isRootHide(), "parsed roothide plist");
+            check(DaemonClient.ROOTHIDE_ROOT.equals(local.jbroot), "parsed jbroot");
+            check("v1.5.0".equals(local.tag), "parsed tag");
+
+            // Even if /var/jb/.installed_dopamine exists alongside a valid bootstrap.plist,
+            // hasLegacyBootstrap must be false and deleteLegacyBootstrap must refuse!
+            File jb = new File(root, "private/var/jb");
+            check(jb.mkdirs(), "mkdir jb beside record");
+            Files.write(new File(jb, ".installed_dopamine").toPath(), new byte[0]);
+            check(!DaemonClient.hasLegacyBootstrap(root), "not legacy when bootstrap.plist exists");
+            check(!DaemonClient.deleteLegacyBootstrap(root), "refuses delete when bootstrap.plist exists");
+            check(jb.isDirectory(), "jb preserved when bootstrap.plist exists");
+
+            // Tombstone plist (installed=false) must report not installed even if vphoned fallback exists.
+            File vphonedRecord = new File(root, "private/var/db/vphoned/bootstrap.plist");
+            check(vphonedRecord.getParentFile().mkdirs(), "mkdir vphoned db");
+            Files.write(vphonedRecord.toPath(), roothidePlist.getBytes(StandardCharsets.UTF_8));
+            String tombstone = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<plist version=\"1.0\"><dict><key>installed</key><false/></dict></plist>\n";
+            Files.write(record.toPath(), tombstone.getBytes(StandardCharsets.UTF_8));
+            check(DaemonClient.readLocalBootstrap(root) == null, "tombstone returns null");
+            check(DaemonClient.hasLegacyBootstrap(root), "legacy detected after tombstone");
+
+            // Fallback to vphoned record only when idroid record does not exist.
+            check(record.delete(), "delete idroid record");
+            DaemonClient.BootstrapInfo fallback = DaemonClient.readLocalBootstrap(root);
+            check(fallback != null && fallback.isRootHide(), "vphoned fallback works when idroid record absent");
+        } finally {
+            deleteRecursive(tmp);
+        }
+    }
+
+    private static void deleteRecursive(Path dir) throws IOException {
+        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return;
+        if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            File[] kids = dir.toFile().listFiles();
+            if (kids != null) {
+                for (File f : kids) deleteRecursive(f.toPath());
+            }
+        }
+        Files.deleteIfExists(dir);
+    }
+
+    public static void main(String[] args) throws Exception {
+        testHttpFramingAndRequestBuild();
+        testInspectAndStatus();
+        testInstallAndUninstallFlows();
+        testLocalPlistAndLegacyCleanup();
+        System.out.println("DaemonClient OK");
+    }
+}

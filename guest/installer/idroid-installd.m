@@ -56,6 +56,7 @@
 #import "install_registration.h"
 #import "jb_sync.h"
 #import "network_check.h"
+#include "pkg_spawn.h"
 
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
@@ -120,7 +121,11 @@ static BOOL gBootOrientationPending;
 // "unlocked" whatever the lock is, and what it is told goes nowhere. So each question and
 // command runs in a process of its own (this program with kOrientationHelper), which
 // connects afresh.
+#ifdef IDROID_HOST_BRIDGE_EMBEDDED
+static const char kSelf[] = "/usr/libexec/idroid-daemon";
+#else
 static const char kSelf[] = "/usr/libexec/idroid-installd";
+#endif
 static const char kOrientationHelper[] = "--orientation-lock";
 
 // The helper: `what` is "query", "lock" or "unlock". Exits 1 locked, 0 unlocked, 2 no answer.
@@ -143,7 +148,7 @@ static int orientationLockHelper(const char *what) {
 static int runOrientationHelper(const char *what) {
   char *argv[] = {(char *)kSelf, (char *)kOrientationHelper, (char *)what, NULL};
   pid_t pid;
-  int err = posix_spawn(&pid, kSelf, NULL, NULL, argv, *_NSGetEnviron());
+  int err = pkgSpawn(&pid, kSelf, NULL, 0, argv, *_NSGetEnviron());
   if (err != 0) {
     NSLog(@"orientation-lock helper: %s", strerror(err));
     return -1;
@@ -759,7 +764,12 @@ static void scan(void) {
       if (claimInstall(drop, entry)) processClaim(entry, blocked);
     }
   }
+#ifdef IDROID_HOST_BRIDGE_EMBEDDED
+  // Bootstrap apps are registered in-place by GuestIrisinInstaller / IcliKit; do not copy them.
+  (void)registerJBApps;
+#else
   registerJBApps();
+#endif
 }
 
 // The stock manager on 24B156 connects to bluetoothd asynchronously. Only
@@ -952,7 +962,7 @@ static void prepareBootstrap(void) {
             NULL,
         };
         pid_t pid = -1;
-        int rc = posix_spawn(&pid, argv[0], NULL, NULL, argv, envp);
+        int rc = pkgSpawn(&pid, argv[0], NULL, 0, argv, envp);
         if (rc == 0) {
           int status = 0;
           while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
@@ -967,6 +977,58 @@ static void prepareBootstrap(void) {
   });
 }
 
+#ifdef IDROID_HOST_BRIDGE_EMBEDDED
+int idroid_orientation_helper_main(const char *what) {
+  @autoreleasepool { return orientationLockHelper(what); }
+}
+
+void idroid_host_bridge_start(void) {
+  (void)prepareBootstrap;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    @autoreleasepool {
+      // The app removes the marker before boot, but not on a daemon restart.
+      gBootOrientationPending = access(kHomeReady, F_OK) != 0 && errno == ENOENT;
+      watchControls();
+      watchOrientationLock();
+      watchHome();  // first: SpringBoard may finish while the inbox is scanned
+      dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
+      [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
+      NSString* wake = [kInbox stringByAppendingPathComponent:@".wake"];
+      struct stat st;
+      if (lstat(wake.fileSystemRepresentation, &st) != 0 || !S_ISFIFO(st.st_mode)) {
+        unlink(wake.fileSystemRepresentation);
+        mkfifo(wake.fileSystemRepresentation, 0666);
+      }
+      int fd = open(wake.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
+      if (fd < 0) NSLog(@"%@: %s; looking every 10 s", wake, strerror(errno));
+      while (true) {
+        scan();
+        char buf[64];
+        if (fd < 0) sleep(10);
+        else {
+          ssize_t n = read(fd, buf, sizeof buf);
+          if (n < 0 && errno != EINTR) {
+            close(fd);
+            sleep(1);
+            fd = open(wake.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
+            continue;
+          }
+          for (ssize_t i = 0; i < n; ++i) @autoreleasepool {
+            if (buf[i] == 'U') {
+              if (!removeHelper(@"dev.idroid.install", @"Install.app"))
+                alert(@"iDroid", @"Could not uninstall the assistant.");
+            } else if (buf[i] == 'C') {
+              openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+            } else if (buf[i] == 'c') {
+              restoreClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+            }
+          }
+        }
+      }
+    }
+  });
+}
+#else
 int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], kOrientationHelper) == 0) {
     @autoreleasepool { return orientationLockHelper(argv[2]); }
@@ -1013,3 +1075,4 @@ int main(int argc, char **argv) {
     }
   }
 }
+#endif

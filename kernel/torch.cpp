@@ -598,6 +598,14 @@ bool is_writable_fd(int fd) {
   return false;
 }
 
+bool is_internal_fd(int fd) {
+  if (fd < 0) return false;
+  std::lock_guard<std::mutex> hold(g_devs_lock);
+  for (const Device* d : g_devs)
+    if (d->sock == fd || d->wake_fd == fd) return true;
+  return false;
+}
+
 void before_fork() { g_devs_lock.lock(); }
 
 void after_fork(bool child) {

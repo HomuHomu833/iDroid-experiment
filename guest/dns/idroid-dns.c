@@ -80,6 +80,24 @@ static void start_udp(void* unused) {
                    dispatch_get_main_queue(), NULL, start_udp);
 }
 
+#ifdef IDROID_DNS_EMBEDDED
+void idroid_dns_bridge_start(void) {
+  static xpc_connection_t g_dns_listener;
+  start_udp(NULL);
+  g_dns_listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
+  if (!g_dns_listener) return;
+  xpc_connection_set_event_handler(g_dns_listener, ^(xpc_object_t peer) {
+    if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
+    xpc_connection_set_event_handler(peer, ^(xpc_object_t request) {
+      xpc_type_t type = xpc_get_type(request);
+      if (type == XPC_TYPE_DICTIONARY) answer(peer, request);
+      else if (type == XPC_TYPE_ERROR) xpc_connection_cancel(peer);
+    });
+    xpc_connection_resume(peer);
+  });
+  xpc_connection_resume(g_dns_listener);
+}
+#else
 int main(void) {
   start_udp(NULL);
   xpc_connection_t listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
@@ -95,6 +113,7 @@ int main(void) {
   xpc_connection_resume(listener);
   dispatch_main();
 }
+#endif
 
 static void add_record(xpc_object_t results, const char* name, int type, const void* addr, size_t len) {
   xpc_object_t rr = xpc_dictionary_create(NULL, NULL, 0);

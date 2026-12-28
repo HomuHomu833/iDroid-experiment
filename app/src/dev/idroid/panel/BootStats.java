@@ -103,7 +103,7 @@ final class BootStats {
         return enabled && i == args.size();
     }
 
-    /** Keep developer arguments intact while excluding iPhone-only flags on other guests. */
+    /** Keep developer arguments intact while excluding package flags on guests without bootstrap support. */
     static java.util.List<String> withoutPhonePackageFlags(java.util.List<String> args) {
         java.util.List<String> result = new java.util.ArrayList<>();
         for (int i = 0; i < args.size(); ) {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,7 +20,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v42\n"
+const launchdPruneVersion = "p1-2-v43\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -118,7 +119,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.terminusd",
 
 	// Pure telemetry, analytics, and diagnostic uploaders.
-	"com.apple.osanalytics.osanalyticshelper",
 	"com.apple.osanalytics.osanalyticshelper.agent",
 	"com.apple.analyticsagent",
 	"com.apple.audioanalyticsd",
@@ -387,7 +387,13 @@ var accountServiceLabels = []string{
 //	had here, and shows nothing until it knows: a query that fails is only logged, so without
 //	the daemon the app stays black. Nothing else asks for it: it starts when Fitness is opened
 //	(pruneLaunchdDocWith leaves out the service apsd would start it by at every boot).
+//	com.apple.osanalytics.osanalyticshelper: ReportCrashService hands finished .ips crash
+//	reports to it over XPC (com.apple.osanalytics.osanalyticshelper) to write under
+//	/var/mobile/Library/Logs/CrashReporter. With it disabled, crash reports generated for
+//	EXC_CORPSE_NOTIFY are dropped. Its LaunchEvents is preserved because libxpc asserts on
+//	its declared XPC activities when stripped.
 var launchdReenabledLabels = append([]string{
+	"com.apple.osanalytics.osanalyticshelper",
 	"com.apple.fitcore",
 	"com.apple.passd",
 	// GPUserExperienceProxy needs GamePolicy to complete gamecontrollerd's Home action.
@@ -751,6 +757,7 @@ var watchDisabledLabels = []string{
 	"com.apple.locationd",
 	"com.apple.passd",
 	"com.apple.fitcore",
+	"com.apple.osanalytics.osanalyticshelper",
 }
 
 // productName returns SystemVersion.plist's ProductName for root, or "" if unavailable.
@@ -818,9 +825,10 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
 				delete(job, "RunAtLoad")
 			}
 			delete(job, "KeepAlive")
-			// On iOS, weatherd relies on the firmware's XPC activity and background
-			// URL session events to wake before Weather opens.
-			if watch || label != "com.apple.weatherd" {
+			// On iOS, weatherd and osanalyticshelper rely on their LaunchEvents XPC
+			// activity declarations (osanalyticshelper asserts on its XPC activities
+			// when LaunchEvents is stripped).
+			if watch || (label != "com.apple.weatherd" && label != "com.apple.osanalytics.osanalyticshelper") {
 				delete(job, "LaunchEvents")
 			}
 			// registry.go strips filesystems:e-apfs so usermanagerd boots on the single Data
@@ -847,11 +855,27 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
 }
 
 // GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
+const daemonJobKey = "/System/Library/LaunchDaemons/dev.idroid.daemon.plist"
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
 const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
+
+func daemonJob(takeDnssd bool) map[string]any {
+	job := map[string]any{
+		"Label":            "dev.idroid.daemon",
+		"ProgramArguments": []any{"/usr/libexec/idroid-daemon"},
+		"UserName":         "root",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+	if takeDnssd {
+		job["MachServices"] = map[string]any{"com.apple.dnssd.service": true}
+	}
+	return job
+}
 
 func installerJob() map[string]any {
 	return map[string]any{
@@ -886,10 +910,11 @@ func cellularJob() map[string]any {
 	}
 }
 
-// Bump whenever installerJob, locationJob, cellularJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v3"
+// Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
+const ownJobsStampVersion = "own-v4"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
+	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
 	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
@@ -898,8 +923,8 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
-		ownJobsStampVersion, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
+		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -951,11 +976,43 @@ func ensureOwnJobs(root string) error {
 	return nil
 }
 
-// ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer on iOS (and on
-// tvOS when GuestFiles has staged its retargeted binary), and the DNS/location/cellular
-// daemons where their binaries are. Says whether anything changed.
+// ownJobs puts iDroid's jobs into a cache's LaunchDaemons. When the unified
+// /usr/libexec/idroid-daemon is staged (iOS, iPadOS, and tvOS), it replaces the
+// four legacy daemons (installd, dns, location, cellular) and takes over
+// com.apple.dnssd.service from mDNSResponder. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	changed := false
+	mdns, _ := lds[mdnsJobKey].(map[string]any)
+	services, _ := mdns["MachServices"].(map[string]any)
+	const service = "com.apple.dnssd.service"
+
+	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
+		takeDnssd := services != nil
+		want := daemonJob(takeDnssd)
+		if takeDnssd && services[service] != nil {
+			delete(services, service)
+			changed = true
+		}
+		if !reflect.DeepEqual(lds[daemonJobKey], want) {
+			lds[daemonJobKey] = want
+			changed = true
+		}
+		for _, legacy := range []string{installerJobKey, dnsJobKey, locationJobKey, cellularJobKey} {
+			if lds[legacy] != nil {
+				delete(lds, legacy)
+				changed = true
+			}
+		}
+		return changed
+	}
+	if lds[daemonJobKey] != nil {
+		delete(lds, daemonJobKey)
+		if services != nil {
+			services[service] = true
+		}
+		changed = true
+	}
+
 	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
 	if instErr == nil || !isTV(root) {
 		want := installerJob()
@@ -967,9 +1024,6 @@ func ownJobs(root string, lds map[string]any) bool {
 		delete(lds, installerJobKey)
 		changed = true
 	}
-	mdns, _ := lds[mdnsJobKey].(map[string]any)
-	services, _ := mdns["MachServices"].(map[string]any)
-	const service = "com.apple.dnssd.service"
 	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	if err == nil && services != nil {
 		// Started with the system, not by its first DNS-SD request: libc's lookups reach
@@ -1036,6 +1090,22 @@ func phoneRoot(root string) bool {
 	return false
 }
 
+// Screen Time (#4524) needs foreground intervals from contextstored and both
+// other jobs to report them. Respect an explicit opt-out on the next boot.
+// New roots have no preference yet and can enable tracking during setup.
+func screenTimeUsageEnabled(root string) bool {
+	if name := productName(root); name != "iPhone OS" && name != "iOS" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.ScreenTimeAgent.plist"))
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	var prefs map[string]any
+	_, err = plist.Unmarshal(raw, &prefs)
+	return err == nil && prefs["ScreenTimeEnabled"] != false
+}
+
 func jobCmd(args []string) (result error) {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
@@ -1085,6 +1155,9 @@ func jobCmd(args []string) (result error) {
 		// boot as iOS's does, and nothing deletes them here either. First, so that no failure
 		// of the jobs below keeps it from being done.
 		clearSetAside(*root)
+		if err := ensureMacApplicationsLinks(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot link macOS Applications: %v\n", err)
+		}
 		if err := refreshMacLaunchd(*root); err != nil {
 			return err
 		}
@@ -1106,6 +1179,9 @@ func jobCmd(args []string) (result error) {
 		if err := enableMacApps(*root); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot enable macOS Apps: %v\n", err)
 		}
+		if err := refreshMacDockDefaults(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot refresh macOS Dock defaults: %v\n", err)
+		}
 		// Like Wi-Fi on iOS: a damaged preferences file must not stop the boot.
 		if err := syncMacEthernet(*root); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set macOS's Ethernet address: %v\n", err)
@@ -1117,6 +1193,15 @@ func jobCmd(args []string) (result error) {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set the WindowServer surface default: %v\n", err)
 		}
 		if err := preferMacLoginJPEG(*root); err != nil {
+			return err
+		}
+		if err := refreshMacDarwinShadowHash(*root); err != nil {
+			return err
+		}
+		if err := refreshMacAdminGroup(*root); err != nil {
+			return err
+		}
+		if err := refreshMacDeveloperGroup(*root); err != nil {
 			return err
 		}
 		if err := refreshMacLoginHint(*root); err != nil {
@@ -1184,13 +1269,33 @@ func jobCmd(args []string) (result error) {
 		restored["com.apple.carkitd"] = true
 		restored["com.apple.caraccessoryd"] = true
 	}
+	// Restore on demand alongside the other optional jobs, only at guest boot.
+	withoutUsage := restored
+	if screenTimeUsageEnabled(*root) {
+		restored = maps.Clone(restored)
+		restored["com.apple.contextstored"] = true
+		restored["com.apple.coreduetd"] = true
+		restored["com.apple.UsageTrackingAgent"] = true
+	}
 	if len(restored) == 0 {
 		if err := syncRestoredJobs(*root, nil); err != nil {
 			packagesErr = errors.Join(packagesErr, fmt.Errorf("optional firmware jobs are still registered: %w", err))
 		}
 	}
+	// Not worth a boot: what it cannot restore stays as it was. What it did restore goes to
+	// the log, as the only trace of an owner lost.
+	if phoneRoot(*root) {
+		res, err := repairOwners(*root, []verifiedFileSpec{keychainOwnerSpec})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot restore the keychain's owner: %v\n", err)
+		}
+		if res.repaired > 0 {
+			fmt.Fprintf(os.Stderr, "fwprep: restored the owner of %d keychain files\n", res.repaired)
+		}
+	}
 	stageErr := stageSystemApps(*root)
-	jobErr := disableDaemonsBut(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), restored)
+	launchdDB := filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")
+	jobErr := disableDaemonsBut(launchdDB, isWatch(*root), restored)
 	if jobErr == nil {
 		jobErr = pruneLaunchdCache(*root)
 	}
@@ -1228,7 +1333,16 @@ func jobCmd(args []string) (result error) {
 	// Once the cache is whole and made of the firmware's again, where it had to be: the jobs
 	// requested by CarPlay, the watch companion or packages' IOKit services.
 	if len(restored) > 0 {
-		if err := syncRestoredJobs(*root, restored); err != nil {
+		err := syncRestoredJobs(*root, restored)
+		if err != nil && phone && len(restored) > len(withoutUsage) {
+			// A damaged .orig may only be needed for Screen Time. Retry the
+			// original requests before telling the app to stop CarPlay.
+			fmt.Fprintf(os.Stderr, "fwprep: retrying without Screen Time usage jobs: %v\n", err)
+			if err = syncRestoredJobs(*root, withoutUsage); err == nil {
+				err = disableDaemonsBut(launchdDB, isWatch(*root), withoutUsage)
+			}
+		}
+		if err != nil {
 			if phone {
 				// CarPlay is on by default: without its jobs the rest of a boot's
 				// preparation still runs, and the app leaves CarPlay out of this one.

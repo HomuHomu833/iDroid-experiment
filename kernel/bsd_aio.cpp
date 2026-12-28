@@ -24,7 +24,9 @@
 #include <span>
 
 #include "darwin.h"
+#include "pthread_cancel.h"
 #include "shm.h"
+#include "signals.h"
 #include "gen/trap_names.inc"
 
 namespace idroid::bsd_aio {
@@ -362,7 +364,8 @@ Sys do_aio_cancel(int fd, uint64_t uaiocbp, const Ops& ops) {
   return Sys::ok(kAioAllDone);
 }
 
-Sys do_aio_suspend(uint64_t list_addr, int nent, uint64_t timeout_addr, const Ops& ops) {
+Sys do_aio_suspend(uint64_t list_addr, int nent, uint64_t timeout_addr, const Ops& ops,
+                   ThreadHost* cancel_th) {
   if (nent < 1 || static_cast<size_t>(nent) > kMaxEntries) return Sys::fail(d::EINVAL_);
   bool has_timeout = timeout_addr != 0;
   int64_t deadline = 0;
@@ -410,9 +413,18 @@ Sys do_aio_suspend(uint64_t list_addr, int nent, uint64_t timeout_addr, const Op
       return Sys::fail(d::EINVAL_);
     }
 
+    if (cancel_th) {
+      __atomic_store_n(&cancel_th->location_wait, &g_seq, __ATOMIC_SEQ_CST);
+      if (pthread_cancel::should_cancel_active(&cancel_th->cancel_flags)) {
+        __atomic_store_n(&cancel_th->location_wait, nullptr, __ATOMIC_RELEASE);
+        return Sys::fail(d::EINTR_);
+      }
+    }
     bool interrupted = false;
     bool woke = shm::wait(&g_seq, seq, left, &interrupted);
-    if (interrupted) return Sys::fail(d::EINTR_);
+    if (cancel_th) __atomic_store_n(&cancel_th->location_wait, nullptr, __ATOMIC_RELEASE);
+    if (interrupted || (cancel_th && pthread_cancel::should_cancel_active(&cancel_th->cancel_flags)))
+      return Sys::fail(d::EINTR_);
     if (!woke && has_timeout) {
       // Re-check once in case a matching op completed as the timeout expired.
       shm::Hold h(g_lock);
@@ -509,7 +521,7 @@ Sys do_lio_listio(int mode, uint64_t list_addr, int nent, uint64_t sig_addr, con
 
 }  // namespace
 
-bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
+bool call(int num, const uint64_t* a, Sys* out, const Ops& ops, ThreadHost* th) {
   switch (num) {
     case B_aio_fsync:
       *out = do_aio_fsync(static_cast<int>(a[0]), a[1], ops);
@@ -519,7 +531,8 @@ bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
       return true;
     case B_aio_suspend:
     case B_aio_suspend_nocancel:
-      *out = do_aio_suspend(a[0], static_cast<int>(a[1]), a[2], ops);
+      *out = do_aio_suspend(a[0], static_cast<int>(a[1]), a[2], ops,
+                            num == B_aio_suspend ? th : nullptr);
       return true;
     case B_aio_cancel:
       *out = do_aio_cancel(static_cast<int>(a[0]), a[1], ops);

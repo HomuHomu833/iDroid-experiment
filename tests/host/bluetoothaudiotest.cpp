@@ -2,6 +2,7 @@
 
 // Two guest roles with the kernel's fileport relay, no firmware or radio.
 // Build the guest requests by ABI offset, independently of the kernel structs.
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -13,6 +14,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include "../../kernel/bluetooth_audio.h"
 #include "../../kernel/darwin.h"
@@ -39,6 +41,21 @@ void fd_gone(int) {}
 }
 namespace iosurface { void port_gone(uint32_t) {} }
 namespace trap {
+struct RecordedCloexec {
+  int fd;
+  int flags;
+  int in_flight_depth;
+};
+static int g_in_flight_cloexec = 0;
+static std::vector<RecordedCloexec> g_recorded_cloexec;
+void begin_in_flight_cloexec() { ++g_in_flight_cloexec; }
+void end_in_flight_cloexec() {
+  assert(g_in_flight_cloexec > 0);
+  --g_in_flight_cloexec;
+}
+void record_exec_cloexec(int fd) {
+  g_recorded_cloexec.push_back({fd, fcntl(fd, F_GETFD), g_in_flight_cloexec});
+}
 void necp_duplicated(int, int, bool, bool) {}
 void net_fd_closed(int fd) { bluetooth::audio::closed(fd); }
 bool copy_in(void* to, uint64_t from, size_t size) {
@@ -165,8 +182,15 @@ static Id round_trip(int controller, Id provider, Id previous, int pid) {
   assert(connect(client, 0, instance, keys[1]) == -d::EACCES_);
   assert(connect(client, 1, instance, keys[1]) == -d::ENOTSUP_);
 
+  trap::g_recorded_cloexec.clear();
   int fd = connect(server, 1, instance, keys[1]);
   assert(fd >= 0);
+  assert(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+  assert(trap::g_in_flight_cloexec == 0);
+  assert(trap::g_recorded_cloexec.size() == 1 &&
+         trap::g_recorded_cloexec[0].fd == fd &&
+         trap::g_recorded_cloexec[0].flags == FD_CLOEXEC &&
+         trap::g_recorded_cloexec[0].in_flight_depth > 0);
   uint8_t* mem = rings(server, fd);
   assert(invoke(server, B___channel_sync, fd, 3) == -d::EINVAL_);
   int task = ipc::task_create_for_spawn(pid, ipc::current_task());
@@ -183,8 +207,13 @@ static Id round_trip(int controller, Id provider, Id previous, int pid) {
     drop(fd);
     drop(controller);
     ipc::become_task(task);
+    trap::g_recorded_cloexec.clear();
     fd = connect(client, 0, instance, keys[0]);
     assert(fd >= 0);
+    assert(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    assert(trap::g_recorded_cloexec.size() == 1 &&
+           trap::g_recorded_cloexec[0].fd == fd &&
+           trap::g_recorded_cloexec[0].flags == FD_CLOEXEC);
     mem = rings(client, fd);
     for (unsigned i = 1; i <= 24; ++i) {
       transfer(client, fd, mem, true, i);
@@ -198,6 +227,34 @@ static Id round_trip(int controller, Id provider, Id previous, int pid) {
     transfer(server, fd, mem, true, i + 42);
   }
   int status = 0;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  drop(fd);
+  // Closing the server channel without destroying the nexus must release pipe->receiver so
+  // a client gets ENOENT (never a dead peer) and the server can reopen on the same instance.
+  assert(connect(client, 0, instance, keys[0]) == -d::ENOENT_);
+  fd = connect(server, 1, instance, keys[1]);
+  assert(fd >= 0);
+  mem = rings(server, fd);
+  task = ipc::task_create_for_spawn(pid + 10, ipc::current_task());
+  assert(task >= 0);
+  fileport::before_fork();
+  child = fork();
+  if (!child) audio::reset_after_fork();
+  fileport::after_fork(child == 0);
+  assert(child >= 0);
+  if (!child) {
+    drop(fd);
+    drop(controller);
+    ipc::become_task(task);
+    fd = connect(client, 0, instance, keys[0]);
+    assert(fd >= 0);
+    mem = rings(client, fd);
+    transfer(client, fd, mem, true, 99);
+    drop(fd);
+    _exit(0);
+  }
+  transfer(server, fd, mem, false, 99);
+  status = 0;
   assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
   drop(fd);
   assert(invoke(server, B___nexus_destroy, controller, ptr(&instance), 16) == 0);
@@ -401,9 +458,17 @@ int main() {
   audio::init();
   assert(!audio::call("/tmp/bluetoothd", B___nexus_open, none, &result));
   uint32_t init[4] = {1};
+  trap::g_recorded_cloexec.clear();
   assert(invoke(server, B___nexus_open, ptr(init), 8) == -d::EINVAL_);
+  assert(trap::g_in_flight_cloexec == 0 && trap::g_recorded_cloexec.empty());
   int controller = invoke(server, B___nexus_open, ptr(init), sizeof init);
   assert(controller >= 0);
+  assert(fcntl(controller, F_GETFD) == FD_CLOEXEC);
+  assert(trap::g_in_flight_cloexec == 0);
+  assert(trap::g_recorded_cloexec.size() == 1 &&
+         trap::g_recorded_cloexec[0].fd == controller &&
+         trap::g_recorded_cloexec[0].flags == FD_CLOEXEC &&
+         trap::g_recorded_cloexec[0].in_flight_depth > 0);
   uint32_t reg[64] = {1, 0x41f};
   reg[38] = reg[39] = 1;
   reg[40] = reg[41] = 8;

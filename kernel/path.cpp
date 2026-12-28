@@ -949,12 +949,6 @@ bool in_guest_root(const char* p) {
   return g_root_len && strncmp(p, g_root, g_root_len) == 0 && p[g_root_len] == '/';
 }
 
-bool jb_rootless_path(const char* p) {
-  if (!in_guest_root(p)) return false;
-  const char* rel = p + g_root_len;
-  return strncmp(rel, "/private/var/jb", 15) == 0 && (rel[15] == 0 || rel[15] == '/');
-}
-
 }  // namespace
 
 bool link_partner(const char* body, char* name) {
@@ -1036,6 +1030,35 @@ int rename_linked(const char* from, const char* to, unsigned flags) {
 namespace {
 bool is_hex(char c) {
   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool is_roothide_root_name(std::string_view name) {
+  if (name.size() != 24 || name.substr(0, 8) != ".jbroot-") return false;
+  uint64_t val = 0;
+  for (size_t i = 8; i < 24; ++i) {
+    char c = name[i];
+    uint8_t nib = 0;
+    if (c >= '0' && c <= '9') nib = static_cast<uint8_t>(c - '0');
+    else if (c >= 'a' && c <= 'f') nib = static_cast<uint8_t>(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') nib = static_cast<uint8_t>(c - 'A' + 10);
+    else return false;
+    val = (val << 4) | nib;
+  }
+  uint8_t check = 0;
+  for (int b = 1; b <= 7; ++b) check ^= static_cast<uint8_t>(val >> (b * 8));
+  return check == static_cast<uint8_t>(val);
+}
+
+bool jb_bootstrap_path(const char* p) {
+  if (!in_guest_root(p)) return false;
+  const char* rel = p + g_root_len;
+  if (strncmp(rel, "/private/var/jb", 15) == 0 && (rel[15] == 0 || rel[15] == '/')) return true;
+  static constexpr std::string_view kRhParent = "/private/var/containers/Bundle/Application/";
+  std::string_view sv(rel);
+  if (sv.size() < kRhParent.size() + 24 || sv.substr(0, kRhParent.size()) != kRhParent) return false;
+  std::string_view rest = sv.substr(kRhParent.size());
+  if (!is_roothide_root_name(rest.substr(0, 24))) return false;
+  return rest.size() == 24 || rest[24] == '/';
 }
 
 bool is_uuid_suffix(std::string_view s) {
@@ -1345,7 +1368,7 @@ int link_fallback(const char* src, const char* dst, int error) {
     close(fd);
     return error;
   }
-  if (jb_rootless_path(src) && jb_rootless_path(dst)) {
+  if (jb_bootstrap_path(src) && jb_bootstrap_path(dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/false, error);
   }
   // shortcut: a file published under its final name is a copy, so while both names are there they

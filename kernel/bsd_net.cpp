@@ -15,6 +15,7 @@
 #include <linux/tcp.h>
 #include <net/if.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -22,6 +23,7 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -52,8 +54,8 @@
 #include "if_settings.h"
 #include "log.h"
 #include "proc.h"
+#include "pthread_cancel.h"
 #include <sys/uio.h>
-#include <signal.h>
 #include "threads.h"
 #include "torch.h"
 #include "wifi.h"
@@ -197,6 +199,9 @@ constexpr uint8_t kGuestReuseTracked = 1u << 2;  // reuse bits initialized for t
 constexpr int kInertBits = 65536;
 constexpr uint32_t kNstatCtlId = systm::kNstatId;
 std::atomic<uint64_t> g_inert_ctl[kInertBits / 64];
+// Fast-path bit for TCP stream sockets created locally that have not yet started a
+// connection, so write()/writev() can return ENOTCONN without hitting Linux EPIPE+SIGPIPE.
+std::atomic<uint64_t> g_tcp_unconnected[kInertBits / 64];
 // 2-bit classification per fd: 0 = unknown (live probe), 1 = non-local-dgram, 2 = AF_UNIX SOCK_DGRAM.
 constexpr uint64_t kLocalDgramUnknown = 0;
 constexpr uint64_t kLocalDgramOther = 1;
@@ -229,6 +234,18 @@ void set_local_dgram(int fd, bool v) {
 
 void clear_local_dgram(int fd) {
   set_local_dgram_state(fd, kLocalDgramUnknown);
+}
+
+void set_tcp_unconnected(int fd, bool v) {
+  if (fd < 0 || fd >= kInertBits) return;
+  const uint64_t bit = 1ull << (fd & 63);
+  if (v) g_tcp_unconnected[fd >> 6].fetch_or(bit, std::memory_order_release);
+  else g_tcp_unconnected[fd >> 6].fetch_and(~bit, std::memory_order_release);
+}
+
+bool is_tcp_unconnected_bit(int fd) {
+  return fd >= 0 && fd < kInertBits &&
+         (g_tcp_unconnected[fd >> 6].load(std::memory_order_acquire) & (1ull << (fd & 63))) != 0;
 }
 
 struct IcmpProbe {
@@ -276,6 +293,10 @@ struct SocketMeta {
   std::atomic<bool> ctl_stream{false};
   // A PF_SYSTEM event socket (SYSPROTO_EVENT), which XNU's event protocol never binds or connects.
   std::atomic<bool> kev{false};
+  // Set once connect()/accept() starts or establishes a connection on this socket so
+  // finish_socket_epipe() distinguishes never-connected TCP sockets (XNU ENOTCONN) from
+  // broken established or refused TCP sockets (EPIPE + SIGPIPE).
+  std::atomic<bool> connect_attempted{false};
   std::atomic<uint64_t> carplay{0};  // bound (epoch, peer) for the sender's dedicated sockets
   std::atomic<bool> carplay_callback{false};  // an ephemeral port bound on the scoped address
   // SO_SNDBUF, SO_RCVBUF as the guest set them (0: never set; socket_buffer).
@@ -284,7 +305,6 @@ struct SocketMeta {
   std::atomic<int32_t> lowat[2]{};
   // The host's SO_ERROR taken for an event, Darwin's number (socket_event_error).
   int error = 0;  // guarded by g_meta_lock
-  std::atomic<bool> nosigpipe{false};  // SO_NOSIGPIPE
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
   std::unique_ptr<IcmpState> icmp;
 };
@@ -309,6 +329,7 @@ std::shared_ptr<SocketMeta> socket_meta(int fd, bool create) {
 }
 
 std::shared_ptr<SocketMeta> meta_install_fresh(int fd, bool create) {
+  set_tcp_unconnected(fd, false);
   if (fd < 0 || fd >= kInertBits) return nullptr;
   if (!create && !g_has_meta.load(std::memory_order_acquire)) return nullptr;
   std::lock_guard<std::mutex> hold(g_meta_lock);
@@ -327,6 +348,7 @@ std::shared_ptr<SocketMeta> meta_install_fresh(int fd, bool create) {
 }
 
 void meta_close(int fd) {
+  set_tcp_unconnected(fd, false);
   if (!g_has_meta.load(std::memory_order_acquire) || fd < 0) return;
   std::lock_guard<std::mutex> hold(g_meta_lock);
   if (static_cast<size_t>(fd) < g_fd_meta.size()) g_fd_meta[fd].reset();
@@ -834,7 +856,13 @@ ssize_t icmp_recv_packet(int fd, uint8_t* dst_buf, size_t dst_cap, int flags,
   msg.msg_control = cbuf;
   msg.msg_controllen = sizeof cbuf;
 
-  ssize_t r = recvmsg(fd, &msg, flags | MSG_TRUNC);
+  auto do_recvmsg = [&] {
+    return pthread_cancel::use_cancel_syscall()
+               ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                     SYS_recvmsg, fd, reinterpret_cast<long>(&msg), flags | MSG_TRUNC))
+               : recvmsg(fd, &msg, flags | MSG_TRUNC);
+  };
+  ssize_t r = do_recvmsg();
   int saved_err = r < 0 ? errno : 0;
   // When IP_RECVERR is enabled, an intermediate router's ICMP Time Exceeded sits in MSG_ERRQUEUE
   // and may also leave a pending socket error on normal recvmsg; check MSG_ERRQUEUE first.
@@ -910,7 +938,7 @@ ssize_t icmp_recv_packet(int fd, uint8_t* dst_buf, size_t dst_cap, int flags,
         saved_err == ECONNREFUSED || saved_err == EPROTO) {
       msg.msg_namelen = sizeof src_sa;
       msg.msg_controllen = sizeof cbuf;
-      r = recvmsg(fd, &msg, flags | MSG_TRUNC);
+      r = do_recvmsg();
       if (r < 0) saved_err = errno;
     }
     if (r < 0) {
@@ -1634,6 +1662,97 @@ Sys sent(bool dgram, long r) {
   return host(r);
 }
 
+// Linux tcp_sendmsg returns EPIPE (and raises SIGPIPE without MSG_NOSIGNAL) on a
+// never-connected or listening TCP socket, whereas XNU sosendcheck returns ENOTCONN
+// with no SIGPIPE. Distinguish never-connected / listening TCP sockets from broken
+// established or connect-refused TCP sockets (which also transition to TCP_CLOSE).
+bool tcp_never_connected(int fd) {
+  int domain = 0;
+  socklen_t len = sizeof domain;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) != 0 ||
+      (domain != AF_INET && domain != AF_INET6))
+    return false;
+  int type = 0;
+  len = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != 0 || type != SOCK_STREAM)
+    return false;
+  tcp_info ti{};
+  len = sizeof ti;
+  if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) != 0 ||
+      static_cast<size_t>(len) < offsetof(tcp_info, tcpi_state) + sizeof(ti.tcpi_state))
+    return false;
+  constexpr uint8_t kLinuxTcpClose = 7;
+  constexpr uint8_t kLinuxTcpListen = 10;
+  if (ti.tcpi_state == kLinuxTcpListen) return true;
+  if (ti.tcpi_state != kLinuxTcpClose) return false;
+  if (auto meta = socket_meta(fd, false);
+      meta && meta->connect_attempted.load(std::memory_order_acquire))
+    return false;
+  bool saw_segments = false;
+  auto check_segs = [&]<typename T>(const T& tcp) {
+    if constexpr (requires { tcp.tcpi_segs_out; tcp.tcpi_segs_in; }) {
+      const size_t need = std::max(offsetof(T, tcpi_segs_out) + sizeof(tcp.tcpi_segs_out),
+                                   offsetof(T, tcpi_segs_in) + sizeof(tcp.tcpi_segs_in));
+      if (static_cast<size_t>(len) >= need && (tcp.tcpi_segs_out > 0 || tcp.tcpi_segs_in > 0))
+        saw_segments = true;
+    }
+  };
+  check_segs(ti);
+  return !saw_segments;
+}
+
+bool check_tcp_unconnected(int fd) {
+  if (!is_tcp_unconnected_bit(fd)) return false;
+  if (tcp_never_connected(fd)) return true;
+  set_tcp_unconnected(fd, false);
+  return false;
+}
+
+struct SocketSendMode {
+  int host_flags = 0;
+  bool suppress_sigpipe = false;
+  bool may_block = false;
+  bool tcp_never_connected = false;
+};
+
+// Centralize host send flags, SIGPIPE suppression, and never-connected TCP
+// classification across sendto, sendmsg, and net_dgram_write. Capture all
+// fd-derived state BEFORE entering the host send so a concurrent close/dup2 on
+// the descriptor during a blocking send cannot alter SIGPIPE suppression or
+// ENOTCONN classification on return. Always pass MSG_NOSIGNAL to the host
+// syscall so finish_socket_epipe() can uniformly map never-connected TCP
+// EPIPE -> ENOTCONN without SIGPIPE and deliver SIGPIPE on unsuppressed EPIPE
+// (including AF_UNIX SOCK_DGRAM after shutdown(SHUT_WR), where Linux
+// unix_dgram_sendmsg returns EPIPE without generating SIGPIPE).
+SocketSendMode prepare_socket_send(int fd, int darwin_host_flags, bool dgram) {
+  const bool inert = is_inert_ctl(fd);
+  const int host_flags =
+      darwin_host_flags | MSG_NOSIGNAL | ((inert || dgram) ? MSG_DONTWAIT : 0);
+  const int fl = inert ? -1 : fcntl(fd, F_GETFL);
+  const bool suppress_sigpipe =
+      inert || (darwin_host_flags & MSG_NOSIGNAL) != 0 || (fl >= 0 && (fl & O_NOATIME) != 0);
+  const bool may_block =
+      !(host_flags & MSG_DONTWAIT) && (fl >= 0 ? !(fl & O_NONBLOCK) : threads::fd_may_block(fd));
+  const bool unconnected_tcp = !inert && !dgram && check_tcp_unconnected(fd);
+  return {host_flags, suppress_sigpipe, may_block, unconnected_tcp};
+}
+
+void raise_thread_sigpipe() {
+  const int saved = errno;
+  syscall(SYS_tgkill, syscall(SYS_getpid), syscall(SYS_gettid), SIGPIPE);
+  errno = saved;
+}
+
+void finish_socket_epipe(const SocketSendMode& send_mode, long r) {
+  if (r >= 0 || errno != EPIPE) return;
+  if (send_mode.tcp_never_connected) {
+    errno = ENOTCONN;
+    return;
+  }
+  if (!send_mode.suppress_sigpipe) raise_thread_sigpipe();
+  errno = EPIPE;
+}
+
 bool fill_random(uint8_t* dst, size_t n) {
   uint8_t tmp[16];
   if (n > sizeof tmp) return false;
@@ -1814,8 +1933,9 @@ int lo_convert(int fd, uint32_t port) {
     }
   }
   int status = fcntl(fd, F_GETFL);
+  const int carry = status >= 0 ? (status & (O_NONBLOCK | O_NOATIME)) : 0;
   // Set status before publishing any duplicate. Descriptor flags are per fd.
-  if (status < 0 || ((status & O_NONBLOCK) && fcntl(s, F_SETFL, O_NONBLOCK) < 0)) {
+  if (status < 0 || (carry && fcntl(s, F_SETFL, carry) < 0)) {
     int e = errno;
     unlink(un.sun_path);
     close(s);
@@ -1825,16 +1945,24 @@ int lo_convert(int fd, uint32_t port) {
   g_has_loopback = true;
   aliases.insert(aliases.begin(), fd);
   for (size_t i = 0; i < aliases.size(); ++i) {
-    int flags = fcntl(aliases[i], F_GETFD);
-    struct stat current{};
-    bool same = flags >= 0 && !fstat(aliases[i], &current) &&
-                current.st_dev == old.st_dev && current.st_ino == old.st_ino;
-    // Invalidate before replacement so converted aliases (including private kevent
-    // duplicates closed outside net_fd_closed) fall back to live probing cleanly.
-    if (same) clear_local_dgram(aliases[i]);
-    if (!same || dup3(s, aliases[i], (flags & FD_CLOEXEC) ? O_CLOEXEC : 0) < 0) {
+    bool replaced = false;
+    if (trap::replace_matching_slot) {
+      // Invalidate before replacement so converted aliases (including private kevent
+      // duplicates closed outside net_fd_closed) fall back to live probing cleanly.
+      clear_local_dgram(aliases[i]);
+      replaced = trap::replace_matching_slot(s, aliases[i], old.st_dev, old.st_ino) == 0;
+    } else {
+      int flags = fcntl(aliases[i], F_GETFD);
+      struct stat current{};
+      bool same = flags >= 0 && !fstat(aliases[i], &current) &&
+                  current.st_dev == old.st_dev && current.st_ino == old.st_ino;
+      if (same) clear_local_dgram(aliases[i]);
+      if (!same) errno = EBADF;
+      replaced = same && dup3(s, aliases[i], (flags & FD_CLOEXEC) ? O_CLOEXEC : 0) >= 0;
+    }
+    if (!replaced) {
       if (i) continue;  // an alias closed meanwhile
-      int e = same ? errno : EBADF;
+      int e = errno;
       unlink(un.sun_path);
       close(s);
       return d::err(e);
@@ -1857,6 +1985,7 @@ struct Address {
   socklen_t len = sizeof storage;
   bool own = false;  // one the guest gave an interface (if_address.h)
   int dir = -1;  // a local address's directory, where its host path is too long (read_local)
+  std::string daemon_host_path;  // host-side socket path outside guest root for idroid-daemon
 
   LoDir lo_dir;
   Address() = default;
@@ -1929,8 +2058,26 @@ struct Address {
     if (int e = path::resolve(name, !for_bind, ignored, resolved)) return e;
     if (sandbox::network_denied(for_bind ? "network-bind" : "network-outbound", resolved))
       return d::EPERM_;
-    std::string host(path::root(), path::root_len());
-    host += resolved;
+    std::string host;
+    if (strcmp(resolved, "/private/var/idroid/daemon.sock") == 0) {
+      // Keep the privileged idroid-daemon control socket outside the mounted guest root
+      // so sandboxed guest apps sharing the host Linux UID cannot connect to it directly.
+      if (!for_bind || strcmp(g_exe_path, "/usr/libexec/idroid-daemon") != 0) return d::EACCES_;
+      std::string_view root(path::root(), path::root_len());
+      size_t rslash = root.rfind('/');
+      if (rslash != std::string_view::npos && rslash > 0) {
+        host.assign(root.data(), rslash);
+        host += "/idroid-daemon.sock";
+      } else {
+        host.assign(root.data(), root.size());
+        host += "/../idroid-daemon.sock";
+      }
+      daemon_host_path = host;
+      unlink(host.c_str());
+    } else {
+      host.assign(path::root(), path::root_len());
+      host += resolved;
+    }
     if (host.size() < sizeof un.sun_path) {
       memcpy(un.sun_path, host.c_str(), host.size() + 1);
       len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + host.size() + 1);
@@ -1996,7 +2143,19 @@ struct Address {
     size_t have = len > offsetof(sockaddr_un, sun_path) ? len - offsetof(sockaddr_un, sun_path) : 0;
     std::string_view host(un.sun_path, strnlen(un.sun_path, have));
     std::string_view root(path::root(), path::root_len());
-    if (!host.empty() && host.starts_with(root) &&
+    std::string daemon_host;
+    if (size_t rslash = root.rfind('/'); rslash != std::string_view::npos && rslash > 0) {
+      daemon_host.assign(root.data(), rslash);
+      daemon_host += "/idroid-daemon.sock";
+    } else {
+      daemon_host.assign(root.data(), root.size());
+      daemon_host += "/../idroid-daemon.sock";
+    }
+    if (!host.empty() && host == daemon_host) {
+      static constexpr std::string_view kDaemonGuest = "/private/var/idroid/daemon.sock";
+      memcpy(out + 2, kDaemonGuest.data(), kDaemonGuest.size());
+      n = static_cast<uint32_t>(2 + kDaemonGuest.size() + 1);
+    } else if (!host.empty() && host.starts_with(root) &&
         (host.size() == root.size() || host[root.size()] == '/')) {
       std::string_view guest = host.substr(root.size());
       if (guest.empty()) guest = "/";
@@ -2160,9 +2319,11 @@ Sys lo_connected(int fd, const Address& dst, Sys r) {
   return r;
 }
 
+// Translate Darwin MSG_* flags (XNU bsd/sys/socket.h) to Linux equivalents.
 int message_flags(uint32_t flags) {
   return ((flags & 0x1) ? MSG_OOB : 0) | ((flags & 2) ? MSG_PEEK : 0) |
-         ((flags & 0x40) ? MSG_WAITALL : 0) | ((flags & 0x80) ? MSG_DONTWAIT : 0);
+         ((flags & 0x40) ? MSG_WAITALL : 0) | ((flags & 0x80) ? MSG_DONTWAIT : 0) |
+         ((flags & 0x80000) ? MSG_NOSIGNAL : 0);
 }
 
 // Control messages: Darwin's header is 32-bit length, level, type (data at 12, each
@@ -2414,10 +2575,7 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
       memcpy(dst + at + 8, &type, 4);
       memcpy(dst + at + kDarwinCmsgHeader, fds, fit * 4);
       for (size_t i = 0; i < fit; ++i) {
-        set_inert_ctl(fds[i], false);
-        set_local_dgram(fds[i], local_dgram_probe(fds[i]));
-        meta_install_fresh(fds[i], false);
-        adopt_socket(fds[i]);
+        net_fd_received(fds[i]);
         fsevents::fd_received(fds[i]);
         if (received_fds) received_fds->push_back(fds[i]);
       }
@@ -3095,7 +3253,11 @@ Sys bind_guest(int fd, Address& addr) {
   if (sockaddr_in6 own; addr.own && addr.storage.ss_family == AF_INET6 && is_icmp_v6_fd(fd))
     ping_self(&reinterpret_cast<sockaddr_in6&>(addr.storage).sin6_addr, own);
   const auto link = wifi::carplay_link();
-  auto ordinary = [&] { return host(bind(fd, addr.ptr(), addr.len)); };
+  auto ordinary = [&] {
+    Sys res = host(bind(fd, addr.ptr(), addr.len));
+    if (!res.err && !addr.daemon_host_path.empty()) chmod(addr.daemon_host_path.c_str(), 0600);
+    return res;
+  };
   const bool is_airplay = !strcmp(g_exe_path, "/usr/libexec/airplayd");
   if (!link || (!is_airplay && !is_carplay_media_daemon(g_exe_path))) return ordinary();
   uint16_t req_port_be = 0;
@@ -3278,16 +3440,19 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     if (h.control && h.control_len && !lo_udp) {
       if (int e = control_to_host(fd, h.control, h.control_len, control)) return Sys::fail(e);
     }
-    int sflags = flags | MSG_NOSIGNAL | (is_inert_ctl(fd) || dgram ? MSG_DONTWAIT : 0);
+    const SocketSendMode send_mode = prepare_socket_send(fd, flags, dgram);
     size_t size = 0;
     for (int32_t i = 0; i < h.count; ++i) size += iovs[i].iov_len;
     if (h.name && !lo_udp && !dgram) {
       ssize_t mdns_r = -1;
       int mdns_e = 0;
       auto mdns_out = try_send_carplay_mdns(fd, peer, control, iovs.data(),
-                                            static_cast<size_t>(h.count), sflags, &mdns_r, &mdns_e);
-      if (mdns_out == CarPlayMdnsOutcome::kHandledSend)
+                                            static_cast<size_t>(h.count), send_mode.host_flags,
+                                            &mdns_r, &mdns_e);
+      if (mdns_out == CarPlayMdnsOutcome::kHandledSend) {
+        finish_socket_epipe(send_mode, mdns_r);
         return send_result(fd, peer, true, false, mdns_r, size);
+      }
       if (mdns_out == CarPlayMdnsOutcome::kFallbackReady) {
         if (mdns_e) return Sys::fail(mdns_e);
       } else if (int e = route_carplay(fd, peer, &control)) {
@@ -3299,11 +3464,18 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     msg.msg_controllen = control.size();
     long r;
     {
-      threads::BlockingGuard bg(!(sflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
-      r = sendmsg(fd, &msg, sflags);
-      if (r < 0 && !h.name && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, sflags);
+      threads::BlockingGuard bg(send_mode.may_block);
+      auto do_sendmsg = [&] {
+        return pthread_cancel::use_cancel_syscall()
+                   ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                         SYS_sendmsg, fd, reinterpret_cast<long>(&msg), send_mode.host_flags))
+                   : sendmsg(fd, &msg, send_mode.host_flags);
+      };
+      r = do_sendmsg();
+      if (r < 0 && !h.name && net_lo_reconnect(fd)) r = do_sendmsg();
     }
     capture::data(fd, true, iovs.data(), h.count, r, h.name ? peer.ptr() : nullptr, peer.len);
+    finish_socket_epipe(send_mode, r);
     return send_result(fd, peer, h.name != 0, dgram, r, size);
   }
   if (is_icmp_v4_fd(fd)) {
@@ -3359,7 +3531,13 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   ssize_t r;
   {
     threads::BlockingGuard bg(!(flags & MSG_DONTWAIT) && threads::fd_may_block(fd));
-    r = recvmsg(fd, &msg, flags);
+    auto do_recvmsg = [&] {
+      return pthread_cancel::use_cancel_syscall()
+                 ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                       SYS_recvmsg, fd, reinterpret_cast<long>(&msg), flags))
+                 : recvmsg(fd, &msg, flags);
+    };
+    r = do_recvmsg();
     if (r < 0 && errno == EFAULT) {
       bool prepared = false;
       for (int32_t i = 0; i < h.count; ++i) {
@@ -3367,7 +3545,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
             memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len))
           prepared = true;
       }
-      if (prepared) r = recvmsg(fd, &msg, flags);
+      if (prepared) r = do_recvmsg();
     }
   }
   if (r < 0) return Sys::fail(d::err(errno));
@@ -3514,6 +3692,7 @@ Sys open_socket(int domain, int type, int protocol) {
       set_inert_ctl(fd, false);
       set_local_dgram(fd, false);
       meta_install_fresh(fd, true);
+      if (type == SOCK_STREAM) set_tcp_unconnected(fd, true);
     }
     if (fd >= 0 && type == SOCK_STREAM) kevent::socket_waiting(fd);
     return host(fd);
@@ -3530,6 +3709,7 @@ Sys open_socket(int domain, int type, int protocol) {
     setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
     set_inert_ctl(fd, false);
     if (auto m = meta_install_fresh(fd, true)) m->multipath.store(true, std::memory_order_release);
+    set_tcp_unconnected(fd, true);
     kevent::socket_waiting(fd);
     return Sys::ok(fd);
   }
@@ -3569,7 +3749,7 @@ Sys open_socket(int domain, int type, int protocol) {
   if (domain == 32 && protocol == 2) {
     // Keep the other end of the inert kernel control socket outside the guest's fd range.
     int pair[2];
-    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair)) return Sys::fail(d::err(errno));
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair)) return Sys::fail(d::err(errno));
     int keep = fcntl(pair[1], F_DUPFD_CLOEXEC, 900);
     close(pair[1]);
     if (keep < 0) { close(pair[0]); return Sys::fail(d::EMFILE_); }
@@ -3635,7 +3815,11 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
       return Sys::fail(d::EFAULT_);
   }
   Address peer;
-  int conn = accept(fd, peer.ptr(), &peer.len);
+  int conn = pthread_cancel::use_cancel_syscall()
+                 ? static_cast<int>(pthread_cancel::raw_or_cancel(
+                       SYS_accept4, fd, reinterpret_cast<long>(peer.ptr()),
+                       reinterpret_cast<long>(&peer.len)))
+                 : accept(fd, peer.ptr(), &peer.len);
   if (conn < 0) return Sys::fail(d::err(errno));
   // Through the loopback interface everything is the device's own, whatever address it used.
   char dev[16] = {};
@@ -3643,6 +3827,7 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   bool local = !getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dev_len) && !strcmp(dev, "lo");
   auto meta = socket_meta(fd, false);
   auto accepted = meta_install_fresh(conn, peer.storage.ss_family == AF_INET || peer.storage.ss_family == AF_INET6);
+  if (accepted) accepted->connect_attempted.store(true, std::memory_order_release);
   if ((meta && meta->carplay_callback.load()) || (!local && !loopback(peer.storage))) {
     Address here;
     const auto link = wifi::carplay_link();
@@ -3656,7 +3841,6 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
     // An accepted socket shares the listener's session, not its right to listen.
     accepted->carplay.store(carplay_scope(link), std::memory_order_release);
   }
-  if (socket_nosigpipe(fd)) set_socket_nosigpipe(conn, true);  // sonewconn
   if (dst && !peer.write_guest(dst, len)) {
     meta_close(conn);
     close(conn);
@@ -3665,9 +3849,16 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   set_inert_ctl(conn, false);
   set_local_dgram(conn, false);
   tcp_endpoints::connected(conn);
-  // Darwin's new socket has the listener's O_NONBLOCK; Linux's starts without.
+  // Darwin's new socket inherits the listener's O_NONBLOCK and SO_NOSIGPIPE (O_NOATIME);
+  // Linux's starts without either. Linux has no per-queued-socket SO_NOSIGPIPE bit to
+  // snapshot at handshake time (XNU sonewconn), so accept() inherits the listener's current
+  // flags on return (documented in tests/abi/deviations.txt).
   int flags = fcntl(fd, F_GETFL);
-  if (flags >= 0 && (flags & O_NONBLOCK)) fcntl(conn, F_SETFL, fcntl(conn, F_GETFL) | O_NONBLOCK);
+  const int inherit = flags >= 0 ? (flags & (O_NONBLOCK | O_NOATIME)) : 0;
+  if (inherit) {
+    int cflags = fcntl(conn, F_GETFL);
+    if (cflags >= 0) fcntl(conn, F_SETFL, cflags | inherit);
+  }
   return Sys::ok(static_cast<uint64_t>(conn));
 }
 
@@ -3713,15 +3904,37 @@ Sys connect_socket(int fd, Address& dst) {
   }
   connect_from(fd, dst);
   Sys result;
+  int connect_err = 0;
   {
     threads::BlockingGuard bg(threads::fd_may_block(fd));
-    result = host(connect(fd, dst.ptr(), dst.len));
+    long r = pthread_cancel::use_cancel_syscall()
+                 ? pthread_cancel::raw_or_cancel(SYS_connect, fd, reinterpret_cast<long>(dst.ptr()),
+                                                 dst.len)
+                 : connect(fd, dst.ptr(), dst.len);
+    if (r < 0) connect_err = errno;
+    result = r < 0 ? Sys::fail(d::err(connect_err)) : Sys::ok();
   }
+  const bool inet = dst.storage.ss_family == AF_INET || dst.storage.ss_family == AF_INET6;
   if (!result.err || result.err == d::EINPROGRESS_) {
+    set_tcp_unconnected(fd, false);
+    if (auto meta = socket_meta(fd, inet))
+      meta->connect_attempted.store(true, std::memory_order_release);
     tcp_endpoints::connected(fd);
     kevent::socket_connecting(fd);
     capture::connecting(fd, !result.err, dst.ptr(), dst.len);
-  } else kevent::socket_ready(fd);
+  } else {
+    // Only errors where a TCP connection was actually initiated/refused/reset enter
+    // SS_CANTSENDMORE on XNU. Synchronous no-route failures (EHOSTUNREACH/ENETUNREACH
+    // with 0 segments sent) keep the socket unconnected (ENOTCONN, no SIGPIPE); any
+    // async unreachability after a SYN is already distinguished by tcpi_segs_out > 0.
+    if (connect_err == ECONNREFUSED || connect_err == ETIMEDOUT ||
+        connect_err == ECONNRESET || connect_err == EISCONN) {
+      set_tcp_unconnected(fd, false);
+      if (auto meta = socket_meta(fd, inet))
+        meta->connect_attempted.store(true, std::memory_order_release);
+    }
+    kevent::socket_ready(fd);
+  }
   return result;
 }
 
@@ -4100,6 +4313,98 @@ Sys icmp6_option(int fd, const uint64_t* a, bool get, int opt) {
   return Sys::ok();
 }
 
+// Darwin AF_UNIX SOL_LOCAL (level 0) peer identity options (XNU bsd/sys/un.h) and
+// struct xucred layout (XNU bsd/sys/ucred.h).
+constexpr int kLocalPeerCred = 1;       // LOCAL_PEERCRED -> struct xucred (76 bytes)
+constexpr int kLocalPeerPid = 2;        // LOCAL_PEERPID  -> pid_t (int32_t, 4 bytes)
+constexpr int kLocalPeerEpid = 3;       // LOCAL_PEEREPID -> pid_t (int32_t, 4 bytes)
+constexpr int kLocalPeerToken = 6;      // LOCAL_PEERTOKEN -> audit_token_t (32 bytes)
+constexpr uint32_t kXucredVersion = 0;  // XUCRED_VERSION
+
+struct DarwinXucred {
+  uint32_t cr_version;
+  uint32_t cr_uid;
+  int16_t cr_ngroups;
+  int16_t pad;
+  uint32_t cr_groups[16];
+};
+static_assert(sizeof(DarwinXucred) == 76);
+static_assert(offsetof(DarwinXucred, cr_version) == 0);
+static_assert(offsetof(DarwinXucred, cr_uid) == 4);
+static_assert(offsetof(DarwinXucred, cr_ngroups) == 8);
+static_assert(offsetof(DarwinXucred, cr_groups) == 12);
+
+// Whether a process missing from the process table is one from outside iOS (the Android panel).
+// A guest process that has just ended is missing too, and its host process can still be there
+// for a moment: running ikernel's program, or a zombie, which has none.
+bool runs_outside_guest(pid_t host_pid) {
+  if (kill(host_pid, 0) < 0) return errno == EPERM;  // another user's
+  char exe[32];
+  struct stat peer, own;
+  snprintf(exe, sizeof exe, "/proc/%d/exe", static_cast<int>(host_pid));
+  if (stat(exe, &peer) < 0) return errno == EACCES || errno == EPERM;  // a release app's
+  return stat("/proc/self/exe", &own) == 0 && (peer.st_dev != own.st_dev || peer.st_ino != own.st_ino);
+}
+
+// Who is at the other end of a local socket. The options are read-only, LOCAL_PEERCRED is for
+// streams only, and a socket with no peer answers ENOTCONN (tests/abi/local_peer.c).
+//
+// The host names the peer (SO_PEERCRED) and the process table says who that is. What XNU keeps
+// with the socket itself is not kept here:
+//   - a peer that closed its end and still runs is named, where XNU says ENOTCONN;
+//   - a peer that has been reaped has no credentials left, where XNU still gives them;
+//   - the credentials are the peer's present ones, not those it connected with;
+//   - a datagram socket connected to a path has no peer (Linux records none).
+Sys local_peer_option(int fd, int opt, const uint64_t* a, bool get) {
+  if (!get) {
+    if (!a[3] && static_cast<uint32_t>(a[4]) != 0) return Sys::fail(d::EFAULT_);
+    return Sys::fail(d::EOPNOTSUPP_);
+  }
+  socklen_t cap = 0;
+  if (a[3] && !copy_in(&cap, a[4], sizeof cap)) return Sys::fail(d::EFAULT_);
+  if (opt == kLocalPeerCred) {
+    int stype = 0;
+    socklen_t slen = sizeof stype;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &slen) < 0) return Sys::fail(d::err(errno));
+    if (stype != SOCK_STREAM) return Sys::fail(d::EINVAL_);
+  }
+  // Linux unix_listen() populates sk_peer_pid with the listener's own PID so accepted
+  // sockets inherit it; reject listening sockets as XNU does (ENOTCONN).
+  int listening = 0;
+  socklen_t llen = sizeof listening;
+  if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &llen) == 0 && listening)
+    return Sys::fail(d::ENOTCONN_);
+  ucred peer{};
+  socklen_t peer_len = sizeof peer;
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0)
+    return Sys::fail(d::err(errno));
+  if (peer.pid <= 0) return Sys::fail(d::ENOTCONN_);
+  proc::PeerIdentity id{};
+  // ESRCH is how guest/panel/mac-input.c knows the panel from a guest process.
+  if (!proc::peer_identity_of_host_pid(peer.pid, &id) || id.pid <= 0)
+    return Sys::fail(runs_outside_guest(peer.pid) ? d::ESRCH_ : d::ENOTCONN_);
+  if (id.exited && opt != kLocalPeerCred) return Sys::fail(d::ENOTCONN_);
+  if (opt == kLocalPeerPid || opt == kLocalPeerEpid) return option_result(a, id.pid, cap);
+  if (opt == kLocalPeerCred) {
+    DarwinXucred xu{};
+    xu.cr_version = kXucredVersion;
+    xu.cr_uid = id.cred.euid;
+    uint32_t groups[16] = {};
+    const uint32_t ng = proc::group_list(id.cred, groups);
+    xu.cr_ngroups = static_cast<int16_t>(ng);
+    for (uint32_t i = 0; i < ng; ++i) xu.cr_groups[i] = groups[i];
+    return option_result(a, xu, cap);
+  }
+  // LOCAL_PEERTOKEN (6): 32-byte audit_token_t matching TASK_AUDIT_TOKEN (mig.cpp) and
+  // Mach message audit trailers (ipc.cpp):
+  //   {auid, euid, egid, ruid, rgid, pid, asid, pidversion}
+  auto audit = trap::audit_identity_of_pid(id.pid);
+  int32_t tok[8] = {audit.auid, static_cast<int32_t>(id.cred.euid),
+                    static_cast<int32_t>(id.cred.egid), static_cast<int32_t>(id.cred.ruid),
+                    static_cast<int32_t>(id.cred.rgid), id.pid, audit.asid, 1};
+  return option_result(a, tok, cap);
+}
+
 Sys socket_option(int fd, const uint64_t* a, bool get) {
   int level = a[1], opt = a[2];
   int domain;
@@ -4123,22 +4428,14 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     set_socket_nosigpipe(fd, on);
     return Sys::ok();
   }
-  // Local (AF_UNIX) peer PID: Darwin SOL_LOCAL (0), LOCAL_PEERPID (2) returns the peer's
-  // guest PID translated from Linux SO_PEERCRED.
-  if (domain == AF_UNIX && get && level == 0 && opt == 2) {
-    if (!a[3] || !a[4]) return Sys::fail(d::EFAULT_);
-    uint32_t cap = 0;
-    if (!copy_in(&cap, a[4], sizeof cap)) return Sys::fail(d::EFAULT_);
-    if (cap < sizeof(int32_t)) return Sys::fail(d::EINVAL_);
-    ucred peer{};
-    socklen_t peer_len = sizeof peer;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0) return Sys::fail(d::err(errno));
-    int32_t gpid = peer.pid > 0 ? proc::guest_pid_of(peer.pid) : -1;
-    if (gpid <= 0) return Sys::fail(d::ESRCH_);
-    uint32_t out_len = sizeof gpid;
-    if (!copy_out(a[3], &gpid, sizeof gpid) || !copy_out(a[4], &out_len, sizeof out_len))
-      return Sys::fail(d::EFAULT_);
-    return Sys::ok();
+  // Local (AF_UNIX) peer identity options: Darwin SOL_LOCAL (0) LOCAL_PEERCRED (1),
+  // LOCAL_PEERPID (2), LOCAL_PEEREPID (3), LOCAL_PEERTOKEN (6). Exclude emulated
+  // AF_ROUTE and lo_convert loopback sockets, which share AF_UNIX on the host.
+  if (domain == AF_UNIX && level == 0 &&
+      (opt == kLocalPeerCred || opt == kLocalPeerPid || opt == kLocalPeerEpid ||
+       opt == kLocalPeerToken) &&
+      !net_route_fd(fd) && lo_bound_port(fd) < 0) {
+    return local_peer_option(fd, opt, a, get);
   }
   // A private loopback socket (lo_convert) has its socket-level options, time limits included.
   // SO_TYPE describes the socket itself, even for local socket pairs.  Programs
@@ -4147,18 +4444,29 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   // The type a socket whose host end differs answers: a route socket's, a stream control's.
   const int fixed_type = !type_query ? 0 : net_route_fd(fd) ? SOCK_RAW : is_ctl_stream(fd) ? SOCK_STREAM : 0;
   // A local socket's buffer sizes are real: Firefox's IPC channel (ipc_channel_posix.cc
-  // SetPipe) asks SO_SNDBUF of its socket pair and aborts on an answer of 0.
-  if (get && domain == AF_UNIX && level == 0xffff && (opt == 0x1001 || opt == 0x1002)) {
+  // SetPipe) asks SO_SNDBUF of its socket pair and aborts on an answer of 0; SwiftNIO
+  // also configures SO_SNDBUF/SO_RCVBUF and queries SO_ERROR on AF_UNIX channels.
+  if (domain == AF_UNIX && level == 0xffff && (opt == 0x1001 || opt == 0x1002)) {
+    const int lopt = opt == 0x1001 ? SO_SNDBUF : SO_RCVBUF;
+    if (get) {
+      int value = 0;
+      socklen_t size = sizeof value;
+      if (getsockopt(fd, SOL_SOCKET, lopt, &value, &size) < 0)
+        return Sys::fail(d::err(errno));
+      return option_result(a, value);
+    }
     int value = 0;
-    socklen_t size = sizeof value;
-    if (getsockopt(fd, SOL_SOCKET, opt == 0x1001 ? SO_SNDBUF : SO_RCVBUF, &value, &size) < 0)
+    if (!a[3] || a[4] < sizeof value) return Sys::fail(d::EINVAL_);
+    if (!copy_in(&value, a[3], sizeof value)) return Sys::fail(d::EFAULT_);
+    if (setsockopt(fd, SOL_SOCKET, lopt, &value, sizeof value) < 0)
       return Sys::fail(d::err(errno));
-    return option_result(a, value);
+    return Sys::ok();
   }
-  // Local sockets also have real send/receive deadlines and readable data.
-  // Use the same Darwin timeval and SO_NREAD conversions as Internet sockets.
+  // Local sockets also have real send/receive deadlines, SO_ERROR, readable data, and SO_NOSIGPIPE.
+  // Use the same Darwin conversions as Internet sockets.
   const bool local_io = domain == AF_UNIX && level == 0xffff &&
-                        (opt == 0x1005 || opt == 0x1006 || (get && opt == 0x1020));
+                        (opt == 0x1005 || opt == 0x1006 || opt == 0x1022 ||
+                         (get && (opt == 0x1007 || opt == 0x1020)));
   if (domain != AF_INET && domain != AF_INET6 && !local_io &&
       !(domain == AF_UNIX && level == 0xffff && lo_bound_port(fd) >= 0) && !type_query) {
     // Local socket pairs and inert control sockets have advisory options.
@@ -5433,11 +5741,45 @@ size_t format_dns_agent_plist(char* out, size_t cap) {
   return pos;
 }
 
+// What a client's parameters say about its route. A loopback address at either end, or lo0
+// asked for by name, goes through lo0; a listener needs no route.
+struct NecpDestination { bool loopback, listener; };
+NecpDestination necp_destination(const uint8_t* params, size_t size) {
+  // NECP_CLIENT_PARAMETER_* (bsd/net/necp.h): a name with its NUL; an address after its prefix length.
+  constexpr uint8_t kBoundInterface = 9, kLocalAddress = 12, kRemoteAddress = 13, kFlags = 250;
+  constexpr uint32_t kFlagListener = 8;
+  NecpDestination to{};
+  uint32_t length;
+  for (size_t at = 0; at + 5 <= size; at += 5 + length) {
+    memcpy(&length, params + at + 1, 4);
+    if (length > size - at - 5) break;
+    const uint8_t type = params[at], *value = params + at + 5;
+    if (type == kFlags && length >= 4) {
+      uint32_t flags;
+      memcpy(&flags, value, 4);
+      to.listener = flags & kFlagListener;
+    } else if (type == kBoundInterface) {
+      to.loopback |= length >= 4 && !memcmp(value, "lo0", 4);
+    } else if ((type == kLocalAddress || type == kRemoteAddress) && length >= 1 + 28) {
+      // Darwin's sockaddr_in or sockaddr_in6, always in room for the larger one: length, family,
+      // port, then sin_addr at 4 or sin6_addr at 8.
+      constexpr uint8_t kLoopback6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+      constexpr uint8_t kMapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1};
+      const uint8_t* sa = value + 1;
+      if (sa[1] == 2 /*AF_INET*/) to.loopback |= sa[4] == 127;
+      else if (sa[1] == 30 /*AF_INET6*/)
+        to.loopback |= !memcmp(sa + 8, kLoopback6, 16) || !memcmp(sa + 8, kMapped, 16);
+    }
+  }
+  return to;
+}
+
 // A client's result in XNU's order (necp_update_client_result): its flags, its id, the
 // policy result, then, with a route, the interface it routes through, the effective MTU,
 // en0's DNS config netagent, and that interface again, as its generation and index.
 // TLVs have a one-byte type and a 32-bit length.
-size_t necp_result(const uint8_t* id, bool up, uint32_t generation, uint8_t* out) {
+size_t necp_result(const NecpClient& c, bool up, uint32_t generation, uint8_t* out) {
+  const NecpDestination to = necp_destination(c.params, c.nparams);
   size_t n = 0;
   auto put = [&](uint8_t type, const void* value, uint32_t length) {
     out[n] = type;
@@ -5446,10 +5788,15 @@ size_t necp_result(const uint8_t* id, bool up, uint32_t generation, uint8_t* out
     n += 5 + length;
   };
   auto put32 = [&](uint8_t type, uint32_t value) { put(type, &value, 4); };
-  put32(7, up ? 0x100024u : 0u);  // FLAGS: HAS_IPV4 | SATISFIED | IS_GLOBAL_INTERNET
-  put(1, id, 16);             // CLIENT_ID
+  // FLAGS: IS_LOCAL | IS_DIRECT | SATISFIED; HAS_IPV4 | SATISFIED | IS_GLOBAL_INTERNET; SATISFIED
+  put32(7, to.loopback ? 0x23u : up ? 0x100024u : to.listener ? 0x20u : 0u);
+  put(1, c.id, 16);           // CLIENT_ID
   put32(2, 1);                // POLICY_RESULT: pass
-  if (up) {
+  if (to.loopback) {          // whatever Android's network does
+    put32(5, 1);                        // INTERFACE_INDEX: lo0
+    const uint32_t iface[2] = {1, 1};   // INTERFACE: generation, index
+    put(8, iface, sizeof iface);
+  } else if (up) {
     put32(5, kInterfaceIndex);  // INTERFACE_INDEX
     put32(10, 1500);            // EFFECTIVE_MTU
     struct {
@@ -5706,7 +6053,7 @@ Sys necp_action(const uint64_t* a) {
       if (!c) return Sys::fail(d::ENOENT_);
       if (action != 4 && c->read) return Sys::ok();  // nothing new
       uint8_t out[kNecpResultMax];
-      size_t n = necp_result(c->id, state.route.routed(), state.generation, out);
+      size_t n = necp_result(*c, state.route.routed(), state.generation, out);
       if (size < n) {
         if (action == 26) c->read = true;
         state.sync(fd);
@@ -5993,12 +6340,15 @@ Sys net_dgram_write(int fd, iovec* iov, int count) {
   msghdr msg{};
   msg.msg_iov = iov;
   msg.msg_iovlen = count;
-  constexpr int flags = MSG_DONTWAIT | MSG_NOSIGNAL;
-  long r = sendmsg(fd, &msg, flags);
-  if (r < 0 && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, flags);
+  const SocketSendMode send_mode = prepare_socket_send(fd, 0, true);
+  long r = sendmsg(fd, &msg, send_mode.host_flags);
+  if (r < 0 && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, send_mode.host_flags);
   capture::data(fd, true, iov, count, r);
+  finish_socket_epipe(send_mode, r);
   return sent(true, r);
 }
+
+bool net_tcp_unconnected(int fd) { return check_tcp_unconnected(fd); }
 
 bool necp_has_route_watch() { return g_has_necp.load(std::memory_order_acquire); }
 
@@ -6090,31 +6440,11 @@ bool ended_socket_write(int fd, int err) {
 }
 
 bool socket_nosigpipe(int fd) {
-  auto m = socket_meta(fd, false);
-  return m && m->nosigpipe.load(std::memory_order_relaxed);
+  const int flags = fcntl(fd, F_GETFL);
+  return flags >= 0 && (flags & O_NOATIME);  // fcntl(F_SETNOSIGPIPE)'s too (bsd.cpp)
 }
 
-bool set_socket_nosigpipe(int fd, bool on) {
-  auto m = socket_meta(fd, true);
-  if (m) m->nosigpipe.store(on, std::memory_order_relaxed);
-  // The option is the socket's, so it goes where the socket is passed. Linux has none like it;
-  // SO_RXQ_OVFL does nothing on a stream, and is kept with the socket.
-  // shortcut: a datagram socket loses the option when passed; it has no peer to be gone.
-  int type = 0, value = on;
-  socklen_t len = sizeof type;
-  if (m && !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) && type == SOCK_STREAM)
-    setsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL, &value, sizeof value);
-  return m != nullptr;
-}
-
-void adopt_socket(int fd) {
-  int type = 0, on = 0;
-  socklen_t len = sizeof type;
-  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_STREAM) return;
-  len = sizeof on;
-  if (getsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL, &on, &len) || !on) return;
-  if (auto m = socket_meta(fd, true)) m->nosigpipe.store(true, std::memory_order_relaxed);
-}
+bool set_socket_nosigpipe(int fd, bool on) { return !set_fd_nosigpipe(fd, on).err; }
 
 // Linux answers EPIPE for a TCP socket with no connection yet, too. One that had a connection
 // has been shut down for reading as well (POLLRDHUP).
@@ -6209,6 +6539,14 @@ bool fd_confine(int fd) {
   return true;
 }
 
+void net_fd_received(int fd) {
+  set_inert_ctl(fd, false);
+  set_local_dgram(fd, local_dgram_probe(fd));
+  const bool tcp_unconn = tcp_never_connected(fd);
+  meta_install_fresh(fd, tcp_unconn);
+  set_tcp_unconnected(fd, tcp_unconn);
+}
+
 void net_fd_closed(int fd) {
   g_clofork.set(fd, false);
   g_confined.set(fd, false);
@@ -6237,6 +6575,7 @@ void net_fd_closed(int fd) {
 
 void necp_duplicated(int from, int to, bool clofork, bool fileport) {
   clear_local_dgram(to);
+  set_tcp_unconnected(to, is_tcp_unconnected_bit(from));
   meta_duplicate(from, to);
   if (from != to && !fileport) {  // finishdup: a confined file's every descriptor is close-on-fork
     g_confined.set(to, g_confined.get(from));
@@ -6292,6 +6631,16 @@ void necp_reset(NecpReset how) {
         int fd = static_cast<int>(w * 32 + lane);
         int fl = fcntl(fd, F_GETFD);
         if (fl < 0 || (fl & FD_CLOEXEC)) clear_local_dgram(fd);
+      }
+    }
+    for (size_t w = 0; w < kInertBits / 64; ++w) {
+      uint64_t word = g_tcp_unconnected[w].load(std::memory_order_relaxed);
+      while (word) {
+        int bit = __builtin_ctzll(word);
+        word &= word - 1;
+        int fd = static_cast<int>(w * 64 + bit);
+        int fl = fcntl(fd, F_GETFD);
+        if (fl < 0 || (fl & FD_CLOEXEC)) set_tcp_unconnected(fd, false);
       }
     }
   }
@@ -6350,7 +6699,10 @@ void necp_reset(NecpReset how) {
     start_route_watch();
     refresh_route();
   }
-  for (int fd : closing) close(fd);
+  for (int fd : closing) {
+    if (trap::forget_exec_fd) trap::forget_exec_fd(fd, 0);
+    close(fd);
+  }
 }
 
 // A private loopback socket's name goes when its last descriptor does (in any process: a
@@ -6719,8 +7071,13 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           const bool icmp6_rx = is_icmp_v6_fd(fd), named = dst || icmp6_rx || bpf::listening();
           const int rflags = message_flags(a[3]);
           auto receive = [&] {
-            return recvfrom(fd, reinterpret_cast<void*>(a[1]), a[2], rflags,
-                            named ? addr.ptr() : nullptr, named ? &addr.len : nullptr);
+            sockaddr* sa = named ? addr.ptr() : nullptr;
+            socklen_t* salen = named ? &addr.len : nullptr;
+            return pthread_cancel::use_cancel_syscall()
+                       ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                             SYS_recvfrom, fd, static_cast<long>(a[1]), static_cast<long>(a[2]),
+                             rflags, reinterpret_cast<long>(sa), reinterpret_cast<long>(salen)))
+                       : recvfrom(fd, reinterpret_cast<void*>(a[1]), a[2], rflags, sa, salen);
           };
           {
             threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
@@ -6740,7 +7097,13 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       } else {
         r = n == B_getpeername ? getpeername(fd, addr.ptr(), &addr.len)
                               : getsockname(fd, addr.ptr(), &addr.len);
-        if (r >= 0 && n == B_getpeername) tcp_endpoints::connected(fd);
+        if (r >= 0 && n == B_getpeername) {
+          set_tcp_unconnected(fd, false);
+          const bool inet = addr.storage.ss_family == AF_INET || addr.storage.ss_family == AF_INET6;
+          if (auto m = socket_meta(fd, inet))
+            m->connect_attempted.store(true, std::memory_order_release);
+          tcp_endpoints::connected(fd);
+        }
         if (r >= 0 && is_multipath_fd(fd)) unmap_ipv4(addr);
       }
       if (r >= 0 && dst && !addr.write_guest(dst, len)) {
@@ -6795,13 +7158,16 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       }
       bool dgram = !e && local_dgram(fd);
       std::vector<uint8_t> control;
-      int sflags = MSG_NOSIGNAL | message_flags(a[3]) | (is_inert_ctl(fd) || dgram ? MSG_DONTWAIT : 0);
+      const SocketSendMode send_mode =
+          e ? SocketSendMode{} : prepare_socket_send(fd, message_flags(a[3]), dgram);
       if (!e && a[4] && !dgram) {
         iovec vec{reinterpret_cast<void*>(a[1]), a[2]};
         ssize_t mdns_r = -1;
         int mdns_e = 0;
-        auto mdns_out = try_send_carplay_mdns(fd, addr, control, &vec, 1, sflags, &mdns_r, &mdns_e);
+        auto mdns_out = try_send_carplay_mdns(fd, addr, control, &vec, 1, send_mode.host_flags,
+                                              &mdns_r, &mdns_e);
         if (mdns_out == CarPlayMdnsOutcome::kHandledSend) {
+          finish_socket_epipe(send_mode, mdns_r);
           *out = send_result(fd, addr, true, false, mdns_r, a[2]);
           return true;
         }
@@ -6822,18 +7188,31 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           msg.msg_iovlen = 1;
           msg.msg_control = control.data();
           msg.msg_controllen = control.size();
-          return sendmsg(fd, &msg, sflags);
+          return pthread_cancel::use_cancel_syscall()
+                     ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                           SYS_sendmsg, fd, reinterpret_cast<long>(&msg), send_mode.host_flags))
+                     : sendmsg(fd, &msg, send_mode.host_flags);
         }
-        return sendto(fd, reinterpret_cast<void*>(a[1]), a[2], sflags, a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0);
+        sockaddr* sa = a[4] ? addr.ptr() : nullptr;
+        socklen_t salen = a[4] ? addr.len : 0;
+        return pthread_cancel::use_cancel_syscall()
+                   ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                         SYS_sendto, fd, static_cast<long>(a[1]), static_cast<long>(a[2]),
+                         send_mode.host_flags, reinterpret_cast<long>(sa), salen))
+                   : sendto(fd, reinterpret_cast<void*>(a[1]), a[2], send_mode.host_flags, sa,
+                            salen);
       };
       long r = -1;
       if (!e) {
-        threads::BlockingGuard bg(!(sflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
-        r = send();
-        if (r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
+        {
+          threads::BlockingGuard bg(send_mode.may_block);
+          r = send();
+          if (r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
+        }
+        const iovec part{reinterpret_cast<void*>(a[1]), a[2]};
+        capture::data(fd, true, &part, 1, r, a[4] ? addr.ptr() : nullptr, addr.len);
+        finish_socket_epipe(send_mode, r);
       }
-      const iovec part{reinterpret_cast<void*>(a[1]), a[2]};
-      capture::data(fd, true, &part, 1, r, a[4] ? addr.ptr() : nullptr, addr.len);
       *out = e ? Sys::fail(e) : send_result(fd, addr, a[4] != 0, dgram, r, a[2]);
       return true;
     }
@@ -6881,7 +7260,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
     case B_listen:
       if (sandbox::network_denied("network-inbound")) { *out = Sys::fail(d::EPERM_); return true; }
       *out = listen_socket(fd, static_cast<int>(a[1]));
-      if (!out->err) kevent::socket_ready(fd);
+      if (!out->err) {
+        if (tcp_never_connected(fd)) set_tcp_unconnected(fd, true);
+        kevent::socket_ready(fd);
+      }
       return true;
     case B_accept: case B_accept_nocancel: {
       if (sandbox::network_denied("network-inbound")) { *out = Sys::fail(d::EPERM_); return true; }

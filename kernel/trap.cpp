@@ -15,6 +15,7 @@
 #include "launch_boost.h"
 #include "leases.h"
 #include "log.h"
+#include "pthread_cancel.h"
 #include "signals.h"
 #include "proc.h"
 #include "vm.h"
@@ -55,6 +56,43 @@ const char* mach_name(int n) {
   if (n >= 0 && n < static_cast<int>(sizeof gen::kMach / sizeof gen::kMach[0]) && gen::kMach[n].name)
     return gen::kMach[n].name;
   return "?";
+}
+
+// BSD syscalls that call __pthread_testcancel(1) on entry in XNU (bsd/kern/kern_sig.c,
+// bsd/kern/sys_ulock.c): clear UT_NOTCANCELPT while active and return EINTR before argument
+// validation or blocking when cancellation is pending and enabled.
+// (B___semwait_signal and B_psynch_cvwait enter their cancellation points in bsd.cpp after
+// mutex handoff / validation, matching XNU's __pthread_testcancel(0) semantics.)
+struct CancelableBsdTable {
+  static constexpr int kMax = 576;
+  uint64_t bits[kMax / 64] = {};
+  constexpr CancelableBsdTable() {
+    constexpr int kCalls[] = {
+        gen::B_read,      gen::B_write,     gen::B_open,        gen::B_close,
+        gen::B_wait4,     gen::B_recvmsg,   gen::B_sendmsg,     gen::B_recvfrom,
+        gen::B_accept,    gen::B_msync,     gen::B_fcntl,       gen::B_select,
+        gen::B_fsync,     gen::B_connect,   gen::B_sigsuspend,  gen::B_readv,
+        gen::B_writev,    gen::B_sendto,    gen::B_pread,       gen::B_pwrite,
+        gen::B_waitid,    gen::B_fdatasync, gen::B_poll,        gen::B_msgsnd,
+        gen::B_msgrcv,    gen::B_sem_wait,  gen::B_aio_suspend, gen::B___sigwait,
+        gen::B_pselect,   gen::B_connectx,  gen::B_openat,      gen::B_preadv,
+        gen::B_pwritev,   gen::B_peeloff,   gen::B_disconnectx,
+    };
+    for (int n : kCalls) bits[n / 64] |= 1ull << (n % 64);
+  }
+  constexpr bool test(int n) const {
+    return static_cast<unsigned>(n) < static_cast<unsigned>(kMax) &&
+           ((bits[n / 64] >> (n % 64)) & 1ull) != 0;
+  }
+};
+static constexpr CancelableBsdTable kCancelableBsd{};
+
+static bool is_cancelable_bsd(int n, uint64_t a0) {
+  if (__builtin_expect(kCancelableBsd.test(n), 0)) return true;
+  if (__builtin_expect(n == gen::B_ulock_wait || n == gen::B_ulock_wait2, 0)) {
+    return (static_cast<uint32_t>(a0) & pthread_cancel::kUlfWaitCancelPoint) != 0;
+  }
+  return false;
 }
 
 static void call(ucontext_t* uc) {
@@ -139,7 +177,17 @@ static void call(ucontext_t* uc) {
     return;
   }
   if (__builtin_expect(leases::any(), 0)) lease_before(n, a);
-  Sys r = bsd(c, n, a);
+  const bool cancelable = c.th != nullptr && is_cancelable_bsd(n, a[0]);
+  Sys r;
+  if (__builtin_expect(cancelable, 0)) {
+    pthread_cancel::CancelPointGuard cancel_guard(&c.th->cancel_flags);
+    // XNU's __pthread_testcancel(1) calls unix_syscall_return(EINTR) directly (carry=1, x0=EINTR)
+    // even for ulock_wait/ulock_wait2 with ULF_NO_ERRNO, while mid-wait interruption goes through
+    // ulock_result (carry=0, x0=-EINTR); verified against XNU in tests/abi/expected/pthread_cancel.txt.
+    r = cancel_guard.should_cancel_now() ? Sys::fail(darwin::EINTR_) : bsd(c, n, a);
+  } else {
+    r = bsd(c, n, a);
+  }
   if (__builtin_expect(leases::any(), 0) && !r.err) lease_after(n, a);
   if (__builtin_expect(g_conditioned && g_conditioned->load(std::memory_order_relaxed), 0) && !r.err)
     disk_delay(n, a, r.v0);
@@ -149,7 +197,9 @@ static void call(ucontext_t* uc) {
        (unsigned long long)(r.err ? static_cast<uint64_t>(r.err) : r.v0));
   constexpr uint64_t kCarry = 1ull << 29;
   if (__builtin_expect(r.err != 0, 0)) {
-    if (__builtin_expect(r.err == darwin::EINTR_ && c.th != nullptr, 0)) {
+    if (__builtin_expect(r.err == darwin::EINTR_ && c.th != nullptr &&
+                         !(cancelable && pthread_cancel::should_cancel_atomic(&c.th->cancel_flags)),
+                         0)) {
       switch (n) {
         case gen::B_read: case gen::B_read_nocancel:
         case gen::B_write: case gen::B_write_nocancel:

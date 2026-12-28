@@ -1323,6 +1323,7 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
   int32_t target_ppid = 0;
   char target_path[path::kMax] = {};
   proc::ExitRecord record{};
+  proc::ExecImage image;
   if (call == 2) {
     const int size = pidinfo_size(flavor, !buf);
     if (size < 0) return Sys::fail(d::EINVAL_);
@@ -1332,7 +1333,8 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
     if (pid == 0) return kernel_pidinfo(flavor, buf, cap);
     // Any process in the table: answers are about it (`self` below means the target).
     if (!proc::exit_record(pid, &record) || (record.exited && !finds_zombies(flavor, a[3])) ||
-        !proc::path_of(pid, target_path, sizeof target_path))
+        !(flavor == 17 || flavor == 18 ? proc::image_of(pid, target_path, sizeof target_path, &image)
+                                       : proc::path_of(pid, target_path, sizeof target_path)))
       return Sys::fail(d::ESRCH_);
     target_ppid = record.ppid;
     self = pid;
@@ -1375,7 +1377,8 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
           uint32_t nfiles = visible_fd_count(pid, caller);
           memcpy(b + 96, &nfiles, 4);
         }
-        uint32_t pgid = static_cast<uint32_t>(self);
+        int32_t target_pgid = proc::pgid_of(self);
+        uint32_t pgid = static_cast<uint32_t>(target_pgid > 0 ? target_pgid : self);
         memcpy(b + 100, &pgid, 4);
         // pbi_start_tvsec and pbi_start_tvusec: when the process started.
         int64_t sec;
@@ -1468,6 +1471,7 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
           uint64_t uniq = static_cast<uint64_t>(self);
           uint64_t parent = target_ppid > 0 ? static_cast<uint64_t>(target_ppid) : 0;
           int32_t version = 1;
+          memcpy(b + 136, image.uuid, sizeof image.uuid);
           memcpy(b + 136 + 16, &uniq, 8);
           memcpy(b + 136 + 24, &parent, 8);
           memcpy(b + 136 + 32, &version, 4);
@@ -1477,6 +1481,7 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
           uint8_t b[56] = {};
           uint64_t uniq = static_cast<uint64_t>(self);
           uint64_t puniq = target_ppid > 0 ? static_cast<uint64_t>(target_ppid) : 0;
+          memcpy(b, image.uuid, sizeof image.uuid);
           memcpy(b + 16, &uniq, 8);
           memcpy(b + 24, &puniq, 8);
           int32_t idv = 1;

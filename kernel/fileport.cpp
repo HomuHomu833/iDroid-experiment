@@ -162,7 +162,7 @@ int queue_file(int fd) {
 
 int peek_file(int socket) {
   Received r;
-  if (!r.read(socket, MSG_PEEK | MSG_DONTWAIT)) return -1;
+  if (!r.read(socket, MSG_PEEK | MSG_DONTWAIT | MSG_CMSG_CLOEXEC)) return -1;
   int fd = r.fds[0];
   r.fds[0] = -1;
   if (fd < 0) errno = EBADF;
@@ -221,7 +221,7 @@ int request(uint64_t key, Op op, int fd = -1) {
   close(pair[1]);
   Received reply;
   if (sent) {
-    if (!reply.read(pair[0], 0)) error = errno;
+    if (!reply.read(pair[0], MSG_CMSG_CLOEXEC)) error = errno;
     else if (reply.packet.key != key || reply.packet.op != op) error = EIO;
     else error = reply.packet.error;
   }
@@ -429,10 +429,16 @@ uint64_t keep(int fd) {
   return key;
 }
 
-int copy(uint64_t key) {
+int copy(uint64_t key, bool* duplicated) {
+  if (duplicated) *duplicated = false;
   std::lock_guard<std::mutex> lock(local_lock);
+  auto finish = [](int fd) {
+    if (fd >= 0 && trap::record_exec_cloexec) trap::record_exec_cloexec(fd);
+    return fd;
+  };
   Entry e;
   int remote = -1;
+  int shared_fd = -1;
   {
     shm::Hold hold(table->lock);
     e = table->entries[key % kSlots];
@@ -440,26 +446,28 @@ int copy(uint64_t key) {
       errno = EBADF;
       return -1;
     }
-    if (!e.owner) return peek_file(e.fd);
+    if (!e.owner) shared_fd = peek_file(e.fd);
     // Keep the owner from recycling e.fd until the host has taken a reference.
-    if (e.owner != getpid() && client < 0) remote = pidfd::duplicate(e.owner, e.fd);
+    else if (e.owner != getpid() && client < 0) remote = pidfd::duplicate(e.owner, e.fd);
   }
+  if (!e.owner) return finish(shared_fd);
   if (e.owner != getpid()) {
     if (client >= 0) remote = request(key, Op::Copy);
-    if (remote < 0 || !e.queued) return remote;
+    if (remote < 0 || !e.queued) return finish(remote);
     int fd = peek_file(remote);
     int error = errno;
     close(remote);
     errno = error;
-    return fd;
+    return finish(fd);
   }
-  if (e.queued) return peek_file(e.fd);
-  int fd = fcntl(e.fd, F_DUPFD, 0);
+  if (e.queued) return finish(peek_file(e.fd));
+  int fd = fcntl(e.fd, F_DUPFD_CLOEXEC, 0);
   if (fd >= 0) {
     kevent::fd_duplicated(e.fd, fd);
     trap::necp_duplicated(e.fd, fd);
+    if (duplicated) *duplicated = true;
   }
-  return fd;
+  return finish(fd);
 }
 
 void port_gone(uint64_t key) {

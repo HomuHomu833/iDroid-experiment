@@ -1,0 +1,125 @@
+inet stream init: fg=0 so=0 len=4
+inet stream after F_SET(1): r=0 fg=1 dup_fg=1 so=1 dup_so=1
+inet stream after F_SETFL+FIONBIO: setfl=0 bio=0 fg=1 so=1
+inet stream after F_SET(0): r=0 fg=0 so=0
+inet stream after SO(1): r=0 fg=1 dup_fg=1 dup_so=1
+inet stream after SO(5) and SO(-1): r5=0 v5=1 rn=0 vn=1 fg=1
+inet stream after F_SET(1<<32): r=0 fg=0 so=0
+inet stream after SO(0): r=0 fg=0 so=0
+inet dgram init: fg=0 so=0 len=4
+inet dgram after F_SET(1): r=0 fg=1 dup_fg=1 so=1 dup_so=1
+inet dgram after F_SETFL+FIONBIO: setfl=0 bio=0 fg=1 so=1
+inet dgram after F_SET(0): r=0 fg=0 so=0
+inet dgram after SO(1): r=0 fg=1 dup_fg=1 dup_so=1
+inet dgram after SO(5) and SO(-1): r5=0 v5=1 rn=0 vn=1 fg=1
+inet dgram after F_SET(1<<32): r=0 fg=0 so=0
+inet dgram after SO(0): r=0 fg=0 so=0
+unix stream init: fg=0 so=0 len=4
+unix stream after F_SET(1): r=0 fg=1 dup_fg=1 so=1 dup_so=1
+unix stream after F_SETFL+FIONBIO: setfl=0 bio=0 fg=1 so=1
+unix stream after F_SET(0): r=0 fg=0 so=0
+unix stream after SO(1): r=0 fg=1 dup_fg=1 dup_so=1
+unix stream after SO(5) and SO(-1): r5=0 v5=1 rn=0 vn=1 fg=1
+unix stream after F_SET(1<<32): r=0 fg=0 so=0
+unix stream after SO(0): r=0 fg=0 so=0
+unix dgram init: fg=0 so=0 len=4
+unix dgram after F_SET(1): r=0 fg=1 dup_fg=1 so=1 dup_so=1
+unix dgram after F_SETFL+FIONBIO: setfl=0 bio=0 fg=1 so=1
+unix dgram after F_SET(0): r=0 fg=0 so=0
+unix dgram after SO(1): r=0 fg=1 dup_fg=1 dup_so=1
+unix dgram after SO(5) and SO(-1): r5=0 v5=1 rn=0 vn=1 fg=1
+unix dgram after F_SET(1<<32): r=0 fg=0 so=0
+unix dgram after SO(0): r=0 fg=0 so=0
+unix set len=2: r=-1 errno=22
+unix set len=0: r=-1 errno=22
+unix set len=8: r=0 errno=0 fg=1
+unix set NULL: r=-1 errno=14
+unix get len=2: r=0 errno=0 len=2 b0=1 b1=0
+unix get len=0: r=0 errno=0 len=0
+unix get len=8: r=0 errno=0 len=4 val=1
+closed F_GETNOSIGPIPE: r=-1 errno=9
+closed F_SETNOSIGPIPE: r=-1 errno=9
+accept default: fg=0 so=0
+accept from SO(1): fg=1 so=1
+accept from F_SET(1): fg=1 so=1
+accept queued before clear: fg=1 so=1
+fresh tcp4 SO(0) write: -1 errno 57
+fresh tcp4 SO(0) writev: -1 errno 57
+fresh tcp4 SO(0) send: -1 errno 57
+fresh tcp4 SO(0) sendto: -1 errno 57
+fresh tcp4 SO(0) sendmsg: -1 errno 57
+fresh tcp4 SO(1) write: -1 errno 57
+fresh tcp4 SO(1) writev: -1 errno 57
+fresh tcp4 SO(1) send: -1 errno 57
+fresh tcp4 SO(1) sendto: -1 errno 57
+fresh tcp4 SO(1) sendmsg: -1 errno 57
+listen tcp4 SO(0) write: -1 errno 57
+listen tcp4 SO(0) writev: -1 errno 57
+listen tcp4 SO(0) send: -1 errno 57
+listen tcp4 SO(0) sendto: -1 errno 57
+listen tcp4 SO(0) sendmsg: -1 errno 57
+fresh tcp6 SO(0) write: -1 errno 57
+fresh tcp6 SO(0) writev: -1 errno 57
+fresh tcp6 SO(0) send: -1 errno 57
+fresh tcp6 SO(0) sendto: -1 errno 57
+fresh tcp6 SO(0) sendmsg: -1 errno 57
+fresh tcp unconnected: exit 0
+unix F_SET(1) write: -1 errno 32
+unix F_SET(1) writev: -1 errno 32
+unix F_SET(1) send: -1 errno 32
+unix F_SET(1) sendto: -1 errno 32
+unix F_SET(1) sendmsg: -1 errno 32
+unix SO(1) write: -1 errno 32
+unix SO(1) writev: -1 errno 32
+unix SO(1) send: -1 errno 32
+unix SO(1) sendto: -1 errno 32
+unix SO(1) sendmsg: -1 errno 32
+unix write after clear: signal 13
+unix default writev: signal 13
+unix default send: signal 13
+unix default sendmsg: signal 13
+tcp F_SET(1) write: -1 errno 32
+tcp F_SET(1) writev: -1 errno 32
+tcp F_SET(1) send: -1 errno 32
+tcp F_SET(1) sendto: -1 errno 32
+tcp F_SET(1) sendmsg: -1 errno 32
+tcp SO(1) write: -1 errno 32
+tcp SO(1) writev: -1 errno 32
+tcp SO(1) send: -1 errno 32
+tcp SO(1) sendto: -1 errno 32
+tcp SO(1) sendmsg: -1 errno 32
+tcp write after clear: signal 13
+tcp default send: signal 13
+unix MSG_NOSIGNAL send: -1 errno 32
+unix MSG_NOSIGNAL sendto: -1 errno 32
+unix MSG_NOSIGNAL sendmsg: -1 errno 32
+tcp MSG_NOSIGNAL send: -1 errno 32
+tcp MSG_NOSIGNAL sendto: -1 errno 32
+tcp MSG_NOSIGNAL sendmsg: -1 errno 32
+MSG_NOSIGNAL with SO(0): exit 0
+unix dgram MSG_NOSIGNAL send: -1 errno 32
+unix dgram MSG_NOSIGNAL sendto: -1 errno 32
+unix dgram MSG_NOSIGNAL sendmsg: -1 errno 32
+unix dgram SO(1) write: -1 errno 32
+unix dgram SO(1) writev: -1 errno 32
+unix dgram SO(1) send: -1 errno 32
+unix dgram SO(1) sendto: -1 errno 32
+unix dgram SO(1) sendmsg: -1 errno 32
+unix dgram write after clear: signal 13
+unix dgram default send: signal 13
+unix dgram default writev: signal 13
+unix dgram default sendmsg: signal 13
+unix dgram SIG_IGN write: -1 errno 32
+unix dgram SIG_IGN writev: -1 errno 32
+unix dgram SIG_IGN send: -1 errno 32
+unix dgram SIG_IGN sendto: -1 errno 32
+unix dgram SIG_IGN sendmsg: -1 errno 32
+unix dgram blocked send: -1 errno 32 pending=1
+unix dgram SIG_IGN and blocked: exit 0
+unix dgram caught send: -1 errno 32 caught=1
+unix dgram caught SIGPIPE: exit 0
+concurrent socket flags: exit 0
+live socket writev: 4096
+external signal: 1
+live socket external signal: exit 0
+end: reached

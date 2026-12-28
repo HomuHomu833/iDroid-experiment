@@ -146,21 +146,22 @@ func TestCarPlayJobs(t *testing.T) {
 			boot(true, true)
 			const shadow = "org.example.shadow.plist"
 			if tc.phone {
-				// With CarPlay off a package can occupy the pruned label.
-				put(filepath.Join("private", packageJobDir, shadow), map[string]any{
+				// Legacy synthetic package jobs left in launchd.plist are pruned even when -packages is passed.
+				doc := readDict(t, cache)
+				doc["LaunchDaemons"].(map[string]any)[packageJobKey+shadow] = map[string]any{
 					"Label": kit, "Program": "/var/jb/usr/bin/example",
 					"MachServices": map[string]any{"org.example.shadow": true},
-				})
+				}
+				if err := writePlist(cache, doc); err != nil {
+					t.Fatal(err)
+				}
 			}
 			boot(false, true)
 			if tc.phone {
-				if readDict(t, cache)["LaunchDaemons"].(map[string]any)[packageJobKey+shadow] == nil {
-					t.Fatal("package did not occupy the pruned label")
+				if readDict(t, cache)["LaunchDaemons"].(map[string]any)[packageJobKey+shadow] != nil {
+					t.Fatal("legacy synthetic package job was not pruned")
 				}
 				bootTwice(true) // boot checks the firmware key and its original MachServices
-				if readDict(t, cache)["LaunchDaemons"].(map[string]any)[packageJobKey+shadow] != nil {
-					t.Fatal("package still shadows the restored firmware job")
-				}
 			}
 			boot(true, false)
 			boot(false, false)

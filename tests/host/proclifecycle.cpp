@@ -53,6 +53,7 @@ bool guest_signal_is_caught(int) { return false; }
 namespace sandbox {
 int check_profile(int32_t, const char*, const char*, bool* denied) { return *denied = false; }
 }
+bool guest_signal_for_host(int) { return false; }
 namespace iokit {
 std::atomic<int32_t> last_released;
 void release_process(int32_t pid) { last_released = pid; }
@@ -77,6 +78,7 @@ void note_region(uint64_t, uint64_t) { fatal("unexpected memory region"); }
 namespace trap {
 AuditIdentity audit_identity_of_pid(int32_t) { fatal("unexpected audit query"); }
 uint32_t security_config_of(int32_t, bool*) { return 0; }
+uint32_t received_persona(uint32_t sent) { return sent; }
 void task_counters(int, uint8_t (&)[96], bool) { fatal("unexpected task statistics"); }
 }
 namespace vm { uint64_t mapped_bytes() { fatal("unexpected VM query"); } }
@@ -115,6 +117,7 @@ std::atomic<int> g_waitid_fail_left{0};
 int g_waitid_fail_errno = 0;
 thread_local int all_probes, pid_probes;
 idroid::proc::Proc* publish_error;
+idroid::proc::Proc* publish_setsid;
 extern "C" int __real_waitid(idtype_t, id_t, siginfo_t*, int);
 extern "C" int __wrap_waitid(idtype_t type, id_t id, siginfo_t* si, int options) {
   if (options & WNOWAIT) {
@@ -130,6 +133,10 @@ extern "C" int __wrap_waitid(idtype_t type, id_t id, siginfo_t* si, int options)
     publish_error->spawn_err = idroid::darwin::ENOENT_;
     publish_error->spawn_state.store(2, std::memory_order_release);
     publish_error = nullptr;
+  }
+  if (publish_setsid && id == static_cast<id_t>(publish_setsid->host_pid)) {
+    publish_setsid->setsid_state.store(1, std::memory_order_release);
+    publish_setsid = nullptr;
   }
   return __real_waitid(type, id, si, options);
 }
@@ -170,6 +177,9 @@ using idroid::trap::Sys;
 
 void check(bool ok, const char* why) {
   if (!ok) idroid::fatal("FAILED: %s", why);
+}
+std::chrono::steady_clock::time_point deadline_after(std::chrono::nanoseconds timeout) {
+  return std::chrono::steady_clock::now() + timeout;
 }
 void byte(int fd, bool write_it) {
   char b = 1;
@@ -418,7 +428,8 @@ void loader_failure_and_terminate() {
     }
     auto& proc = p::g->procs[c.slot];
     publish_error = &proc;
-    check(p::await_suspended_image(proc, c.host, std::chrono::nanoseconds(0)) == d::ENOENT_,
+    check(p::await_suspended_image(proc, c.host, deadline_after(std::chrono::nanoseconds(0))) ==
+              d::ENOENT_,
           "loader error published during waitid takes priority over death and deadline");
     if (!dead) {
       auto seq = p::self().child_events.load();
@@ -431,6 +442,287 @@ void loader_failure_and_terminate() {
     check(!proc.used && !proc.cleanup_pending, "failed image collected");
   }
   puts("ok concurrent loader error and proc_terminate wake");
+}
+
+void setsid_handshake() {
+  // 1. Synchronous setsid completion: parent observes sid/pgid/host_pgid immediately upon return.
+  {
+    Child c = reserve_child(true, p::g_self);
+    int go[2];
+    check(pipe(go) == 0, "setsid pipe");
+    c.host = ::fork();
+    check(c.host >= 0, "setsid fork");
+    if (c.host == 0) {
+      close(go[1]);
+      p::g_self = c.slot;
+      ipc::become_task(c.task);
+      {
+        shm::Hold h(p::g->lock);
+        p::self().host_pid = getpid();
+      }
+      int err = p::setsid().err;
+      if (err) {
+        {
+          shm::Hold h(p::g->lock);
+          p::self().setsid_err = err;
+        }
+        p::self().setsid_state.store(2, std::memory_order_release);
+        shm::futex_wake_all(&p::self().setsid_state);
+        _exit(127);
+      }
+      p::self().setsid_state.store(1, std::memory_order_release);
+      shm::futex_wake_all(&p::self().setsid_state);
+      byte(go[0], false);
+      p::on_exit(42 << 8);
+      _exit(42);
+    }
+    close(go[0]);
+    c.go = go[1];
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[c.slot].host_pid = c.host;
+    }
+    auto& proc = p::g->procs[c.slot];
+    check(p::await_setsid(proc, c.host, deadline_after(std::chrono::seconds(5))) == 0,
+          "await_setsid succeeds");
+    check(p::getsid(c.pid).v0 == static_cast<uint64_t>(c.pid), "getsid(child) == child");
+    check(p::getpgid(c.pid).v0 == static_cast<uint64_t>(c.pid), "getpgid(child) == child");
+    check(proc.host_pgid == c.host, "host_pgid updated to child's host pid");
+    publish(c);
+    byte(c.go, true);
+    close(c.go);
+    int status = 0;
+    check(!wait_guest(c.pid, 0, &status).err && status == (42 << 8), "setsid child reaped");
+    refs(baseline_refs);
+  }
+
+  // 2. Child reports setsid error -> await_setsid propagates errno and marks auto_collect.
+  {
+    Child c = child(true, false);
+    auto& proc = p::g->procs[c.slot];
+    {
+      shm::Hold h(p::g->lock);
+      proc.setsid_err = d::EPERM_;
+    }
+    proc.setsid_state.store(2, std::memory_order_release);
+    check(p::await_setsid(proc, c.host, deadline_after(std::chrono::seconds(5))) == d::EPERM_,
+          "setsid error propagated");
+    check(proc.auto_collect && !proc.spawn_pending, "setsid error transfers ownership");
+    byte(c.go, true);
+    close(c.go);
+    host_ended(c);
+    p::poll_children();
+    check(!proc.used && !proc.cleanup_pending, "failed setsid child collected");
+    refs(baseline_refs);
+  }
+
+  // 3. Unreported host death before setsid -> await_setsid returns EPERM without hanging.
+  {
+    Child c = child(true, false);
+    auto& proc = p::g->procs[c.slot];
+    check(::kill(c.host, SIGKILL) == 0, "kill before setsid");
+    host_ended(c);
+    check(p::await_setsid(proc, c.host, deadline_after(std::chrono::seconds(5))) == d::EPERM_,
+          "dead child ends await_setsid");
+    close(c.go);
+    p::poll_children();
+    check(!proc.used && !proc.cleanup_pending, "dead setsid child collected");
+    refs(baseline_refs);
+  }
+
+  // 4. Stalled child times out -> ETIMEDOUT and host child is killed and collected.
+  {
+    Child c = child(true, false);
+    auto& proc = p::g->procs[c.slot];
+    check(p::await_setsid(proc, c.host, deadline_after(std::chrono::milliseconds(10))) ==
+              d::ETIMEDOUT_,
+          "stalled setsid times out");
+    host_ended(c);
+    close(c.go);
+    p::poll_children();
+    check(!proc.used && !proc.cleanup_pending, "timed-out setsid child collected");
+    refs(baseline_refs);
+  }
+
+  // 5. Concurrent setsid publication during waitid takes priority over zero deadline.
+  {
+    Child c = child(true, false);
+    auto& proc = p::g->procs[c.slot];
+    publish_setsid = &proc;
+    check(p::await_setsid(proc, c.host, deadline_after(std::chrono::nanoseconds(0))) == 0,
+          "concurrent setsid publication wins over zero deadline");
+    publish(c);
+    byte(c.go, true);
+    close(c.go);
+    int status = 0;
+    check(!wait_guest(c.pid, 0, &status).err && status == (17 << 8), "concurrent setsid child reaped");
+    refs(baseline_refs);
+  }
+
+  // 6. Non-pid-1 setsid() fails with EPERM (without corrupting host_pgid) when an unreaped
+  //    zombie still occupies process group self().pid.
+  {
+    Child c = reserve_child(false, p::g_self);
+    int done_pipe[2];
+    check(pipe(done_pipe) == 0, "zombie pgrp pipe");
+    c.host = ::fork();
+    check(c.host >= 0, "zombie pgrp fork");
+    if (c.host == 0) {
+      close(done_pipe[0]);
+      p::g_self = c.slot;
+      ipc::become_task(c.task);
+      const pid_t parent_hpgid = ::getpgrp();
+      {
+        shm::Hold h(p::g->lock);
+        p::self().host_pid = getpid();
+        p::self().host_pgid = static_cast<int32_t>(parent_hpgid);
+      }
+      if (::setpgid(0, 0) != 0) _exit(10);
+      pid_t z = ::fork();
+      if (z < 0) _exit(11);
+      if (z == 0) _exit(0);
+      siginfo_t si{};
+      while (waitid(P_PID, static_cast<id_t>(z), &si, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
+      if (::setpgid(0, parent_hpgid) != 0) _exit(12);
+      const int32_t old_sid = p::self().sid;
+      const int32_t old_pgid = p::self().pgid;
+      const int32_t old_hpgid = p::self().host_pgid;
+      const auto r = p::setsid();
+      const bool ok = r.err == d::EPERM_ && p::self().sid == old_sid &&
+                      p::self().pgid == old_pgid && p::self().host_pgid == old_hpgid;
+      waitpid(z, nullptr, 0);
+      char b = ok ? 1 : 0;
+      (void)::write(done_pipe[1], &b, 1);
+      close(done_pipe[1]);
+      p::on_exit(ok ? 0 : (13 << 8));
+      _exit(ok ? 0 : 13);
+    }
+    close(done_pipe[1]);
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[c.slot].host_pid = c.host;
+    }
+    char ok = 0;
+    check(::read(done_pipe[0], &ok, 1) == 1 && ok == 1,
+          "non-pid-1 setsid fails with EPERM while zombie occupies pgrp");
+    close(done_pipe[0]);
+    int status = 0;
+    check(!wait_guest(c.pid, 0, &status).err && status == 0, "zombie pgrp child reaped");
+    refs(baseline_refs);
+  }
+
+  // 7. Delayed session publication followed by stalled image startup shares one deadline.
+  {
+    Child c = reserve_child(true, p::g_self);
+    int go[2];
+    check(pipe(go) == 0, "shared-deadline pipe");
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[c.slot].setsid_spawn = true;
+      p::g->procs[c.slot].suspended_spawn = true;
+    }
+    c.host = ::fork();
+    check(c.host >= 0, "shared-deadline fork");
+    if (c.host == 0) {
+      close(go[1]);
+      p::g_self = c.slot;
+      ipc::become_task(c.task);
+      {
+        shm::Hold h(p::g->lock);
+        p::self().host_pid = getpid();
+      }
+      usleep(150000);
+      if (p::setsid().err) _exit(127);
+      p::self().setsid_state.store(1, std::memory_order_release);
+      shm::futex_wake_all(&p::self().setsid_state);
+      // Stall image startup without publishing spawn_state.
+      byte(go[0], false);
+      _exit(0);
+    }
+    close(go[0]);
+    c.go = go[1];
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[c.slot].host_pid = c.host;
+    }
+    auto& proc = p::g->procs[c.slot];
+    using namespace std::chrono;
+    const auto budget = milliseconds(300);
+    const auto start = steady_clock::now();
+    const auto deadline = start + budget;
+    check(p::await_setsid(proc, c.host, deadline) == 0, "delayed setsid succeeds before deadline");
+    const auto after_setsid = steady_clock::now();
+    check(p::await_suspended_image(proc, c.host, deadline) == d::ETIMEDOUT_,
+          "stalled image times out on shared startup deadline");
+    const auto after_image = steady_clock::now();
+    check(after_image - start >= milliseconds(280),
+          "shared deadline waited out the startup budget");
+    check(after_image - after_setsid < milliseconds(250),
+          "suspended-image wait used remaining budget rather than a fresh 300ms wait");
+    check(proc.auto_collect && !proc.spawn_pending,
+          "shared-deadline timeout transfers ownership");
+    host_ended(c);
+    close(c.go);
+    p::poll_children();
+    check(!proc.used && !proc.cleanup_pending, "shared-deadline child collected");
+    refs(baseline_refs);
+  }
+
+  // 8. on_exit() skips setsid_state for ordinary children and wakes waiters for setsid_spawn.
+  {
+    Child plain = child(false, false);
+    byte(plain.go, true);
+    close(plain.go);
+    host_ended(plain);
+    check(p::g->procs[plain.slot].setsid_state.load(std::memory_order_acquire) == 0,
+          "ordinary on_exit does not mutate setsid_state");
+    int status = 0;
+    check(!wait_guest(plain.pid, 0, &status).err && status == (17 << 8),
+          "ordinary child reaped");
+    refs(baseline_refs);
+
+    Child s = reserve_child(true, p::g_self);
+    int ready[2], go[2];
+    check(pipe(ready) == 0 && pipe(go) == 0, "setsid on_exit pipes");
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[s.slot].setsid_spawn = true;
+    }
+    s.host = ::fork();
+    check(s.host >= 0, "setsid on_exit fork");
+    if (s.host == 0) {
+      close(ready[0]);
+      close(go[1]);
+      p::g_self = s.slot;
+      ipc::become_task(s.task);
+      p::on_exit(127 << 8);
+      byte(ready[1], true);
+      byte(go[0], false);
+      _exit(127);
+    }
+    close(ready[1]);
+    close(go[0]);
+    s.ready = ready[0];
+    s.go = go[1];
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[s.slot].host_pid = s.host;
+    }
+    byte(s.ready, false);
+    close(s.ready);
+    auto& proc = p::g->procs[s.slot];
+    check(proc.setsid_state.load(std::memory_order_acquire) == 2,
+          "setsid_spawn on_exit transitions pending setsid_state to failed");
+    check(p::await_setsid(proc, s.host, deadline_after(std::chrono::seconds(5))) == d::EPERM_,
+          "await_setsid wakes on setsid_spawn on_exit while host still alive");
+    byte(s.go, true);
+    close(s.go);
+    host_ended(s);
+    p::poll_children();
+    check(!proc.used && !proc.cleanup_pending, "setsid_spawn on_exit child collected");
+    refs(baseline_refs);
+  }
+  puts("ok synchronous POSIX_SPAWN_SETSID handshake");
 }
 
 // Start the real kevent threads only after the manual polling tests.
@@ -904,6 +1196,120 @@ void* start_observer(void*) {
   return nullptr;
 }
 
+// Who answers for a process: what launchd starts, itself; what that starts, the same one,
+// however deep, until it is gone.
+void responsible_process() {
+  constexpr int kFirst = p::kMaxProcs - 5;
+  auto add = [](int k, int32_t pid, const p::Proc& parent) -> p::Proc& {
+    p::Proc& q = p::g->procs[k];
+    check(!q.used, "a free slot");
+    q.used = true;
+    q.pid = pid;
+    q.ppid = parent.pid;
+    q.responsible = p::responsible_for_child_of(parent);
+    return q;
+  };
+  p::Proc& app = add(kFirst, 90001, p::self());
+  p::Proc& tool = add(kFirst + 1, 90002, app);
+  add(kFirst + 2, 90003, tool);
+  p::Proc& waived = add(kFirst + 3, 90004, app);
+  waived.responsible = 0;  // as a spawn with a Quarantine extension leaves it
+  check(p::responsible_of(1) == 1, "launchd answers for itself");
+  check(p::responsible_of(90001) == 90001, "what launchd starts answers for itself");
+  check(p::responsible_of(90002) == 90001, "a tool answers to the app that runs it");
+  check(p::responsible_of(90003) == 90001, "so does what the tool runs");
+  check(p::responsible_of(90004) == 90004, "a child let go answers for itself");
+  check(p::responsible_of(90009) == 0, "no process, no answer");
+  // What is said of the process that answers is all that process's.
+  auto describe = [](p::Proc& q, uint32_t uid, int32_t asid, const char* path) {
+    q.cred.euid = uid;
+    q.asid = asid;
+    snprintf(q.path, sizeof q.path, "%s", path);
+  };
+  describe(app, 501, 100007, "/Applications/App.app/App");
+  describe(tool, 502, 100008, "/usr/sbin/tool");
+  auto whole = [](const p::ResponsibleProcess& r, bool of_app) {
+    return r.pid == (of_app ? 90001 : 90002) && r.cred.euid == (of_app ? 501u : 502u) &&
+           r.asid == (of_app ? 100007 : 100008) &&
+           !strcmp(r.path, of_app ? "/Applications/App.app/App" : "/usr/sbin/tool");
+  };
+  p::ResponsibleProcess r;
+  check(p::responsible_process_of(90002, &r) && whole(r, true), "a tool's query describes the app");
+  check(!p::responsible_process_of(90009, &r), "no process, no description");
+  // Also while the app comes and goes: it is described, or the tool is, never a part of each.
+  std::atomic<bool> stop{false};
+  std::thread reaper([&] {
+    while (!stop) {
+      shm::Hold h(p::g->lock);
+      app.used = !app.used;
+    }
+    shm::Hold h(p::g->lock);
+    app.used = true;
+  });
+  int as_app = 0, as_tool = 0, wrong = 0;
+  for (int i = 0; i < 2000000 && (i < 20000 || !as_app || !as_tool); ++i) {
+    if (!p::responsible_process_of(90002, &r)) ++wrong;
+    else if (whole(r, true)) ++as_app;
+    else if (whole(r, false)) ++as_tool;
+    else ++wrong;
+  }
+  stop = true;
+  reaper.join();
+  check(!wrong && as_app && as_tool, "a live tool is always answered for, by one whole process");
+
+  app.exited = true;
+  check(p::responsible_of(90003) == 90003, "it answers for itself once the app is gone");
+  check(p::responsible_process_of(90002, &r) && whole(r, false), "and is described itself");
+  // XNU's fork copies the parent's responsible pid whatever became of it. That one is gone, so
+  // what the tool runs now answers for itself, not to the tool.
+  p::Proc& late = add(kFirst + 4, 90005, tool);
+  check(late.responsible == 90001 && p::responsible_of(90005) == 90005,
+        "a child the tool starts after that answers for itself");
+
+  // An exec that takes its responsibility on (POSIX_SPAWN_SETEXEC with a Quarantine extension)
+  // does so with its new image: no one sees the one without the other.
+  p::Proc& me = p::self();
+  char path_before[idroid::path::kMax];
+  snprintf(path_before, sizeof path_before, "%s", me.path);
+  const auto set = [&] {
+    shm::Hold h(p::g->lock);
+    me.responsible = 90002;
+    snprintf(me.path, sizeof me.path, "/gone/old");
+  };
+  set();
+  p::record_exec_image("/gone/new", nullptr, 0);
+  check(me.responsible == 90002 && !strcmp(me.path, "/gone/new"), "an exec keeps its responsible process");
+  stop = false;
+  std::atomic<int> apart{0}, seen{0};
+  std::thread reader([&] {
+    while (!stop) {
+      shm::Hold h(p::g->lock);
+      if (!strcmp(me.path, "/gone/new") && me.responsible) ++apart;
+      if (!strcmp(me.path, "/gone/old") && !me.responsible) ++apart;
+      ++seen;
+    }
+  });
+  {
+    shm::Hold h(p::g->lock);
+    me.responsible = 0;
+  }
+  p::record_exec_image("/gone/new", nullptr, 0, 0, nullptr, true);
+  while (!seen) sched_yield();
+  apart = 0;
+  for (int i = 0; i < 2000; ++i) {
+    set();
+    p::record_exec_image("/gone/new", nullptr, 0, 0, nullptr, true);
+    check(!me.responsible, "one that takes it on answers for itself");
+  }
+  stop = true;
+  reader.join();
+  check(!apart, "from its new image on, not before");
+  p::record_exec_image(path_before, nullptr, 0);
+  for (int k = kFirst; k < p::kMaxProcs; ++k)
+    memset(static_cast<void*>(&p::g->procs[k]), 0, sizeof(p::Proc));
+  puts("ok the responsible process is inherited");
+}
+
 void background_and_orphan_cleanup() {
   Child c = child(false, false);
   idroid::thread_error = EAGAIN;
@@ -1234,7 +1640,8 @@ void q1_no_fork() {
 void suspended_timeout() {
   Child c = child(true, false);
   auto& proc = p::g->procs[c.slot];
-  check(p::await_suspended_image(proc, c.host, std::chrono::milliseconds(10)) == d::ETIMEDOUT_,
+  check(p::await_suspended_image(proc, c.host, deadline_after(std::chrono::milliseconds(10))) ==
+            d::ETIMEDOUT_,
         "stalled suspended spawn times out");
   int status = 0;
   check(wait_guest(-1, WNOHANG, &status).err == d::ECHILD_, "failed spawn stays hidden");
@@ -1436,7 +1843,49 @@ void q1_stray_waitid_errors() {
   finish_rejected(y, "collected on a later pass");
   puts("ok stray collect errors: EINTR retried, other errors keep the record");
 }
+// libquarantine's setters (calls 181, 183 and 184); what a child starts with is
+// responsible_process()'s.
+void responsible_setter() {
+  Child c = child(false, false);
+  check(p::set_responsible(c.pid, 1) && p::responsible_of(c.pid) == 1, "another process answers for the child");
+  check(!p::set_responsible(c.pid, 999999) && p::responsible_of(c.pid) == 1, "one that does not exist changes nothing");
+  check(!p::set_responsible(999999, 1), "nor is there one to answer for");
+  check(p::set_responsible(c.pid, c.pid) && p::responsible_of(c.pid) == c.pid, "its own pid: itself again");
+  check(p::set_responsible(1, c.pid) && p::responsible_of(1) == c.pid, "the child answers for its parent");
+  check(p::terminate_process(c.pid) == 0, "terminate_process ends child");
+  int st = 0;
+  Sys wr = wait_guest(c.pid, 0, &st);
+  check(!wr.err && static_cast<int32_t>(wr.v0) == c.pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL,
+        "child ended on SIGKILL and reaped");
+  check(p::responsible_of(1) == 1, "once it is gone, the parent answers for itself");
+  check(p::set_responsible(1, 0), "clear the parent's");
+  close(c.go);
+  refs(baseline_refs);
+  puts("ok responsible process setter");
+}
 }  // namespace
+
+// A thread that waits for the end of its process keeps its signals blocked: a SIGTERM that comes
+// meanwhile does not take the place of the exit status.
+void parked_mask() {
+  const pid_t pid = fork();
+  if (pid == 0) {
+    sigset_t term;
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &term, nullptr);
+    p::g_ending.store(gettid());
+    pthread_t t;
+    pthread_create(&t, nullptr, [](void*) -> void* { p::stay_if_ending(); return nullptr; }, nullptr);
+    usleep(200000);
+    kill(getpid(), SIGTERM);
+    usleep(100000);
+    _exit(57);
+  }
+  int status = 0;
+  check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 57,
+        "a parked thread keeps its signals blocked");
+}
 
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -1450,6 +1899,7 @@ int main(int argc, char** argv) {
   retained_port = ipc::entry(name)->port;
   baseline_refs = ipc::g->ports[retained_port].srights;
   const char* group = argc > 1 ? argv[1] : "all";
+  responsible_process();
   if (!strcmp(group, "all") || !strcmp(group, "pending")) {
     idle_children();
     pending_waits();
@@ -1458,6 +1908,7 @@ int main(int argc, char** argv) {
     puts("ok blocking wildcard and specific waits across publication");
   }
   if (!strcmp(group, "all") || !strcmp(group, "exit")) {
+    parked_mask();
     initial_exit(Interrupted::Neither);
     initial_exit(Interrupted::Parent);
     initial_exit(Interrupted::Child);
@@ -1467,11 +1918,15 @@ int main(int argc, char** argv) {
     silent_termination();
     for (int i = 0; i < 8; ++i) killed_after_exit_report();
   }
-  if (!strcmp(group, "all") || !strcmp(group, "dyld")) dyld_record();
+  if (!strcmp(group, "all") || !strcmp(group, "dyld")) {
+    dyld_record();
+    responsible_setter();
+  }
   // Manual polls must not race an observer thread: run them before any test starts one
   // (the observer, once started, runs for the rest of the process).
   if (!strcmp(group, "all") || !strcmp(group, "q1")) {
     loader_failure_and_terminate();
+    setsid_handshake();
     for (bool automatic : {false, true}) {
       interrupted_cleanup(automatic, false);
       interrupted_cleanup(automatic, true);

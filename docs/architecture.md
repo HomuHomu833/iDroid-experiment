@@ -391,13 +391,22 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   as XYZ, and `ikernel` reports them as ambient light events in colour space 1. True Tone
   follows them; without a colour sensor the light is taken for daylight and True Tone leaves
   the screen as it is.
-- **Display colour (`ColorTransform.java`).** The matrix CoreBrightness gives the display
-  for Night Shift and True Tone (`IOMobileFramebufferSetMatrix`, the framebuffer client's
-  selector 55) goes to clients of the panel link that ask for it ('IDCO', then 'IDCX'), and the
-  app sets it as SurfaceFlinger's colour transform on the panel's SurfaceView, which the GPU's
-  layer inherits. Some hardware composers take a layer's colour transform without applying
-  it, so while the matrix is not neutral the layer has a 1 px rounded corner, which has
-  SurfaceFlinger compose it itself.
+- **Display colour (`ColorTransform.java`, `gpu-host`).** The matrix CoreBrightness gives
+  the display for Night Shift and True Tone (`IOMobileFramebufferSetMatrix`, the framebuffer
+  client's selector 55) goes both to the GPU host (`kDisplayColor`) and to clients of the
+  panel link that ask for it ('IDCO', then 'IDCX'). When hardware rendering is active and the
+  app advertises `kDisplayDefersColor`, `gpu-host` stages the matrix on linear RGB inside
+  `reims-vgpu`'s display present pass (`RGFX_CMD_DISPLAY_COLOR`) for the next guest frame,
+  reports the baked matrix over the display link (`IDFC`), and tags frames with
+  `kDisplayColorApplied`. While the on-screen GPU frame matches the latest `IDCX` target,
+  `ColorTransform.java` stays neutral with zero corner radius so SurfaceFlinger keeps the GPU
+  layer on HWC hardware overlay; if `IDCX` changes while the screen is static (no new GPU
+  frame within 50 ms), `ColorTransform.java` applies the relative correction
+  ($M_{\text{target}} \cdot M_{\text{baked}}^{-1}$) on SurfaceFlinger until the next GPU frame
+  catches up. On CPU fallback (or older GPU hosts), `ColorTransform.java` sets SurfaceFlinger's
+  colour transform directly on the panel's SurfaceView with a 1 px rounded corner so hardware
+  composers that ignore layer colour transforms still show the tint via SurfaceFlinger
+  composition.
 - **Mac files (`IosFiles.java`).** Android's Files app and system file picker list **Mac Downloads**
   for an installed Mac. Open or save files there to work with the same files as Finder's
   **Downloads** folder, even when the Mac is off. Refresh or reopen a folder after changes
@@ -406,20 +415,21 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   fused (or GPS and network) provider's fixes go over the battery link, each with the time
   Android made it. `ikernel` keeps the latest in the shared arena and serves it as
   `net.idroid.location` only to a program signed with `dev.idroid.location.read`:
-  `idroid-location` (`guest/location`), which hands it to `locationd` as its simulated
+  `idroid-daemon` (`guest/daemon/`, embedding `guest/location/` on iOS/iPadOS; standalone
+  `idroid-location` on macOS), which hands it to `locationd` as its simulated
   location (CoreLocation's `CLSimulationManager`) and switches Location Services on once per
-  root. While a GPS accessory is connected, `idroid-location` stops its simulation so
+  root. While a GPS accessory is connected, the location bridge stops its simulation so
   `locationd` can use the receiver. It resumes from the latest Android fix two seconds after
   the last receiver disconnects, allowing a short reconnect. Apps still ask `locationd`,
   which answers as the user allowed each of them.
 - **Mobile signal (`CellularLink.java`).** iOS has no baseband here. Where the user turns this on,
   the phone's SIM cards (signal bars, carrier, network type) go over the battery link while
-  iDroid is in front, and `idroid-cellular` (`guest/cellular`) waits for each report in
+  iDroid is in front, and `idroid-daemon` (embedding `guest/cellular/`) waits for each report in
   `net.idroid.cellular` and publishes it as an override of iOS's status bar data
   (SystemStatus's `STStatusBarOverridesStatusDomainPublisher`). Only the status bar and Control
   Center's header change: CoreTelephony still reports no SIM card. SpringBoard keeps the
   overrides in `StatusBarOverrides.archive` over a restart, so `GuestFiles` deletes that before
-  each boot, and installs the daemon only while the setting is on.
+  each boot.
 - **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
   `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
   and Android's media volume scales on top.
@@ -448,9 +458,19 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   processes launchd left behind end, and the panel says that iOS did not start or, where it had
   come up, that it stopped, with the log's last word on it. A companion watch goes on. Coming
   back to iDroid boots iOS.
+- **Unified guest daemon & bootstrap (`guest/daemon/`, `guest/hooks/`, `DaemonClient.java`).**
+  On iOS, iPadOS, and tvOS, a single root daemon `/usr/libexec/idroid-daemon` (`dev.idroid.daemon`,
+  aligned with `vphoned` + `IcliKit`) replaces the four legacy daemons (`idroid-installd`,
+  `idroid-dns`, `idroid-location`, `idroid-cellular`). It listens on
+  `/private/var/idroid/daemon.sock` (HTTP/WebSocket API), manages RootHide (default on
+  iOS/iPadOS/tvOS) and Rootless (deprecated, iOS/iPadOS) bootstraps in-place without
+  synthetic `launchd.plist` keys, loads bootstrap `Library/LaunchDaemons/*.plist` by real path,
+  and embeds the DNS, location, cellular, IPA inbox, Home Screen readiness, and orientation
+  lock bridges. Process-tree hook injection runs through `/usr/lib/launchdhook-idroid.dylib`
+  (loaded into PID 1 by `ikernel`) and `/usr/lib/SystemHook-idroid.dylib`.
 - **IPA installer (`InstallActivity.java`, `Installer.java`, `guest/installer/`).** Sharing
   or opening an `.ipa` with iDroid ("Install in iOS") unpacks the `.app` into an inbox in
-  the root; the guest daemon `dev.idroid.installd` (`guest/installer/idroid-installd.m`)
+  the root; `idroid-daemon` (embedding `guest/installer/idroid-installd.m`)
   creates its containers, moves it in, and triggers an app database rebuild so it appears on
   the last Home Screen page. Only unencrypted apps run (App Store downloads are encrypted).
 
@@ -757,7 +777,8 @@ The panel maps the advertised services to a small ATT table on LE handle
 2, separate from the temporary Classic pairing handle. The socket carries
 one ATT packet per message. The bearer uses MTU 23 and supports reads,
 writes with response and notifications (up to 20 bytes per write or
-notification). Characteristic values come from Android GATT callbacks.
+notification). A value of 22 bytes or more is read in parts (Read Blob), all
+from one read of the peripheral. Characteristic values come from Android GATT callbacks.
 After a reconnect, cached accesses to reassigned handles and repeated
 service/characteristic UUID pairs require fresh discovery.
 The panel drops the client on loss of focus, disconnect, reset, a stalled
@@ -896,7 +917,9 @@ and malformed names. A standalone guest does not run the system daemons.
 | `tools/` | `panel.py` (panel and audio link client), `display-relay.c`, `gen_logo.py`, `gen_mig_names.py`, `gen_trap_names.py` |
 | `guest/airplay/` | VideoToolbox encoder plug-in (`H264H7.videoencoder`) for AirPlay HEVC mirroring and `ftvc` (H.264, AirPlay and CarPlay) ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
-| `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
+| `guest/daemon/` | unified root guest daemon (`idroid-daemon`) for iOS, iPadOS, and tvOS: HTTP/WebSocket RPC API, Irisin RootHide/Rootless bootstrap management, and embedded DNS/location/cellular/installer bridges (`scripts/build-daemon.sh`) |
+| `guest/hooks/` | `launchdhook-idroid.dylib` and `SystemHook-idroid.dylib` for PID 1 / process-tree hook injection, RootHide loader links, and `kern.idroid.tweaks`-gated tweak loading (`scripts/build-hooks.sh`) |
+| `guest/dns/` | IPv4 DNS bridge (`idroid-dns-mac` standalone on macOS, embedded in `idroid-daemon` on iOS/tvOS; `scripts/build-dns.sh`) |
 | `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
 | `guest/carplay/` | [Wireless CarPlay](../guest/carplay/README.md) `ftvc` display encoder helpers (built into `H264H7.videoencoder` by `scripts/build-airplay.sh`) |

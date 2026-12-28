@@ -26,7 +26,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
     postersnapshot) extra="-framework UIKit -framework QuartzCore -framework CoreGraphics" ;;
     metalxr|metalmoon) extra="$metal_flags" ;;
     eaglframes) extra="-framework OpenGLES -framework QuartzCore -framework CoreVideo -Wno-deprecated-declarations" ;;
-    metaldev|metalpvrtc) extra="-framework Metal" ;;
+    metaldev|metalheap|metalpvrtc) extra="-framework Metal" ;;
     metalrecord) extra="-framework Metal -framework IOSurface -framework CoreVideo" ;;
     tone) extra="-framework AVFAudio" ;;
     surfacetiles) extra="-framework IOSurface" ;;
