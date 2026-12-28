@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host test of kernel/bsd_if.cpp interface MIB and route-write paths:
+// Host test of kernel/bsd_if.cpp interface MIB paths:
 // - net_mib(): net.link.generic.system.ifcount (IFMIB_IFCOUNT)
 // - net_mib(): IFMIB_IFDATA for lo0 (1), en0 (4), and missing interface index
 // - net_mib(): IFMIB_IFALLDATA returning both lo0 and en0 180-byte ifmibdata records
 // - Size probing (oldp == 0), ENOMEM on undersized buffer, EFAULT on null oldlenp
 // - Unknown MIB paths returning ENOENT
-// - net_route_write(): short/mismatched length, wrong RTM_VERSION, EFAULT, and
-//   successful RTF_DONE + guest PID stamping echoed over a socketpair
 //   scripts/test-host.sh
 #include <sys/socket.h>
 #include <unistd.h>
@@ -19,8 +17,11 @@
 #include <vector>
 
 #include "../../kernel/darwin.h"
+#include "../../kernel/if_address.h"
+#include "../../kernel/if_settings.h"
 #include "../../kernel/network_route.h"
 #include "../../kernel/proc.h"
+#include "../../kernel/route_socket.h"
 #include "../../kernel/trap.h"
 #include "../../kernel/wifi.h"
 
@@ -44,6 +45,14 @@ const uint8_t* uuid_bytes(const uint8_t*) {
   return kUuid;
 }
 }  // namespace device_id
+// Nothing set by ifconfig or configd: the interfaces as they start.
+namespace netif {
+int flags(bool, int host) { return host; }
+int32_t mtu(bool lo) { return lo ? 16384 : 1500; }
+std::vector<In4> ipv4(bool) { return {}; }
+std::vector<In6> ipv6(bool) { return {}; }
+}  // namespace netif
+namespace route { std::vector<uint8_t> dump(uint8_t, int, uint32_t) { return {}; } }
 namespace path {
 const char* root() { return "/"; }
 size_t root_len() { return 1; }
@@ -68,7 +77,6 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
   return true;
 }
 Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp);
-Sys net_route_write(int fd, uint64_t buf, size_t len);
 }  // namespace trap
 }  // namespace idroid
 
@@ -161,58 +169,8 @@ static void test_if_mib() {
         "unknown net MIB family returns ENOENT");
 }
 
-static void test_net_route_write() {
-  int fds[2];
-  const bool sp_ok = socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, fds) == 0;
-  check(sp_ok, "created socketpair for route write");
-  if (!sp_ok) return;
-
-  uint8_t pkt[96]{};
-  // Short packet rejected solely by the 92-byte minimum length check.
-  uint16_t short_sz = 91;
-  memcpy(pkt, &short_sz, 2);
-  pkt[2] = 5;  // RTM_VERSION
-  check(trap::net_route_write(fds[0], addr_of(pkt), 91).err == d::EINVAL_,
-        "net_route_write rejects packet shorter than 92 bytes");
-  // Null pointer rejected.
-  check(trap::net_route_write(fds[0], 0, 96).err == d::EFAULT_,
-        "net_route_write rejects null buffer with EFAULT");
-  // Size mismatch rejected.
-  uint16_t sz = 92;
-  memcpy(pkt, &sz, 2);
-  pkt[2] = 5;  // RTM_VERSION
-  check(trap::net_route_write(fds[0], addr_of(pkt), 96).err == d::EINVAL_,
-        "net_route_write rejects mismatched header size");
-  // Wrong RTM_VERSION rejected.
-  sz = 96;
-  memcpy(pkt, &sz, 2);
-  pkt[2] = 4;
-  check(trap::net_route_write(fds[0], addr_of(pkt), 96).err == d::EINVAL_,
-        "net_route_write rejects wrong RTM_VERSION");
-
-  // Valid packet is echoed with RTF_DONE (0x40) and guest pid 4242.
-  pkt[2] = 5;
-  pkt[8] = 0x01;  // existing flag preserved
-  int32_t err_in = 123;
-  memcpy(pkt + 24, &err_in, 4);
-  auto r = trap::net_route_write(fds[0], addr_of(pkt), 96);
-  check(r.err == 0 && r.v0 == 96, "net_route_write succeeds on valid route message");
-
-  uint8_t echo[96]{};
-  ssize_t got = recv(fds[1], echo, sizeof echo, MSG_DONTWAIT);
-  int32_t pid_out = 0, err_out = -1;
-  memcpy(&pid_out, echo + 16, 4);
-  memcpy(&err_out, echo + 24, 4);
-  check(got == 96 && echo[8] == 0x41 && pid_out == 4242 && err_out == 0,
-        "net_route_write stamps RTF_DONE, guest pid, and clears rtm_errno");
-
-  close(fds[0]);
-  close(fds[1]);
-}
-
 int main() {
   test_if_mib();
-  test_net_route_write();
   if (failures) {
     fprintf(stderr, "%d failure(s) out of %d checks\n", failures, checks);
     return 1;

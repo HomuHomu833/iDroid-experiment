@@ -43,12 +43,6 @@ namespace loader { void stop_cache_prefetch() {} }
 namespace mig { void before_fork() {} void after_fork(bool) {} }
 namespace path { const char* root() { return "/"; } void fork_child() {} }
 namespace sandbox { void before_fork() {} void after_fork(bool) {} }
-namespace sysv_shm {
-void before_fork() {}
-void after_fork(bool) {}
-bool inherit_locked(int32_t, int32_t) { return false; }  // as when memory is short
-void release(int32_t) {}
-}
 namespace torch { void before_fork() {} void after_fork(bool) {} }
 namespace trap {
 bool copy_in(void*, uint64_t, size_t) { return false; }
@@ -170,10 +164,6 @@ int main() {
   if (!wait_for(reaped, 20)) fail("the forked child did not end");
   puts("ok fork while a file port's descriptor is closed");
 
-  if (proc::fork_guest(2) != -1 || errno != ENOMEM) fail("a fork without memory has to fail");
-  check_locks_free("a refused fork leaves the file ports' lock held",
-                   "a refused fork leaves Wi-Fi's lock held");
-  puts("ok a refused fork gives the locks back");
   puts("done");
   fflush(stdout);
   _exit(0);

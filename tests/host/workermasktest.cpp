@@ -40,6 +40,8 @@ bool thread_registered(const ThreadHost*) { return true; }
 void thread_startup_enter(ThreadHost*) {}
 void thread_startup_leave(ThreadHost*) {}
 void wait_task_hold() {}
+void park_new_thread(ThreadHost*, ucontext_t*, sem_t*) {}
+void stop_if_suspended(ThreadHost*, ucontext_t*) {}
 namespace ipc {
 uint32_t kobject_copyout_send(uint64_t, mig::Kobj) { return 1; }
 void kobject_destroy(uint32_t) {}

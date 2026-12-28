@@ -86,7 +86,7 @@ static int g_internal_fd = -1;
 
 namespace fileport {
 bool is_internal_fd(int fd) { return fd >= 0 && fd == g_internal_fd; }
-int copy(uint64_t) { return -1; }
+int copy(uint64_t, bool*) { return -1; }
 }  // namespace fileport
 
 namespace ipc {

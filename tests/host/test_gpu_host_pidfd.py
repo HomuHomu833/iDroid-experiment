@@ -96,7 +96,6 @@ namespace proc { namespace d = idroid::darwin; bool is_image_fd(int) { return fa
 namespace trap {
 namespace d = idroid::darwin;
 struct Ctx { void* th = nullptr; };
-bool syscall_cancel_check(void*, bool) { return false; }
 bool compiled_out(int) { return false; }
 bool ios_enosys(int) { return false; }
 void post_sigsys_to_caller() {}
@@ -117,7 +116,7 @@ int spawn_open(const char*, int, unsigned) { std::abort(); }
 Lock g_open_lock, g_pipe_exec_lock, fd_slots[256];
 std::vector<int> g_pending_opens, g_pending_pipe_dups;
 int g_collector_fd = -1;
-''' + function(bsd, "struct FdWatch {") + ";\nFdWatch* fd_watches[std::size(fd_slots)];\n" + function(bsd, "FdWatch*& fd_watch_list(") + "\n" + function(bsd, "void fd_replaced(") + "\n" + function(bsd, "Lock& fd_slot(int fd) {") + "\ntemplate<class F>\n" + function(bsd, "int change_fd(") + "\n" + function(bsd, "int close_guest_slot(") + "\n" + function(bsd, "int replace_guest_slot(") + "\n" + function(bsd, "static bool takes_fd(") + "\n" + function(bsd, "static const char* descriptor_operation(") + "\n" + function(bsd, "static bool cancel_point(") + "\n" + front + "\n" + function(info, "bool is_hidden_fd(") + r'''
+''' + function(bsd, "struct FdWatch {") + ";\nFdWatch* fd_watches[std::size(fd_slots)];\n" + function(bsd, "FdWatch*& fd_watch_list(") + "\n" + function(bsd, "void fd_replaced(") + "\n" + function(bsd, "Lock& fd_slot(int fd) {") + "\ntemplate<class F>\n" + function(bsd, "int change_fd(") + "\n" + function(bsd, "int close_guest_slot(") + "\n" + function(bsd, "int replace_guest_slot(") + "\n" + function(bsd, "static bool takes_fd(") + "\n" + function(bsd, "static const char* descriptor_operation(") + "\n" + front + "\n" + function(info, "bool is_hidden_fd(") + r'''
 }
 namespace proc {
 void file_actions(uint64_t fa, bool setexec, unsigned flags) {
