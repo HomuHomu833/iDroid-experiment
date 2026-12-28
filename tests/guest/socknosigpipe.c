@@ -339,24 +339,20 @@ int main(void) {
   expect_sigpipe(broken_unix_dgram_default_send);
   expect_sigpipe(broken_unix_dgram_default_sendmsg);
 
-  // Regular files and directories return EINVAL for F_SETNOSIGPIPE / F_GETNOSIGPIPE in ikernel.
+  // Any other file keeps the flag as well (XNU FG_NOSIGPIPE).
   {
     char tmpl[] = "/tmp/socknosigpipe.XXXXXX";
     int f = mkstemp(tmpl);
     assert(f >= 0);
     unlink(tmpl);
-    errno = 0;
-    assert(fcntl(f, F_GETNOSIGPIPE) == -1 && errno == EINVAL);
-    errno = 0;
-    assert(fcntl(f, F_SETNOSIGPIPE, 1) == -1 && errno == EINVAL);
+    assert(fcntl(f, F_GETNOSIGPIPE) == 0);
+    assert(fcntl(f, F_SETNOSIGPIPE, 1) == 0 && fcntl(f, F_GETNOSIGPIPE) == 1);
     close(f);
 
     int d = open("/tmp", O_RDONLY);
     assert(d >= 0);
-    errno = 0;
-    assert(fcntl(d, F_GETNOSIGPIPE) == -1 && errno == EINVAL);
-    errno = 0;
-    assert(fcntl(d, F_SETNOSIGPIPE, 1) == -1 && errno == EINVAL);
+    assert(fcntl(d, F_GETNOSIGPIPE) == 0);
+    assert(fcntl(d, F_SETNOSIGPIPE, 1) == 0 && fcntl(d, F_GETNOSIGPIPE) == 1);
     close(d);
   }
 

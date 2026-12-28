@@ -1299,8 +1299,8 @@ const Entry kEntries[] = {
     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
     {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(1); }},
-    {"security.codesigning.monitor", {0}, [] { return i32(amfi::boot_monitor(identity::ios()).type); }},
-    {"security.codesigning.config", {0}, [] { return i32(amfi::boot_monitor(identity::ios()).config); }},
+    {"security.codesigning.monitor", {0}, [] { return i32(loader::is_macos() ? 1 : 2); }},
+    {"security.codesigning.config", {0}, [] { return i32(static_cast<int32_t>(0xFC000000u)); }},
     {"security.codesigning.security_boot_mode_complete", {0}, [] { return i32(amfi::boot_mode_complete() ? 1 : 0); }},
     // The package tree survives turning the package manager off. Only the boot option authorizes its service.
     {"kern.idroid.packages", {0}, [] { return i32(proc::g_packages_enabled); }},

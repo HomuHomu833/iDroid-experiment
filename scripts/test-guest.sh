@@ -40,6 +40,7 @@ for t in $TESTS; do
     echo "ok      $t"
   else
     echo "FAILED  $t"
+    printf '%s\n' "$guest_out" | grep -a FAIL | head -20 | sed 's/^/        /'
     printf '%s\n' "$guest_out" | tail -25 | sed 's/^/        /'
     failed=1
   fi

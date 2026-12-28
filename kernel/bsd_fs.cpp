@@ -3724,10 +3724,12 @@ Sys file_system_request(bool by_fd, const uint64_t* a) {
   } else {
     char name[kDarwinPathMax];
     if (int e = copy_in_path(a[0], name)) return Sys::fail(e);
-    const bool follow = !(a[3] & (kFsoptNoFollow | kFsoptNoFollowAny));
+    const bool dir_only = name[0] && name[strlen(name) - 1] == '/';  // XNU lookup: a name with a slash after it
+    const bool follow = dir_only || !(a[3] & (kFsoptNoFollow | kFsoptNoFollowAny));
     if (int e = path::resolve(name, follow, hp, gpath, nullptr, (a[3] & kFsoptNoFollowAny) != 0)) return Sys::fail(e);
     if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
     if (follow ? stat(hp, &st) : lstat(hp, &st)) return Sys::fail(d::err(errno));
+    if (dir_only && !S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTDIR_);
   }
   if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) return Sys::fail(d::ENOTTY_);
   // The names FSCTL_* are the same requests without the size of what they carry.

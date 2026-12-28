@@ -247,23 +247,6 @@ inline uint32_t active_boot_mode() {
   return g_state ? g_state->active_mode.load(std::memory_order_acquire) : 0;
 }
 
-// XNU bsd/sys/code_signing.h and bsd/kern/kern_codesigning.c describe
-// the two read-only 32-bit monitor sysctls. LocalAuthentication uses this
-// pair to select a transport for its security-boot requests. Model only
-// the iOS profile handoff above, not a hardware monitor or attestation.
-// Keep the transport stable through completion until the next guest boot.
-struct BootMonitor {
-  uint32_t type;
-  uint32_t config;
-};
-
-inline BootMonitor boot_monitor(bool ios) {
-  constexpr uint32_t kTxm = 2;
-  constexpr uint32_t kMonitorEnabled = 1u << 31;
-  if (!ios || active_boot_mode() != 3) return {};
-  return {kTxm, kMonitorEnabled};
-}
-
 inline uint32_t armed_boot_mode() {
   return g_state ? g_state->armed_mode.load(std::memory_order_acquire) : 0;
 }

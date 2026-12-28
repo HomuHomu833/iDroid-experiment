@@ -280,7 +280,7 @@ void* host_thread_main(void* arg) {
   }
   if (s.whole_state) {
     // shortcut: NEON registers set before it runs are not loaded; do so if a program starts one with them.
-    if (s.suspended) {
+    if (hold) {
       park_new_thread(th, &th->fast_uc, s.ready);
       s.ready = nullptr;  // the creator's, long gone
     }

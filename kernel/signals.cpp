@@ -1119,7 +1119,6 @@ void thread_tokens_gone(uint64_t key) {
 }
 
 void park_new_thread(ThreadHost* th, ucontext_t* uc, sem_t* ready) {
-  __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
   th->stopped_uc = uc;
   __atomic_store_n(&th->stopped, 1, __ATOMIC_SEQ_CST);
   sem_post(ready);

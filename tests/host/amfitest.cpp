@@ -110,7 +110,6 @@ int main() {
   // 1. Cold boot with no state file
   check(init_state(&s, normal_path.c_str(), true), "cold boot init succeeds");
   check(active_boot_mode() == 0, "cold boot active_mode is 0");
-  check(!boot_monitor(true).type && !boot_monitor(true).config, "no profile monitor on a cold boot");
   check(armed_boot_mode() == 0, "cold boot armed_mode is 0");
   check(!boot_mode_complete(), "cold boot complete is false");
   check(complete_security_boot_mode(0) == Result::kInvalid, "no completion of mode zero");
@@ -129,7 +128,6 @@ int main() {
   check(file_exists(normal_path), "arm(3) creates state file");
   check(read_text(normal_path) == "3\n", "state file contains decimal mode");
   check(armed_boot_mode() == 3, "armed_mode reflects 3");
-  check(!boot_monitor(true).config, "arming alone cannot enable the profile monitor");
   check(active_boot_mode() == 0, "active_mode stays 0 until reboot");
   check(complete_security_boot_mode(3) == Result::kInvalid && !boot_mode_complete(),
         "arming alone does not allow completion");
@@ -147,9 +145,6 @@ int main() {
   State boot2{};
   check(init_state(&boot2, normal_path.c_str(), true), "second boot init succeeds");
   check(active_boot_mode() == 3, "second boot activates mode 3");
-  check(boot_monitor(true).type == 2 && boot_monitor(true).config == 0x80000000u,
-        "iOS profile boot exposes the security boot transport only");
-  check(!boot_monitor(false).type && !boot_monitor(false).config, "other platforms unaffected");
   check(armed_boot_mode() == 0, "second boot starts with armed_mode 0");
   check(!boot_mode_complete(), "second boot starts with complete false");
   check(!file_exists(normal_path), "second boot deletes consumed state file");
@@ -159,13 +154,11 @@ int main() {
         "a different mode cannot complete the request");
   check(complete_security_boot_mode(3) == Result::kOk, "complete(3) succeeds");
   check(boot_mode_complete(), "complete(3) sets boot_mode_complete");
-  check(boot_monitor(true).type == 2, "completion preserves the boot transport");
 
   // 7. Third boot has no leftover state (no reboot loop)
   State boot3{};
   check(init_state(&boot3, normal_path.c_str(), true), "third boot init succeeds");
   check(active_boot_mode() == 0, "third boot active_mode is 0");
-  check(!boot_monitor(true).type && !boot_monitor(true).config, "no monitor state leaked into next boot");
   check(!boot_mode_complete(), "third boot complete resets to false");
 
   // 8. Arm then disarm (mode 0) clears file and armed_mode
