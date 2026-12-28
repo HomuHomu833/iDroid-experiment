@@ -940,19 +940,20 @@ if [ "$TARGET" = local ] && [ ! -x build/host/pacgatest ]; then
     tests/host/pacgatest.cpp kernel/pacga.cpp -o build/host/pacgatest
 fi
 [ "$1" = build ] && exit 0
+failed=
 if [ "$TARGET" = local ]; then
   rm -rf "$OBJ"
   . scripts/device.sh
   chmod_host_tests
   for t in $HOST_TESTS; do
-    "build/host/$t"
+    "build/host/$t" || failed="$failed $t"
   done
   build/host/workqtest
   set -- build/host/locktest
 else
   push_host_tests
   for t in $HOST_TESTS; do
-    adb shell "/data/local/tmp/idroid/$t"
+    adb shell "/data/local/tmp/idroid/$t" || failed="$failed $t"
   done
   set -- adb shell /data/local/tmp/idroid/locktest
 fi
@@ -963,6 +964,7 @@ trap 'rm -rf "$OBJ" "$lock_log"' EXIT
 status=0
 "$@" >"$lock_log" || status=$?
 cat "$lock_log"
+[ -z "$failed" ] || { echo "test-host.sh: FAILED:$failed" >&2; exit 1; }
 [ "$status" -eq 0 ] || exit "$status"
 cr=$(printf '\r')
 if LC_ALL=C grep -Fxq -e done -e "done$cr" "$lock_log"; then

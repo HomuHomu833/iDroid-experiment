@@ -551,7 +551,8 @@ int main(int argc, char** argv) {
     rmdir(dir);
   }
 
-  // 10. Setuid-root image runs after spawn credential adoption: ruid=501, euid=0, issetugid=1.
+  // 10. A setuid-root image after spawn credential adoption: iOS has no CONFIG_SETUID, so the ids
+  // stay 501, and issetugid says 1 all the same (XNU exec_handle_sugid).
   {
     char exe[1024] = {};
     uint32_t exe_sz = sizeof exe;
@@ -571,7 +572,7 @@ int main(int argc, char** argv) {
       posix_spawnattr_destroy(&attr);
       unlink(tmp_path);
       rmdir(dir);
-      assert(r.ruid == 501 && r.euid == 0 && r.rgid == 501 && r.egid == 501 && r.tainted == 1);
+      assert(r.ruid == 501 && r.euid == 501 && r.rgid == 501 && r.egid == 501 && r.tainted == 1);
     } else {
       unlink(tmp_path);
       rmdir(dir);

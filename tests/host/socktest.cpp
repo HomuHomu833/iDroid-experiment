@@ -4506,11 +4506,10 @@ int main() {
     custom.cred.rgid = 20;
     custom.cred.egid = 80;
     custom.cred.svgid = 20;
-    custom.cred.ngroups = 4;
-    custom.cred.groups[0] = 80;
-    custom.cred.groups[1] = 12;
-    custom.cred.groups[2] = 80;  // duplicate should be deduplicated
-    custom.cred.groups[3] = 99;
+    custom.cred.ngroups = 3;  // besides the egid
+    custom.cred.groups[0] = 12;
+    custom.cred.groups[1] = 80;  // a repeat stays, as XNU's cru2x copies the list
+    custom.cred.groups[2] = 99;
     proc::peer_identity_stub = custom;
     proc::peer_identity_present = true;
     proc::peer_identity_override = true;
@@ -4532,11 +4531,11 @@ int main() {
     Xucred xu{};
     memcpy(&xu, gmem + kData, sizeof xu);
     bool trail_zero = (xu.pad == 0);
-    for (int i = 3; i < 16; ++i) trail_zero &= (xu.cr_groups[i] == 0);
+    for (int i = 4; i < 16; ++i) trail_zero &= (xu.cr_groups[i] == 0);
     check("LOCAL_PEERCRED on connected stream returns 76-byte xucred",
           !r_cred.err && *P<uint32_t>(kLen) == 76 && xu.cr_version == 0 &&
-          xu.cr_uid == 501 && xu.cr_ngroups == 3 &&
-          xu.cr_groups[0] == 80 && xu.cr_groups[1] == 12 && xu.cr_groups[2] == 99 &&
+          xu.cr_uid == 501 && xu.cr_ngroups == 4 && xu.cr_groups[0] == 80 &&
+          xu.cr_groups[1] == 12 && xu.cr_groups[2] == 80 && xu.cr_groups[3] == 99 &&
           trail_zero);
 
     for (int opt : {2, 3}) {
