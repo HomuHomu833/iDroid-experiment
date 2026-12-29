@@ -1233,7 +1233,7 @@ void stat_volume(const char* host, d::stat64_* st) {
 }
 
 // XNU bsd/sys/stat.h user64_stat, the LP64 layout before 64-bit inode numbers.
-Sys send_stat(uint64_t addr, const d::stat64_& st, bool legacy, uint64_t acl_size = 0) {
+Sys send_stat(uint64_t addr, const d::stat64_& st, bool legacy) {
   bool sent;
   if (legacy) {
     struct {
@@ -1254,8 +1254,7 @@ Sys send_stat(uint64_t addr, const d::stat64_& st, bool legacy, uint64_t acl_siz
   } else {
     sent = copy_out(addr, &st, sizeof st);
   }
-  const uint64_t empty = 0;
-  return sent && (!acl_size || copy_out(acl_size, &empty, sizeof empty)) ? Sys::ok() : Sys::fail(d::EFAULT_);
+  return sent ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
 Sys do_stat(const char* host_path, bool follow, d::stat64_* out, const struct stat* pre_st = nullptr) {
@@ -5057,6 +5056,20 @@ static bool ios_enosys(int n) {
   return false;
 }
 
+// What the *stat64_extended calls add: the file's ACL (a kauth_filesec) where `xsec` has room
+// for it, and its size, 0 for none. Apart from bsd() for the size of its stack.
+__attribute__((noinline)) static Sys give_acl(const char* host_path, int fd, bool follow, uint64_t xsec,
+                                              uint64_t size_at) {
+  if (!xsec) return Sys::ok();
+  uint8_t acl[d::kAclMaxSize];
+  uint64_t room = 0;
+  const ssize_t n = d::get_guest_acl(host_path, fd, follow, acl, sizeof acl);
+  const uint64_t size = n > 0 ? static_cast<uint64_t>(n) : 0;
+  if (!copy_in(&room, size_at, sizeof room) || !copy_out(size_at, &size, sizeof size)) return Sys::fail(d::EFAULT_);
+  if (size && room >= size && !copy_out(xsec, acl, size)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+
 // The ioctls of /dev/fsevents and of a watcher. Apart from bsd() for the size of its stack.
 __attribute__((noinline)) static Sys fsevents_ioctl(int fd, uint32_t req, uint64_t arg) {
   if (req == fsevents::kClone) {
@@ -5686,10 +5699,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       net_lo_closed(lo);
       return r;
     }
-    case B_fstat: case B_fstat64: case B_fstat_extended: case B_fstat64_extended: {
+    case B_fstat: case B_fstat64: {
       d::stat64_ result{};
-      const bool legacy = n == B_fstat || n == B_fstat_extended;
-      const uint64_t acl = n == B_fstat_extended || n == B_fstat64_extended ? a[3] : 0;
+      const bool legacy = n == B_fstat;
       int fd = static_cast<int>(a[0]);
       struct stat st;
       if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
@@ -5698,7 +5710,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         st.st_uid = st.st_gid = 0;
         d::stat_from_linux(st, &result);
         result.rdev = 23 << 24 | minor;  // bpf.c CDEV_MAJOR
-        return send_stat(a[1], result, legacy, acl);
+        return send_stat(a[1], result, legacy);
       }
       // Resolve the fd's host path once: reused for disk detection, immutable-system
       // xattr skipping, default_owner, and volume_dev (instead of three readlinks).
@@ -5716,7 +5728,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         disk_stat(&st, true, rdev);
         d::stat_from_linux(st, &result);
         result.rdev = static_cast<int32_t>(rdev);  // Darwin's already (iokit)
-        return send_stat(a[1], result, legacy, acl);
+        return send_stat(a[1], result, legacy);
       }
       d::apply_guest_mode(st, hp, fd);
       if (hp) d::sealed_volume_times(hp, st);
@@ -5734,12 +5746,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (hp) stat_volume(hp, &result);
         else if (int32_t dev = volume_dev(fd); dev >= 0) result.dev = dev;
       }
-      return send_stat(a[1], result, legacy, acl);
+      return send_stat(a[1], result, legacy);
     }
     case B_stat: case B_lstat: case B_stat_extended: case B_lstat_extended:
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
       // _extended: (path, stat*, xsecurity*, size_t* xsecurity_size) also gives the
-      // file's ACL. No file here has one: its size comes back 0.
+      // file's ACL.
       char hp[path::kMax], name[kDarwinPathMax];
       if (int e = copy_in_str(a[0], name, sizeof name)) return Sys::fail(e);
       bool follow = n == B_stat64 || n == B_stat64_extended || n == B_stat || n == B_stat_extended;
@@ -5754,7 +5766,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const bool legacy = n == B_stat || n == B_lstat || n == B_stat_extended || n == B_lstat_extended;
       const bool extended = n == B_stat_extended || n == B_lstat_extended ||
                             n == B_stat64_extended || n == B_lstat64_extended;
-      return r.err ? r : send_stat(a[1], result, legacy, extended ? a[3] : 0);
+      if (!r.err) r = send_stat(a[1], result, legacy);
+      return r.err || !extended ? r : give_acl(hp, -1, follow, a[2], a[3]);
+    }
+    case B_fstat_extended: case B_fstat64_extended: {
+      uint64_t args[2] = {a[0], a[1]};
+      Sys r = bsd(c, n == B_fstat_extended ? B_fstat : B_fstat64, args);
+      return r.err ? r : give_acl(nullptr, static_cast<int>(a[0]), true, a[2], a[3]);
     }
     case B_fstatat: case B_fstatat64: {
       char hp[path::kMax];

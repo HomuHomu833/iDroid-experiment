@@ -819,8 +819,8 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
 }
 
 int resolve_stat(const char* guest, bool follow_last, char* host_out, struct stat* st_out,
-                 bool* have_st, const char* base) {
-  int e = resolve_impl(guest, follow_last, host_out, nullptr, base, false, st_out, have_st);
+                 bool* have_st, const char* base, char* guest_out) {
+  int e = resolve_impl(guest, follow_last, host_out, guest_out, base, false, st_out, have_st);
   if (!e && !follow_last) at_file(host_out);
   return e;
 }
