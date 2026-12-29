@@ -579,7 +579,9 @@ int main() {
     auto start_appex = [&](int64_t at) {
       child.killed_by = 0;
       child.dirty = {};
+      // RunningBoard gives it a band: without one it has XNU's default, which serves the visible app.
       child.memstat = {};
+      child.memstat.set_priority(p::MemoryStatus::kPrioBackground, 0, false, child.dirty, at);
       child.started_ns = at;
     };
     auto run_appex = [&](int from, int to, int back) {
