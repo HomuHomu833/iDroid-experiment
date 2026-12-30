@@ -1166,7 +1166,7 @@ static void killed_while_replying() {
     a.remote = kOnce;
     a.id = 77;
     a.buf = reinterpret_cast<uint64_t>(msg);
-    ipc::mach_msg(ctx, a);
+    task_msg(ctx, a);
     _exit(1);
   }
   int st = 0;

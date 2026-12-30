@@ -575,7 +575,9 @@ static void test_hw_packages() {
   const Entry* e = by_name(name, sizeof name - 1);
   int32_t v = -1;
   uint64_t len = sizeof v;
-  const bool ok = e && !read_value(*e, reinterpret_cast<uint64_t>(&v), reinterpret_cast<uint64_t>(&len)).err;
+  const uint64_t a[6] = {0, 0, reinterpret_cast<uint64_t>(&v), reinterpret_cast<uint64_t>(&len)};
+  Written none{};
+  const bool ok = e && !number(*e, a, none).err;
   check(ok && len == sizeof v && v == 1, "hw.packages is one processor");
   idroid::vm::g_guest_hi = old_hi;
 }
