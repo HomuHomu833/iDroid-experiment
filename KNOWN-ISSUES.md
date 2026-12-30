@@ -111,7 +111,7 @@ no issue.
 | --- | --- |
 | LSE atomics | Older cores such as Cortex-A73/A53 (the Snapdragon 685's) lack them and **will not be supported**: iOS has about a million of these instructions, and doing them in software would make it too slow (#17). |
 | Linux 5.13 or later, or a 5.10 kernel with the PAC key-control prctl backported (e.g. Android 5.10 GKI). Linux 4.19+ where the processor has no PAuth | Only a system update from the maker can bring a newer kernel; an app cannot (#33). |
-| 6 GB of memory for iOS, 8 GB recommended | The guide lets you continue with less. Support for 4 GB is experimental. Enable memory expansion if available. Android may stop iOS when memory runs low. |
+| 6 GB of memory (8 GB recommended) | Devices with 4 GB or less are not supported: iOS runs ~100 processes whose unswappable kernel page tables, DMA-BUFs and GPU memory trigger Android's low-memory killer on 4 GB devices even with swap or memory expansion enabled. On 6 GB devices, turning on memory expansion if available can still help. |
 | 50 GB of free storage | |
 
 Processors without `paca`/`pacg` (such as the Dimensity 9500): #68 removed that requirement in

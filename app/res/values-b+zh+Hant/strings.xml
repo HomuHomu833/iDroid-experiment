@@ -34,7 +34,7 @@
     <string name="device_kernel_bad_pac">未找到具有所需 PAC 功能的核心。</string>
     <string name="device_memory">記憶體</string>
     <string name="device_memory_supported">支援 %1$s，推薦 8 GB。</string>
-    <string name="device_memory_experimental">%1$s 僅提供實驗性支援。若裝置支援記憶體擴充功能，建議開啟。記憶體不足時，Android 可能會結束 iOS。</string>
+    <string name="device_memory_bad">%1$s：至少需要 6 GB，記憶體不足無法執行 iOS。</string>
     <string name="device_memory_low">%1$s：建議 8 GB。iOS 可能較慢，或被 Android 結束。</string>
     <string name="device_storage">可用儲存</string>
     <string name="device_storage_ok">可用 %1$s</string>

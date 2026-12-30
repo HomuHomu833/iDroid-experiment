@@ -80,8 +80,26 @@ grep -aE '^ikernel: .*the window server stays on the CPU$' "$L" |
   sed -E 's/^ikernel: //' | count 10
 grep -aE "^ikernel: --gpu .*(no host there|the host gave no device|not a socket)" "$L" |
   sed -E 's/^ikernel: //' | count 10
+# gpu.cpp logs the first refusal and each doubling, resetting the counter on a successful
+# handshake. Rank by log lines as elsewhere and show the highest counter seen separately.
 grep -aE "^ikernel: the GPU's host at .* is gone" "$L" |
-  sed -E 's/^ikernel: //' | count 5
+  awk '
+    {
+      sub(/^ikernel: /, "")
+      if (/ is gone \(errno [0-9]+\), refusals so far: [0-9]+$/) {
+        n = $NF + 0
+        sub(/, refusals so far: [0-9]+$/, "")
+        if (n > peak[$0]) peak[$0] = n
+      }
+      lines[$0]++
+    }
+    END {
+      for (host in lines) {
+        suffix = host in peak ? sprintf(", highest logged refusal count: %.0f", peak[host]) : ""
+        printf "%7d %s%s\n", lines[host], host, suffix
+      }
+    }
+  ' | sort -rn | head -n 5
 grep -aE "^ikernel: no thread for the display's swaps" "$L" |
   sed -E 's/^ikernel: //' | count 5
 grep -aE "^ikernel: IOSurface .*no surface RAM here" "$L" |

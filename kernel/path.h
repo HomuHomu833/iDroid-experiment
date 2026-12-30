@@ -11,6 +11,8 @@
 
 struct stat;
 
+namespace idroid::darwin { extern bool g_macos_ssv; }
+
 namespace idroid::path {
 
 inline constexpr size_t kMax = 4096;
@@ -125,6 +127,19 @@ const char* moltenvk();
 // The program this process now runs, by its resolved guest path.
 void set_program(const char* guest);
 
+// The firmlink of a Mac (/Users, /usr/local) a guest path is or is below, or nullptr.
+const char* firmlink_root(const char* guest);
+// A firmlink by its name on the Data volume (/System/Volumes/Data/Users). tools/fwprep lays a
+// link there to the same path outside it (macFirmlinkRoots): no link to the guest but the
+// folder itself, which every lookup passes through, its last component's included.
+inline constexpr char kMacData[] = "/System/Volumes/Data";
+inline bool is_data_firmlink(const char* guest) {
+  constexpr size_t n = sizeof kMacData - 1;
+  if (!darwin::g_macos_ssv || strncmp(guest, kMacData, n) != 0) return false;
+  const char* root = firmlink_root(guest + n);
+  return root && !strcmp(root, guest + n);
+}
+
 void set_root(const char* host_root);
 const char* root();
 size_t root_len();
@@ -187,9 +202,15 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
             const char* base_guest = nullptr, bool no_link_anywhere = false);
 // Like resolve(), and also gives the final component's lstat metadata, where the walk took
 // one that is not a link, so the caller need not stat the same file again. have_st says
-// whether it did.
+// whether it did. missing says that the walk found nothing there, for the same reason (never
+// for a device: /dev is not looked up by the walk).
 int resolve_stat(const char* guest, bool follow_last, char* host_out, struct stat* st_out,
-                 bool* have_st, const char* base_guest = nullptr, char* guest_out = nullptr);
+                 bool* have_st, const char* base_guest = nullptr, char* guest_out = nullptr,
+                 bool* missing = nullptr);
+
+// For a resolved guest path, the inode of a directory the walker already saw on
+// the sealed macOS system volume. Zero for a miss, a link or a mutable path.
+uint64_t cached_sealed_directory_inode(const char* guest);
 
 // Resolved host paths. After link fails, return the Linux errno or zero for
 // a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS),

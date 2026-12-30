@@ -182,7 +182,6 @@
     <string name="welcome_installed">설치됨</string>
     <string name="device_kernel_bad_pac">필요한 PAC 기능을 갖춘 커널을 찾지 못했습니다.</string>
     <string name="device_memory_supported">%1$s 메모리는 지원됩니다. 8GB를 권장합니다.</string>
-    <string name="device_memory_experimental">%1$s 메모리 지원은 실험적입니다. 메모리 확장 기능이 있으면 켜세요. 메모리가 부족하면 Android가 iOS를 중지할 수 있습니다.</string>
     <string name="gpu_experimental">실험적 GPU 지원(PanVK): GPU로 iOS 화면을 그릴 수 있습니다.</string>
     <string name="gpu_services">iOS 화면은 CPU가 그립니다. GPU는 기본 배경화면과, 설치된 경우 카메라 제공자를 가속할 수 있습니다.</string>
     <string name="diag_service_gpu">CPU(제한적 GPU 가속)</string>

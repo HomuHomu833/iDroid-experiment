@@ -34,7 +34,6 @@
     <string name="device_kernel_bad_pac">প্রয়োজনীয় PAC বৈশিষ্ট্যযুক্ত কোনো কার্নেল পাওয়া যায়নি।</string>
     <string name="device_memory">মেমোরি</string>
     <string name="device_memory_supported">%1$s সমর্থিত। আমরা 8 GB সুপারিশ করি।</string>
-    <string name="device_memory_experimental">%1$s-এর সমর্থন পরীক্ষামূলক। উপলব্ধ থাকলে মেমোরি এক্সপানশন চালু করুন। মেমোরি কমে গেলে Android iOS বন্ধ করে দিতে পারে।</string>
     <string name="device_memory_low">%1$s: 8 GB সুপারিশ করা হয়। iOS ধীর হতে পারে, অথবা Android এটি বন্ধ করে দিতে পারে।</string>
     <string name="device_storage">খালি স্টোরেজ</string>
     <string name="device_storage_ok">%1$s খালি</string>

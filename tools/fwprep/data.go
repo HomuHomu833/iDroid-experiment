@@ -177,7 +177,7 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 	if err := ensureOwnJobs(root); err != nil {
 		return err
 	}
-	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root))
+	return disableSystemDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root), isTV(root), false, nil)
 }
 
 const (
@@ -683,10 +683,10 @@ func disableDaemons(dir string, watch bool) error { return disableDaemonsBut(dir
 // disableDaemonsBut leaves enabled the jobs a package's IOKit service brings back
 // (iokitsvc.go, restoredJobs).
 func disableDaemonsBut(dir string, watch bool, restored map[string]bool) error {
-	return disableSystemDaemons(dir, watch, false, restored)
+	return disableSystemDaemons(dir, watch, false, false, restored)
 }
 
-func disableSystemDaemons(dir string, watch, vision bool, restored map[string]bool) error {
+func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[string]bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -714,7 +714,7 @@ func disableSystemDaemons(dir string, watch, vision bool, restored map[string]bo
 		// 125/3 Mach timebase. ikernel now scales host ticks to 24 MHz.
 		delete(disabled, "com.apple.healthlited")
 	}
-	for _, label := range systemDisabledLabels(watch, vision) {
+	for _, label := range systemDisabledLabels(watch, tv, vision) {
 		if restored[label] {
 			delete(disabled, label)
 			continue

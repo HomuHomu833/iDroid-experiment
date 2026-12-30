@@ -134,6 +134,30 @@ fi
 [ "$(section_lines 'display and GPU (empty or frozen screen, no crash)' "$tmp/gpu-only.out")" = 1 ] &&
   ok "one-line log: 1 display/GPU line" || bad "one-line log: display/GPU line"
 
+# The refusal counter doubles between reports and resets after a successful handshake.
+# Keep other hosts, other errors and old records in the same five-row table.
+{
+  for n in 1 2 4 8 16 1 2; do
+    echo "ikernel: the GPU's host at /gpu one is gone (errno 111), refusals so far: $n"
+  done
+  echo "ikernel: the GPU's host at /gpu one is gone (errno 111)"
+  for n in 1 2; do
+    echo "ikernel: the GPU's host at /gpu two is gone (errno 111), refusals so far: $n"
+    echo "ikernel: the GPU's host at /gpu one is gone (errno 2)"
+    echo "ikernel: the GPU's host at /old is gone"
+    echo "ikernel: the GPU's host at /other is gone (errno 32)"
+  done
+  echo "ikernel: the GPU's host at /rare is gone"
+} >"$tmp/refusals.log"
+"$TRIAGE" "$tmp/refusals.log" >"$tmp/refusals.out"
+[ "$(section_lines 'display and GPU (empty or frozen screen, no crash)' "$tmp/refusals.out")" = 5 ] &&
+  grep -Eq "^ *8 the GPU's host at /gpu one is gone \(errno 111\), highest logged refusal count: 16$" "$tmp/refusals.out" &&
+  grep -Eq "^ *2 the GPU's host at /gpu two is gone \(errno 111\), highest logged refusal count: 2$" "$tmp/refusals.out" &&
+  grep -Eq "^ *2 the GPU's host at /gpu one is gone \(errno 2\)$" "$tmp/refusals.out" &&
+  grep -Eq "^ *2 the GPU's host at /old is gone$" "$tmp/refusals.out" &&
+  ! grep -qF '/rare' "$tmp/refusals.out" &&
+  ok "GPU host rows count records and show the highest logged refusal count" || bad "GPU host refusal groups"
+
 # Thirty twice-seen groups fill the normal table, hiding the one-off crash.
 awk 'BEGIN {
   for (i = 1; i <= 61; ++i) {

@@ -22,6 +22,7 @@
 #include "bpf.h"
 #include "bluetooth.h"
 #include "bluetooth_audio.h"
+#include "calendar.h"
 #include "cellular.h"
 #include "cpu_topo.h"
 #include "darwin.h"
@@ -49,6 +50,7 @@
 #include "tcp_endpoints.h"
 #include "ipc.h"
 #include "kcdata.h"
+#include "launch_services.h"
 #include "iokit.h"
 #include "sandbox.h"
 #include "shm.h"
@@ -376,6 +378,10 @@ int main(int argc, char** argv) {
   // The disk images' volumes an earlier boot left: gone. Only by the macOS system's own boot
   // (not a --scratch run or a single program beside a running guest, whose volumes they are).
   if (identity::mac() && !scratch && !strcmp(program, "/sbin/launchd")) diskimage::boot();
+  // Likewise only by iOS's own boot: the mark of an lsd ended while it loaded its database.
+  if (identity::ios() && !scratch && !strcmp(program, "/sbin/launchd") &&
+      launch_services::forget_interrupted_load(path::root()) > 0)
+    logf("ikernel: removed the mark of an unfinished LaunchServices database load");
   trap::init_boot_session_uuid();
   {
     const std::string amfi_path = amfi::state_path_for(path::root(), scratch);
@@ -414,6 +420,7 @@ int main(int argc, char** argv) {
   fileport::init();
   systm::init();  // before the first fork: shared PF_SYSTEM socket records
   fsevents::init();
+  calendar::watch();  // after fileport::init, whose descriptors have fixed places
   if (darwin::g_macos_ssv) tcp_endpoints::init();
   memobj::init();
   kcdata::init();

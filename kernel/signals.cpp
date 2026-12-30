@@ -2352,7 +2352,17 @@ void log_faulted_thread(const siginfo_t* si, const mcontext_t& m) {
 }
 }  // namespace
 
-extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+bool is_guest_null_pc_fault(int sig, int si_code, uint64_t pc, uint64_t fault_addr,
+                            const ThreadHost* th, uint64_t sp, uint64_t lr, bool from_guest) {
+  if (!from_guest || !th || th->in_call != nullptr) return false;
+  if (sig != SIGSEGV || si_code <= 0) return false;
+  const uint64_t raw_pc = pc & 0x0000ffffffffffffull;
+  const uint64_t raw_addr = fault_addr & 0x0000ffffffffffffull;
+  if (raw_pc != 0 || raw_addr != 0) return false;
+  return vm::in_guest(sp) || vm::in_guest(lr & 0x0000ffffffffffffull);
+}
+
+extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx, int from_guest) {
   // The interrupted code's errno, which what runs here (on_remote_fault's open and mmap, say)
   // would otherwise change under it.
   struct KeepErrno {
@@ -2478,7 +2488,10 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_guest_word_recover);
     return;
   }
-  if (!vm::in_guest(pc)) {
+  const bool guest_null_pc = is_guest_null_pc_fault(
+      sig, si->si_code, pc, reinterpret_cast<uint64_t>(si->si_addr), current_thread(),
+      uc->uc_mcontext.sp, uc->uc_mcontext.regs[30], from_guest != 0);
+  if (!vm::in_guest(pc) && !guest_null_pc) {
     // A fault in the kernel itself: report and die with the default action.
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
          (unsigned long long)uc->uc_mcontext.regs[30],

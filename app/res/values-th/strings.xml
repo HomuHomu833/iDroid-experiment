@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">ไม่พบเคอร์เนลที่มีฟีเจอร์ PAC ที่จำเป็น</string>
     <string name="device_memory">หน่วยความจำ</string>
     <string name="device_memory_supported">รองรับ %1$s แนะนำ 8 GB</string>
-    <string name="device_memory_experimental">การรองรับ %1$s ยังอยู่ในขั้นทดลอง โปรดเปิดใช้การขยายหน่วยความจำหากมี Android อาจหยุด iOS เมื่อหน่วยความจำเหลือน้อย</string>
     <string name="device_memory_low">%1$s: แนะนำ 8 GB ระบบ iOS อาจช้าหรือ Android อาจหยุดการทำงาน</string>
     <string name="device_storage">พื้นที่เก็บข้อมูลว่าง</string>
     <string name="device_storage_ok">ว่าง %1$s</string>

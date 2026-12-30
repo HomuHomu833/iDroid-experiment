@@ -1089,6 +1089,10 @@ const Entry kEntries[] = {
     {"net.systm.kevt.pcbcount", {0}, [] { return i32(systm_pcbcount(false)); }},
     {"kern.uuid", {0}, [] { return str("2E2AB47B-9C29-3D5B-9F11-2F6E6C2C1A27"); }},
     {"kern.bootsessionuuid", {0}, [] { return str(boot_session_uuid()); }},
+    // APFS's answer on a Mac started from a sealed, read-only System volume beside a Data volume
+    // (measured on one). mds keeps its index under /System/Volumes/Data only where it is set, and
+    // elsewhere writes one its own path check refuses, so it began a new index at every start.
+    {"vfs.generic.apfs.rosp", {0}, [] { return i32(2); }, nullptr, On::kMac},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},
     {"kern.dyld_system_flags", {0}, [] { return i64(0); }},
     {"kern.monotonicclock", {0}, [] { return i32(1); }},

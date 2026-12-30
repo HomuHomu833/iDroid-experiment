@@ -34,7 +34,6 @@
     <string name="device_kernel_bad_pac">Hindi nakakita ng kernel na may kinakailangang feature na PAC.</string>
     <string name="device_memory">Memory</string>
     <string name="device_memory_supported">Sinusuportahan ang %1$s. Inirerekomenda namin ang 8 GB.</string>
-    <string name="device_memory_experimental">Eksperimental ang suporta para sa %1$s. I-enable ang memory expansion kung magagamit. Maaaring ihinto ng Android ang iOS kapag mababa na ang memory.</string>
     <string name="device_memory_low">%1$s: inirerekomenda ang 8 GB. Maaaring bumagal ang iOS, o ihinto ito ng Android.</string>
     <string name="device_storage">Libreng storage</string>
     <string name="device_storage_ok">%1$s ang libre</string>

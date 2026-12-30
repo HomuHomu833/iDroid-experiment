@@ -295,6 +295,19 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   Release modifiers before committing composed text.
   Closing the keyboard restores the previous layout. A manual layout change or loss of
   focus cancels pending text. The regular keyboard remains available without the agent.
+- **Desktop windows (Samsung DeX, Android's desktop on a monitor; `DesktopWindow.java`,
+  `DesktopShape.java`, `DesktopReshape.java`).** A desktop window is any window, not
+  picture-in-picture, on a display not the device's own (DeX or Android's desktop on a
+  monitor), split screen there included; on the device's own screen, split screen and a
+  phone's pop-up windows are not. A free-form window on the device's own screen (a tablet's
+  or a Googlebook's desktop windowing) is not one yet: Android has no public call for a
+  window's mode, and it has not been tried on such a device. Such a window opens in the
+  device's shape (an iPhone portrait; a Mac its panel's, the running Mac's or else the one
+  its next boot takes on that monitor, 16:9 when neither is known) unless the person resized
+  it before: an app may not resize its own window, but it may say where a new one opens, so
+  the first window is opened again shaped, through `DesktopReshape`'s task. Each device keeps
+  its own size (full screen, the size a window opened or arrived at, and the app's own shape
+  are not taken for one). iOS stays upright in it: the panel does not turn with the monitor.
 - **Mac shortcuts.** Tap **⌘** to show editing actions such as Select All, Copy, Undo
   and Save. **Full Screen** sends **⌃⌘F** to enter or leave full screen in supported apps.
   These use the foreground Mac app's keyboard shortcuts and its own clipboard.
@@ -935,7 +948,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/location/` | location daemon: the host's fixes to `locationd` as a simulated location (`scripts/build-location.sh`) |
 | `guest/airdrop/` | AirDrop window adapter: collects what the share sheet shares and hands it to Android's Quick Share through `GuestAirDrop` (`scripts/build-installer.sh`) |
 | `guest/maps/` | Maps widget snapshot adapter: MapKit draws in-process so Home Screen widgets are not a black surface (`scripts/build-installer.sh`) |
-| `guest/panel/` | Core Motion plugin that publishes Android sensor samples to iOS (`idroid-sensors.dylib`), and what SpringBoard draws on a screen that no iPhone has: the status bar and Dynamic Island in line with the camera hole, the Home Screen's layout and icon editing (`idroid-status-bar.dylib`) (`scripts/build-installer.sh`) |
+| `guest/panel/` | Core Motion plugin that publishes Android sensor samples to iOS (`idroid-sensors.dylib`), and what SpringBoard draws on a screen that no iPhone has: the status bar and Dynamic Island in line with the camera hole, the Home Screen's layout, icon editing, and the icon and widget views it keeps while its pages move (`idroid-status-bar.dylib`) (`scripts/build-installer.sh`) |
 | `guest/share/` | IPA share sheet, Install app, and read-only Android folder in Files (`scripts/build-installer.sh`) |
 | `gpu/` | hardware rendering: `gpu-host`, patches to `reims-vgpu` and `metal2vulkan`, Metal bundle compat stubs, device records, tests & perf scripts ([gpu/README.md](../gpu/README.md)) |
 | `app/` | the Android app (`dev.idroid.panel`, plain Java + JNI) |

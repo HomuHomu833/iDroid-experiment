@@ -830,6 +830,19 @@ void unwatch_edge(Knote& k) {
   k.watch_key = 0;
 }
 
+// Whether epoll's `events` say that the knote's file is at its end. An error alone is one for a
+// pipe without a reader, not for a datagram socket: a port found closed is only a pending error
+// there (XNU's filt_soread_common, "temporary udp error"). The socket stays connected, and the
+// next datagram arrives as ever.
+bool at_end(const Knote& k, uint32_t events) {
+  if (events & (k.kev.filter == EVFILT_WRITE ? EPOLLHUP : EPOLLHUP | EPOLLRDHUP)) return true;
+  if (!(events & EPOLLERR)) return false;
+  int type = 0;
+  socklen_t len = sizeof type;
+  return getsockopt(static_cast<int>(k.kev.ident), SOL_SOCKET, SO_TYPE, &type, &len) != 0 ||
+         type == SOCK_STREAM || type == SOCK_SEQPACKET;
+}
+
 // Ordinary registration data is a nonnegative fd. Edge registrations set bit 63.
 constexpr uint64_t kNetworkEvent = 1ull << 62, kVnodeEvent = 1ull << 61;
 
@@ -1070,9 +1083,7 @@ void* epoll_main(void*) {
         int j = fd & 0xffff;
         Knote& k = g_knotes[j];
         if (k.edge_fd < 0 || k.watch_key != evs[i].data.u64) continue;
-        if (k.kev.filter == EVFILT_WRITE ? (events & (EPOLLERR | EPOLLHUP))
-                                         : (events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)))
-          k.kev.flags |= EV_EOF;
+        if (at_end(k, events)) k.kev.flags |= EV_EOF;
         activate_io(j);
         continue;
       }
@@ -1093,20 +1104,22 @@ void* epoll_main(void*) {
           // needs to drain the response and may write to the other half. Never read
           // SO_ERROR here: the pending error belongs to the guest.
           uint32_t previous = k.sock_state;
-          if (events & (EPOLLERR | EPOLLHUP)) k.sock_state = kDisconnected | kReadClosed | kWriteClosed;
-          else {
+          if (at_end(k, events & (EPOLLERR | EPOLLHUP))) {
+            k.sock_state = kDisconnected | kReadClosed | kWriteClosed;
+          } else {
             k.sock_state |= kConnected;
             if (events & EPOLLRDHUP) k.sock_state |= kReadClosed;
           }
           // A newly asserted flag triggers delivery of all requested current levels.
           if (!(k.sock_state & ~previous & k.kev.fflags)) {
-            uint32_t next = epoll_events(k);
+            // epoll repeats a datagram socket's error until the guest takes it: not armed again
+            // until the guest changes the filter.
+            uint32_t next = (events & EPOLLERR) ? 0 : epoll_events(k);
             k.in_epoll = next != 0;
             remaining |= next;
             continue;
           }
-        } else if (is_read(k.kev.filter) ? (events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP))
-                                         : (events & (EPOLLERR | EPOLLHUP))) {
+        } else if (at_end(k, events)) {
           k.kev.flags |= EV_EOF;
         }
         activate_io(j);
@@ -1983,7 +1996,9 @@ int apply(int kq, const Kev& c) {
     k.enabled = false;
     active_list_remove(i);
   }
-  if ((c.flags & EV_ENABLE) || (c.filter == EVFILT_SOCK && (c.flags & (EV_ADD | EV_DISABLE)) == EV_ADD)) {
+  if ((c.flags & EV_ENABLE) ||
+      ((c.filter == EVFILT_SOCK || (c.filter == EVFILT_MACHPORT && k.enabled)) &&
+       (c.flags & (EV_ADD | EV_DISABLE)) == EV_ADD)) {
     if (!k.enabled && c.filter == EVFILT_TIMER && k.interval && k.fired && k.deadline) {
       // Fold in missed periods before this call can collect the pending
       // event. Resume timing even if the next deadline is still ahead.
@@ -1996,6 +2011,11 @@ int apply(int kq, const Kev& c) {
     if (is_io(k.kev.filter) || (k.kev.filter == EVFILT_SOCK && !k.active && sock_can_arm(k)))
       epoll_arm(i);
     if (k.kev.filter == EVFILT_MACHPORT) {
+      struct Pin {
+        Kq& q;
+        explicit Pin(Kq& queue) : q(queue) { ++q.active_refs; }
+        ~Pin() { --q.active_refs; }
+      } pin(g_kqs[kq]);
       uint32_t sz;
       uint64_t cookie = k.hook_cookie;
       uint32_t port = static_cast<uint32_t>(k.kev.ident);
@@ -2107,10 +2127,6 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t* data_bottom, bool st
         activate_io(i);
         return false;
       }
-      if (polled > 0 && (pf.revents & POLLERR)) {
-        // Never read SO_ERROR here: leave the pending error for the guest.
-        out->flags |= EV_EOF;
-      }
       int avail = 0;
       if (oob && polled > 0 && (pf.revents & POLLPRI)) {
         out->fflags = NOTE_OOB;
@@ -2121,7 +2137,7 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t* data_bottom, bool st
         k.active = false;
         break;
       }
-      if (polled > 0 && (pf.revents & (reading ? POLLHUP | POLLRDHUP : POLLHUP))) {
+      if (polled > 0 && at_end(k, static_cast<uint32_t>(pf.revents))) {
         k.kev.flags |= EV_EOF;  // ended since the wakeup
         out->flags |= EV_EOF;
       }
@@ -3171,9 +3187,22 @@ void reset_after_fork() {
 void reset_after_exec() {
   // Host helpers survive exec. Keep their lock, threads and epoll instance.
   // proc_main and EV_DELETE must finish accessing each watch before removal.
-  KevHold hold;
-  reset_queues(true);
-  kick_timers();
+  struct PortHook { uint32_t name; uint64_t cookie; };
+  std::vector<PortHook> hooks;
+  {
+    KevHold hold;
+    for (int i = 0; i < g_knote_end; ++i) {
+      const Knote& k = g_knotes[i];
+      if (k.used && k.kev.filter == EVFILT_MACHPORT)
+        hooks.push_back({static_cast<uint32_t>(k.kev.ident), k.hook_cookie});
+    }
+    reset_queues(true);
+    kick_timers();
+  }
+  // The task and its port names survive exec, so nothing else ends the old image's hooks:
+  // each exec would leave one more on a port the new image watches again. Cleared without
+  // g_lock, as drop() does; until then the watcher finds no knote for their cookies.
+  for (const PortHook& h : hooks) ipc::clear_ready_hook(h.name, h.cookie);
 }
 
 void wake_timers() { kick_timers(); }

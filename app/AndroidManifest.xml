@@ -86,6 +86,15 @@
             android:name=".WatchActivity$Crown"
             android:process=":watch"
             android:exported="false" />
+        <!-- A desktop window opened again in the device's shape (DesktopWindow): no window, a
+             task of its own, gone from the recent apps. -->
+        <activity
+            android:name=".DesktopReshape"
+            android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity="dev.idroid.panel.reshape"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
         <!-- The settings, in a task of their own: opening them from the launcher's shortcut
              (which clears the task it starts in) leaves iOS's task as it is. -->
         <activity

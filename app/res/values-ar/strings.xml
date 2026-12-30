@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">لم يُعثر على نواة تتضمن ميزات PAC المطلوبة.</string>
     <string name="device_memory">الذاكرة</string>
     <string name="device_memory_supported">%1$s مدعومة. نوصي بـ 8 غيغابايت.</string>
-    <string name="device_memory_experimental">دعم %1$s تجريبي. فعّل توسيع الذاكرة إن كان متاحًا. قد يوقف Android نظام iOS عند انخفاض الذاكرة.</string>
     <string name="device_memory_low">%1$s: يُنصح بـ 8 غيغابايت. قد يكون iOS بطيئًا، أو قد يوقفه Android.</string>
     <string name="device_storage">مساحة التخزين الحرة</string>
     <string name="device_storage_ok">%1$s متاحة</string>

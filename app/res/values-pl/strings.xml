@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">Nie znaleziono jądra z wymaganymi funkcjami PAC.</string>
     <string name="device_memory">Pamięć</string>
     <string name="device_memory_supported">%1$s jest obsługiwane. Zalecamy 8 GB.</string>
-    <string name="device_memory_experimental">Obsługa %1$s jest eksperymentalna. Włącz rozszerzenie pamięci, jeśli jest dostępne. Android może zatrzymać iOS przy niskiej ilości pamięci.</string>
     <string name="device_memory_low">%1$s: zalecamy 8 GB. iOS może działać wolno lub Android może go zatrzymać.</string>
     <string name="device_storage">Wolne miejsce</string>
     <string name="device_storage_ok">%1$s wolnego</string>

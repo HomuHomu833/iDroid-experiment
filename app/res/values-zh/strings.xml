@@ -34,7 +34,7 @@
     <string name="device_kernel_bad_pac">未找到具有所需 PAC 功能的内核。</string>
     <string name="device_memory">内存</string>
     <string name="device_memory_supported">支持 %1$s，推荐 8 GB。</string>
-    <string name="device_memory_experimental">%1$s 仅提供实验性支持。若有内存扩展功能，建议开启。内存不足时，Android 可能会结束 iOS。</string>
+    <string name="device_memory_bad">%1$s：至少需要 6 GB，内存不足无法运行 iOS。</string>
     <string name="device_memory_low">%1$s：建议 8 GB。iOS 可能较慢，或被 Android 结束。</string>
     <string name="device_storage">可用存储</string>
     <string name="device_storage_ok">可用 %1$s</string>

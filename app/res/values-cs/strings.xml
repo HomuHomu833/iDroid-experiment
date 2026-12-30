@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">Jádro s požadovanými funkcemi PAC nebylo nalezeno.</string>
     <string name="device_memory">Paměť</string>
     <string name="device_memory_supported">%1$s je podporováno. Doporučujeme 8 GB.</string>
-    <string name="device_memory_experimental">Podpora pro %1$s je experimentální. Pokud je k dispozici rozšíření paměti, zapněte jej. Při nedostatku paměti může Android iOS zastavit.</string>
     <string name="device_memory_low">%1$s: doporučuje se 8 GB. iOS může být pomalý nebo jej Android může zastavit.</string>
     <string name="device_storage">Volné úložiště</string>
     <string name="device_storage_ok">%1$s volného</string>

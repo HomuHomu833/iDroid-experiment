@@ -173,8 +173,9 @@ func TestDNSJob(t *testing.T) {
 // v38 disabled imagent (#1627).
 // v39 still disabled mediaanalysisd (#3703).
 // v40 kept com.apple.icloud.fmflocatord. v41 still disabled fitcore (Fitness stayed black).
+// v43 disabled callservicesd, including its CallKit services (#2609).
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", "p1-2-v41\n", "p1-2-v41-noapp\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", "p1-2-v41\n", "p1-2-v41-noapp\n", "p1-2-v43\n", "p1-2-v43-noapp\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -183,6 +184,46 @@ func TestJobRepruneOldRoot(t *testing.T) {
 	}
 	t.Run("fresh", func(t *testing.T) { repruneRoot(t, "", true, false) })
 	t.Run("broken-staged-app", func(t *testing.T) { repruneRoot(t, "p1-2-v14\n", false, true) })
+}
+
+func TestCallServicesPolicy(t *testing.T) {
+	const label = "com.apple.telephonyutilities.callservicesd"
+	const controller = "com.apple.callkit.callcontrollerhost"
+	const source = "com.apple.callkit.callsourcehost"
+	for _, tc := range []struct {
+		name              string
+		watch, tv, vision bool
+	}{
+		{name: "iOS"},
+		{name: "watchOS", watch: true},
+		{name: "tvOS", tv: true},
+		{name: "visionOS", vision: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := map[string]any{controller: true, source: true, "com.apple.conversation.dialing": true}
+			jobs := map[string]any{
+				label:  map[string]any{"Label": label, "MachServices": services, "RunAtLoad": true, "KeepAlive": true},
+				"cell": map[string]any{"Label": "com.apple.CommCenter"},
+			}
+			pruneSystemJobs(map[string]any{"LaunchDaemons": jobs}, tc.watch, true, tc.tv, tc.vision)
+			db := t.TempDir()
+			if err := disableSystemDaemons(db, tc.watch, tc.tv, tc.vision, nil); err != nil {
+				t.Fatal(err)
+			}
+			flags := readDict(t, filepath.Join(db, "disabled.plist"))
+			if jobs["cell"] != nil || flags["com.apple.CommCenter"] != true {
+				t.Fatal("cellular service enabled")
+			}
+			if tc.name == "iOS" {
+				want := map[string]any{"Label": label, "MachServices": map[string]any{controller: true, source: true}}
+				if !reflect.DeepEqual(jobs[label], want) || flags[label] != nil {
+					t.Fatalf("CallKit should be available on demand: job=%v flag=%v", jobs[label], flags[label])
+				}
+			} else if jobs[label] != nil || flags[label] != true {
+				t.Fatal("unexpected change to non-iOS call services")
+			}
+		})
+	}
 }
 
 // pruneLaunchdCache alone, as a failure after it would leave the cache: iDroid's jobs are in it.
@@ -262,8 +303,19 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 			t.Fatal(err)
 		}
 	}
+	if stamp != "" && !strings.HasSuffix(stamp, "-noapp\n") {
+		// An unsuffixed stamp represents a root with the App cryptex installed.
+		sentinel := filepath.Join(root, appCryptexSentinel)
+		if err := os.MkdirAll(filepath.Dir(sentinel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sentinel, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const chronodKey = "/System/Library/LaunchDaemons/com.apple.chronod.plist"
 	onDemand := []string{
+		"com.apple.telephonyutilities.callservicesd",
 		"com.apple.corespeechd",
 		"com.apple.sirittsd",
 		"com.apple.photoanalysisd", "com.apple.mediaanalysisd",
@@ -311,9 +363,15 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.osanalytics.osanalyticshelper": true,
 		"com.example.kept":                        true,
 	}
+	serviceName := func(label string) string {
+		if label == "com.apple.telephonyutilities.callservicesd" {
+			return "com.apple.callkit.callcontrollerhost"
+		}
+		return label + ".example"
+	}
 	for _, label := range onDemand {
 		original[jobKey(label)] = map[string]any{
-			"Label": label, "MachServices": map[string]any{label + ".example": true},
+			"Label": label, "MachServices": map[string]any{serviceName(label): true},
 			"RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{}}
 		overrides[label] = true
 	}
@@ -419,7 +477,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		t.Errorf("osanalyticshelper job = %#v, want original events and Mach services", got)
 	}
 	for _, label := range onDemand {
-		want := map[string]any{"Label": label, "MachServices": map[string]any{label + ".example": true}}
+		want := map[string]any{"Label": label, "MachServices": map[string]any{serviceName(label): true}}
 		if got := jobs[jobKey(label)]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s job = %#v, want its Mach services only on demand", label, got)
 		}

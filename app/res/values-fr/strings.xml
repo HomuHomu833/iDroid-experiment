@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">Aucun noyau avec les fonctionnalités PAC requises n’a été trouvé.</string>
     <string name="device_memory">Mémoire</string>
     <string name="device_memory_supported">%1$s est pris en charge. Nous recommandons 8 Go.</string>
-    <string name="device_memory_experimental">La prise en charge de %1$s est expérimentale. Active l’extension de mémoire si elle est disponible. Android peut arrêter iOS quand la mémoire est basse.</string>
     <string name="device_memory_low">%1$s : 8 Go sont recommandés. iOS peut être lent, ou Android peut l’arrêter.</string>
     <string name="device_storage">Stockage libre</string>
     <string name="device_storage_ok">%1$s libres</string>

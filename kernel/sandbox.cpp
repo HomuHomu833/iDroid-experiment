@@ -51,6 +51,7 @@ bool denied(const seatbelt::Request& request) {
 ExtensionTable g_grants;
 bool g_bypass_entitlement = false;
 bool g_container_manager_entitlement = false;
+RootlessInstall g_rootless_install;  // this process's; a spawned one starts with its parent's
 char g_exe_path[path::kMax] = {};
 
 bool fill_random_key(uint8_t out[kKeyLen]) {
@@ -104,9 +105,12 @@ bool current_self_container(char* out, size_t cap) {
   return proc::self_container(out, cap);
 }
 
+// Whether System Integrity Protection's paths are closed to this process.
+bool sip_guards_self() { return d::g_macos_ssv && !g_rootless_install.may_write; }
+
 bool evaluate_guest_path_denied(const char* guest_path, bool need_write, const char* operation = nullptr,
                                 bool test_existence = false) {
-  if (should_deny_macos_sip_write(d::g_macos_ssv, guest_path, need_write)) return true;
+  if (should_deny_macos_sip_write(sip_guards_self(), guest_path, need_write)) return true;
   if (operation && denied({operation, seatbelt::Subject::Path, guest_path})) return true;
   if (!g_shared || !g_shared->ready) return false;
   const uint32_t euid = proc::cred().euid;
@@ -215,6 +219,14 @@ void on_exec(const char* canonical_exe_path, int argc, char* const* argv) {
   }
   g_bypass_entitlement = false;
   g_container_manager_entitlement = false;
+  if (d::g_macos_ssv) {
+    char yes[8];
+    const bool sealed = d::is_macos_sealed_guest_path(canonical_exe_path);
+    g_rootless_install = g_rootless_install.after_exec(
+        sealed,
+        sealed && trap::entitlement(canonical_exe_path, "com.apple.rootless.install", yes, sizeof yes),
+        sealed && trap::entitlement(canonical_exe_path, "com.apple.rootless.install.heritable", yes, sizeof yes));
+  }
   g_exe_path[0] = '\0';
   if (!canonical_exe_path || !canonical_exe_path[0]) {
     proc::set_sandbox_bypass(false);
@@ -256,7 +268,7 @@ bool profile_vault_denied(const char* host_path, int fd) {
 bool host_path_denied(const char* host_path, bool need_write, const char* operation) {
   const char* guest = guest_path_from_host(host_path);
   if (!guest && host_path && !strncmp(host_path, "/dev/", 5)) guest = host_path;
-  if (guest && should_deny_macos_sip_write(d::g_macos_ssv, guest, need_write)) return true;
+  if (guest && should_deny_macos_sip_write(sip_guards_self(), guest, need_write)) return true;
   if (!g_shared || !g_shared->ready) return false;
   if (!guest) return g_active.load();
   if (!operation) operation = need_write ? "file-write-data" : "file-read-data";
@@ -265,7 +277,7 @@ bool host_path_denied(const char* host_path, bool need_write, const char* operat
 
 bool guest_path_denied(const char* guest_path, bool need_write) {
   if (!guest_path || guest_path[0] != '/') return false;
-  if (should_deny_macos_sip_write(d::g_macos_ssv, guest_path, need_write)) return true;
+  if (should_deny_macos_sip_write(sip_guards_self(), guest_path, need_write)) return true;
   if (!g_shared || !g_shared->ready) return false;
   return evaluate_guest_path_denied(guest_path, need_write, need_write ? "file-write-data" : "file-read-data");
 }
@@ -285,10 +297,11 @@ CheckResult check_path_for_pid(int32_t target_pid, const char* guest_path, bool 
   if (!guest_path || guest_path[0] != '/') return CheckResult::kAllow;
   // Sealed System paths are enforced as EROFS by is_read_only_host_path()/is_read_only_fd();
   // SIP-protected Data paths are enforced as EPERM by evaluate_guest_path_denied()/fd_denied().
+  const bool self = target_pid == 0 || target_pid == proc::self_pid();
   const bool macos_write_denied =
-      should_deny_macos_sip_write(d::g_macos_ssv, guest_path, need_write) ||
+      should_deny_macos_sip_write(self ? sip_guards_self() : d::g_macos_ssv, guest_path, need_write) ||
       (d::g_macos_ssv && need_write && d::is_macos_sealed_guest_path(guest_path));
-  if (target_pid == 0 || target_pid == proc::self_pid()) {
+  if (self) {
     if (macos_write_denied) return CheckResult::kDeny;
     if (!g_shared || !g_shared->ready) return CheckResult::kAllow;
     return evaluate_guest_path_denied(guest_path, need_write, nullptr, test_existence)

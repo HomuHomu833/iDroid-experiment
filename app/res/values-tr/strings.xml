@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">Gerekli PAC özelliklerine sahip bir çekirdek bulunamadı.</string>
     <string name="device_memory">Bellek</string>
     <string name="device_memory_supported">%1$s destekleniyor. 8 GB önerilir.</string>
-    <string name="device_memory_experimental">%1$s için destek deneysel. Varsa bellek genişletmeyi etkinleştirin. Bellek azaldığında Android iOS\'u durdurabilir.</string>
     <string name="device_memory_low">%1$s: 8 GB önerilir. iOS yavaş olabilir veya Android onu durdurabilir.</string>
     <string name="device_storage">Boş depolama</string>
     <string name="device_storage_ok">%1$s boş</string>

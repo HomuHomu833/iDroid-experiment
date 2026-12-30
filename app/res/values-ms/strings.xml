@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">Kernel dengan ciri PAC yang diperlukan tidak ditemui.</string>
     <string name="device_memory">Memori</string>
     <string name="device_memory_supported">%1$s disokong. Kami mengesyorkan 8 GB.</string>
-    <string name="device_memory_experimental">Sokongan untuk %1$s adalah eksperimental. Aktifkan pengembangan memori jika tersedia. Android mungkin menghentikan iOS apabila memori berkurangan.</string>
     <string name="device_memory_low">%1$s: 8 GB disyorkan. iOS mungkin menjadi perlahan, atau Android mungkin menghentikannya.</string>
     <string name="device_storage">Storan kosong</string>
     <string name="device_storage_ok">%1$s kosong</string>

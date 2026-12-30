@@ -72,11 +72,12 @@ constexpr size_t kSysCacheSlots = 1024;
 struct alignas(64) SysCacheSlot {
   std::atomic_flag busy{};
   bool valid{false};
-  uint8_t kind{0};  // 1 = dir, 2 = symlink
+  uint8_t kind{0};  // 1 = dir, 2 = symlink, 3 = nothing there (a Mac's sealed volume only)
   uint16_t klen{0};
   uint16_t tlen{0};
   uint32_t gen{0};
   uint64_t hash{0};
+  uint64_t dir_ino{0};
   char key[256];
   char target[256];
 };
@@ -117,21 +118,28 @@ bool is_cacheable_system_prefix(const char* guest, size_t len) {
 }
 
 bool is_cacheable_system_path(const char* guest, size_t len) {
+  // Of what is mounted under /System/Volumes only the cryptexes are sealed too, with the two
+  // folders that lead to them. dyld looks there for each library of the shared cache.
+  if (darwin::g_macos_ssv && len < 256 && has_prefix(guest, len, "/System/Volumes", 15) &&
+      (len == 15 || has_prefix(guest, len, "/System/Volumes/Preboot/Cryptexes", 33) ||
+       (len == 23 && !memcmp(guest, "/System/Volumes/Preboot", 23))))
+    return darwin::is_macos_sealed_guest_path(guest);
   if (!is_cacheable_system_prefix(guest, len)) return false;
   return !darwin::g_macos_ssv || darwin::is_macos_sealed_guest_path(guest);
 }
 
 bool sys_cache_lookup(const char* key, size_t klen, uint64_t h, uint32_t gen, uint8_t* kind_out,
-                      char* target_out, size_t* tlen_out) {
+                      char* target_out, size_t* tlen_out, uint64_t* dir_ino = nullptr) {
   SysCacheSlot& slot = g_sys_cache[h & (kSysCacheSlots - 1)];
   if (slot.busy.test_and_set(std::memory_order_acquire)) return false;
   bool hit = false;
   if (slot.valid && slot.gen == gen && slot.hash == h && slot.klen == klen &&
       memcmp(slot.key, key, klen) == 0) {
-    if (slot.kind == 1) {
-      *kind_out = 1;
+    if (slot.kind == 1 || slot.kind == 3) {
+      *kind_out = slot.kind;
+      if (dir_ino && slot.kind == 1) *dir_ino = slot.dir_ino;
       hit = true;
-    } else if (slot.kind == 2 && slot.tlen < 256) {
+    } else if (slot.kind == 2 && target_out && slot.tlen < 256) {
       *kind_out = 2;
       if (tlen_out) *tlen_out = slot.tlen;
       memcpy(target_out, slot.target, slot.tlen + 1);
@@ -143,7 +151,7 @@ bool sys_cache_lookup(const char* key, size_t klen, uint64_t h, uint32_t gen, ui
 }
 
 void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint32_t gen, uint8_t kind,
-                      const char* target, size_t tlen) {
+                      const char* target, size_t tlen, uint64_t dir_ino = 0) {
   if (klen >= 256 || (kind == 2 && tlen >= 256)) return;
   SysCacheSlot& slot = g_sys_cache[h & (kSysCacheSlots - 1)];
   if (slot.busy.test_and_set(std::memory_order_acquire)) return;
@@ -152,6 +160,7 @@ void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint32_t gen, ui
   slot.hash = h;
   slot.klen = static_cast<uint16_t>(klen);
   slot.kind = kind;
+  slot.dir_ino = dir_ino;
   memcpy(slot.key, key, klen + 1);
   if (kind == 2) {
     slot.tlen = static_cast<uint16_t>(tlen);
@@ -303,6 +312,16 @@ const char* spelled() { return t_spelled; }
 size_t fold_cache_size() { return sizeof(FoldSlot) * kFoldSlots; }
 
 void init_fold_cache(void* zeroed) { g_fold_slots = static_cast<FoldSlot*>(zeroed); }
+
+uint64_t cached_sealed_directory_inode(const char* guest) {
+  if (!darwin::g_macos_ssv) return 0;
+  const size_t len = strlen(guest);
+  if (!is_cacheable_system_path(guest, len)) return 0;
+  uint8_t kind;
+  uint64_t ino = 0;
+  sys_cache_lookup(guest, len, fnv1a(guest, len), current_sys_cache_gen(), &kind, nullptr, nullptr, &ino);
+  return ino;
+}
 
 void set_root(const char* r_in) {
   // Absolute: host paths read back from /proc/self/fd are matched against it.
@@ -551,11 +570,41 @@ static bool own_moltenvk(std::string_view guest) {
           guest.ends_with("/MoltenVK.framework/Versions/A/MoltenVK"));
 }
 
+const char* firmlink_root(const char* guest) {
+  // The same names as macFirmlinkRoots in tools/fwprep/macos.go. Whole components only.
+  for (const char* root : {
+           "/Users",
+           "/private",
+           "/Applications",
+           "/Library",
+           "/opt",
+           "/AppleInternal",
+           "/cores",
+           "/pkg",
+           "/System/Library/Caches",
+           "/System/Library/Assets",
+           "/System/Library/PreinstalledAssets",
+           "/System/Library/AssetsV2",
+           "/System/Library/PreinstalledAssetsV2",
+           "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library",
+           "/System/Library/Speech",
+           "/usr/local",
+           "/usr/libexec/cups",
+           "/usr/share/snmp",
+       }) {
+    if (guest[0] != '/' || guest[1] != root[1]) continue;
+    const size_t len = strlen(root);
+    if (!strncmp(guest, root, len) && (!guest[len] || guest[len] == '/')) return root;
+  }
+  return nullptr;
+}
+
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
                         const char* base, bool no_link_anywhere,
-                        struct stat* st_out, bool* have_st) {
+                        struct stat* st_out, bool* have_st, bool* missing) {
   if (have_st) *have_st = false;
   t_spelled[0] = 0;
+  if (missing) *missing = false;
   if (!guest) return darwin::EFAULT_;
   // pending: the rest of the path still to walk; out: the resolved guest prefix.
   char pending[kMax], out[kMax], link[kMax], tmp[kMax];
@@ -620,13 +669,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       struct stat st;
       if (folds() && to_host(out, tmp) && lstat(tmp, &st) && errno == ENOENT && as_there(out, &olen, tmp))
         snprintf(t_spelled, sizeof t_spelled, "%.*s", static_cast<int>(n), pending + end - n);
-      break;
     }
+    bool firmlink = is_data_firmlink(out);
+    if (last && !follow_last && !firmlink) break;
     // A lookup that may pass through no link is left to the walk below, which answers it.
     bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
     uint64_t ch = 0;
     uint32_t cgen = 0;
     ssize_t ln = 0;
+    bool gone = false;
     if (cacheable) {
       ch = fnv1a(out, olen);
       // Sample generation before any lookup or lstat so a concurrent mutation that bumps
@@ -636,27 +687,36 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       size_t clen = 0;
       if (sys_cache_lookup(out, olen, ch, cgen, &ckind, link, &clen)) {
         if (ckind == 1 && (!last || !st_out)) continue;
+        gone = ckind == 3;
         if (ckind == 2) {
           ln = static_cast<ssize_t>(clen);
+          link[ln] = 0;
           goto follow_link;
         }
       }
     }
     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
     struct stat st;
-    int missing;
-    missing = lstat(tmp, &st) ? errno : 0;
-    if (missing == ENOENT && as_there(out, &olen, tmp)) {
+    int err;  // set below: follow_link is jumped to past it
+    err = gone ? ENOENT : lstat(tmp, &st) ? errno : 0;
+    if (err == ENOENT && !gone && as_there(out, &olen, tmp)) {
       cacheable = false;  // kept by the spelling that is there
-      missing = lstat(tmp, &st) ? errno : 0;
+      firmlink = is_data_firmlink(out);
+      err = lstat(tmp, &st) ? errno : 0;
     }
-    errno = missing;
-    if (missing) {
+    if (err) {
+      // Nothing can appear on a Mac's sealed volume, so what is missing there stays so: dyld
+      // asks for every library of the shared cache by name, at each launch.
+      if (!gone && err == ENOENT) {
+        gone = true;
+        if (cacheable && darwin::g_macos_ssv) sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
+      }
+      if (last && missing) *missing = gone;
       // Once an intermediate component does not exist (ENOENT), none of its
       // descendants can be symlinks. Append the remaining normalized components
       // without issuing redundant lstat() calls unless "." or ".." appears,
       // which keeps existing traversal semantics intact.
-      if (!last && errno == ENOENT) {
+      if (!last && gone) {
         size_t rp = pos;
         bool has_dot = false;
         while (pending[rp]) {
@@ -681,13 +741,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
             if (!append(out, &olen, pending + pos, re - pos)) return darwin::ENAMETOOLONG_;
             pos = re;
           }
+          if (missing) *missing = true;
           break;
         }
       }
       continue;
     }
     if (!S_ISLNK(st.st_mode)) {
-      if (cacheable && S_ISDIR(st.st_mode)) sys_cache_insert(out, olen, ch, cgen, 1, nullptr, 0);
+      if (cacheable && S_ISDIR(st.st_mode))
+        sys_cache_insert(out, olen, ch, cgen, 1, nullptr, 0, st.st_ino);
       if (last && follow_last && st_out && have_st) {
         *st_out = st;
         *have_st = true;
@@ -704,15 +766,16 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       if (!append(out, &olen, name, strlen(name))) return darwin::ENAMETOOLONG_;
       continue;
     }
-    if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
+    if ((prefixed || no_link_anywhere) && !firmlink) return darwin::ELOOP_;
     ln = readlink(tmp, link, sizeof link - 1);
     if (ln <= 0) continue;
     link[ln] = 0;
     if (cacheable) sys_cache_insert(out, olen, ch, cgen, 2, link, static_cast<size_t>(ln));
-    goto do_rewrite;
   follow_link:
-    if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
-  do_rewrite:
+    if (!firmlink || strcmp(link, out + sizeof kMacData - 1) != 0) {
+      if (last && !follow_last) break;
+      if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
+    }
     // New pending = link target + rest of the old pending.
     size_t rest = strlen(pending + pos);
     if (static_cast<size_t>(ln) + rest + 1 >= kMax) return darwin::ENAMETOOLONG_;
@@ -726,6 +789,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   // Device nodes are the host's (null, zero, random, urandom, tty, ...).
   if (strncmp(out, "/dev/", 5) == 0 && olen < kMax) {
     if (have_st) *have_st = false;
+    if (missing) *missing = false;
     // Darwin names a PTY slave /dev/ttysNNN; the host's is /dev/pts/N.
     // (The master, /dev/ptmx, and a slave named /dev/pts/N already pass
     // through unchanged.) The guest name stays /dev/ttysNNN.
@@ -799,7 +863,8 @@ int chdir(const char* guest, bool thread) {
   char host[kMax], resolved[kMax];
   struct stat st;
   bool have_st;
-  if (int e = resolve_impl(guest, true, host, resolved, nullptr, false, &st, &have_st)) return e;
+  if (int e = resolve_impl(guest, true, host, resolved, nullptr, false, &st, &have_st, nullptr))
+    return e;
   if (!have_st && stat(host, &st) != 0) return darwin::err(errno);
   return set_cwd(resolved, st, thread);
 }
@@ -813,14 +878,14 @@ static void at_file(char* host) {
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out,
             const char* base, bool no_link_anywhere) {
   int e = resolve_impl(guest, follow_last, host_out, guest_out, base, no_link_anywhere,
-                       nullptr, nullptr);
+                       nullptr, nullptr, nullptr);
   if (!e && !follow_last) at_file(host_out);
   return e;
 }
 
 int resolve_stat(const char* guest, bool follow_last, char* host_out, struct stat* st_out,
-                 bool* have_st, const char* base, char* guest_out) {
-  int e = resolve_impl(guest, follow_last, host_out, guest_out, base, false, st_out, have_st);
+                 bool* have_st, const char* base, char* guest_out, bool* missing) {
+  int e = resolve_impl(guest, follow_last, host_out, guest_out, base, false, st_out, have_st, missing);
   if (!e && !follow_last) at_file(host_out);
   return e;
 }

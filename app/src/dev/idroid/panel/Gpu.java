@@ -811,7 +811,7 @@ final class Gpu {
     private static boolean listens(Process p, File log, long from, String socket)
             throws InterruptedException {
         String ready = "gpu-host: listening on " + socket + "\n";
-        return BootWait.await(p, 15, () -> says(log, from, ready));
+        return BootWait.await(p, 15, BootWait.logMarker(log, from, ready));
     }
 
     /**
@@ -1031,7 +1031,9 @@ final class Gpu {
      * connected presentation display, uses that external display's active mode rate
      * (capped at 60 Hz under battery saver); otherwise uses DEFAULT_DISPLAY's highest
      * mode at its current resolution at or under the peak the system allows (`saver`:
-     * capped at 60 Hz). 0 with no display.
+     * capped at 60 Hz). Rates above 120 Hz are taken only once the active mode is
+     * already above 120 Hz, so per-app 120 Hz caps do not push the guest to 144/165 Hz
+     * while idle 60 Hz modes still allow 120 Hz. 0 with no display.
      */
     static float allowedRate(Context c, boolean saver) {
         return allowedRate(c, Device.current(c), saver);
@@ -1064,6 +1066,10 @@ final class Gpu {
                     && (peak == 0 || m.getRefreshRate() <= peak + 1))
                 allowed = Math.max(allowed, m.getRefreshRate());
         if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
+        // Vendor per-app policies can advertise 144/165 Hz modes and peak_refresh_rate
+        // while keeping this app capped at 120 Hz; match the active mode unless it is
+        // already above 120 Hz, without letting an idle 60 Hz mode clamp 120 Hz panels.
+        if (allowed > 121f) allowed = Math.min(allowed, Math.max(120f, active));
         return allowed;
     }
 

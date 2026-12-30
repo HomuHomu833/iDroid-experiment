@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">Nenhum kernel com os recursos PAC necessários foi encontrado.</string>
     <string name="device_memory">Memória</string>
     <string name="device_memory_supported">%1$s é suportado. Recomendamos 8 GB.</string>
-    <string name="device_memory_experimental">O suporte a %1$s é experimental. Ative a expansão de memória se disponível. O Android pode fechar o iOS quando a memória ficar baixa.</string>
     <string name="device_memory_low">%1$s: 8 GB é o recomendado. O iOS pode ficar lento, ou o Android pode fechá-lo.</string>
     <string name="device_storage">Armazenamento livre</string>
     <string name="device_storage_ok">%1$s livres</string>
