@@ -94,12 +94,22 @@ index 7a8c60604d2905b3e82152856faa48e34e6731b8..909b10118c55da6178be6e8d2ac6d8e1
  
  /// The color attachments the fragment stage `fragment` writes through output variables of
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index de14f610dd6034ba5bc69a31c217d76d48e2fb51..47969504a46944d84fea255628206939d5cdd00d 100644
+index de14f610dd6034ba5bc69a31c217d76d48e2fb51..78d79e804c10712007cd861908ddd2780c0c681a 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -3210,6 +3210,57 @@ target triple = "air64_v28-apple-macosx26.0.0"
- define <{ <4 x float>, <4 x float>, float }> @three() {
-   ret <{ <4 x float>, <4 x float>, float }> zeroinitializer
+@@ -3239,6 +3239,9 @@ define <{ <4 x float>, <4 x float>, float }> @fetch(<4 x float> %dst) {
+     for (limit, tile) in [(1, false), (1, true), (3, false)] {
+         let mut desc = crate::pipeline::testing::description("lavapipe").unwrap();
+         desc.limits.max_fragment_dual_src_attachments = limit;
++        // With the feedback loop the bare variant reads the attachment too (below).
++        desc.features
++            .remove(&crate::device::VkFeature::AttachmentFeedbackLoopLayout);
+         if tile {
+             use crate::device::{VkExtension, VkFeature};
+             desc.features
+@@ -3311,3 +3314,54 @@ define <{ <4 x float>, <4 x float>, float }> @fetch(<4 x float> %dst) {
+         }
+     }
  }
 +
 +/// The same on a device that has the attachment feedback loop and no input attachments (RADV):
@@ -152,16 +162,3 @@ index de14f610dd6034ba5bc69a31c217d76d48e2fb51..47969504a46944d84fea255628206939
 +        check_words_valid(&words, &f.requirements, p).unwrap();
 +    }
 +}
- define <{ <4 x float>, <4 x float>, float }> @fetch(<4 x float> %dst) {
-   %out = insertvalue <{ <4 x float>, <4 x float>, float }> zeroinitializer, <4 x float> %dst, 0
-   ret <{ <4 x float>, <4 x float>, float }> %out
-@@ -3239,6 +3290,9 @@ define <{ <4 x float>, <4 x float>, float }> @fetch(<4 x float> %dst) {
-     for (limit, tile) in [(1, false), (1, true), (3, false)] {
-         let mut desc = crate::pipeline::testing::description("lavapipe").unwrap();
-         desc.limits.max_fragment_dual_src_attachments = limit;
-+        // With the feedback loop the bare variant reads the attachment too (below).
-+        desc.features
-+            .remove(&crate::device::VkFeature::AttachmentFeedbackLoopLayout);
-         if tile {
-             use crate::device::{VkExtension, VkFeature};
-             desc.features
