@@ -84,3 +84,19 @@ jobs:
             ~/.cargo/git
             build/gpu-patches/target-${{ matrix.repo }}
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # The one rule here that no device of the maintainers' shows (RADV's one dual-source attachment):
+  # its tests run on the translator alone, with the assembler and validator Ubuntu 26.04 has.
+  xr-blend:
+    name: XR blends past the dual-source limit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: IDROID_GPU_SRC="$PWD/build/gpu-patches" scripts/gpu-sources.sh metal2vulkan
+      - run: sudo apt-get update && sudo apt-get install -y llvm spirv-tools
+      - working-directory: build/gpu-patches/metal2vulkan
+        run: |
+          rustup toolchain install
+          cargo test -p metal2vulkan --lib -- xr_blend | tee /tmp/tests.txt
+          grep -q '^test result: ok. [2-9]' /tmp/tests.txt

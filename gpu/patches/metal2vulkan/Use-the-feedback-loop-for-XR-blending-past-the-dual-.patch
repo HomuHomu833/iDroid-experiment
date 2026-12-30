@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Homura <egzozu.be.bas@gmail.com>
+Date: Thu, 31 Dec 2026 01:15:41 +0300
+Subject: [PATCH] Use the feedback loop for XR blending past the dual-source
+ limit
+
+A device with the attachment feedback loop has no input attachments, so a synthesized second source past maxFragmentDualSrcAttachments was still refused there. RADV allows one: WebKit's GPU process aborted on buffer_image_blit_frag_lph, which writes two outputs, and its page loaded again for ever.
+
+Read the destination through the loop then, as the blends Vulkan cannot express already do.
+
+SEMANTICS_VERSION 2729 -> 2730.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Homura <egzozu.be.bas@gmail.com>
+---
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ .../lower/stage_io/extended_unorm_color.rs    | 20 ++++---
+ .../metal2vulkan/src/pipeline/color_writes.rs |  6 ++-
+ .../tests/engine_extended_range/targets.rs    | 54 +++++++++++++++++++
+ 4 files changed, 72 insertions(+), 10 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 4ff0a2423aec66403fd9785687c9e6e036486387..d466c2389956ecc2382558ebcdcd2eabc04b1495 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -58,7 +58,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2729;
++pub const SEMANTICS_VERSION: u32 = 2730;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index 7a7e6bc4bf2352bc167dd0d0b9815f40736acd22..258a97493537b009c8aab27f27c00dc2e0b89680 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -171,8 +171,9 @@ pub(super) fn plan(
+     }))
+ }
+ 
+-/// Replace a synthesized second output only when the pass provides an in-place read.
+-/// As for explicit fetches, unordered subpass reads are reported by fragment::note_reads.
++/// Replace a synthesized second output only when the pass provides an in-place read, or the
++/// profile the attachment feedback loop, which reads any colour ([`blend_read`]). As for
++/// explicit fetches, unordered reads are reported by fragment::note_reads.
+ pub(super) fn replace_second(
+     cx: &mut SelectCx<'_>,
+     color: u32,
+@@ -185,15 +186,18 @@ pub(super) fn replace_second(
+     let Some(b) = e.blend else { return Ok(false) };
+     let enabled = &cx.profile.fields().enabled.features;
+     let tile = cx.inputs.tile_image_attachments;
+-    if !over_limit
+-        || cx.inputs.arrayed_fetches.contains(&color)
+-        || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
+-        || (tile && !enabled.contains(&VkFeature::ShaderTileImageColorReadAccess))
+-    {
++    let in_place = !cx.inputs.arrayed_fetches.contains(&color)
++        && cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
++        && (!tile || enabled.contains(&VkFeature::ShaderTileImageColorReadAccess));
++    let looped = enabled.contains(&VkFeature::AttachmentFeedbackLoopLayout);
++    if !over_limit || !(in_place || looped) {
+         cx.precision.extend(notes(e.pixel_format, &b));
+         return Ok(false);
+     }
+-    if !tile && enabled.contains(&VkFeature::RasterizationOrderColorAttachmentAccess) {
++    if in_place
++        && !tile
++        && enabled.contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
++    {
+         cx.families.fragment.ordered_colors.insert(color);
+     }
+     fragment::plan_fetch(cx, color, form, None)?;
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index 7a8c60604d2905b3e82152856faa48e34e6731b8..909b10118c55da6178be6e8d2ac6d8e17ad27a47 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -917,9 +917,13 @@ pub(crate) fn xr_blend_over_limit(
+     p: &DeviceProfile,
+ ) -> bool {
+     let limit = p.fields().limits.max_fragment_dual_src_attachments;
++    let features = &p.fields().enabled.features;
++    let looped = features.contains(&VkFeature::AttachmentFeedbackLoopLayout)
++        && (f.push.fields.iter())
++            .any(|f| matches!(f.field, PushField::FetchedColor { color: c, .. } if c == color));
+     (color >= limit || written > limit as usize)
+         && f.io.held(color).unorm().is_some()
+-        && f.in_place_colors.contains(&color)
++        && (f.in_place_colors.contains(&color) || looped)
+ }
+ 
+ /// The color attachments the fragment stage `fragment` writes through output variables of
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index de14f610dd6034ba5bc69a31c217d76d48e2fb51..47969504a46944d84fea255628206939d5cdd00d 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -3210,6 +3210,57 @@ target triple = "air64_v28-apple-macosx26.0.0"
+ define <{ <4 x float>, <4 x float>, float }> @three() {
+   ret <{ <4 x float>, <4 x float>, float }> zeroinitializer
+ }
++
++/// The same on a device that has the attachment feedback loop and no input attachments (RADV):
++/// past the limit the function reads the destination through the loop.
++#[test]
++fn xr_blend_past_the_dual_source_limit_reads_through_the_feedback_loop() {
++    use crate::metal::BlendFactor;
++    use crate::pipeline::PrecisionNote;
++    let bc = fixture();
++    let two = metal2vulkan_devtools::llvm_assemble_text(
++        r#"
++target triple = "air64_v28-apple-macosx26.0.0"
++define <{ <4 x float>, float }> @two() {
++  ret <{ <4 x float>, float }> zeroinitializer
++}
++!air.fragment = !{!0}
++!air.version = !{!4}
++!air.language_version = !{!5}
++!0 = !{ptr @two, !1, !6}
++!1 = !{!2, !3}
++!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
++!3 = !{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"float"}
++!4 = !{i32 2, i32 8, i32 0}
++!5 = !{!"Metal", i32 3, i32 2, i32 0}
++!6 = !{}
++"#,
++    );
++    let mut r = pipeline_of(PixelFormat::BGRA10XR, ColorWriteMask::ALL, true);
++    let a = r.color_attachments[0].as_mut().unwrap();
++    a.destination_rgb_blend_factor = BlendFactor::OneMinusSourceAlpha;
++    a.destination_alpha_blend_factor = BlendFactor::OneMinusSourceAlpha;
++    r.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::R32Float));
++    for limit in [1, 2] {
++        let mut desc = crate::pipeline::testing::description("lavapipe").unwrap();
++        desc.limits.max_fragment_dual_src_attachments = limit;
++        let dev = Device::from_queries(desc).unwrap();
++        let p = dev.profile();
++        let v = compile(&bc, "rt6_fill_vertex", p).unwrap();
++        let f = compile_with(&two, "two", p, &fragment_inputs(&r, p)).unwrap();
++        let linked = link(&[&v, &f], &render(&r), p).unwrap();
++        assert!(f.interface.in_place_colors.is_empty());
++        assert_eq!(f.interface.io.held(0).factors.is_some(), limit == 2);
++        assert_eq!(
++            f.precision.contains(&PrecisionNote::ExtendedRangeFetch),
++            limit == 1
++        );
++        let state = linked.graphics.as_ref().unwrap().color_attachments[0].unwrap();
++        assert_eq!(state.blend.is_some(), limit == 2);
++        let words = relocate(&f, &linked.table).unwrap();
++        check_words_valid(&words, &f.requirements, p).unwrap();
++    }
++}
+ define <{ <4 x float>, <4 x float>, float }> @fetch(<4 x float> %dst) {
+   %out = insertvalue <{ <4 x float>, <4 x float>, float }> zeroinitializer, <4 x float> %dst, 0
+   ret <{ <4 x float>, <4 x float>, float }> %out
+@@ -3239,6 +3290,9 @@ define <{ <4 x float>, <4 x float>, float }> @fetch(<4 x float> %dst) {
+     for (limit, tile) in [(1, false), (1, true), (3, false)] {
+         let mut desc = crate::pipeline::testing::description("lavapipe").unwrap();
+         desc.limits.max_fragment_dual_src_attachments = limit;
++        // With the feedback loop the bare variant reads the attachment too (below).
++        desc.features
++            .remove(&crate::device::VkFeature::AttachmentFeedbackLoopLayout);
+         if tile {
+             use crate::device::{VkExtension, VkFeature};
+             desc.features
