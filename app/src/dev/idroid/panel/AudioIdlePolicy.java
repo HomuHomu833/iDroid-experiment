@@ -23,6 +23,11 @@ final class AudioIdlePolicy {
     /** Upper bound on queued silence kept ahead of the playback head while holding. */
     static final int HOLD_KEEP_MS = 20;
 
+    /** What each gap in the sound adds to the frames kept ahead of the playback head. */
+    static final int GAP_STEP_MS = 10;
+    /** The most kept ahead: a slow phone gets a later sound rather than a broken one. */
+    static final int MAX_CUSHION_MS = 60;
+
     private long holdMs = BASE_HOLD_MS;
     private boolean holding;
     private long holdDeadlineMs;
@@ -30,6 +35,16 @@ final class AudioIdlePolicy {
     private long lastStopMs;
     private boolean activeTiming;
     private long activeSinceMs;
+
+    /** The most frames to keep ahead in a track of bufferFrames: a write must not wait for room. */
+    static int maxCushion(int target, int bufferFrames, int rate) {
+        return Math.max(target, Math.min(rate * MAX_CUSHION_MS / 1000, bufferFrames * 3 / 4));
+    }
+
+    /** The frames to keep ahead once the sound has had a gap, which `target` did not cover. */
+    static int cushionAfterGap(int target, int max, int rate) {
+        return Math.min(max, target + rate * GAP_STEP_MS / 1000);
+    }
 
     long currentHoldMs() {
         return holdMs;

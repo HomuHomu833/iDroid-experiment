@@ -91,6 +91,18 @@ public final class AudioIdlePolicyTest {
         check(prevented == 5 && stopped == 1,
                 "expected 5 prevented / 1 stopped, got " + prevented + "/" + stopped);
 
+        // Each gap keeps 10 ms more ready, up to 60 ms or three quarters of the track, never less.
+        int max = AudioIdlePolicy.maxCushion(1200, 3840, 48000);
+        check(max == 2880, "60 ms at most: " + max);
+        int cushion = 1200;
+        int[] grown = { 1680, 2160, 2640, 2880, 2880 };
+        for (int want : grown) {
+            cushion = AudioIdlePolicy.cushionAfterGap(cushion, max, 48000);
+            check(cushion == want, "cushion after a gap: " + cushion + ", not " + want);
+        }
+        check(AudioIdlePolicy.maxCushion(1200, 2400, 48000) == 1800, "a small track limits it");
+        check(AudioIdlePolicy.maxCushion(1200, 1200, 48000) == 1200, "never below the first target");
+
         System.out.println("AudioIdlePolicyTest: ok");
     }
 }
