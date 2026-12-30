@@ -349,12 +349,17 @@ const Mount& identity_mount(const char* guest) {
   return joined_dev(m.fsid) == m.fsid ? m : kMacData;
 }
 
+uint64_t changed_ms(const struct stat& st) {
+  return static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000 + static_cast<uint64_t>(st.st_ctim.tv_nsec) / 1000000;
+}
+
 // Physical allocated bytes (st_blocks * 512) and entry count under a held directory
 // descriptor (which this function takes ownership of and closes). Every subdirectory is
 // opened relative to its open parent descriptor with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
 // so concurrent symlink replacement cannot escape the tree, and hard links are deduplicated
-// by (st_dev, st_ino). Any unreadable entry or subdirectory sets *incomplete_out.
-uint64_t dir_tree_size_fd(int root_fd, uint64_t* count_out, bool* incomplete_out) {
+// by (st_dev, st_ino). Any unreadable entry or subdirectory sets *incomplete_out. *changed_out takes
+// the newest change of the entries, in milliseconds, where it is later than what it holds.
+uint64_t dir_tree_size_fd(int root_fd, uint64_t* count_out, bool* incomplete_out, uint64_t* changed_out = nullptr) {
   bool incomplete = false;
   DIR* root_dir = fdopendir(root_fd);
   if (!root_dir) {
@@ -385,6 +390,7 @@ uint64_t dir_tree_size_fd(int root_fd, uint64_t* count_out, bool* incomplete_out
       continue;
     }
     ++count;
+    if (changed_out) *changed_out = std::max(*changed_out, changed_ms(st));
     if (S_ISDIR(st.st_mode)) {
       total += static_cast<uint64_t>(st.st_blocks) * 512ull;
       int sub = openat(dfd, ent->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -5629,6 +5635,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
 // - Volume role values (0x0001 System, 0x0010 Preboot, 0x0040 Data, 0x0140 Hardware)
 //   match public APFS role flags (see also tools/fwprep/registry.go roleValues and
 //   kernel/iokit.cpp AppleAPFSContainer selector 9).
+// - 0xc0284a20 and its 40 bytes (+0x00 op, +0x10 count, +0x18 size, +0x20 generation) were established
+//   from ffsctl calls observed in ResolverService, which the document picker opens a folder with.
 // - Request numbers (0x40024a6c GET_VOLUME_ROLE, 0xc1104a71 DIR_STATS_OP, and the
 //   unsupported APFS requests below) and the 272-byte DIR_STATS_OP op/response field
 //   offsets (+0x00 op, +0x08 flags, +0x10 attributes, +0x20 inode key, +0x38 count,
@@ -5690,15 +5698,19 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
     *out = Sys::ok();
     return true;
   }
-  if (req == 0xc1104a71u /*APFSIOC_DIR_STATS_OP*/) {
+  // The older request for a folder's statistics: op 1 reads them. iOS takes any error but ENOTSUP for a
+  // folder that is not there, and a document picker then opens nothing.
+  const bool brief = req == 0xc0284a20u;
+  if (brief || req == 0xc1104a71u /*APFSIOC_DIR_STATS_OP*/) {
     // op 3 queries/enables per-directory stats for the target path or descriptor;
     // other ops (e.g., op 1 origin-id lookup) are unsupported.
     if (!data) { *out = Sys::fail(d::EINVAL_); return true; }
     uint8_t resp[272];
-    if (!copy_in(resp, data, sizeof resp)) { *out = Sys::fail(d::EFAULT_); return true; }
+    const size_t size = brief ? 40 : sizeof resp;
+    if (!copy_in(resp, data, size)) { *out = Sys::fail(d::EFAULT_); return true; }
     uint32_t op = 0;
     memcpy(&op, resp, 4);
-    if (op != 3) { *out = Sys::fail(d::ENOTSUP_); return true; }
+    if (op != (brief ? 1 : 3)) { *out = Sys::fail(d::ENOTSUP_); return true; }
     int root_fd = -1;
     if (fd < 0) {
       char name[kDarwinPathMax];
@@ -5724,7 +5736,19 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
     }
     uint64_t count = 0;
     bool incomplete = false;
-    uint64_t bytes = dir_tree_size_fd(root_fd, &count, &incomplete);
+    // The generation grows with every change below the folder: an entry made, renamed or removed
+    // changes its folder, whose time is then the newest.
+    // shortcut: the tree is walked for each request, where APFS keeps the numbers, and of a folder it
+    // keeps none for too; keep them with the folder when a program asks often for a large one.
+    uint64_t changed = changed_ms(root_st);
+    uint64_t bytes = dir_tree_size_fd(root_fd, &count, &incomplete, &changed);
+    if (brief) {
+      memcpy(resp + 0x10, &count, 8);
+      memcpy(resp + 0x18, &bytes, 8);
+      memcpy(resp + 0x20, &changed, 8);
+      *out = copy_out(data, resp, size) ? Sys::ok() : Sys::fail(d::EFAULT_);
+      return true;
+    }
     // Bit 2: SAF mode; bit 4: possibly inconsistent when traversal could not read all entries.
     uint64_t flags = 0x4ull | (incomplete ? 0x10ull : 0ull);
     uint32_t attrs = 0xbu;     // counts clones & purgeables (0x1 | 0x2 | 0x8)

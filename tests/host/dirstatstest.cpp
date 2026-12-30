@@ -353,6 +353,32 @@ int main() {
           "unreadable subdirectory marks APFSIOC_DIR_STATS_OP flags possibly inconsistent");
   }
 
+  // The older request, with which a document picker's folder is opened: count, size and a generation
+  // that a change anywhere below the folder makes larger.
+  {
+    struct { uint64_t op, unused, count, bytes, generation; } brief{1, 0, 0, 0, 0};
+    std::string picked = mk("/private/var/picked");
+    std::string inner = mk("/private/var/picked/inner");
+    check(write_file(inner + "/a.bin", 16 * 1024), "create file below the picked folder");
+    struct stat inner_st{}, a_st{};
+    stat(inner.c_str(), &inner_st), stat((inner + "/a.bin").c_str(), &a_st);
+    r = call_fsctl_path("/private/var/picked", 0xc0284a20u, &brief, 0);
+    const uint64_t first = brief.generation;
+    check(!r.err && brief.count == 2 && first &&
+              brief.bytes == static_cast<uint64_t>(inner_st.st_blocks + a_st.st_blocks) * 512,
+          "a folder's count, size and generation");
+    r = call_fsctl_path("/private/var/picked", 0xc0284a20u, &brief, 0);
+    check(!r.err && brief.generation == first, "the generation stays while nothing changes");
+    usleep(30000);
+    unlink((inner + "/a.bin").c_str());
+    r = call_fsctl_path("/private/var/picked", 0xc0284a20u, &brief, 0);
+    check(!r.err && brief.generation > first && brief.count == 1, "a file removed deep below makes it larger");
+    const int file = open((app + "/plain").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    check(call_ffsctl(file, 0xc0284a20u, &brief, 0).err == darwin::ENOTDIR_, "a file has no such statistics");
+    close(file);
+    unlink((app + "/plain").c_str());
+  }
+
   // 5. APFSIOC_DIR_STATS_OP op != 3 and unsupported APFS ioctls return ENOTSUP.
   memset(req_buf, 0, sizeof req_buf);
   uint32_t op1 = 1;
