@@ -3398,8 +3398,10 @@ Sys read_dirents(int fd, uint8_t* block, size_t cap, int64_t* base_out) {
             memcpy(block + record, &id, sizeof id);
             type = DT_DIR;
             note_inode_path(fsid, id, named);
+            record_dir_path(fsid, id, named);
           } else {
             note_inode_path(fsid, e.ino, g);
+            if (type == DT_DIR) record_dir_path(fsid, e.ino, g);
           }
         }
       }
