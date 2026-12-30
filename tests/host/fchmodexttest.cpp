@@ -197,8 +197,8 @@ int main() {
   check(fchmod_extended(fd, owner_uid, owner_gid, 0600) == 0, "the owner returns to the caller's");
 
   // chown/lchown/fchown/fchownat: group authorization and set-ID clearing (XNU semantics).
-  const uint32_t supp[] = {505};
-  check(proc::set_groups(supp, 1) == 0, "root adds supplementary group 505");
+  const uint32_t supp[] = {proc::cred().egid, 505};  // the first entry is the egid (XNU cr_groups[0])
+  check(proc::set_groups(supp, 2) == 0, "root adds supplementary group 505");
   check(fchmod_extended(other_fd, 4321, 502, 02755) == 0, "root marks other_fd 4321:502 mode 02755");
   char other_dir[512];
   snprintf(other_dir, sizeof other_dir, "%s/fchmodext-dir-XXXXXX", dir);
