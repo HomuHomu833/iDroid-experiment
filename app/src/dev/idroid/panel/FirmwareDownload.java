@@ -3,6 +3,8 @@
 package dev.idroid.panel;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -60,6 +62,7 @@ final class FirmwareDownload {
         volatile long done;
         volatile double speed;     // bytes a second, smoothed
         volatile int retryIn;      // seconds, while WAITING
+        volatile boolean metered;  // while WAITING: for a network that is not metered
         volatile String error;     // while FAILED
         volatile boolean noSpace;  // while FAILED
     }
@@ -75,18 +78,21 @@ final class FirmwareDownload {
     private final int connectTimeoutMs;
     private final int readTimeoutMs;
     private final long deadlineNanos;  // 0 when unbounded
+    /** The guide said that the network is metered, and the user started this on it: any will do. */
+    private final boolean anyNetwork;
     private volatile boolean stopped;
     private volatile boolean timedOut;
     private final Set<HttpURLConnection> connections = Collections.synchronizedSet(new HashSet<>());
     private String etag;
 
-    FirmwareDownload(Context c) {
+    FirmwareDownload(Context c, boolean anyNetwork) {
         context = c.getApplicationContext();
         device = Device.current(context);
         rangeConnections = FirmwareConnectionChooser.get(context);
         connectTimeoutMs = 20000;
         readTimeoutMs = 30000;
         deadlineNanos = 0;
+        this.anyNetwork = anyNetwork;
     }
 
     private FirmwareDownload(Device device, int connectTimeoutMs, int readTimeoutMs, long deadlineNanos) {
@@ -96,6 +102,21 @@ final class FirmwareDownload {
         this.connectTimeoutMs = connectTimeoutMs;
         this.readTimeoutMs = readTimeoutMs;
         this.deadlineNanos = deadlineNanos;
+        this.anyNetwork = true;  // its caller looks at the network
+    }
+
+    /** Whether the network Android would use now is metered. A lost one, or one it says nothing of, is not. */
+    static boolean metered(Context c) {
+        try {
+            ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+            NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            // Android calls a VPN metered unless its app says otherwise, on Wi-Fi as well: by what it runs over.
+            return caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    && (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR));
+        } catch (RuntimeException e) {  // some phones throw here
+            return false;
+        }
     }
 
     static File dir(Context c) {
@@ -252,6 +273,13 @@ final class FirmwareDownload {
         }
     }
 
+    /** The download began on a network that is not metered, and there is only a metered one now. */
+    private static final class Metered extends IOException {
+        Metered() {
+            super("the network is metered now");
+        }
+    }
+
     /** Downloads what is missing; returns when it is all there, paused, or failed for good. */
     void run() {
         status.error = null;
@@ -295,6 +323,7 @@ final class FirmwareDownload {
                 // The network, most likely: again, after a while that grows to half a minute.
                 Log.w(TAG, "firmware download: " + e + "; again in " + wait + " s");
                 status.speed = 0;
+                status.metered = e instanceof Metered;
                 status.phase = Phase.WAITING;
                 for (int s = wait; s > 0 && !stopped; s--) {
                     status.retryIn = s;
@@ -836,6 +865,9 @@ final class FirmwareDownload {
         if (stopped) throw new Stopped();
         if (from < 0 || to < from || to >= device.ipswSize)
             throw new Failed("bad archive range", false);
+        // Started on Wi-Fi and now on mobile data: gigabytes of it are the user's to agree to
+        // (pause and resume), so run() waits for the Wi-Fi.
+        if (!anyNetwork && metered(context)) throw new Metered();
         long now = System.nanoTime();
         int connect = FirmwareRange.remainingTimeoutMs(connectTimeoutMs, deadlineNanos, now);
         int read = FirmwareRange.remainingTimeoutMs(readTimeoutMs, deadlineNanos, now);
@@ -866,6 +898,8 @@ final class FirmwareDownload {
             if (!FirmwareRange.sameArchive(FirmwareRange.singleContentRange(headers),
                     device.ipswSize, from, to))
                 throw new Failed("the firmware on Apple's server is not the expected one", false);
+            // The network may have changed while this connected.
+            if (!anyNetwork && metered(context)) throw new Metered();
             if (etag == null) etag = FirmwareRange.strongETag(headers);
             return c;
         } catch (IOException e) {

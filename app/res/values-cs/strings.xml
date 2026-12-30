@@ -104,6 +104,7 @@
     <string name="firmware_speed">%1$s/s · zbývá asi %2$s</string>
     <string name="firmware_connecting">Připojování k Apple…</string>
     <string name="firmware_waiting">Spojení bylo přerušeno. Další pokus za %1$d s…</string>
+    <string name="firmware_waiting_wifi">Čeká se na Wi-Fi: toto připojení je účtované. Chcete-li ho přesto použít, klepněte na „Pozastavit“ a pak na „%1$s“.</string>
     <string name="firmware_verifying">Kontrola stažených dat…</string>
     <string name="firmware_paused">Pozastaveno</string>
     <string name="firmware_cancel">Zrušit stahování</string>

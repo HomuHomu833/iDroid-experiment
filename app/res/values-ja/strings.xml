@@ -102,6 +102,7 @@
     <string name="firmware_speed">%1$s/秒 · 残り約 %2$s</string>
     <string name="firmware_connecting">Apple に接続中…</string>
     <string name="firmware_waiting">接続が切れました。%1$d 秒後に再試行します…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi を待っています：現在は従量制接続です。このまま使うには「一時停止」、次に「%1$s」をタップしてください。</string>
     <string name="firmware_verifying">ダウンロード内容を検証中…</string>
     <string name="firmware_paused">一時停止中</string>
     <string name="firmware_cancel">ダウンロードをキャンセル</string>

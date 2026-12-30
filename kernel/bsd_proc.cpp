@@ -1122,16 +1122,18 @@ int32_t thread_info(int32_t pid, int32_t caller, int hp, uint64_t which, bool by
 }
 
 // struct vnode_info_path (1176 bytes) of a guest path.
-void fill_vnode_path(uint8_t* b, const char* guest) {
-  char host[path::kMax];
-  if (path::resolve(guest, true, host) != 0) snprintf(host, sizeof host, "%s", path::root());
+void fill_vnode_path(uint8_t* b, const char* guest) {  // a real name (path.h)
+  char host[path::kMax], name[path::kMax];
+  if (path::resolve_real(guest, true, host) != 0) snprintf(host, sizeof host, "%s", path::root());
   struct stat st{};
   if (stat(host, &st) == 0) {
     fill_vinfo_stat(b, st, host);
     const int vtype = vnode_type_of(st.st_mode);
     memcpy(b + 136, &vtype, 4);
   }
-  snprintf(reinterpret_cast<char*>(b + 152), 1024, "%s", guest);
+  snprintf(name, sizeof name, "%s", guest);
+  path::to_process_name(name);
+  snprintf(reinterpret_cast<char*>(b + 152), 1024, "%s", name);
 }
 
 // A file port's file, open in this process until this goes.
@@ -1459,6 +1461,7 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
           return copy_out(buf, cap, b, sizeof b);
         }
         case 11: {  // PROC_PIDPATHINFO: copies the NUL-terminated path and returns 0
+          path::to_process_name(target_path);
           size_t len = strlen(target_path) + 1;
           int32_t bufsize = static_cast<int32_t>(cap);
           if (bufsize < 0 || static_cast<size_t>(bufsize) < len) return Sys::fail(d::ENOMEM_);
@@ -1587,7 +1590,12 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
             proc::cwd_of(pid, gcwd, sizeof gcwd);
           }
           fill_vnode_path(b, gcwd);
-          fill_vnode_path(b + 1176, "/");
+          // The root record describes the target's effective root, inherited across fork
+          // and changed by chroot(2).
+          char groot[path::kMax] = "/";
+          if (!proc::root_of(pid, groot, sizeof groot)) strcpy(groot, "/");
+          fill_vnode_path(b + 1176, groot);
+          snprintf(reinterpret_cast<char*>(b + 1176 + 152), 1024, "/");
           return copy_out(buf, cap, b, sizeof b);
         }
         case 30: {  // PROC_PIDPLATFORMINFO: the platform the binary was built for

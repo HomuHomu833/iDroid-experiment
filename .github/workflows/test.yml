@@ -125,7 +125,7 @@ jobs:
                 host=true ;;
               app/*|tests/android/*|scripts/check-translations.py)
                 android=true ;;
-              scripts/install-ipa.sh|scripts/ipa-preflight.py|tools/panel.py)
+              scripts/install-ipa.sh|scripts/ipa-preflight.py|tools/panel.py|tools/gen_mig_names.py|tools/gen_trap_names.py)
                 host_py=true ;;
               gpu/perf/*)
                 gpu_perf=true ;;
@@ -136,6 +136,7 @@ jobs:
             case "$f" in
               app/jni/display.c|\
               app/src/dev/idroid/panel/AndroidFolder.java|\
+              app/src/dev/idroid/panel/DownloadService.java|app/src/dev/idroid/panel/FirmwareDownload.java|app/src/dev/idroid/panel/Setup.java|app/src/dev/idroid/panel/SetupActivity.java|\
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothPairing.java|\
               app/src/dev/idroid/panel/BluetoothInquiry.java|app/src/dev/idroid/panel/BluetoothDiscovery.java|\
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothRfcomm.java|\
@@ -248,6 +249,7 @@ jobs:
             app/src/dev/idroid/panel/PanelOutbox.java tests/host/PanelOutboxTest.java \
             app/src/dev/idroid/panel/PanelOutput.java tests/host/PanelOutputTest.java \
             app/src/dev/idroid/panel/VolumeKeys.java tests/android/VolumeKeysTest.java \
+            app/src/dev/idroid/panel/VolumeSync.java tests/android/VolumeSyncTest.java \
             app/src/dev/idroid/panel/RimTouch.java tests/android/RimTouchTest.java \
             app/src/dev/idroid/panel/TouchSlots.java tests/android/TouchSlotsTest.java \
             app/src/dev/idroid/panel/VisionPointer.java tests/android/VisionPointerTest.java \
@@ -286,7 +288,7 @@ jobs:
                      FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
                      GamepadRumbleTest GamepadTouchTest \
                      InstallJobsTest MotionAxesTest LocationProvidersTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
-                     VolumeKeysTest RimTouchTest TouchSlotsTest VisionPointerTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
+                     VolumeKeysTest VolumeSyncTest RimTouchTest TouchSlotsTest VisionPointerTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \

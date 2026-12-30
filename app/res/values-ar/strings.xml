@@ -102,6 +102,7 @@
     <string name="firmware_speed">%1$s/ث · يتبقى نحو %2$s</string>
     <string name="firmware_connecting">جارٍ الاتصال بـ Apple…</string>
     <string name="firmware_waiting">انقطع الاتصال. إعادة المحاولة بعد %1$d ث…</string>
+    <string name="firmware_waiting_wifi">في انتظار شبكة Wi-Fi: هذا الاتصال محدود. لاستخدامه مع ذلك، اضغط على «إيقاف مؤقت» ثم «%1$s».</string>
     <string name="firmware_verifying">جارٍ فحص التنزيل…</string>
     <string name="firmware_paused">متوقف مؤقتًا</string>
     <string name="firmware_cancel">إلغاء التنزيل</string>

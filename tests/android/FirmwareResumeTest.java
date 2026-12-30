@@ -76,7 +76,7 @@ public final class FirmwareResumeTest {
             Files.write(part.toPath(), Arrays.copyOf(valid, 3));
             Files.write(list.toPath(), new byte[]{'0', '\n'});
             for (int attempt = 0; attempt < 2; attempt++) {
-                FirmwareDownload resume = new FirmwareDownload(context);
+                FirmwareDownload resume = new FirmwareDownload(context, false);
                 resume.stop();
                 try {
                     resume.fetch(member);
@@ -92,7 +92,7 @@ public final class FirmwareResumeTest {
                 Files.write(part.toPath(), data);
                 Files.write(list.toPath(), new byte[]{'0', '\n'});
                 try {
-                    new FirmwareDownload(context).fetch(member);
+                    new FirmwareDownload(context, false).fetch(member);
                     throw new AssertionError("accepted invalid data");
                 } catch (IOException expected) {
                     check(!part.exists() && !list.exists() && !output.exists());
@@ -108,12 +108,12 @@ public final class FirmwareResumeTest {
             // A directory in the output slot makes opening it for writing fail.
             check(output.mkdir());
             try {
-                new FirmwareDownload(context).fetch(member);
+                new FirmwareDownload(context, false).fetch(member);
                 throw new AssertionError("published without writing output");
             } catch (IOException expected) {
                 check(part.exists() && list.exists() && !whole.exists());
             }
-            FirmwareDownload paused = new FirmwareDownload(context);
+            FirmwareDownload paused = new FirmwareDownload(context, false);
             paused.stop();
             try {
                 paused.fetch(member);
@@ -121,7 +121,7 @@ public final class FirmwareResumeTest {
             } catch (IOException expected) {
                 check(part.exists() && list.exists() && !output.exists());
             }
-            new FirmwareDownload(context).fetch(member);
+            new FirmwareDownload(context, false).fetch(member);
             check(Arrays.equals(Files.readAllBytes(whole.toPath()), new byte[]{97}));
             check(!part.exists() && !list.exists() && other.exists());
             // An unreadable log for the only part must still allow explicit cancellation.

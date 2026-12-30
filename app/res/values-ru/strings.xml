@@ -95,6 +95,7 @@
     <string name="firmware_speed">%1$s/с · осталось около %2$s</string>
     <string name="firmware_connecting">Подключение к Apple…</string>
     <string name="firmware_waiting">Соединение потеряно. Повтор через %1$d с…</string>
+    <string name="firmware_waiting_wifi">Ожидание Wi-Fi: это соединение лимитированное. Чтобы всё же использовать его, нажмите «Пауза», затем «%1$s».</string>
     <string name="firmware_verifying">Проверка загрузки…</string>
     <string name="firmware_paused">Приостановлено</string>
     <string name="firmware_cancel">Отменить загрузку</string>

@@ -1186,6 +1186,9 @@ func jobCmd(args []string) (result error) {
 			return err
 		}
 		// Best-effort recovery: a scan error must not block the remaining boot jobs.
+		if err := ensureTVNoAutoSleep(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot disable TV auto-sleep: %v\n", err)
+		}
 		if err := disableTVEnhanceDialogue(*root); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot disable TV EnhanceDialogue DSP: %v\n", err)
 		}

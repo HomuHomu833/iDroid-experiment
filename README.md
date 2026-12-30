@@ -244,6 +244,10 @@ Want to build iDroid from source, inspect how it works, or contribute?
 | [docs/building.md](docs/building.md) | Building from source, deploying from a computer, and host-side firmware setup |
 | [docs/development.md](docs/development.md) | Running tests, `ikernel` options, remote panel/audio tools, and debugging |
 | [docs/tvos.md](docs/tvos.md), [docs/homeview.md](docs/homeview.md) | Using the Apple TV and HomeView systems, and how their firmware is prepared |
+| [docs/visionos.md](docs/visionos.md) | Running visionOS on one display, requirements, and controls |
+| [docs/layers.md](docs/layers.md) | Layered architecture and the contracts in `docs/contracts/` |
+| [docs/pacga.md](docs/pacga.md) | Rewriting trapping `pacga` instructions to stubs on cores without PAuth |
+| [docs/settings-and-translations.md](docs/settings-and-translations.md) | Android Settings layout and translation guidelines |
 | [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
 | [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
 | [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |

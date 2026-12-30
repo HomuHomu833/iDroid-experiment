@@ -38,6 +38,7 @@ PREBUILT_TESTS="
   logtest
   memwarmtest
   mutexslottest
+  chroottest
   objectlisttest
   pathtest
   protectedreadtest
@@ -46,6 +47,7 @@ PREBUILT_TESTS="
   airdropenvtest
   procstatparsetest
   pvrtctest
+  backlighttest
   rcpc2test
   readaheadtest
   scalertest
@@ -80,6 +82,7 @@ HOST_TESTS="
   stattest
   bsdproctest
   procstatparsetest
+  backlighttest
   xattrtest
   pkgspawntest
   bundletest
@@ -110,6 +113,7 @@ HOST_TESTS="
   personatest
   semtest
   mutexslottest
+  chroottest
   sysvsemtest
   codesigntest
   vmforktest
@@ -289,9 +293,11 @@ if [ -x "$CXX" ]; then
   link_test rlimittest     tests/host/rlimittest.cpp "$OBJ/rlimit.o"
   link_test semtest        tests/host/semtest.cpp "$OBJ/sem.o" "$OBJ/shm.o"
   link_syscall_test mutexslottest -Wl,--wrap=_ZN6idroid9diskimage9plan_execEPKcPKS2_RNS0_11ExecRequestE
+  link_syscall_test chroottest -Wl,--wrap=_ZN6idroid9diskimage9plan_execEPKcPKS2_RNS0_11ExecRequestE
   link_test sysvsemtest    tests/host/sysvsemtest.cpp "$OBJ/sysv_sem.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test bsdproctest    tests/host/bsdproctest.cpp "$OBJ/bsd_proc.o"
   link_test procstatparsetest tests/host/procstatparsetest.cpp
+  link_test backlighttest tests/host/backlighttest.cpp
   link_test pathtest       tests/host/pathtest.cpp "$OBJ/path.o" "$OBJ/darwin.o"
   link_test wifibandtest   tests/host/wifibandtest.cpp
   link_test credtest       tests/host/credtest.cpp "$OBJ/cred.o"

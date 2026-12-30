@@ -105,6 +105,7 @@
     <string name="firmware_speed">%1$s/s · 剩餘約 %2$s</string>
     <string name="firmware_connecting">正在連線 Apple…</string>
     <string name="firmware_waiting">連線中斷，%1$d 秒後重試…</string>
+    <string name="firmware_waiting_wifi">正在等待 Wi-Fi：當前是計費網路。若仍要使用，請點按「暫停」，再點按「%1$s」。</string>
     <string name="firmware_verifying">正在校驗下載的檔案…</string>
     <string name="firmware_paused">已暫停</string>
     <string name="firmware_cancel">取消下載</string>

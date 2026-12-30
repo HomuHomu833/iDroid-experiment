@@ -103,6 +103,7 @@
     <string name="firmware_speed">%1$s/s · noch etwa %2$s</string>
     <string name="firmware_connecting">Verbindung zu Apple wird hergestellt…</string>
     <string name="firmware_waiting">Die Verbindung wurde getrennt. Neuer Versuch in %1$d s…</string>
+    <string name="firmware_waiting_wifi">Warten auf WLAN: Diese Verbindung ist getaktet. Um sie trotzdem zu nutzen, tippe auf „Pausieren“ und dann auf „%1$s“.</string>
     <string name="firmware_verifying">Download wird geprüft…</string>
     <string name="firmware_paused">Pausiert</string>
     <string name="firmware_cancel">Download abbrechen</string>

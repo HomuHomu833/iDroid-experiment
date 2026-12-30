@@ -346,9 +346,8 @@ front end and `getdirentriesattr(2)`: up to `*count` entries packed as `getattrl
 them, `*newstate`, `*basep` (8 bytes, the start offset) and 1 at the end. `exchangedata`
 and `copyfile` make their checks and then answer `ENOTSUP`: APFS has no `VNOP_EXCHANGE` or
 `VNOP_COPYFILE`. `revoke` answers its device and owner rules; `acct` and `chroot` are
-root's, with `vn_open`'s and `change_dir`'s checks. Shortcuts: `revoke` cuts off no open
-descriptor, `acct` writes no records, and `chroot` refuses (`EPERM`) any root but the one
-there is, as ikernel has one root for every process.
+root's, with `vn_open`'s and `change_dir`'s checks. `chroot` moves the process's own root
+(`path::chroot`). Shortcuts: `revoke` cuts off no open descriptor, and `acct` writes no records.
 
 **Done: the MAC label calls** (`tests/guest/maclabels.c`): `__mac_get_proc`, `_pid`,
 `_fd`, `_file`, `_link`, `_mount`, `__mac_set_proc`, `_fd`, `_file`, `_link`, `__mac_execve`,

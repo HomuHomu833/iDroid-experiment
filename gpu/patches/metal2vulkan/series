@@ -118,3 +118,4 @@ Runtime-compact-Store-Private-and-Store-Buffers-sizi.patch
 Runtime-give-a-compute-pipeline-s-feedback-a-place-f.patch
 Runtime-clamp-maxFragmentDualSrcAttachments-to-1-on-.patch
 Runtime-avoid-capture-replay-on-Samsung-drivers.patch
+Runtime-choose-the-zero-source-memory-type-from-its-.patch

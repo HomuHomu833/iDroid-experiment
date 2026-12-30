@@ -96,6 +96,7 @@
     <string name="firmware_speed">%1$s/s · circa %2$s rimanenti</string>
     <string name="firmware_connecting">Connessione ad Apple…</string>
     <string name="firmware_waiting">La connessione è stata persa. Nuovo tentativo tra %1$d s…</string>
+    <string name="firmware_waiting_wifi">In attesa del Wi-Fi: questa connessione è a consumo. Per usarla comunque, tocca “Pausa”, poi “%1$s”.</string>
     <string name="firmware_verifying">Controllo del download…</string>
     <string name="firmware_paused">In pausa</string>
     <string name="firmware_cancel">Annulla il download</string>

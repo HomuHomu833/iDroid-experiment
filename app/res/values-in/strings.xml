@@ -109,6 +109,7 @@
     <string name="firmware_speed">%1$s/dtk · tersisa sekitar %2$s</string>
     <string name="firmware_connecting">Menghubungkan ke Apple…</string>
     <string name="firmware_waiting">Koneksi terputus. Mencoba lagi dalam %1$d dtk…</string>
+    <string name="firmware_waiting_wifi">Menunggu Wi-Fi: koneksi ini terukur. Untuk tetap menggunakannya, ketuk “Jeda”, lalu “%1$s”.</string>
     <string name="firmware_verifying">Memeriksa unduhan…</string>
     <string name="firmware_paused">Dijeda</string>
     <string name="firmware_cancel">Batalkan unduhan</string>

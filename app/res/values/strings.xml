@@ -109,6 +109,7 @@
     <string name="firmware_speed">%1$s/s · about %2$s left</string>
     <string name="firmware_connecting">Connecting to Apple…</string>
     <string name="firmware_waiting">The connection was lost. Trying again in %1$d s…</string>
+    <string name="firmware_waiting_wifi">Waiting for Wi-Fi: this connection is metered. To use it anyway, tap Pause, then %1$s.</string>
     <string name="firmware_verifying">Checking the download…</string>
     <string name="firmware_paused">Paused</string>
     <string name="firmware_cancel">Cancel the download</string>

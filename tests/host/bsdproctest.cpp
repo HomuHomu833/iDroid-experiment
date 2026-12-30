@@ -126,6 +126,9 @@ int resolve(const char* p, bool, char* out, char*, const char*, bool) {
   snprintf(out, path::kMax, "%s%s", g_root, p);
   return 0;
 }
+int resolve_real(const char* p, bool follow, char* out, char*) { return resolve(p, follow, out, nullptr, nullptr, false); }
+bool to_process_name(char*) { return true; }
+const char* process_root() { return "/"; }
 }  // namespace path
 
 namespace proc {
@@ -188,6 +191,10 @@ uint64_t start_abstime_of(int32_t) { return 424242; }
 uint64_t guest_vsize(int) { return 1ull << 30; }
 bool is_image_fd(int) { return false; }
 bool cwd_of(int32_t, char* out, size_t cap) {
+  snprintf(out, cap, "/");
+  return true;
+}
+bool root_of(int32_t, char* out, size_t cap) {
   snprintf(out, cap, "/");
   return true;
 }

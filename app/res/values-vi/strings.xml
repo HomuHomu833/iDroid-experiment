@@ -107,6 +107,7 @@
     <string name="firmware_speed">%1$s/s · còn khoảng %2$s</string>
     <string name="firmware_connecting">Đang kết nối tới Apple…</string>
     <string name="firmware_waiting">Mất kết nối. Đang thử lại sau %1$d giây…</string>
+    <string name="firmware_waiting_wifi">Đang chờ Wi-Fi: kết nối này có tính phí dữ liệu. Để vẫn dùng, hãy nhấn “Tạm dừng”, rồi “%1$s”.</string>
     <string name="firmware_verifying">Đang kiểm tra tệp tải về…</string>
     <string name="firmware_paused">Đã tạm dừng</string>
     <string name="firmware_cancel">Hủy tải xuống</string>

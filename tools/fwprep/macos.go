@@ -747,6 +747,8 @@ var macCoreDaemons = map[string]bool{
 // The agent com.apple.replayd is kept on demand too: it serves ScreenCaptureKit, and
 // screencapture goes through it. With the job cut its lookup answers error 3 (No such
 // process) and a capture ends with "could not create image from display" (issue #5266).
+// XProtectUpdateService fetches public rule updates via com.apple.cloudd.system.
+// Keep the system job on demand. The same-label user agent stays disabled below.
 var macDisabledDaemons = map[string]bool{
 	"com.apple.DumpPanic":                        true,
 	"com.apple.DumpPanicRecoveryOS":              true,
@@ -761,7 +763,6 @@ var macDisabledDaemons = map[string]bool{
 	"com.apple.wifiFirmwareLoader":               true,
 	"com.apple.bluetoothd":                       true,
 	"com.apple.CommCenter":                       true,
-	"com.apple.cloudd":                           true,
 	"com.apple.apsd":                             true,
 	"com.apple.backupd":                          true,
 	"com.apple.homed":                            true,
@@ -928,6 +929,7 @@ var macDisabledAgents = map[string]bool{
 	"com.apple.managedcorespotlightd":                        true,
 	"com.apple.spotlightknowledged.importer":                 true,
 	"com.apple.spotlightknowledged.updater":                  true,
+	"com.apple.metadata.mdwrite":                             true,
 	"com.apple.findmy.findmylocateagent":                     true,
 	"com.apple.findmymacmessenger":                           true,
 	"com.apple.ScreenTimeSettingsAgent":                      true,
@@ -967,7 +969,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-19\n"
+const macLaunchdPruneVersion = "mac-21\n"
 
 func hasMacAppCryptex(root string) bool {
 	_, err := os.Stat(filepath.Join(root, "System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist"))

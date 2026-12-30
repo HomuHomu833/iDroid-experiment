@@ -102,6 +102,7 @@
     <string name="firmware_speed">%1$s/সে · প্রায় %2$s বাকি</string>
     <string name="firmware_connecting">Apple-এর সাথে সংযোগ করা হচ্ছে…</string>
     <string name="firmware_waiting">সংযোগ বিচ্ছিন্ন হয়েছে। %1$d সেকেন্ড পরে আবার চেষ্টা করা হচ্ছে…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi-এর জন্য অপেক্ষা করা হচ্ছে: এই সংযোগটি মিটারযুক্ত। তবুও এটি ব্যবহার করতে “বিরতি”, তারপর “%1$s” ট্যাপ করুন।</string>
     <string name="firmware_verifying">ডাউনলোড পরীক্ষা করা হচ্ছে…</string>
     <string name="firmware_paused">বিরতি দেওয়া হয়েছে</string>
     <string name="firmware_cancel">ডাউনলোড বাতিল করুন</string>

@@ -102,6 +102,7 @@
     <string name="firmware_speed">%1$s/s · humigit-kumulang %2$s na lang</string>
     <string name="firmware_connecting">Kumokonekta sa Apple…</string>
     <string name="firmware_waiting">Naputol ang koneksyon. Susubukan muli sa loob ng %1$d s…</string>
+    <string name="firmware_waiting_wifi">Naghihintay ng Wi-Fi: metered ang koneksyong ito. Para gamitin pa rin ito, i-tap ang “I-pause”, pagkatapos ang “%1$s”.</string>
     <string name="firmware_verifying">Sinusuri ang pag-download…</string>
     <string name="firmware_paused">Naka-pause</string>
     <string name="firmware_cancel">Kanselahin ang pag-download</string>

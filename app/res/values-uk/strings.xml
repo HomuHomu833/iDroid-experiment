@@ -104,6 +104,7 @@
     <string name="firmware_speed">%1$s/с · залишилося приблизно %2$s</string>
     <string name="firmware_connecting">Підключення до Apple…</string>
     <string name="firmware_waiting">З’єднання втрачено. Повторна спроба через %1$d с…</string>
+    <string name="firmware_waiting_wifi">Очікування Wi-Fi: це підключення лімітне. Щоб усе одно використати його, натисніть «Призупинити», а потім «%1$s».</string>
     <string name="firmware_verifying">Перевірка завантаження…</string>
     <string name="firmware_paused">Призупинено</string>
     <string name="firmware_cancel">Скасувати завантаження</string>

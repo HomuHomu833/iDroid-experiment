@@ -3065,6 +3065,32 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         if (remote != null) {
             int action = e.getActionMasked();
+            synchronized (lock) {
+                if (splashStart != 0) {
+                    if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
+                        splashFade = SystemClock.uptimeMillis();
+                        post(this::keepMoving);
+                    }
+                    return true;
+                }
+            }
+            // A dark panel (tvOS put its display to sleep): the touch that finds it so presses
+            // the power button to wake it, instead of being dropped silently by showsIos().
+            if (action == MotionEvent.ACTION_DOWN && !panelOn) {
+                waking = true;
+                refreshControls();
+                wakingPressed = link != null && !lockGate.wantsAwake();
+                if (wakingPressed) link.key(PanelLink.USAGE_POWER, true);
+            }
+            if (waking) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    waking = false;
+                    refreshControls();
+                    if (wakingPressed && link != null) link.key(PanelLink.USAGE_POWER, false);
+                    wakingPressed = false;
+                }
+                return true;
+            }
             if (action == MotionEvent.ACTION_DOWN) {
                 requestUnbufferedDispatch(e);
                 flushTvTapRelease();

@@ -104,6 +104,7 @@
     <string name="firmware_speed">%1$s/से · लगभग %2$s शेष</string>
     <string name="firmware_connecting">Apple से कनेक्ट हो रहा है…</string>
     <string name="firmware_waiting">कनेक्शन टूट गया। %1$d सेकंड में फिर से प्रयास किया जा रहा है…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi का इंतज़ार है: यह कनेक्शन मीटर्ड है। फिर भी इसका उपयोग करने के लिए “रोकें”, फिर “%1$s” पर टैप करें।</string>
     <string name="firmware_verifying">डाउनलोड की जांच हो रही है…</string>
     <string name="firmware_paused">रोका गया</string>
     <string name="firmware_cancel">डाउनलोड रद्द करें</string>

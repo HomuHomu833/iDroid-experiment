@@ -1368,6 +1368,89 @@ int main() {
     for (const char* n : {"/Case/Sub", "/Case"}) at(n, p), rmdir(p);
   }
 
+  // chroot(2): absolute names, ".." and absolute link targets stop at the new root.
+  {
+    at("/jail", p); mkdir(p, 0755);
+    at("/jail/in", p); mkdir(p, 0755);
+    at("/jail/in/file", p); if (FILE* f = fopen(p, "w")) fclose(f);
+    at("/jail/dir", p); mkdir(p, 0755);
+    at("/jail/dir/file", p); if (FILE* f = fopen(p, "w")) fclose(f);
+    at("/jail/up", p); if (symlink("..", p) != 0) ++failures;
+    at("/jail/abs", p); if (symlink("/dir/file", p) != 0) ++failures;
+    const pid_t pid = fork();
+    if (pid == 0) {
+      int failed = 0;
+      auto check = [&](int step, bool cond) {
+        if (!cond && !failed) failed = step;
+        return cond;
+      };
+      char host[path::kMax], fdpath[path::kMax], expect[path::kMax];
+      int fd;
+      // A file and a missing name are not roots: ENOTDIR and ENOENT.
+      check(1, path::chroot("/dir/file") == darwin::ENOTDIR_);
+      check(2, path::chroot("/missing") == darwin::ENOENT_);
+      check(3, path::chroot("/jail") == 0);
+      // An absolute name is inside the root; ".." at the root is the root itself.
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(4, path::resolve("/in/file", true, host) == 0 && !strcmp(host, expect));
+      check(5, path::resolve("/../in/file", true, host) == 0 && !strcmp(host, expect));
+      check(6, path::resolve("/in/../../in/file", true, host) == 0 && !strcmp(host, expect));
+      snprintf(expect, sizeof expect, "%s/jail", root);
+      check(7, path::resolve("/up/..", true, host) == 0 && !strcmp(host, expect));
+      snprintf(expect, sizeof expect, "%s/jail/in", root);
+      check(8, path::resolve("/up/../in", true, host) == 0 && !strcmp(host, expect));
+      // An absolute link target names a path inside the root as well.
+      snprintf(expect, sizeof expect, "%s/jail/dir/file", root);
+      check(9, path::resolve("/abs", true, host) == 0 && !strcmp(host, expect));
+      // Relative names start from the working directory, inside the root.
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(10, path::chdir("/in") == 0);
+      check(11, path::resolve("file", true, host) == 0 && !strcmp(host, expect));
+      check(12, path::resolve("../in/file", true, host) == 0 && !strcmp(host, expect));
+      // An open file and directory have real names, which to_process_name() turns into what
+      // the process sees, and a lookup under that directory stays inside the root.
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      fd = open(expect, O_RDONLY);
+      check(13, fd >= 0 && path::fd_guest_path(fd, fdpath) == 0 && !strcmp(fdpath, "/jail/in/file") &&
+                    path::resolve_real(fdpath, true, host) == 0 && !strcmp(host, expect) &&
+                    path::to_process_name(fdpath) && !strcmp(fdpath, "/in/file"));
+      if (fd >= 0) close(fd);
+      snprintf(expect, sizeof expect, "%s/jail/in", root);
+      fd = open(expect, O_RDONLY | O_DIRECTORY);
+      check(14, fd >= 0 && path::fd_guest_path(fd, fdpath) == 0 && !strcmp(fdpath, "/jail/in"));
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(15, path::resolve("file", true, host, nullptr, fdpath) == 0 && !strcmp(host, expect));
+      check(16, path::resolve("../../in/file", true, host, nullptr, fdpath) == 0 && !strcmp(host, expect));
+      // What resolve() found has a real name too, and a file outside the root no other.
+      char real[path::kMax];
+      check(17, path::resolve("/abs", true, host, real) == 0 && !strcmp(real, "/jail/dir/file"));
+      strcpy(real, "/jailed");
+      check(18, !path::to_process_name(real) && !strcmp(real, "/jailed"));
+      if (fd >= 0) close(fd);
+      if (failed) {
+        fprintf(stderr, "FAIL chroot path resolution (step %d)\n", failed);
+        _exit(1);
+      }
+      _exit(0);
+    }
+    int status = 0;
+    const bool child_ok = pid >= 0 && waitpid(pid, &status, 0) == pid &&
+                          WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!child_ok) {
+      if (pid < 0) fprintf(stderr, "FAIL chroot path resolution (fork)\n");
+      ++failures;
+    } else {
+      printf("ok chroot keeps absolute names, \"..\" and link targets inside the root\n");
+    }
+    at("/jail/in/file", p); unlink(p);
+    at("/jail/dir/file", p); unlink(p);
+    at("/jail/up", p); unlink(p);
+    at("/jail/abs", p); unlink(p);
+    at("/jail/in", p); rmdir(p);
+    at("/jail/dir", p); rmdir(p);
+    at("/jail", p); rmdir(p);
+  }
+
   // Clean up.
   at("/dir/file", p); unlink(p);
   at("/dir/sub", p); rmdir(p);
