@@ -91,6 +91,7 @@
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
+#include "waiting_call.h"
 #include "gen/trap_names.inc"
 
 namespace idroid {
@@ -130,6 +131,44 @@ T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
 
 Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
 
+}  // namespace
+
+// The real name of a file by volume and inode (fsgetpath, and namei's /.vol/FSID/OBJID).
+bool path_of_id(int32_t dev, uint64_t ino, char* out, size_t cap) {
+  auto give = [&](const char* p) {
+    if (strlen(p) >= cap) return false;
+    strcpy(out, p);
+    return true;
+  };
+  auto matches_live = [&](const char* candidate) {
+    char hp[path::kMax];
+    struct stat st;
+    return path::resolve_real(candidate, false, hp) == 0 && lstat(hp, &st) == 0 &&
+           identity_matches(dev, hp) && static_cast<uint64_t>(st.st_ino) == ino;
+  };
+  // APFS object 2 names the mount itself. Don't walk its contents.
+  if (const char* root = volume_root_path(dev, ino)) return give(root);
+  if (ino == 2) return false;
+  // The name an image was loaded by can belong to another file since.
+  const char* image = loader::known_path(static_cast<uint32_t>(joined_dev(dev)), ino);
+  if (image && matches_live(image)) return give(image);
+  char cached[path::kMax], local[path::kMax];
+  const bool known = lookup_inode_path(dev, ino, cached, sizeof cached);
+  if (known) {
+    if (matches_live(cached)) return give(cached);
+    if (lookup_local_inode_path(dev, ino, local, sizeof local) && strcmp(local, cached) != 0 &&
+        matches_live(local)) {
+      return give(local);
+    }
+  }
+  // A file the cache has not seen: the volume's own tree is walked for the inode, once,
+  // near the bottom of the volume (the containers an app works in are three levels down).
+  // Foundation asks for a path by inode before replacing a file in place, and the answer
+  // decides whether the replacement happens at all.
+  return find_inode_path(dev, ino, out, cap, known ? cached : nullptr);
+}
+
+namespace {
 
 // Guest path of an open directory fd (for *at calls): the host path minus the root.
 bool fd_guest_path(int fd, char* out) {
@@ -362,9 +401,10 @@ Sys open_camera_zoom(int flags) {
 }
 
 // The screen iOS sends to an AirPlay receiver (guest/airplay): the video conference daemon
-// encodes it, and the app's MediaCodec does that for it.
+// encodes it, and the app's MediaCodec does that for it. An iPhone's alone: the cache patch HEVC
+// needs is its cache's (tools/fwprep/cache.go). Refused elsewhere, the plug-in declines the session.
 Sys open_screen_encoder(int flags) {
-  if (strcmp(g_exe_path, "/usr/libexec/avconferenced") || (flags & O_ACCMODE) != O_RDWR)
+  if (!identity::phone() || strcmp(g_exe_path, "/usr/libexec/avconferenced") || (flags & O_ACCMODE) != O_RDWR)
     return Sys::fail(d::EACCES_);
   return open_bridge(flags, "camera.sock", 9);
 }
@@ -372,7 +412,7 @@ Sys open_screen_encoder(int flags) {
 // The ftvc (H.264) encoder that guest/carplay registers in airplayd: CarPlay's display, and the
 // screen mirrored to an AirPlay receiver that airplayd encodes for itself. Not only with --carplay.
 bool carplay_encoder_allowed() {
-  return identity::phone() && !strcmp(g_exe_path, "/usr/libexec/airplayd");
+  return identity::ios() && !strcmp(g_exe_path, "/usr/libexec/airplayd");
 }
 
 // The actuator (guest/audio): the waveform of iOS's haptics, to the app that has a motor to
@@ -494,6 +534,36 @@ struct VolumePin {
   }
   VolumePin(const VolumePin&) = delete;
   VolumePin& operator=(const VolumePin&) = delete;
+};
+
+// The object an id names (OpenById), held for the open of it or of a name under it. A pending
+// open as above.
+struct ObjectPin {
+  int fd = -1;
+  struct stat st = {};
+  ObjectPin() = default;
+  ~ObjectPin() { drop(); }
+  ObjectPin(const ObjectPin&) = delete;
+  ObjectPin& operator=(const ObjectPin&) = delete;
+  void drop() {
+    if (fd < 0) return;
+    int saved = errno;
+    Hold hold(g_open_lock);
+    std::erase(g_pending_opens, fd);
+    close(std::exchange(fd, -1));
+    errno = saved;
+  }
+  // 0 or a host errno; ESTALE: the name is not object `ino`'s.
+  int take(const char* host, uint64_t ino) {
+    Hold hold(g_open_lock);
+    const int f = open(host, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    if (f < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? ESTALE : errno;
+    int e = fstat(f, &st) ? errno : static_cast<uint64_t>(st.st_ino) != ino ? ESTALE : 0;
+    if (!e && (fd = fcntl(f, F_DUPFD_CLOEXEC, fileport::kPrivate)) < 0) e = errno;
+    close(f);
+    if (fd >= 0) g_pending_opens.push_back(fd);
+    return e;
+  }
 };
 
 // A read's own descriptor of an FSEvents watcher, a pending open as above. The guest may close or
@@ -766,7 +836,7 @@ int acquire_open(void* arg) {
   // Closing inherited file descriptors isn't enough: an inherited mmap
   // also pins its open description. This clone has a private address space
   // and runs on a host stack, outside the guest reservation.
-  if (munmap(reinterpret_cast<void*>(vm::kGuestLo), vm::guest_hi() - vm::kGuestLo)) return errno;
+  if (munmap(reinterpret_cast<void*>(vm::reserved_lo()), vm::guest_hi() - vm::reserved_lo())) return errno;
   int dir = open("/proc/self/fd", O_DIRECTORY | O_RDONLY);
   if (dir < 0) return errno;
   alignas(dirent) char entries[4096];
@@ -970,13 +1040,150 @@ struct InFlightCloexecOpen {
   InFlightCloexecOpen& operator=(const InFlightCloexecOpen&) = delete;
 };
 
+// The object of an open of /.vol/FSID/OBJID[/NAME...]. The id is looked up as a name, and that
+// name can be given to another file before the open. So the open goes through a descriptor of the
+// object (ObjectPin), never through its name: nothing else is created, emptied or returned.
+struct OpenById {
+  int32_t fsid = 0;
+  uint64_t ino = 0;
+  size_t name_len = 0;  // the part of the path that names the object; 0: not opened by id
+
+  // Puts the object's name in the place of its id. 0 or a Darwin errno.
+  int find(char* guest, size_t cap) {
+    const size_t at = path::has_nofollow_prefix(guest) ? sizeof "/.nofollow" - 1 : 0;
+    const char* rest;
+    // No other folder replaces a volume's root, and its number is not its inode's.
+    if (!path::volfs_name(guest + at, &fsid, &ino, &rest) || ino == 2 || volume_root_path(fsid, ino)) return 0;
+    char object[path::kMax];
+    if (!path_of_id(fsid, ino, object, sizeof object) || !path::to_process_name(object)) {
+      // An id that names nothing here is looked up as it is written. "/." in front keeps the lookup
+      // from asking for the id again, whose name may be found by then and not be held.
+      const size_t len = strlen(guest + at);
+      if (at + len + 2 >= cap) return d::ENAMETOOLONG_;
+      memmove(guest + at + 2, guest + at, len + 1);
+      memcpy(guest + at, "/.", 2);
+      return 0;
+    }
+    if (!strcmp(object, "/")) return 0;  // the lookup finds the root
+    const size_t n = strlen(object), r = strlen(rest);
+    if (at + n + r >= cap) return d::ENAMETOOLONG_;
+    memmove(guest + at + n, rest, r + 1);
+    memcpy(guest + at, object, n);
+    name_len = at + n;
+    return 0;
+  }
+  // The host path of the object's name, a link itself. 0 or a Darwin errno; `stale` if the name
+  // is no longer the object's.
+  int named(char* guest, char* host, bool& stale) const {
+    struct stat st;
+    const char next = guest[name_len];
+    guest[name_len] = 0;
+    const int e = at_path(d::AT_FDCWD_, guest, false, host);
+    guest[name_len] = next;
+    stale = e ? e == d::ENOENT_ || e == d::ENOTDIR_
+              : lstat(host, &st) || static_cast<uint64_t>(st.st_ino) != ino || !identity_matches(fsid, host);
+    return stale ? d::ENOENT_ : e;
+  }
+
+  // Holds the object and walks the names after it from there. `below` gets them without a link,
+  // "." or "..", and `host` the object's host path. A link or ".." that leads out of the object
+  // leaves an ordinary path in `guest` (name_len 0). 0 or a Darwin errno; `stale` as above.
+  int hold(char* guest, bool follow, ObjectPin& object, std::string& below, char* host, bool& stale) {
+    if (int e = named(guest, host, stale)) return e;
+    const bool nofollow = path::has_nofollow_prefix(guest);
+    const std::string prefix = nofollow ? "/.nofollow" : "";
+    const std::string name(guest + prefix.size(), name_len - prefix.size());
+    const std::string parent = name.substr(0, name.rfind('/'));
+    std::string rest = guest + name_len;
+    auto leave = [&](const std::string& to) -> int {
+      if (prefix.size() + to.size() >= path::kMax) return d::ENAMETOOLONG_;
+      strcpy(guest, (prefix + to).c_str());
+      name_len = 0;
+      object.drop();
+      return 0;
+    };
+    if (strncmp(host, path::root(), strlen(path::root()))) return leave(name + rest);  // the host's own devices
+    if (int e = object.take(host, ino)) {
+      stale = e == ESTALE;
+      return stale ? d::ENOENT_ : d::err(e);
+    }
+    char target[path::kMax];
+    auto read_link = [&](const char* at) {
+      const ssize_t n = readlinkat(object.fd, at, target, sizeof target - 1);
+      if (n > 0) target[n] = 0;
+      return n > 0;
+    };
+    if (S_ISLNK(object.st.st_mode)) {
+      if (!follow && rest.find_first_not_of('/') == rest.npos) return 0;
+      if (nofollow) return d::ELOOP_;
+      if (!read_link("")) return d::ENOENT_;
+      return leave((target[0] == '/' ? "" : parent + "/") + target + rest);
+    }
+    for (int links = 0;;) {
+      const size_t from = rest.find_first_not_of('/');
+      if (from == rest.npos) break;
+      const size_t to = std::min(rest.find('/', from), rest.size());
+      const std::string part = rest.substr(from, to - from);
+      rest.erase(0, to);
+      if (part == "." || part == "..") {
+        // Entries of a directory (path.cpp, resolve_impl): what they follow has to be one.
+        struct stat at = object.st;
+        if (!below.empty() && fstatat(object.fd, below.c_str() + 1, &at, AT_SYMLINK_NOFOLLOW)) return d::err(errno);
+        if (!S_ISDIR(at.st_mode)) return d::ENOTDIR_;
+        if (part == ".") continue;
+        if (below.empty()) return leave(parent + "/" + rest);
+        below.erase(below.rfind('/'));
+        continue;
+      }
+      const std::string next = below + "/" + part;
+      if (path::is_data_firmlink((name + next).c_str())) return leave(name + next + rest);  // not a link to the guest
+      const bool last = rest.find_first_not_of('/') == rest.npos;
+      struct stat st;
+      if ((last && !follow) || fstatat(object.fd, next.c_str() + 1, &st, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(st.st_mode)) {
+        below = next;
+        continue;
+      }
+      if (nofollow || ++links > 32) return d::ELOOP_;
+      if (!read_link(next.c_str() + 1)) {
+        stale = true;  // no longer a link
+        return d::ENOENT_;
+      }
+      if (target[0] == '/') return leave(target + rest);
+      rest = target + rest;
+    }
+    if (name_len + below.size() >= path::kMax) return d::ENAMETOOLONG_;
+    strcpy(guest + name_len, below.c_str());
+    return 0;
+  }
+};
+
+// `stale`: the name found for an id was no longer the object's; looked up again, it may be found.
 Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, int protection,
-              bool& forced_cloexec) {
-  char gpth[kDarwinPathMax];
-  if (int e = copy_in_str(p, gpth, sizeof gpth)) return Sys::fail(e);
+              bool& forced_cloexec, bool& stale) {
+  char gpth[path::kMax];
+  if (int e = copy_in_str(p, gpth, kDarwinPathMax)) return Sys::fail(e);
   char host_path[path::kMax];
+  // O_NOFOLLOW_ANY: no component of the path may be a link, the last one included, where
+  // XNU's namei answers ELOOP at the first link it would have to follow.
+  const bool no_links_anywhere = (dflags & d::O_NOFOLLOW_ANY_) != 0;
   bool follow = !(dflags & (d::O_NOFOLLOW_ | d::O_SYMLINK_));
-  if (int e = at_path(dirfd, gpth, follow, host_path)) return Sys::fail(e);
+  OpenById by_id;
+  if (int e = by_id.find(gpth, sizeof gpth)) return Sys::fail(e);
+  ObjectPin object;
+  std::string below;  // the names after the object's
+  char host_object[path::kMax];
+  if (by_id.name_len) {
+    if (int e = by_id.hold(gpth, follow, object, below, host_object, stale)) return Sys::fail(e);
+  }
+  if (int e = at_path(dirfd, gpth, follow, host_path, nullptr, nullptr, no_links_anywhere)) {
+    if (by_id.name_len) by_id.named(gpth, host_object, stale);
+    return Sys::fail(e);
+  }
+  // Another file had the name while it was looked up.
+  if (by_id.name_len && host_object + below != host_path) {
+    stale = true;
+    return Sys::fail(d::ENOENT_);
+  }
   int lflags = d::open_flags_to_linux(dflags, host_path);
   // Keep O_NOFOLLOW on host open(2) for "/.nofollow/" paths so a concurrent swap of the
   // final component to a symlink after path::resolve() cannot open or truncate its target.
@@ -997,10 +1204,14 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
   const char* open_name = host_path;
   if (destructive) {
     pin.emplace(host_path);
-    if (pin->fd == -2) return Sys::fail(d::err(pin->err));
+    if (pin->fd == -2) {
+      // Another file had the folder's name: the object is held all the same.
+      stale = by_id.name_len && (pin->err == ENOENT || pin->err == ENOTDIR);
+      return Sys::fail(d::err(pin->err));
+    }
     if (pin->fd >= 0) open_name = pin->name;
   }
-  const int pinned = pin ? pin->fd : -1;
+  int pinned = pin ? pin->fd : -1;
   if (pinned < 0 && destructive && d::is_read_only_host_path(host_path)) return Sys::fail(d::EROFS_);
   diskimage::opening(host_path, lflags);  // DiskImageMounter's image: attached (no return)
   if ((lflags & O_TRUNC) && is_log_file(-1, host_path)) {
@@ -1016,6 +1227,14 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
   uint32_t rdev;
   char image[path::kMax];
   if (disk_node(host_path, &raw, &rdev, image)) {
+    // A disk is uid 0, group operator (5), mode 0640 (disk_stat), and the node opens a file
+    // of the host beside the guest tree, which no path policy covers: uid 0 may open one, and
+    // a member of operator only for reading.
+    // Membership, not the effective group alone: operator can be one of the groups a login
+    // gave the caller, and the mode the disk reports (0640, group operator) reads that way.
+    const auto& cr = proc::cred();
+    if (cr.euid != 0 && ((lflags & O_ACCMODE) != O_RDONLY || !proc::in_group(cr, 5, cr.egid)))
+      return Sys::fail(d::EACCES_);
     forced_cloexec = true;
     int fd = open(image, (lflags & O_ACCMODE) | O_CLOEXEC);
     ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
@@ -1162,9 +1381,46 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
   mode_t create_mode = narrow ? (want | 0600) : want;
   VolumeAccess opening(host_path);
   if (!opening) return Sys::fail(d::EBUSY_);
+  char object_way[path::kMax];
+  if (by_id.name_len) {
+    path::format_proc_self_fd(object_way, sizeof object_way, object.fd);
+    if (strlen(object_way) + below.size() >= sizeof object_way) return Sys::fail(d::ENAMETOOLONG_);
+    strcat(object_way, below.c_str());
+    open_name = object_way;
+    if (below.empty()) {
+      // An id is of an object that exists.
+      if ((lflags & O_CREAT) && (lflags & O_EXCL)) return Sys::fail(d::EEXIST_);
+      if ((lflags & O_CREAT) && S_ISDIR(object.st.st_mode)) return Sys::fail(d::EISDIR_);
+      lflags &= ~(O_CREAT | O_NOFOLLOW);
+      if (S_ISLNK(object.st.st_mode)) {
+        if (!(dflags & d::O_SYMLINK_)) return Sys::fail(d::ELOOP_);
+        lflags &= ~O_TRUNC;
+      }
+      // What open_flags_to_linux answers for the object, not for what had its name.
+      if (dflags & d::O_SYMLINK_)
+        lflags = S_ISREG(object.st.st_mode) || S_ISDIR(object.st.st_mode) ? lflags & ~O_PATH : lflags | O_PATH;
+    } else {
+      if (dflags & d::O_SYMLINK_)
+        lflags = (lflags & ~O_PATH) | (d::open_flags_to_linux(dflags, object_way) & O_PATH);
+      if (pinned >= 0) {
+        // VolumePin holds the folder it checked, which has to be the object's.
+        const std::string folder(object_way, strrchr(object_way, '/'));
+        struct stat a, b;
+        if (stat(folder.c_str(), &a) || fstat(pinned, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+          stale = true;
+          return Sys::fail(d::ENOENT_);
+        }
+        open_name = pin->name;
+      }
+    }
+    if (open_name == object_way) pinned = object.fd;
+    creating = (lflags & O_CREAT) && access(open_name, F_OK) != 0;
+  }
   int fd = lock ? locked_open(th, open_name, lflags, create_mode, lock, creating, pinned)
                 : checked_write_open(open_name, lflags, create_mode, creating);
+  if (fd >= 0 && lock) note_description_lock(fd);
   if (fd >= 0 && download::writer(g_exe_path, host_path, lflags)) {
+    note_description_lock(fd);
     if (int error = download::lock_writer(fd, host_path)) {
       close(fd);
       return Sys::fail(d::err(error));
@@ -1184,7 +1440,12 @@ Sys open_file(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, i
 Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, int protection = 0) {
   InFlightCloexecOpen in_flight(true);
   bool forced_cloexec = false;
-  const Sys r = open_file(th, dirfd, p, dflags, mode, protection, forced_cloexec);
+  bool stale = false;
+  Sys r = open_file(th, dirfd, p, dflags, mode, protection, forced_cloexec, stale);
+  for (int left = 4; r.err && stale && left; --left) {
+    stale = false;
+    r = open_file(th, dirfd, p, dflags, mode, protection, forced_cloexec, stale);
+  }
   if (struct stat st; !r.err && leases::any() && fstat(static_cast<int>(r.v0), &st) == 0) {
     const int fd = static_cast<int>(r.v0);
     char self[32];
@@ -1215,16 +1476,7 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
   const proc::Cred& cr = proc::cred();
   const uint32_t uid = use_effective ? cr.euid : cr.ruid;
   const uint32_t gid = use_effective ? cr.egid : cr.rgid;
-  if (uid == 0) {
-    if ((mode & X_OK) && !S_ISDIR(st.st_mode) && !(st.st_mode & 0111)) return d::EACCES_;
-    return 0;
-  }
-  const int shift = st.st_uid == uid ? 6 : proc::in_group(cr, st.st_gid, gid) ? 3 : 0;
-  const uint32_t bits = (static_cast<uint32_t>(st.st_mode) >> shift) & 7;
-  if ((mode & R_OK) && !(bits & 4)) return d::EACCES_;
-  if ((mode & W_OK) && !(bits & 2)) return d::EACCES_;
-  if ((mode & X_OK) && !(bits & 1)) return d::EACCES_;
-  return 0;
+  return (mode & ~proc::granted_access(cr, uid, gid, st)) ? d::EACCES_ : 0;
 }
 
 // Match ATTR_CMN_FILEID on each mount, including a root found by openbyid_np.
@@ -1235,6 +1487,23 @@ void stat_volume(const char* host, d::stat64_* st, bool real = false) {
     if (root && S_ISDIR(st->mode)) st->ino = root;
   }
 }
+
+}  // namespace
+
+d::stat64_ stat_of_file(const char* host_path, struct stat st, int fd, bool follow) {
+  d::stat64_ dst{};
+  d::apply_guest_mode(st, host_path, fd, follow);
+  d::sealed_volume_times(host_path, st);
+  d::stat_from_linux(st, &dst);
+  dst.flags = d::get_guest_flags(host_path, fd, follow);
+  if (int64_t sec, nsec; (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
+                         d::get_guest_crtime(host_path, fd, follow, &sec, &nsec))
+    dst.birthtime = {sec, nsec};
+  stat_volume(host_path, &dst);
+  return dst;
+}
+
+namespace {
 
 // fstatat's AT_REALDEV: the answer at `out` with the volume the file is on (macOS joins two).
 Sys stat_real_volume(Sys r, const char* host, uint64_t out) {
@@ -1298,14 +1567,7 @@ Sys do_stat(const char* host_path, bool follow, d::stat64_* out, const struct st
     return Sys::ok();
   }
   if (r != 0) return Sys::fail(d::err(errno));
-  d::apply_guest_mode(st, host_path, -1, follow);
-  d::sealed_volume_times(host_path, st);
-  d::stat_from_linux(st, out);
-  out->flags = d::get_guest_flags(host_path, -1, follow);
-  if (int64_t sec, nsec; (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
-                         d::get_guest_crtime(host_path, -1, follow, &sec, &nsec))
-    out->birthtime = {sec, nsec};
-  stat_volume(host_path, out);
+  *out = stat_of_file(host_path, st, -1, follow);
   return Sys::ok();
 }
 
@@ -1339,6 +1601,46 @@ MappingLock mapped_flock(int fd) {
   }
   close(info);
   return found;
+}
+
+// The files a lock of an open file description was ever taken of, by any process: a bit for each, by
+// inode. Two may share one, which only costs what a lock would.
+constexpr uint32_t kLockedBits = 1u << 15;
+std::atomic<uint32_t>* g_locked_files;
+// As many again behind them: those whose first lock has waited for the processes that had left.
+constexpr uint32_t kLockedWords = kLockedBits / 32;
+
+// Those this process has mapped, by the same bit. More than fit, or one unknown: any.
+constexpr uint32_t kMappedFiles = 64;
+std::atomic<uint16_t> g_mapped_files[kMappedFiles];
+std::atomic<uint32_t> g_mapped_count{0};
+
+int locked_bit(int fd) {
+  struct stat st;
+  if (fstat(fd, &st)) return -1;
+  return static_cast<int>(((st.st_ino ^ st.st_dev * 0x9e3779b97f4a7c15ull) * 0x9e3779b97f4a7c15ull) >> 49);
+}
+
+bool ever_locked(uint32_t bit) {
+  return !g_locked_files || (g_locked_files[bit / 32].load() >> (bit % 32) & 1);
+}
+
+// Whether the file may have a lock that a mapping of this descriptor would keep.
+bool note_mapped_file(int fd) {
+  const int bit = locked_bit(fd);
+  if (bit < 0) {
+    g_mapped_count.store(kMappedFiles + 1);
+    return true;
+  }
+  const uint32_t n = std::min(g_mapped_count.load(), kMappedFiles);
+  bool known = false;
+  for (uint32_t i = 0; i < n && !known; ++i) known = g_mapped_files[i].load(std::memory_order_relaxed) == bit;
+  if (!known) {
+    const uint32_t at = g_mapped_count.fetch_add(1);
+    if (at < kMappedFiles) g_mapped_files[at].store(static_cast<uint16_t>(bit));
+    else g_mapped_count.store(kMappedFiles + 1);
+  }
+  return ever_locked(static_cast<uint32_t>(bit));
 }
 
 struct MapRequest {
@@ -1390,8 +1692,8 @@ void* map_file(void* addr, size_t len, int prot, int flags, int fd, off_t off,
       meta->size = static_cast<int64_t>(st.st_size);
     }
   };
-  MappingLock ownership;
-  {
+  MappingLock ownership = MappingLock::None;
+  if (note_mapped_file(fd)) {
     // Protect the probe slot from guest close/dup2 and fork from allocation
     // through release. Never keep this guard across mmap or clone.
     Hold guard(g_open_lock);
@@ -1488,7 +1790,18 @@ Sys do_mmap(const uint64_t* a) {
                 ((flags & d::MAP_SHARED_) && (prot & PROT_WRITE) && sandbox::fd_denied(fd, "file-write-data"))))
     return Sys::fail(d::EPERM_);
   if (flags & d::MAP_FIXED_) {
-    if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
+    if (addr & (vm::kPage - 1)) return Sys::fail(d::EINVAL_);
+    // Check the guest offset before anonymous mappings discard it. An invalid
+    // request must never reach MAP_FIXED and replace a live page.
+    constexpr int sharing = d::MAP_PRIVATE_ | d::MAP_SHARED_;
+    if (anon && (off < 0 || (off & (vm::kPage - 1)) || !(flags & sharing) || (flags & d::MAP_JIT_)))
+      return Sys::fail(d::EINVAL_);
+    // XNU reports ENOMEM for an otherwise valid anonymous fixed mapping
+    // below the map minimum. Never pass such an address to the host.
+    constexpr int ordinary = d::MAP_FIXED_ | d::MAP_ANON_ | d::MAP_NORESERVE_ | d::MAP_UNIX03_ | sharing;
+    if (addr < vm::guest_lo() && anon && !(flags & ~ordinary) && len <= UINT64_MAX - addr)
+      return Sys::fail(d::ENOMEM_);
+    if (!vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
     vm::note_ro_cache_write(addr, len);
   } else if (!(addr && !(addr & (vm::kPage - 1)) && vm::claim_if_free(addr, len))) {
     bool heap = anon && vm::is_heap_tag(static_cast<uint32_t>(fd) >> 24);
@@ -2050,6 +2363,91 @@ bool mark_vnode(const struct stat& st, uint32_t mark, bool on) {
   return false;
 }
 
+// The calls that wait on a guest's descriptor (waiting_call.h). Their lock is held for moments
+// only, not over a close as fd_slot's is, which can take as long as a socket lingers: a call on
+// a new socket that has the number by then is not to wait for that.
+struct Waits {
+  Lock lock;
+  Wait* list = nullptr;
+  // The close or dup2 under way, one at a time as fd_slot goes by the same stripes: the number
+  // and what it takes from there.
+  struct Change { int fd; dev_t dev; ino_t ino; };
+  const Change* change = nullptr;
+};
+Waits g_waits[std::size(fd_slots)];
+Waits& waits_at(int fd) { return g_waits[static_cast<unsigned>(fd) % std::size(g_waits)]; }
+
+// Holds the slot of a number that is about to be closed or replaced, with no call left that
+// waits on a socket there. A signal can arrive just before the thread enters the host's call,
+// and is then lost, so it is sent until the thread is out of it.
+class EndedCalls {
+ public:
+  explicit EndedCalls(int fd) : EndedCalls(fd, false, -1) {}
+  EndedCalls(int to, int from) : EndedCalls(to, true, from) {}
+  ~EndedCalls() {
+    if (!open_) return;
+    Hold hold(waits_.lock);
+    waits_.change = nullptr;
+    for (Wait* w = waits_.list; w; w = w->next) {
+      if (w->fd != change_.fd || w->gone) continue;
+      if (w->ended) w->spared = true;
+      w->ended = w->out = w->before = false;
+    }
+  }
+  EndedCalls(const EndedCalls&) = delete;
+  EndedCalls& operator=(const EndedCalls&) = delete;
+  // dup2 is to fail with EBADF, whatever has the source's number by now: calls may be left.
+  bool no_source() const { return no_source_; }
+  // The number no longer is what it was, or is about to be closed.
+  void replaced() {
+    if (!open_) return;
+    Hold hold(waits_.lock);
+    for (Wait* w = waits_.list; w; w = w->next)
+      if (w->fd == change_.fd && w->before) w->gone = true;
+  }
+
+ private:
+  EndedCalls(int fd, bool replacing, int from) : slot_(fd_slot(fd)), waits_(waits_at(fd)) {
+    struct stat st;
+    if ((replacing && from == fd) || fstat(fd, &st) != 0) return;
+    open_ = true;
+    change_ = {fd, st.st_dev, st.st_ino};
+    for (int tries = 0;; ++tries) {
+      {
+        Hold hold(waits_.lock);
+        bool any = false;
+        // Only a socket's: a close does not end a read of a file, and a pipe's is left waiting.
+        for (Wait* w = S_ISSOCK(st.st_mode) ? waits_.list : nullptr; w; w = w->next) {
+          // A signal's handler may close what its own thread waits on: that call is not running.
+          if (w->fd != fd || w->out || w->gone || w->tid == shm::tid()) continue;
+          if (!any && replacing && fcntl(from, F_GETFD) < 0) {
+            no_source_ = true;
+            return;
+          }
+          any = true;
+          if (tries == 1000) break;
+          w->ended = true;
+          syscall(SYS_tgkill, getpid(), w->tid, kCancelSignal);
+        }
+        if (!any || tries == 1000) {
+          if (any) logf("ikernel: close: a call on descriptor %d did not end in a second", fd);
+          for (Wait* w = waits_.list; w; w = w->next)
+            if (w->fd == fd) w->before = true;
+          waits_.change = &change_;
+          return;
+        }
+      }
+      const timespec nap{0, tries < 10 ? 50'000 : 1'000'000};
+      nanosleep(&nap, nullptr);
+    }
+  }
+  Hold slot_;
+  Waits& waits_;
+  Waits::Change change_{};
+  bool open_ = false;
+  bool no_source_ = false;
+};
+
 // What XNU has as a vnode behind a descriptor (DTYPE_VNODE): a file, a directory, a device,
 // a FIFO that has a name. Not a pipe, a socket, or what ikernel keeps a host descriptor for.
 bool fd_of_a_file(int fd, const struct stat& st) {
@@ -2217,17 +2615,18 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
     case 48:   // F_NOCACHE
     case 44:   // F_RDADVISE
     case 45:   // F_RDAHEAD
-    case 51:   // F_FULLFSYNC (as fsync: bsd_fs.cpp says why neither flushes the host's disk)
+    case 51:   // F_FULLFSYNC
     case 85:   // F_BARRIERFSYNC
     case 53:   // F_FREEZE_FS: writes to the file system wait until F_THAW_FS (a live fsck
     case 54:   // reads the disk meanwhile). Nothing writes to a disk's image, so nothing waits.
     case 101: { // F_SPECULATIVE_READ
-      // Hints about a file's own reading and writing: accepted and not acted on, but of a
+      // Hints about a file's own reading and writing, and the two that write it out: of a
       // file only. XNU answers EBADF for a descriptor that is not open and for one that is
-      // no file's (a pipe, a socket).
+      // no file's (a pipe, a socket). Regular-file read/cache hints translate to posix_fadvise.
       struct stat st;
       if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
       if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(fd))) return Sys::fail(d::EBADF_);
+      if (cmd == 51 || cmd == 85) return file_sync(fd, cmd == 85);
       // struct radvisory (offset, an int count) and fspecread_t (flags, reserved, offset, length).
       if (cmd == 44 || cmd == 101) {
         int64_t range[3];
@@ -2240,11 +2639,11 @@ Sys do_fcntl(Ctx& c, const uint64_t* a) {
         if (cmd == 101 && (__builtin_add_overflow(len, before, &len) || __builtin_add_overflow(at - before, len, &end)))
           return Sys::fail(d::EOVERFLOW_);
         if (S_ISDIR(st.st_mode)) return Sys::fail(d::EINVAL_);  // which has no such range
-        if (S_ISREG(st.st_mode) && len > 0)
-          (void)posix_fadvise(fd, static_cast<off_t>(at),
-                              static_cast<off_t>(std::min<uint64_t>(static_cast<uint64_t>(len),
-                                                                    readahead::kMaxGuestMadvWillneed)),
-                              POSIX_FADV_WILLNEED);
+        if (S_ISREG(st.st_mode))
+          readahead::advise_file_willneed_chunked(
+              at, len, static_cast<int64_t>(st.st_size), readahead::kMaxGuestMadvWillneed, [fd](uint64_t off, uint64_t n) {
+                (void)posix_fadvise(fd, static_cast<off_t>(off), static_cast<off_t>(n), POSIX_FADV_WILLNEED);
+              });
       } else if (cmd == 45 && S_ISREG(st.st_mode)) {
         (void)posix_fadvise(fd, 0, 0, arg ? POSIX_FADV_NORMAL : POSIX_FADV_RANDOM);
       } else if (cmd == 48 && arg && S_ISREG(st.st_mode)) {
@@ -3960,6 +4359,7 @@ void open_after_fork(bool child) {
     g_fork_had_in_flight_cloexec = g_in_flight_cloexec_opens.exchange(0, std::memory_order_relaxed) > 0;
     for (int fd : g_pending_opens) close(fd);
     g_pending_opens.clear();
+    g_record_locked = false;  // a child has none of its parent's
     if (g_collector_fd >= 0) {
       close(g_collector_fd);
       g_collector_fd = -1;
@@ -4170,12 +4570,62 @@ void reset_sync_after_fork(bool exec) {
 void reset_fd_slots_after_fork() {
   for (auto& slot : fd_slots) new (&slot) Lock();
   for (auto& list : fd_watches) list = nullptr;  // other threads' stacks: gone
+  for (auto& waits : g_waits) new (&waits) Waits();
+}
+
+void enter_wait(Wait& w) {
+  Waits& waits = waits_at(w.fd);
+  for (;;) {
+    {
+      Hold hold(waits.lock);
+      // What is being closed or replaced right now is not waited on any more. The host gives the
+      // number away before it lets a socket linger, so this is over as soon.
+      const Waits::Change* change = waits.change;
+      struct stat st;
+      if (!change || change->fd != w.fd || fstat(w.fd, &st) != 0 || st.st_dev != change->dev ||
+          st.st_ino != change->ino) {
+        w.next = waits.list;
+        waits.list = &w;
+        return;
+      }
+    }
+    const timespec nap{0, 50'000};
+    nanosleep(&nap, nullptr);
+  }
+}
+
+void leave_wait(Wait& w) {
+  Waits& waits = waits_at(w.fd);
+  Hold hold(waits.lock);
+  Wait** at = &waits.list;
+  while (*at != &w) at = &(*at)->next;
+  *at = w.next;
+}
+
+Interrupted interrupted(Wait& w) {
+  for (;;) {
+    {
+      Hold hold(waits_at(w.fd).lock);
+      if (!w.ended) {
+        // A signal of the guest's own is handled once the call has returned.
+        ThreadHost* th = current_thread();
+        if (!w.spared || thread_ending() || (th && guest_signal_has_pending(th))) return Interrupted::ByOther;
+        w.spared = false;
+        return Interrupted::GoOn;
+      }
+      if (w.gone) return Interrupted::Gone;
+      w.out = true;
+    }
+    const timespec nap{0, 50'000};
+    nanosleep(&nap, nullptr);
+  }
 }
 
 int close_guest_slot(int fd) {
   if (gpu::is_host_pidfd(fd)) { errno = EBADF; return -1; }
-  Hold guard(fd_slot(fd));
+  EndedCalls guard(fd);
   fd_replaced(fd);
+  guard.replaced();
   const uint64_t gen = exec_fd_gen(fd);
   int result = change_fd(fd, [&] { return close(fd); });
   if (result == 0 && gen) forget_exec_fd(fd, gen);
@@ -4184,12 +4634,14 @@ int close_guest_slot(int fd) {
 
 int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
-  Hold guard(fd_slot(to));
+  EndedCalls guard(to, from);
+  if (guard.no_source()) { errno = EBADF; return -1; }
   if (!flags) {
     const uint64_t gen = from != to ? exec_fd_gen(to) : 0;
     int result = change_fd(to, [&] { return dup2(from, to); });
     if (result >= 0 && from != to) {
       fd_replaced(to);
+      guard.replaced();
       if (gen) forget_exec_fd(to, gen);
     }
     return result;
@@ -4201,7 +4653,10 @@ int replace_guest_slot(int from, int to, int flags) {
     g_pending_pipe_dups.push_back(to);
   }
   int result = change_fd(to, [&] { return dup3(from, to, flags); });
-  if (result >= 0) fd_replaced(to);
+  if (result >= 0) {
+    fd_replaced(to);
+    guard.replaced();
+  }
   {
     Hold hold(g_pipe_exec_lock);
     std::erase(g_pending_pipe_dups, to);
@@ -4341,6 +4796,64 @@ void reconcile_exec_fds_after_fork() {
   }
   close(dir);
   if (failed) reconcile_exec_fds_fallback();
+}
+
+int open_file_list() {
+  int dir;
+  do dir = open("/proc/self/fd", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+  while (dir < 0 && errno == EINTR);
+  if (dir < 0) return -1;
+  const int spare = fcntl(dir, F_DUPFD_CLOEXEC, 0);
+  close(spare < 0 ? dir : spare);
+  return spare < 0 ? -1 : dir;
+}
+
+bool close_all_files(int dir) {
+  alignas(dirent) char entries[4096];
+  long len;
+  while ((len = syscall(SYS_getdents64, dir, entries, sizeof entries)) > 0 || (len < 0 && errno == EINTR)) {
+    for (long pos = 0; pos < len;) {
+      auto* e = reinterpret_cast<dirent*>(entries + pos);
+      pos += e->d_reclen;
+      const int fd = atoi(e->d_name);
+      if (e->d_name[0] == '.' || fd == dir) continue;
+      // The host does not wait for a socket that lingers at a process's end, as it does in close.
+      struct linger l{};
+      socklen_t size = sizeof l;
+      if (!getsockopt(fd, SOL_SOCKET, SO_LINGER, &l, &size) && l.l_onoff && l.l_linger > 0) {
+        close(dir);
+        return false;
+      }
+      close(fd);
+    }
+  }
+  close(dir);
+  return len == 0;
+}
+
+void init_locked_files() { g_locked_files = shm::make<std::atomic<uint32_t>>(2 * kLockedWords); }
+
+void note_description_lock(int fd) {
+  const int bit = locked_bit(fd);
+  if (bit < 0 || !g_locked_files) return;
+  const uint32_t mask = 1u << (bit % 32);
+  std::atomic<uint32_t>& waited = g_locked_files[kLockedWords + bit / 32];
+  if (waited.load() & mask) return;
+  // The first of this file: a process that left before may still have it mapped in the host. Another
+  // caller meanwhile waits as well.
+  g_locked_files[bit / 32].fetch_or(mask);
+  proc::wait_for_leaving();
+  waited.fetch_or(mask);
+}
+
+void forget_mapped_files() { g_mapped_count.store(0); }
+
+bool may_hold_mapped_lock() {
+  const uint32_t n = g_mapped_count.load();
+  if (n > kMappedFiles) return true;
+  for (uint32_t i = 0; i < n; ++i)
+    if (ever_locked(g_mapped_files[i].load())) return true;
+  return false;
 }
 
 void close_exec_pipes() {
@@ -4560,7 +5073,8 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
   if (type == 2) {
     const uint32_t name = static_cast<uint32_t>(value) | 3;
     const uint64_t key = ipc::kobject_key(name, mig::Kobj::kThread);
-    owner_dead = name != 0xFFFFFFFFu && (!key || key == th->thread_port_key);
+    // One that dropped the right to its own port may hold the lock under that name yet.
+    owner_dead = name != 0xFFFFFFFFu && (key ? key == th->thread_port_key : !live_thread_named(name));
   }
   UlockWaiter* me = nullptr;
   // Counted before the value is looked at, as the waker looks here after it has changed the value: one
@@ -4667,7 +5181,9 @@ Sys do_ulock_wake(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t wake_valu
 
 [[noreturn]] void do_exit(int status) {
   ILOG(kTrap, "exit(%d)", status);
+  const int32_t pid = proc::self_pid();
   proc::on_exit(status << 8);
+  proc::leave(pid);
   _exit(status);
 }
 
@@ -4725,6 +5241,58 @@ static bool is_loopback_darwin_addr(uint64_t addr, uint64_t len) {
     return memcmp(p + 8, kV6Lo, 16) == 0 || (memcmp(p + 8, kV4Map, 12) == 0 && p[20] == 127);
   }
   return false;
+}
+
+// Darwin backpatches a file even when opened for append. Linux pwrite and
+// pwritev append instead. Never clear O_APPEND on a shared description, even
+// briefly: a concurrent write through a dup must still go to EOF.
+static ssize_t positioned_writev(int fd, const iovec* vec, int count, off_t offset) {
+  // pwritev2 assigns a special meaning to -1 (use and advance the cursor).
+  if (offset < 0) return pwritev(fd, vec, count, offset);
+  constexpr int no_append = 0x20;  // RWF_NOAPPEND, Linux uapi linux/fs.h
+  ssize_t n = syscall(SYS_pwritev2, fd, vec, count, offset, 0, no_append);
+  if (n >= 0 || (errno != EOPNOTSUPP && errno != ENOSYS)) return n;
+
+  // Older Android kernels lack RWF_NOAPPEND. Only reopen writable regular
+  // files, in a private fd table so closing the temporary descriptor cannot
+  // release the guest's POSIX locks. Like map_reopened, keep the source stable.
+  Hold slot(fd_slot(fd));
+  int flags = fcntl(fd, F_GETFL);
+  struct stat st;
+  if (flags < 0 || !(flags & O_APPEND) || (flags & O_ACCMODE) == O_RDONLY ||
+      (flags & O_PATH) || fstat(fd, &st) || !S_ISREG(st.st_mode))
+    return pwritev(fd, vec, count, offset);
+
+  struct Request {
+    int source, mode;
+    const iovec* vec;
+    int count;
+    off_t offset;
+    ssize_t result;
+    char path[64];
+  } request{fd, O_WRONLY | (flags & (O_SYNC | O_DIRECT)), vec, count, offset, -1, {}};
+  path::format_proc_self_fd(request.path, sizeof request.path, fd);
+  auto run = [](void* arg) -> int {
+    auto& r = *static_cast<Request*>(arg);
+    close(r.source == 0 ? 1 : 0);
+    int tmp = open(r.path, r.mode | O_CLOEXEC);
+    if (tmp < 0) return errno;
+    r.result = pwritev(tmp, r.vec, r.count, r.offset);
+    return r.result < 0 ? errno : 0;
+  };
+  alignas(16) char stack[16384];
+  int pid = proc::clone_helper(run, stack + sizeof stack, CLONE_VM | CLONE_VFORK, &request);
+  if (pid < 0) return -1;
+  int status, waited;
+  do waited = proc::wait_helper(pid, &status); while (waited < 0 && errno == EINTR);
+  if (waited < 0) return -1;
+  if (request.result < 0) errno = WIFEXITED(status) ? WEXITSTATUS(status) : EIO;
+  return request.result;
+}
+
+static ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset) {
+  const iovec vec{buf, len};
+  return positioned_writev(fd, &vec, 1, offset);
 }
 
 // Count successful guest file I/O (virtual disk) and IPv4/IPv6 socket transfers,
@@ -5417,8 +5985,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                          SYS_read, fd, static_cast<long>(a[1]), static_cast<long>(a[2])))
                    : read(fd, gp<void>(a[1]), a[2]);
       };
-      ssize_t r = do_read();
-      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = do_read();
+      WaitingCall call(fd);
+      ssize_t r;
+      do {
+        r = do_read();
+        if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = do_read();
+      } while (call.again(r));
       const iovec part{gp<void>(a[1]), a[2]};
       capture::data(fd, false, &part, 1, r);
       return transfer(a[0], false, host(r));
@@ -5492,7 +6064,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_pwrite: case B_pwrite_nocancel:
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
-      return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]))));
+      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]))));
     case B_preadv: case B_preadv_nocancel: {
       int cnt = static_cast<int>(a[2]);
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
@@ -5514,12 +6086,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
-      return transfer(a[0], true, host(pwritev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]))));
+      return transfer(a[0], true, host(positioned_writev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]))));
     }
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
     case B_guarded_pwrite_np:
       if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
-      return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
+      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
     case B_readv: case B_readv_nocancel: {
       const int fd = static_cast<int>(a[0]);
       int cnt = static_cast<int>(a[2]);
@@ -5537,14 +6109,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                          SYS_readv, fd, reinterpret_cast<long>(iovs), cnt))
                    : readv(fd, iovs, cnt);
       };
-      ssize_t r = do_readv();
-      if (r < 0 && errno == EFAULT) {
-        bool hit = false;
-        for (int i = 0; i < cnt; ++i)
-          hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len);
-        errno = EFAULT;
-        if (hit) r = do_readv();
-      }
+      WaitingCall call(fd);
+      ssize_t r;
+      do {
+        r = do_readv();
+        if (r < 0 && errno == EFAULT) {
+          bool hit = false;
+          for (int i = 0; i < cnt; ++i)
+            hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len);
+          errno = EFAULT;
+          if (hit) r = do_readv();
+        }
+      } while (call.again(r));
       capture::data(fd, false, iovs, cnt, r);
       return transfer(a[0], false, host(r));
     }
@@ -6376,6 +6952,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!vm::mprotect_range(addr, a[1], &len)) return Sys::fail(d::EINVAL_);
       int prot = linux_prot(a[2]);
       if (vm::exec_lockdown_denies(addr, len, prot)) return Sys::fail(d::EACCES_);  // KERN_PROTECTION_FAILURE
+      if (vm::cache_data_protect(addr, len, prot)) return Sys::ok();
       if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
       memobj::on_protect(addr, len, prot);
       Sys r = host(mprotect(reinterpret_cast<void*>(addr), len, prot));
@@ -6458,7 +7035,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           return p > 0 ? static_cast<uint64_t>(p) : 4096ull;
         }();
         uint64_t plo = 0, plen = 0;
-        if (readahead::align_advice_range(a[0], a[1], host_page, vm::kGuestLo, vm::guest_hi(),
+        if (readahead::align_advice_range(a[0], a[1], host_page, vm::guest_lo(), vm::guest_hi(),
                                           &plo, &plen)) {
           if (ladvice == MADV_WILLNEED) {
             readahead::advise_willneed_chunked(
@@ -7213,8 +7790,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         memcpy(&threads::g_reg.mach_thread_self_offset, data + 32, 4);
         // An app's main thread draws its frames: the GPU's host gives it the frame's
         // performance hint (gpu.h). Cold-launching foreground apps already registered in
-        // exec_image_impl before dyld ran.
-        if (app && !proc::frame_thread_sent()) gpu::frame_thread();
+        // exec_image_impl before dyld ran, and background widget/poster/complication .appex
+        // extensions are excluded so they do not evict foreground apps from the 31-slot ADPF
+        // guest session.
+        if (proc::should_send_frame_thread()) gpu::frame_thread();
       }
       threads::registered();
       // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT |
@@ -7437,12 +8016,22 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const char* root = volume_root_path(fsid, ino);
       if (ino == 2 && !root) return Sys::fail(d::ENOENT_);
       char guest[path::kMax], local[path::kMax];
-      auto try_open = [&](const char* guest, int* err_out, bool* stale_out) -> int {
+      auto try_open = [&](const char* guest, int* err_out, bool* stale_out,
+                          bool* walked_link_out) -> int {
         *stale_out = false;
-        char host[path::kMax];
-        if (int e = path::resolve(guest, !(lflags & O_NOFOLLOW), host)) {
+        *walked_link_out = false;
+        char name[path::kMax], host[path::kMax];
+        strcpy(name, guest);
+        // What the process's own root does not hold is not found.
+        if (int e = path::to_process_name(name)
+                        ? path::resolve(name, !(lflags & O_NOFOLLOW), host, nullptr, nullptr,
+                                        (dflags & d::O_NOFOLLOW_ANY_) != 0)
+                        : d::ENOENT_) {
           *err_out = e;
           *stale_out = (e == d::ENOENT_ || e == d::ENOTDIR_);
+          // ELOOP here is the resolver refusing a link it walked: the path itself is what
+          // changed, not only the name at its end.
+          *walked_link_out = e == d::ELOOP_;
           return -1;
         }
         auto path_stale = [&]() {
@@ -7500,19 +8089,37 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int fd = -1;
       int err = d::ENOENT_;
       bool stale = true;
+      // A cached pathname whose ancestor has since become a link is as stale as one that is
+      // gone: the inode is looked up again below and every candidate is resolved with the same
+      // no_link_anywhere, so a link in the path it finds is still refused. The rejected path is
+      // not handed back as the hint it is looked up from - unless only its last component is a
+      // link, which leaves the directory it names intact: the file renamed inside that
+      // directory is still found from the hint, and the walk from the volume's root cannot
+      // reach it when it sits below the walk's depth limit.
+      bool link_rejected = false;
+      bool walked_link = false;
       const bool cached = !root && lookup_inode_path(fsid, ino, guest, sizeof guest);
       if (root) {
-        fd = try_open(root, &err, &stale);
+        fd = try_open(root, &err, &stale, &walked_link);
       } else if (cached) {
-        fd = try_open(guest, &err, &stale);
+        fd = try_open(guest, &err, &stale, &walked_link);
+        if (fd < 0 && err == d::ELOOP_) {
+          stale = true;
+          link_rejected = walked_link;
+        }
         if (fd < 0 && stale && lookup_local_inode_path(fsid, ino, local, sizeof local) &&
             strcmp(local, guest) != 0) {
-          fd = try_open(local, &err, &stale);
+          fd = try_open(local, &err, &stale, &walked_link);
+          if (fd < 0 && err == d::ELOOP_) {
+            stale = true;
+            link_rejected = link_rejected || walked_link;
+          }
         }
       }
       if (!root && fd < 0 && stale) {
-        if (find_inode_path(fsid, ino, guest, sizeof guest, cached ? guest : nullptr)) {
-          fd = try_open(guest, &err, &stale);
+        if (find_inode_path(fsid, ino, guest, sizeof guest,
+                            cached && !link_rejected ? guest : nullptr)) {
+          fd = try_open(guest, &err, &stale, &walked_link);
         } else {
           ILOG(kMissing, "openbyid_np dev %#x ino %llu: not seen", fsid, (unsigned long long)ino);
           err = d::ENOENT_;
@@ -7533,38 +8140,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // fsgetpath(buf, size, fsid_t*, objid) / fsgetpath_ext(buf, size, fsid_t*, objid, flags)
       uint32_t fsid[2];
       if (!copy_in(fsid, a[2], sizeof fsid)) return Sys::fail(d::EFAULT_);
-      const int32_t dev = static_cast<int32_t>(fsid[0]);
-      auto matches_live = [&](const char* candidate) {
-        char hp[path::kMax];
-        struct stat st;
-        return path::resolve(candidate, false, hp) == 0 && lstat(hp, &st) == 0 &&
-               identity_matches(dev, hp) && static_cast<uint64_t>(st.st_ino) == a[3];
-      };
-      char cached[path::kMax], local[path::kMax];
-      // APFS object 2 names the mount itself. Don't walk its contents.
-      const char* known = volume_root_path(dev, a[3]);
-      if (!known && a[3] != 2) known = loader::known_path(static_cast<uint32_t>(joined_dev(dev)), a[3]);
-      if (!known && lookup_inode_path(dev, a[3], cached, sizeof cached)) {
-        if (matches_live(cached)) {
-          known = cached;
-        } else if (lookup_local_inode_path(dev, a[3], local, sizeof local) &&
-                   strcmp(local, cached) != 0 && matches_live(local)) {
-          known = local;
-        }
-      }
-      // A file the cache has not seen: the volume's own tree is walked for the inode, once,
-      // near the bottom of the volume (the containers an app works in are three levels down).
-      // Foundation asks for a path by inode before replacing a file in place, and the answer
-      // decides whether the replacement happens at all.
-      char walked[path::kMax];
-      if (!known && find_inode_path(static_cast<int32_t>(fsid[0]), a[3], walked, sizeof walked)) {
-        known = walked;
-      }
-      if (!known) {
+      char known[path::kMax];
+      if (!path_of_id(static_cast<int32_t>(fsid[0]), a[3], known, sizeof known)) {
         ILOG(kMissing, "fsgetpath dev %#x ino %llu", fsid[0], (unsigned long long)a[3]);
         return Sys::fail(d::ENOENT_);
       }
       if (sandbox::guest_path_denied(known, false)) return Sys::fail(d::EPERM_);
+      // As XNU's build_path, which finds no way up to the process's root from a file outside it.
+      if (!path::to_process_name(known)) return Sys::fail(d::ENOENT_);
       size_t len = strlen(known) + 1;
       if (len > a[1]) return Sys::fail(d::ENOSPC_);
       return copy_out(a[0], known, len) ? Sys::ok(len) : Sys::fail(d::EFAULT_);

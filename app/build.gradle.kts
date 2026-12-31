@@ -3,9 +3,11 @@
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.variant.ScopedArtifacts
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 // What scripts/build-apk.sh prepares: lib/, assets/ and the version it takes from git. A build
@@ -21,8 +23,9 @@ layout.buildDirectory = rootDir.resolve("build/gradle/app")
 
 android {
     namespace = "dev.idroid.panel"
-    compileSdk = 37
-    enableKotlin = false
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.idroid.panel"
@@ -35,14 +38,20 @@ android {
     sourceSets.named("main") {
         manifest.srcFile("AndroidManifest.xml")
         java.directories.add("src")
+        kotlin.directories.add("src")
         res.directories.add("res")
         assets.directories.add("$prepared/assets")
         jniLibs.directories.add("$prepared/lib")
     }
 
+    // Written in Java 8, which the tests that compile single files of it take (.github/workflows).
+    // Compiled to 11 as the Kotlin beside it is, which takes Compose's own code into its classes.
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+    buildFeatures {
+        compose = true
     }
 
     // One signing key for every build, so a new build installs over the last one.
@@ -61,6 +70,9 @@ android {
     buildTypes.named("release") {
         signingConfig = signingConfigs["debug"]
         vcsInfo.include = false
+        // Without it Compose alone is ten times the app's own code (app/proguard.pro).
+        isMinifyEnabled = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard.pro")
     }
     // Only the check that app/lint.xml describes.
     lint {
@@ -86,9 +98,18 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions.jvmTarget = JvmTarget.JVM_11
+}
+
 dependencies {
     compileOnly(project(":hidden-api"))
-    implementation(fileTree("libs/runtime") { include("*.jar") })
+    // Compose brings AndroidX's annotations itself.
+    implementation(fileTree("libs/runtime") { include("*.jar"); exclude("androidx-annotation-*.jar") })
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("io.github.kyant0:backdrop:2.0.2")
 }
 
 // The app's classes in build/apk/classes, for the tests that run them on a computer

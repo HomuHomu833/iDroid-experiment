@@ -264,6 +264,13 @@ enum Device {
                 shortSide, longSide, navigation, immersive);
     }
 
+    /** Whether Immersive does something on this screen, or is on and may be turned off. */
+    static boolean offersImmersive(Context c) {
+        return phoneDisplay(c, PhoneDisplay.AUTO, 3).tall()
+                || c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE)
+                        .getBoolean(PhoneDisplay.IMMERSIVE, false);
+    }
+
     /** {@link PhoneDisplay#cameraHole} of this phone, for a picture that begins at the panel's top. */
     @SuppressWarnings("deprecation")
     static String cameraHole(Context c, PhoneDisplay display) {

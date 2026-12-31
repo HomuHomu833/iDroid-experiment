@@ -62,6 +62,8 @@ COPY --from=ikernel-builder /build/ikernel /usr/local/bin/ikernel
 COPY --from=fwprep-builder /build/fwprep /usr/local/bin/fwprep
 COPY --from=fwprep-builder /build/NOTICES.txt /usr/share/doc/idroid/NOTICES.txt
 COPY LICENSE /usr/share/doc/idroid/LICENSE
+# The Unicode data in ikernel.
+COPY kernel/gen/UNICODE-LICENSE.txt /usr/share/doc/idroid/UNICODE-LICENSE.txt
 COPY tools/panel.py /opt/idroid/tools/panel.py
 COPY docker/ /opt/idroid/docker/
 RUN chmod +x /opt/idroid/docker/entrypoint.sh /opt/idroid/docker/fetch-firmware.py /opt/idroid/docker/web-panel.py /opt/idroid/tools/panel.py

@@ -25,6 +25,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -32,14 +33,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <mutex>
 #include <thread>
 #include <cstring>
 #include <initializer_list>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "../../kernel/gen/trap_names.inc"
@@ -204,12 +208,22 @@ void connecting(int, bool, const sockaddr*, socklen_t) {}
 void connected(int) {}
 void shut(int) {}
 }  // namespace capture::detail
+// This test exercises the socket calls, not the path policy itself (tests/host/sandboxtest.cpp
+// and owncontainertest.cpp do): it refuses the one name the test below binds to, so that a
+// Unix address is shown to reach the policy, and allows every other.
+namespace sandbox {
+bool host_path_denied(const char* path, bool) {
+  return path && strstr(path, "denied-by-policy") != nullptr;
+}
+}  // namespace sandbox
+
 namespace path {
 const char* root() { return test_root.c_str(); }
 const char* shm_dir() { return test_root == "/" ? "/unused" : test_root.c_str(); }
-size_t root_len() { return 1; }
-int resolve(const char* guest, bool, char* host_out, char*, const char*, bool) {
-  snprintf(host_out, kMax, "%s", guest);
+size_t root_len() { return test_root.size(); }
+int resolve(const char* guest, bool, char* host_out, char* guest_out, const char*, bool) {
+  snprintf(host_out, kMax, "%s%s", test_root.c_str(), guest);
+  if (guest_out) snprintf(guest_out, kMax, "%s", guest);
   return 0;
 }
 }  // namespace path
@@ -1589,6 +1603,20 @@ static void necp_monitor() {
           consume(first, true) && consume(second, true) && next_gen > dns_gen &&
           !memcmp(next_uuid, dns_uuid, 16) && !ok.err &&
           plist.find("<string>8.8.8.8</string><string>8.8.4.4</string>") != std::string::npos);
+    // Only the route policy changes. The Android DNS servers stay in place.
+    auto change_dns = [&](uint32_t flags, const char* expected, const char* absent) {
+      uint32_t gen = 0;
+      if (!publish_route(true, 0x0a000001, flags) || !consume(first, true, &gen) ||
+          !consume(first, true) || !consume(second, true) || gen <= next_gen) return false;
+      next_gen = gen;
+      plist.clear();
+      return !copy_agent(first, dns_uuid, 2048, nullptr, &plist).err &&
+             plist.find(expected) != std::string::npos && plist.find(absent) == std::string::npos;
+    };
+    check("NECP route can select the local DNS bridge with the same source and servers",
+          change_dns(1 | trap::NetworkRoute::kDnsBridgeOnly, "127.0.0.1", "8.8.8.8"));
+    check("NECP disabling the bridge restores the published servers",
+          change_dns(1, "8.8.8.8", "127.0.0.1"));
     unlink(dns_file.c_str());
     trap::necp_route_tick();
     check("NECP clearing network-dns drains update",
@@ -2147,9 +2175,149 @@ static void route_fallback() {
   check("route table fallback outside the Android app sandbox", route_opens > 0);
 }
 
+// A Unix socket's address is a path, and the policy every other path-taking call asks about it:
+// the one name it refuses answers EPERM on bind, and the name beside it is bound.
+static void unix_path_policy() {
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  char dir[4096];
+  snprintf(dir, sizeof dir, "%s/idroid-policy-XXXXXX", tmp);
+  if (!mkdtemp(dir)) {
+    check("policy temporary directory", false);
+    return;
+  }
+  const std::string saved = test_root;
+  test_root = std::string(dir) + "/root";
+  // One cleanup for every exit below, partial setup included: the listener's pathname goes
+  // whether or not listen was reached, so the folders can be removed.
+  auto cleanup = [&](int listener_fd) {
+    if (listener_fd >= 0) close(listener_fd);
+    unlink((test_root + "/policy/listened.sock").c_str());
+    unlink((test_root + "/policy/allowed.sock").c_str());
+    unlink((test_root + "/policy/denied-by-policy.sock").c_str());
+    rmdir((test_root + "/policy").c_str());
+    rmdir(test_root.c_str());
+    test_root = saved;
+    rmdir(dir);
+  };
+  if (mkdir(test_root.c_str(), 0700) != 0 ||
+      mkdir((test_root + "/policy").c_str(), 0700) != 0) {
+    check("the policy root's folders", false);
+    cleanup(-1);
+    return;
+  }
+  auto bind_at = [&](const char* leaf) {
+    char guest_path[108];
+    const int n = snprintf(guest_path, sizeof guest_path, "/policy/%s", leaf);
+    if (n < 0 || static_cast<size_t>(n) >= sizeof guest_path) return -ENAMETOOLONG;
+    // Darwin's sockaddr: sa_len, then sa_family (AF_UNIX), then the path.
+    uint8_t raw[2 + sizeof guest_path] = {};
+    raw[0] = static_cast<uint8_t>(2 + n + 1);
+    raw[1] = 1;
+    memcpy(raw + 2, guest_path, static_cast<size_t>(n) + 1);
+    memcpy(P<void>(kAddr), raw, sizeof raw);
+    const auto made = call(B_socket, {1 /* AF_UNIX */, SOCK_STREAM, 0});
+    if (made.err) return -made.err;
+    const int fd = static_cast<int>(made.v0);
+    const int err = call(B_bind, {uint64_t(fd), G(kAddr), uint64_t(2 + n + 1)}).err;
+    close(fd);
+    if (!err) unlink((test_root + guest_path).c_str());
+    return err;
+  };
+  // Whether the host itself can bind a pathname socket at all. Some Android hosts forbid it,
+  // and then a refusal here says nothing about the policy; a host that allows it means the
+  // refusal came from the implementation under test, which must fail the test, not skip it.
+  auto host_takes_pathname_socket = [&] {
+    const std::string probe = std::string(dir) + "/probe.sock";
+    struct sockaddr_un a {};
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", probe.c_str());
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+      // Not a restriction of the pathname but this test's own setup: say so and let the
+      // assertions run, so a resource failure is a failure and not a skip.
+      printf("  unix policy: the native probe could not make a socket (%d)\n", errno);
+      return true;
+    }
+    const int bound = ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    const int err = bound == 0 ? 0 : errno;  // before the cleanup below can change it
+    close(fd);
+    unlink(probe.c_str());
+    // Only a refusal of the pathname itself says the host forbids one; any other failure is
+    // this test's own setup, and skipping on it would hide a real regression.
+    if (err == 0) return true;
+    if (err == EACCES || err == EPERM) return false;
+    printf("  unix policy: the native probe failed with %d\n", err);
+    return true;
+  };
+  const int allowed = bind_at("allowed.sock");
+  if (allowed == darwin::EPERM_ || allowed == darwin::EACCES_) {
+    if (host_takes_pathname_socket()) {
+      check("a Unix address the policy allows", false);
+      check("a Unix address the policy refuses", false);
+    } else {
+      printf("  unix policy: this host does not allow a pathname socket, skipped\n");
+    }
+    cleanup(-1);
+    return;
+  }
+  // connect asks the same policy as a read: the refused name is refused before any address
+  // reaches the host, and a name the policy allows is reached.
+  auto address_for = [&](const char* leaf, uint8_t* raw, int* n_out) {
+    char guest_path[108];
+    const int n = snprintf(guest_path, sizeof guest_path, "/policy/%s", leaf);
+    if (n < 0 || static_cast<size_t>(n) >= sizeof guest_path) return false;
+    memset(raw, 0, 2 + sizeof guest_path);
+    raw[0] = static_cast<uint8_t>(2 + n + 1);
+    raw[1] = 1;
+    memcpy(raw + 2, guest_path, static_cast<size_t>(n) + 1);
+    *n_out = 2 + n + 1;
+    return true;
+  };
+  auto connect_at = [&](const char* leaf) {
+    uint8_t raw[2 + 108];
+    int size = 0;
+    if (!address_for(leaf, raw, &size)) return -ENAMETOOLONG;
+    memcpy(P<void>(kAddr), raw, sizeof raw);
+    const auto made = call(B_socket, {1 /* AF_UNIX */, SOCK_STREAM, 0});
+    if (made.err) return -made.err;
+    const int fd = static_cast<int>(made.v0);
+    const int err = call(B_connect, {uint64_t(fd), G(kAddr), uint64_t(size)}).err;
+    close(fd);
+    return err;
+  };
+  uint8_t raw[2 + 108];
+  int size = 0;
+  int listener = -1;
+  if (address_for("listened.sock", raw, &size)) {
+    memcpy(P<void>(kAddr), raw, sizeof raw);
+    const auto made = call(B_socket, {1 /* AF_UNIX */, SOCK_STREAM, 0});
+    if (!made.err) {
+      const int fd = static_cast<int>(made.v0);
+      if (!call(B_bind, {uint64_t(fd), G(kAddr), uint64_t(size)}).err &&
+          !call(B_listen, {uint64_t(fd), 1}).err)
+        listener = fd;
+      else
+        close(fd);
+    }
+  }
+  check("a listener on a name the policy allows", listener >= 0);
+  if (listener >= 0) {
+    check("connect to a name the policy allows", connect_at("listened.sock") == 0);
+    check("connect to a name the policy refuses",
+          connect_at("denied-by-policy.sock") == darwin::EPERM_);
+  }
+  const int refused = bind_at("denied-by-policy.sock");
+  printf("  unix policy: refused %d, allowed %d\n", refused, allowed);
+  check("a Unix address the policy refuses", refused == darwin::EPERM_);
+  check("a Unix address the policy allows", allowed == 0);
+  cleanup(listener);
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   if (!guest_map()) return 1;
+  unix_path_policy();
   route_fallback();
   loopback_handoff();
   check("numeric IPv6 DNS scope", trap::dns_scope_id("7") == 7 && trap::dns_scope_id("012") == 12);
@@ -3385,6 +3553,26 @@ int main() {
           dr.err == 0 && *P<uint64_t>(kLen) == 8 &&
           *P<uint32_t>(kData) == want1.s_addr && *P<uint32_t>(kData + 4) == want2.s_addr);
 
+    // A bridge-only record applies just to its source, even on handover.
+    if (FILE* f = fopen(v4_file.c_str(), "wb")) {
+      uint32_t records[][4] = {
+          {htonl(0x0a000003u), 0, 0, htonl(0x07a7u)},
+          {active_src, 0, 0, htonl(0x0827u)},
+      };
+      fwrite(records, sizeof records, 1, f);
+      fclose(f);
+    }
+    route_addr = htonl(0x0a000003u);
+    *P<uint64_t>(kLen) = 16;
+    dr = trap::dns4(args);
+    check("dns4 bridge-only Wi-Fi hides direct servers without changing transport",
+          dr.err == 0 && *P<uint64_t>(kLen) == 0 && trap::network_route().functional_type() == 3);
+    route_addr = active_src;
+    *P<uint64_t>(kLen) = 16;
+    dr = trap::dns4(args);
+    check("dns4 still publishes the original servers for an unmarked source",
+          dr.err == 0 && *P<uint64_t>(kLen) == 8 && *P<uint32_t>(kData) == want1.s_addr);
+
     // Handover before NetworkLink runs: active source switched to a new IPv4 not in
     // network-v4, so the previous network's DNS must not be served.
     route_addr = htonl(0x0a000002u);
@@ -3591,6 +3779,185 @@ int main() {
       check("only a Bonjour host's name is asked of Android without its last dot", ok && !strcmp(got, asked));
       close(pair[0]);
       close(pair[1]);
+    }
+
+    // query_dnsproxyd_stream must keep shared monotonic deadlines across EINTR and fragmented
+    // replies, and restore pre-existing socket timeouts so reused descriptors keep their limits.
+    {
+      static volatile sig_atomic_t dns_alarms;
+      dns_alarms = 0;
+      struct sigaction prev_sa{}, sa{};
+      sa.sa_handler = [](int) { dns_alarms = dns_alarms + 1; };
+      const bool have_sa = sigaction(SIGALRM, &sa, &prev_sa) == 0;
+      auto set_alarm = [](int ms) {
+        itimerval it{};
+        it.it_value.tv_usec = ms * 1000;
+        it.it_interval.tv_usec = ms * 1000;
+        setitimer(ITIMER_REAL, &it, nullptr);
+      };
+      auto mono_ms = []() -> int64_t {
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<int64_t>(ts.tv_sec) * 1000LL + ts.tv_nsec / 1'000'000LL;
+      };
+      auto make_answer = [](const char* ip, uint8_t* out, size_t* out_len) {
+        size_t wlen = 0;
+        auto put = [&](const void* p, size_t n) {
+          memcpy(out + wlen, p, n);
+          wlen += n;
+        };
+        auto put_be32 = [&](uint32_t v) {
+          uint32_t be = htonl(v);
+          put(&be, 4);
+        };
+        put("222", 4);
+        sockaddr_in sa4{};
+        sa4.sin_family = AF_INET;
+        inet_pton(AF_INET, ip, &sa4.sin_addr);
+        put_be32(1);
+        put_be32(0); put_be32(AF_INET); put_be32(SOCK_STREAM); put_be32(IPPROTO_TCP);
+        put_be32(sizeof sa4);
+        put(&sa4, sizeof sa4);
+        put_be32(0);
+        put_be32(0);
+        *out_len = wlen;
+      };
+
+      int pair[2];
+      // 1. Fragmented reply survives repeated EINTR.
+      if (have_sa && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        uint8_t ans[128] = {};
+        size_t alen = 0;
+        make_answer("198.51.100.7", ans, &alen);
+        const timeval tv{1, 0};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        std::thread srv([&] {
+          char qbuf[256];
+          (void)recv(pair[1], qbuf, sizeof qbuf, 0);
+          for (size_t pos = 0; pos < alen; pos += 4) {
+            usleep(12000);
+            size_t chunk = std::min<size_t>(4, alen - pos);
+            if (send(pair[1], ans + pos, chunk, MSG_NOSIGNAL) <= 0) break;
+          }
+        });
+        dns_alarms = 0;
+        set_alarm(10);
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        set_alarm(0);
+        srv.join();
+        in_addr want{};
+        inet_pton(AF_INET, "198.51.100.7", &want);
+        check("dnsproxyd fragmented reply survives EINTR",
+              qok && out_bytes == 4 && memcmp(out_ips, &want, 4) == 0 && dns_alarms > 0);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      // 2. Repeated EINTR on a silent dnsproxyd still stops at the 200 ms deadline.
+      if (have_sa && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        const timeval tv{0, 200000};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        std::thread wd([&] {
+          std::unique_lock<std::mutex> lk(mu);
+          if (!cv.wait_for(lk, std::chrono::milliseconds(800), [&] { return done; }))
+            shutdown(pair[1], SHUT_RDWR);
+        });
+        dns_alarms = 0;
+        const int64_t t0 = mono_ms();
+        set_alarm(10);
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        set_alarm(0);
+        const int64_t elapsed = mono_ms() - t0;
+        { std::lock_guard<std::mutex> lk(mu); done = true; }
+        cv.notify_one();
+        wd.join();
+        check("dnsproxyd EINTR silence honors deadline",
+              !qok && out_bytes == 0 && dns_alarms > 0 && elapsed >= 150 && elapsed < 750);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      // 3. Partial status bytes followed by silence keep the original 260 ms budget.
+      if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        const timeval tv{0, 260000};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        std::thread wd([&] {
+          std::unique_lock<std::mutex> lk(mu);
+          if (!cv.wait_for(lk, std::chrono::milliseconds(800), [&] { return done; }))
+            shutdown(pair[1], SHUT_RDWR);
+        });
+        std::thread trickle([&] {
+          char qbuf[256];
+          (void)recv(pair[1], qbuf, sizeof qbuf, 0);
+          usleep(140000);
+          ssize_t w = send(pair[1], "2", 1, MSG_NOSIGNAL);
+          (void)w;
+        });
+        const int64_t t0 = mono_ms();
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        const int64_t elapsed = mono_ms() - t0;
+        { std::lock_guard<std::mutex> lk(mu); done = true; }
+        cv.notify_one();
+        wd.join();
+        trickle.join();
+        check("dnsproxyd trickle status honors deadline",
+              !qok && out_bytes == 0 && elapsed >= 220 && elapsed < 360);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      // 4. Socket timeouts are restored after query_dnsproxyd_stream returns.
+      if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        const timeval tv{0, 350000};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        timeval exp_snd{}, exp_rcv{};
+        socklen_t ls = sizeof exp_snd, lr = sizeof exp_rcv;
+        bool ok_exp = getsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &exp_snd, &ls) == 0 &&
+                      getsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &exp_rcv, &lr) == 0;
+        uint8_t ans[128] = {};
+        size_t alen = 0;
+        make_answer("198.51.100.8", ans, &alen);
+        std::thread srv([&] {
+          char qbuf[256];
+          (void)recv(pair[1], qbuf, sizeof qbuf, 0);
+          usleep(120000);
+          ssize_t w = send(pair[1], ans, alen, MSG_NOSIGNAL);
+          (void)w;
+        });
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        srv.join();
+        timeval got_snd{}, got_rcv{};
+        ls = sizeof got_snd;
+        lr = sizeof got_rcv;
+        bool ok_got = getsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &got_snd, &ls) == 0 &&
+                      getsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &got_rcv, &lr) == 0;
+        check("dnsproxyd restores socket timeouts",
+              qok && out_bytes == 4 && ok_exp && ok_got &&
+                  got_snd.tv_sec == exp_snd.tv_sec && got_snd.tv_usec == exp_snd.tv_usec &&
+                  got_rcv.tv_sec == exp_rcv.tv_sec && got_rcv.tv_usec == exp_rcv.tv_usec);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      if (have_sa) sigaction(SIGALRM, &prev_sa, nullptr);
     }
 
     // Verify global IPv6 reachability probe never masks EBADF, ENOTSOCK, or EAFNOSUPPORT.

@@ -271,6 +271,9 @@ final class PhoneDisplay {
     boolean standard() { return width == 1170 && height == 2532; }
 
     /** Whether the iPhone's resolution matches the available portrait area. */
+    /** A panel longer than the stock layout goes: the one that Immersive makes a difference on. */
+    boolean tall() { return shortSide > 0 && (float) longSide / shortSide > 21f / 9; }
+
     boolean nativeFit() { return shortSide > 0 && width == shortSide && height == usableHeight; }
 
     /**

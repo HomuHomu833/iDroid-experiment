@@ -666,6 +666,9 @@ void* serve_client(void* arg) {
         pthread_cond_wait(&g_cond, &g_lock);
         continue;
       }
+      // The host showed a picture meanwhile: the client dropped the link's last one, so the next
+      // is sent though it is the same.
+      if (!client.host_shown && g_host_changes != seen_host) sent_hash = 0;
       if (!client.host_shown && g_changes - seen == g_host_changes - seen_host) {
         seen = g_changes;
         seen_host = g_host_changes;
@@ -1693,11 +1696,16 @@ void* volume_main(void* arg) {
           memcpy(&magic, inrec, 4);
           // A volume the phone set goes to the guest, which applies it to iOS's own.
           if (magic == kVolumeMagic) {
-            send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
-            // The guest applies it: what a link that comes back is told is this, not the
-            // level from before the phone set its own.
-            memcpy(last, inrec, sizeof last);
-            have_last = true;
+            ssize_t w;
+            do {
+              w = send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+            } while (w < 0 && errno == EINTR);
+            // Record `last` only when the guest socket accepted the full record so
+            // reconnect replay never advertises a dropped level the guest never saw.
+            if (w == static_cast<ssize_t>(sizeof inrec)) {
+              memcpy(last, inrec, sizeof last);
+              have_last = true;
+            }
           }
           have_in = 0;
         }

@@ -148,6 +148,10 @@ void thread_tokens_gone(uint64_t thread_key);  // takes back every suspension of
 // thread_create: the calling (new) thread stands suspended with the registers in `uc`, which
 // thread_set_state may change, until thread_resume. Posts `ready` once it can be found so.
 void park_new_thread(ThreadHost* th, ucontext_t* uc, sem_t* ready);
+// Whether a thread of this process goes by `port`: by the name it has now, or by the one in its
+// TSD, which it has from its start and marks its locks with. The two differ once it has dropped
+// the right to its own port and asked for it again (thread_self_trap).
+bool live_thread_named(uint32_t port);
 // The calling thread is about to end (pthread_exit follows): its block may be reused once
 // it is gone.
 void thread_retire();
@@ -159,6 +163,8 @@ ThreadHost* self_thread();     // valid on any host thread after thread_prepare
 bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx);
 // Same as thread_with_port, also passing the validated stable kThread port key.
 bool thread_with_port_key(uint32_t port, void (*fn)(ThreadHost* th, uint64_t key, void* ctx), void* ctx);
+// Invokes `fn` on every live thread of this task, none of which can go meanwhile.
+void each_live_thread(void (*fn)(ThreadHost* th));
 // Serializes leaving PTHREAD_START_SUSPENDED hold with peer thread_set_mach_voucher.
 void thread_mark_started(ThreadHost* th);
 // Marks a newly created thread as standing in a kernel startup call with its initial
@@ -338,6 +344,10 @@ extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t d
 // Return 0 on success, -1 on SIGSEGV/SIGBUS.
 extern "C" int idroid_guest_load_acq(const void* addr, uint64_t* out, unsigned size);
 extern "C" int idroid_guest_store_rel(void* addr, uint64_t val, unsigned size);
+// Fault-contained compare-exchange of 1, 2, 4 or 8 aligned bytes, and of a pair of 4 or 8 bytes each
+// (entry.S). Return 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.
+extern "C" int idroid_guest_cas(void* addr, uint64_t* expected, uint64_t desired, unsigned size);
+extern "C" int idroid_guest_cas_pair(void* addr, uint64_t* expected, const uint64_t* desired, unsigned size);
 extern "C" char idroid_guest_word_fault_lo[];
 extern "C" char idroid_guest_word_fault_hi[];
 extern "C" char idroid_guest_word_recover[];

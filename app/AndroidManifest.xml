@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- The package's name, its versions and the SDK levels are in app/build.gradle.kts. -->
 
     <uses-permission android:name="android.permission.CAMERA" />
@@ -41,6 +42,9 @@
          when the user turns it on. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- Normal-level permission on OPLUS/OnePlus devices for receiving non-root stylus side-button
+         broadcasts from com.oplus.ipemanager; ignored on other OEMs. -->
+    <uses-permission android:name="com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK" />
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
@@ -102,6 +106,7 @@
             android:label="@string/settings_title"
             android:theme="@style/Theme.Idroid"
             android:taskAffinity="dev.idroid.panel.settings"
+            android:windowSoftInputMode="adjustResize"
             android:screenOrientation="portrait" />
         <activity
             android:name=".SetupActivity"
@@ -130,7 +135,7 @@
             android:exported="false" />
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="dev.idroid.panel.shizuku"
+            android:authorities="${applicationId}.shizuku"
             android:enabled="true"
             android:exported="true"
             android:multiprocess="false"
@@ -157,6 +162,19 @@
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keep the companion watch running while the user returns to iPhone." />
+        </service>
+        <!-- Offered a physical keyboard's keys before Android's own shortcuts (KeyboardCapture);
+             off until the person turns it on in Android's accessibility settings. -->
+        <service
+            android:name=".KeyAccessService"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/key_access" />
         </service>
         <service
             android:name=".DownloadService"
@@ -224,6 +242,20 @@
             <intent-filter>
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
+        </provider>
+        <!-- AndroidX's own start-up, in every process of the app: only the profile installer is of
+             use here. The emoji one looks for a font in other apps, the lifecycle one is its part. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+            <meta-data
+                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+                tools:node="remove" />
         </provider>
     </application>
 </manifest>

@@ -8,7 +8,7 @@ A device with the attachment feedback loop has no input attachments, so a synthe
 
 Read the destination through the loop then, as the blends Vulkan cannot express already do.
 
-SEMANTICS_VERSION 2729 -> 2730.
+SEMANTICS_VERSION 2730 -> 2731.
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -21,15 +21,15 @@ Signed-off-by: Homura <egzozu.be.bas@gmail.com>
  4 files changed, 72 insertions(+), 10 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 4ff0a2423aec66403fd9785687c9e6e036486387..d466c2389956ecc2382558ebcdcd2eabc04b1495 100644
+index 41d5b8d0c221312aff3c781a9768915c522c030f..87e230ddbe943c812f4e9890e9f0fab713b31b2c 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -58,7 +58,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2729;
-+pub const SEMANTICS_VERSION: u32 = 2730;
+-pub const SEMANTICS_VERSION: u32 = 2730;
++pub const SEMANTICS_VERSION: u32 = 2731;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another

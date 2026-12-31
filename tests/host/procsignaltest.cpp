@@ -6,6 +6,8 @@
 
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -41,16 +43,22 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
 }
 }  // namespace idroid::trap
 
+namespace idroid::mig {
+uint64_t task_limit_bytes() { return 3ull << 30; }
+}  // namespace idroid::mig
+
 namespace p = idroid::proc;
 static int calls;
 static pid_t target;
 static int signo;
+static bool to_self;  // a signal to this process itself is sent
 
 // Link with --wrap=kill so even a regression cannot signal the host group.
 extern "C" int __wrap_kill(pid_t pid, int sig) {
   ++calls;
   target = pid;
   signo = sig;
+  if (to_self && pid == getpid()) return static_cast<int>(syscall(SYS_kill, pid, sig));
   return 0;
 }
 
@@ -74,6 +82,7 @@ int main() {
   // Fail safely if this test was built without the linker wrapper.
   if (::kill(getpid(), 0) != 0 || calls != 1) return 1;
   calls = 0;
+  idroid::shm::init();
   static p::Table table{};
   p::g = &table;
   p::self().pid = 1;
@@ -281,9 +290,10 @@ int main() {
     calls = 0;
     bool ok = p::shed_tier(child.path, 5, levels, child.dirty.busy(kNow)) == 1;  // picked as idle
     child.dirty.set(true, true, kNow);
-    ok &= !p::shed_picked(2, host, 1, 5, levels, kNow) && !p::shed_picked(2, host, 1, 3, levels, kNow);
+    ok &= !p::shed_picked(2, host, 1, 5, levels, kNow) && !p::shed_picked(2, host, 1, 3, levels, kNow) &&
+          !p::shed_picked(2, host, 2, 3, levels, kNow);
     ok &= calls == 0 && child.killed_by == 0;
-    ok &= p::shed_picked(2, host, 2, 3, levels, kNow) && calls == 1 && target == host && signo == SIGKILL;
+    ok &= p::shed_picked(2, host, 3, 3, levels, kNow) && calls == 1 && target == host && signo == SIGKILL;
     child.dirty.set(true, false, 0);
     child.killed_by = 0;
     ok &= !p::shed_picked(2, host + 1, 1, 5, levels, kNow) && !p::shed_picked(99999, host, 1, 5, levels, kNow);
@@ -972,6 +982,89 @@ int main() {
   other.used = true;
   other.host_pid = 0;
   expect("group of one reservation", -60, 9, 1, esrch, 0);
+  // Ctrl-Z can stop a child that its parent has not recorded yet: fg's SIGCONT to the group
+  // reaches it when the parent goes on and does so. No other signal is kept, and a child that is
+  // not stopped gets none: that SIGCONT was sent before the child was forked.
+  for (const char how : {'r', 's', 'p'}) {  // running, stopped, a stop pending
+    int ready[2];
+    if (pipe(ready)) return 1;
+    const pid_t host = fork();
+    if (host < 0) {
+      perror("fork");
+      return 1;
+    }
+    if (host == 0) {
+      prctl(PR_SET_PDEATHSIG, SIGKILL);
+      if (how == 'p') {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGTSTP);
+        sigprocmask(SIG_BLOCK, &set, nullptr);
+        raise(SIGTSTP);
+      }
+      (void)!write(ready[1], "", 1);
+      if (how == 's') raise(SIGSTOP);
+      for (;;) sleep(1);  // (bionic's pause() lets SIGTSTP through)
+    }
+    char byte;
+    int status = 0;
+    bool there = read(ready[0], &byte, 1) == 1;
+    if (how == 's') there &= waitpid(host, &status, WUNTRACED) == host && WIFSTOPPED(status);
+    close(ready[0]);
+    close(ready[1]);
+    require("the child is there", there);
+    other.host_pid = 0;
+    expect("SIGTERM to a group of one reservation", -60, 15, 1, esrch, 0);
+    calls = 0;
+    p::record_host_pid(other, host);
+    require("a signal kept for a reservation", calls == 0);
+    other.host_pid = 0;
+    expect("SIGCONT to a group of one reservation", -60, kContinue, 1, esrch, 0);
+    calls = 0;
+    p::record_host_pid(other, host);
+    if (how == 'r') require("no SIGCONT from before the child was forked", calls == 0);
+    else require("the group's SIGCONT to a stopped new child", calls == 1 && target == host && signo == SIGCONT);
+    calls = 0;
+    p::record_host_pid(other, host);
+    require("the group's SIGCONT, once", calls == 0);
+    syscall(SYS_kill, host, SIGKILL);  // (kill() is this test's own)
+    waitpid(host, nullptr, 0);
+  }
+  // The child can record itself first. It runs, but a Ctrl-Z may be pending that it blocks: fg's
+  // SIGCONT ends that one too.
+  for (const bool pending : {false, true}) {
+    other.host_pid = 0;
+    expect("SIGCONT to a group of one reservation", -60, kContinue, 1, esrch, 0);
+    const pid_t host = fork();
+    if (host < 0) {
+      perror("fork");
+      return 1;
+    }
+    if (host == 0) {
+      idroid::shm::reset_after_fork();
+      setpgid(0, 0);  // (SIGTSTP does not stop an orphaned group)
+      sigset_t set;
+      sigemptyset(&set);
+      sigaddset(&set, SIGTSTP);
+      sigprocmask(SIG_BLOCK, &set, nullptr);
+      if (pending) raise(SIGTSTP);
+      calls = 0;
+      to_self = true;
+      p::claim_reservation_or_exit(static_cast<int>(&other - perm.procs), other.pid);
+      const bool ok = calls == pending && other.host_pid == getpid() && !other.cont_owed;
+      sigprocmask(SIG_UNBLOCK, &set, nullptr);  // (stops here if the signal is still pending)
+      _exit(ok ? 0 : 3);
+    }
+    int status = -1;
+    waitpid(host, &status, WUNTRACED);
+    if (WIFSTOPPED(status)) {
+      syscall(SYS_kill, host, SIGKILL);
+      waitpid(host, nullptr, 0);
+    }
+    if (status) fprintf(stderr, "child first, a stop %s: status %#x\n", pending ? "pending" : "not pending", status);
+    require("a child that records itself first", status == 0);
+    other.cont_owed = false;
+  }
   other.host_pid = 1000060;
   expect("missing group", -4000, 0, 1, esrch, 0);
 

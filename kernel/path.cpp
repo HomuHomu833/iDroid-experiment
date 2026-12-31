@@ -2,8 +2,10 @@
 
 #include "path.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <mutex>
 #include <optional>
@@ -32,6 +34,7 @@
 #include "log.h"
 #include "macho.h"
 #include "open_guard.h"
+#include "unicode_name.h"
 
 namespace idroid::path {
 namespace {
@@ -71,6 +74,40 @@ bool to_host(const char* guest, char* host) {
   memcpy(host, g_root, g_root_len);
   memcpy(host + g_root_len, guest, n + 1);
   return true;
+}
+
+// APFS finds a file by any spelling of its name that is canonically the same (Apple File
+// System Guide, FAQ: "normalization-insensitive"), and keeps the one it was made with. The
+// host's filesystem takes a name's bytes. Foundation asks for every name decomposed, so a
+// file made with a composed "é" (an app's package, a file from Android) is found only here.
+// The last component of guest (from start on), when it is not there as spelled, becomes the
+// first of its usual spellings that is. Each is looked up, not the directory read: that
+// would cost every new name in a large directory a pass over all of it. A name that mixes
+// them is found by its own bytes alone.
+void find_name_variant(char* guest, size_t* len, size_t start) {
+  const char* name = guest + start;
+  const size_t n = *len - start;
+  if (std::all_of(name, name + n, [](unsigned char c) { return c < 0x80; })) return;
+  constexpr unicode::Form kForms[] = {unicode::Form::kNfc, unicode::Form::kNfd, unicode::Form::kToneMarks,
+                                      unicode::Form::kComposed};
+  char host[kMax], tried[std::size(kForms)][NAME_MAX + 1];
+  struct stat st;
+  if (!to_host(guest, host) || lstat(host, &st) == 0 || (errno != ENOENT && errno != ENAMETOOLONG)) return;
+  const unicode::Name spellings(name, n);
+  char* at = host + strlen(host) - n;
+  size_t count = 0;
+  for (auto form : kForms) {
+    char* other = tried[count];
+    const size_t size = spellings.spell(form, other, sizeof tried[0]);
+    if (!size || start + size >= kMax || at + size >= host + kMax || !strcmp(other, name)) continue;
+    if (std::any_of(tried, tried + count, [&](const char* t) { return !strcmp(t, other); })) continue;
+    ++count;
+    memcpy(at, other, size + 1);
+    if (lstat(host, &st) != 0) continue;
+    memcpy(guest + start, other, size + 1);
+    *len = start + size;
+    return;
+  }
 }
 
 constexpr size_t kSysCacheSlots = 1024;
@@ -604,10 +641,50 @@ const char* firmlink_root(const char* guest) {
   return nullptr;
 }
 
+bool (*g_path_of_id)(int32_t, uint64_t, char*, size_t) = nullptr;
+
+// `real` as seen from the root `croot`; see to_process_name().
+static bool below_root(const std::string* croot, char* real) {
+  if (!croot) return true;
+  const size_t n = croot->size();
+  if (strncmp(real, croot->c_str(), n) != 0 || (real[n] && real[n] != '/')) return false;
+  if (real[n]) memmove(real, real + n, strlen(real + n) + 1);
+  else strcpy(real, "/");
+  return true;
+}
+
+// XNU takes no volume 0 and none above INT_MAX.
+bool volfs_name(const char* guest, int32_t* fsid, uint64_t* ino, const char** rest) {
+  static constexpr char kVol[] = "/.vol/";
+  if (strncmp(guest, kVol, sizeof kVol - 1)) return false;
+  const char* s = guest + sizeof kVol - 1;
+  auto number = [&s](uint64_t max, uint64_t* out) {
+    const char* const first = s;
+    for (*out = 0; *s >= '0' && *s <= '9'; ++s) {
+      const uint64_t digit = static_cast<uint64_t>(*s - '0');
+      if (*out > (max - digit) / 10) return false;
+      *out = *out * 10 + digit;
+    }
+    return s != first;
+  };
+  uint64_t volume;
+  if (!number(INT32_MAX, &volume) || !volume || *s != '/') return false;
+  while (*s == '/') ++s;
+  if (s[0] == '@' && !s[1]) {  // the volume's root
+    *ino = 2;
+    ++s;
+  } else if (!number(UINT64_MAX, ino) || (*s && *s != '/')) {
+    return false;
+  }
+  *fsid = static_cast<int32_t>(volume);
+  *rest = s;
+  return true;
+}
+
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
                         const char* base, bool no_link_anywhere,
                         struct stat* st_out, bool* have_st, bool* missing,
-                        const std::string* croot) {
+                        const std::string* croot, bool by_id = true) {
   if (have_st) *have_st = false;
   t_spelled[0] = 0;
   if (missing) *missing = false;
@@ -637,6 +714,19 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     memmove(pending + 1, pending + sizeof kNoFollow - 1, plen - (sizeof kNoFollow - 1) + 1);
     pending[0] = '/';
     prefixed = true;
+  }
+  // As in XNU, the object's name takes the place of its id and is looked up like any other,
+  // and the path is looked up as it is where the id names nothing in the process's root.
+  // A real name (resolve_real) is never an id: g_path_of_id checks the names it finds that way.
+  int32_t fsid;
+  uint64_t ino;
+  const char* rest;
+  if (by_id && volfs_name(pending, &fsid, &ino, &rest) && g_path_of_id && g_path_of_id(fsid, ino, tmp, sizeof tmp) &&
+      below_root(croot, tmp)) {
+    const size_t name = strcmp(tmp, "/") || !*rest ? strlen(tmp) : 0;
+    if (name + strlen(rest) >= kMax) return darwin::ENAMETOOLONG_;
+    memmove(pending + name, rest, strlen(rest) + 1);
+    memcpy(pending, tmp, name);
   }
   size_t olen;
   const auto start_at_root = [&] {
@@ -675,6 +765,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     }
     size_t saved = olen;
     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
+    if (!folds()) find_name_variant(out, &olen, olen - n);  // as_there finds these too
     pos = end;
     if (last && !follow_last) {
       struct stat st;
@@ -868,21 +959,13 @@ int resolve_real(const char* real, bool follow_last, char* host_out, char* guest
   const std::string* const croot = g_chroot.load(std::memory_order_acquire);
   if (!real || real[0] != '/' || !croot)
     return resolve_impl(real, follow_last, host_out, guest_out, nullptr, false, nullptr, nullptr,
-                        nullptr, croot);
+                        nullptr, croot, false);
   while (*real == '/') ++real;
   return resolve_impl(*real ? real : ".", follow_last, host_out, guest_out, "/", false, nullptr,
-                      nullptr, nullptr, croot);
+                      nullptr, nullptr, croot, false);
 }
 
-bool to_process_name(char* real) {
-  const std::string* const croot = g_chroot.load(std::memory_order_acquire);
-  if (!croot) return true;
-  const size_t n = croot->size();
-  if (strncmp(real, croot->c_str(), n) != 0 || (real[n] && real[n] != '/')) return false;
-  if (real[n]) memmove(real, real + n, strlen(real + n) + 1);
-  else strcpy(real, "/");
-  return true;
-}
+bool to_process_name(char* real) { return below_root(g_chroot.load(std::memory_order_acquire), real); }
 
 bool chrooted() { return g_chroot.load(std::memory_order_acquire) != nullptr; }
 
@@ -1212,7 +1295,8 @@ bool is_uuid_suffix(std::string_view s) {
 }
 
 // Matches target-derived sibling temp filenames used for atomic no-clobber publication
-// (`<dst>.tmp`, `<dst>.<suffix>.tmp`, `.<dst>.tmp`, `.<dst>.<suffix>.tmp`, or `<dst>.<uuid>` -> `<dst>`).
+// (`<dst>.tmp`, `<dst>.<suffix>.tmp`, `.<dst>.tmp`, `.<dst>.<suffix>.tmp`, `<dst>.<uuid>`,
+// or `<dst>_partial` -> `<dst>`).
 bool target_derived_tmp_name(std::string_view src_name, std::string_view dst_name) {
   if (dst_name.empty() || dst_name == "." || dst_name == "..") return false;
   if (!dst_name.ends_with(".tmp") && src_name.ends_with(".tmp")) {
@@ -1234,6 +1318,14 @@ bool target_derived_tmp_name(std::string_view src_name, std::string_view dst_nam
       is_uuid_suffix(src_name.substr(dst_name.size() + 1))) {
     return true;
   }
+  // Same-directory `<dst>_partial` atomic publication (e.g. Telegram Postbox MediaBox).
+  static constexpr std::string_view kPartial = "_partial";
+  if (!dst_name.ends_with(kPartial) &&
+      src_name.size() == dst_name.size() + kPartial.size() &&
+      src_name.starts_with(dst_name) &&
+      src_name.ends_with(kPartial)) {
+    return true;
+  }
   return false;
 }
 
@@ -1247,6 +1339,64 @@ bool staged_tmp_publish_link(const char* src, const char* dst) {
   if (dir_len != static_cast<size_t>(dst_slash - dst) || memcmp(src, dst, dir_len) != 0)
     return false;
   return target_derived_tmp_name(src_slash + 1, dst_slash + 1);
+}
+
+// Where a guest path sits inside one of the mobile Containers directories:
+// /private/var/mobile/Containers/<kind><uuid>/... Returns the slash after the UUID, or
+// null when the path is not inside that container kind.
+const char* container_rest(const char* p, const char* kind) {
+  if (!in_guest_root(p)) return nullptr;
+  const char* rel = p + g_root_len;
+  static constexpr char kPrefix[] = "/private/var/mobile/Containers/";
+  const size_t prefix_len = sizeof kPrefix - 1;
+  if (strncmp(rel, kPrefix, prefix_len) != 0) return nullptr;
+  rel += prefix_len;
+  const size_t kind_len = strlen(kind);
+  if (strncmp(rel, kind, kind_len) != 0) return nullptr;
+  rel += kind_len;
+  const std::string_view sv(rel);
+  if (sv.size() < 36 || !is_uuid_suffix(sv.substr(0, 36))) return nullptr;
+  rel += 36;
+  return *rel == '/' ? rel : nullptr;
+}
+
+const char* app_data_container_rest(const char* p) {
+  if (const char* rest = container_rest(p, "Data/Application/")) return rest;
+  return container_rest(p, "Data/PluginKitPlugin/");
+}
+
+// An app stages a completed file in its own data container's tmp/ and publishes it into a
+// Shared/AppGroup container with a hard link (WhatsApp media sending and downloading, #4336).
+// Android SELinux denies link on app_data_file, so copy that cross-container publication.
+// Only a source inside the app container's tmp/ and a destination inside Shared/AppGroup
+// match; links between AppGroups or from a non-tmp source keep the original error, because
+// nothing there says the source is a finished file to dispose of.
+bool app_tmp_appgroup_publish_link(const char* src, const char* dst) {
+  const char* src_rest = app_data_container_rest(src);
+  const char* dst_rest = container_rest(dst, "Shared/AppGroup/");
+  if (!src_rest || !dst_rest) return false;
+  if (webkit_cache_dir(src + g_root_len) || webkit_cache_dir(dst + g_root_len)) return false;
+  if (strncmp(src_rest, "/tmp/", 5) != 0 || src_rest[5] == '\0') return false;
+  if (dst_rest[1] == '\0' || dst[strlen(dst) - 1] == '/') return false;
+  return true;
+}
+
+// WhatsApp also stages outgoing media inside its own app container's tmp/ (from
+// tmp/documents/<uuid>/ into tmp/documents/ChatMediaSend/) and materialises sticker `.was`
+// files with same-directory links in tmp/documents/. Both ends are temporary staging paths in
+// the same container, so copy those same-container publications too; links from tmp/ into the
+// rest of the container or across containers still keep the original error.
+bool app_tmp_same_container_publish_link(const char* src, const char* dst) {
+  const char* src_rest = app_data_container_rest(src);
+  const char* dst_rest = app_data_container_rest(dst);
+  if (!src_rest || !dst_rest) return false;
+  if (webkit_cache_dir(src + g_root_len) || webkit_cache_dir(dst + g_root_len)) return false;
+  const size_t src_prefix = static_cast<size_t>(src_rest - src);
+  if (src_prefix != static_cast<size_t>(dst_rest - dst) || memcmp(src, dst, src_prefix) != 0)
+    return false;
+  if (strncmp(src_rest, "/tmp/", 5) != 0 || src_rest[5] == '\0') return false;
+  if (strncmp(dst_rest, "/tmp/", 5) != 0 || dst_rest[5] == '\0') return false;
+  return dst[strlen(dst) - 1] != '/';
 }
 
 // On macOS, BOMCopier (installd / ditto) stages framework symlinks (.BC.D_*) and payload
@@ -1343,7 +1493,9 @@ int copy_guest_xattrs(int in, int out) {
 
 // Android SELinux denies file:link / lnk_file:link on app_data_file (EACCES), which breaks
 // dpkg's status-old and .dpkg-tmp backup hard links under /private/var/jb, same-directory
-// staged `.tmp` atomic publication, and macOS BOMCopier `.BC.*` symlink/file publication.
+// staged `.tmp` atomic publication, an app publishing a tmp/ file into a Shared/AppGroup
+// container or within its own tmp/, and macOS BOMCopier `.BC.*` symlink/file publication.
+
 // Materialize an atomic sibling copy (or symlink) with preserved guest metadata/xattrs
 // and publish via RENAME_NOREPLACE so EEXIST semantics stay intact.
 int copy_file_link(const char* src, const char* dst, bool allow_symlink, bool single_link_only,
@@ -1512,6 +1664,12 @@ int link_fallback(const char* src, const char* dst, int error) {
   // shortcut: a file published under its final name is a copy, so while both names are there they
   // are two files; use add_second_name for these too if a program compares them.
   if (staged_tmp_publish_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
+  }
+  if (app_tmp_appgroup_publish_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
+  }
+  if (app_tmp_same_container_publish_link(src, dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
   }
   if (macos_bomcopier_link(src, dst)) {

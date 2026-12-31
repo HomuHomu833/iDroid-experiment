@@ -46,6 +46,11 @@ public final class PhoneDisplayTest {
         if (fixedImmersive.requestedWidth != PhoneDisplay.IPHONE_14
                 || !fixedImmersive.spec().equals("1170x2532@3"))
             throw new AssertionError("iPhone 14 preset stays stock under Immersive " + fixedImmersive.spec());
+        // Settings offers Immersive only where it changes the layout: above 21:9.
+        if (!fixedImmersive.tall()
+                || new PhoneDisplay(PhoneDisplay.AUTO, 3, false, 1080, 2520, 0, true).tall()
+                || new PhoneDisplay(PhoneDisplay.AUTO, 3).tall())
+            throw new AssertionError("tall panels are those above 21:9");
         PhoneDisplay tall = new PhoneDisplay(390, 3, false, 1200, 2670);
         if (!tall.spec().equals("1170x2604@3") || tall.standard()) throw new AssertionError(tall.spec());
         if (!new PhoneDisplay(390, 3, true, 1200, 2670).spec().equals(tall.spec()))

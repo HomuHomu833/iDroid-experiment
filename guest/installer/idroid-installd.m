@@ -52,6 +52,7 @@
 
 #include "adhoc_sign.h"
 #include "clipboard_restore.h"
+#include "install_choice.h"
 #import "install_transaction.h"
 #import "install_registration.h"
 #import "jb_sync.h"
@@ -62,7 +63,6 @@
 + (instancetype)defaultWorkspace;
 - (BOOL)openApplicationWithBundleID:(NSString *)identifier;
 - (BOOL)_LSPrivateRebuildApplicationDatabasesForSystemApps:(BOOL)system internal:(BOOL)internal user:(BOOL)user;
-- (BOOL)openSensitiveURL:(NSURL*)url withOptions:(NSDictionary*)options;
 - (BOOL)applicationIsInstalled:(NSString*)bundleID;
 @end
 
@@ -458,20 +458,129 @@ static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSStr
   BOOL isApp = [dir.pathExtension isEqualToString:@"app"];
   BOOL isAppex = [dir.pathExtension isEqualToString:@"appex"];
   BOOL main = [exe isKindOfClass:NSString.class] && [exe isEqualToString:path.lastPathComponent] &&
-              (isApp || isAppex);
+               ([dir.pathExtension isEqualToString:@"app"] || [dir.pathExtension isEqualToString:@"appex"]);
   BOOL cloudkit = main && allowResign &&
-                  binaryNeedsCloudKit(path, dir, isAppex, appDir, appEntries,
-                                      sharedScan, sharedScanned);
-  struct AdhocSignInfo sign = {ident.UTF8String, kSideloadTeam, NULL, 0, NULL, 0, !allowResign};
+                   binaryNeedsCloudKit(path, dir, isAppex, appDir, appEntries,
+                                       sharedScan, sharedScanned);
+  // An app's or an extension's main executable gets the installer's entitlement set as its whole
+  // set; a file that is not the main executable is signed only when it carries no signature yet.
+  // An app that is already installed keeps the keychain group its saved items belong to, which is
+  // read from the executable the installed copy runs. That group is the keychain access group
+  // only: the shared application group the app was installed with is carried over separately.
+  // A bundle whose main executable the signer cannot sign, such as a Watch companion built for
+  // arm64_32, is left as it shipped: replacement is required only where it can happen.
+  const BOOL replace = main && allowResign && adhoc_file_has_arm64(path.fileSystemRepresentation);
+  NSString *installedExePath = nil;
+  if (replace) {
+    LSApplicationProxy *installed =
+        [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:ident];
+    NSString *bundle = installed.bundleURL.path;
+    // An extension is registered under its containing application, so the lookup above answers
+    // nothing for it. The containing app is the one this payload belongs to, not a prefix of the
+    // extension's identifier: com.example.app.widgets.today belongs to com.example.app, and
+    // stripping the last component would look for com.example.app.widgets. The extension is then
+    // found in that app's PlugIns by its identifier, and its own executable is the one read.
+    // Without this an update would sign it with a generated group instead of the one its saved
+    // items belong to.
+    if (!bundle.length) {
+      NSDictionary *containerInfo = appDir.length ? bundleInfo(appDir, cache) : nil;
+      NSString *containerId = containerInfo[@"CFBundleIdentifier"];
+      if ([containerId isKindOfClass:NSString.class] && containerId.length) {
+        LSApplicationProxy *container =
+            [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:containerId];
+        NSString *containerPath = container.bundleURL.path;
+        NSString *plugins = [containerPath stringByAppendingPathComponent:@"PlugIns"];
+        NSFileManager *files = NSFileManager.defaultManager;
+        for (NSString *entry in [files contentsOfDirectoryAtPath:plugins error:NULL]) {
+          NSString *candidate = [plugins stringByAppendingPathComponent:entry];
+          NSDictionary *candidateInfo = bundleInfo(candidate, cache);
+          if ([candidateInfo[@"CFBundleIdentifier"] isEqual:ident]) { bundle = candidate; break; }
+        }
+      }
+    }
+    // An extension is registered under its containing application, and that application need not
+    // be registered in LaunchServices either: the payload's own app bundle names it, and that app's
+    // container is where the installed extension is looked for when LaunchServices knows neither.
+    NSDictionary *ownerInfo = (isAppex && appDir.length) ? bundleInfo(appDir, cache) : nil;
+    id ownerName = ownerInfo[@"CFBundleIdentifier"];
+    NSString *ownerId = [ownerName isKindOfClass:NSString.class] ? ownerName : nil;
+    if (idroid_installed_look_in_owner(isAppex ? 1 : 0, bundle.length ? 1 : 0,
+                                       ownerId.length ? 1 : 0)) {
+      BOOL ownerExisted = NO;
+      NSURL *ownerURL = [[NSClassFromString(@"MCMAppContainer") containerWithIdentifier:ownerId
+                                                                      createIfNecessary:NO
+                                                                                 existed:&ownerExisted
+                                                                                   error:nil] url];
+      if (ownerExisted && ownerURL.path.length) {
+        NSFileManager *files = NSFileManager.defaultManager;
+        for (NSString *file in [files contentsOfDirectoryAtPath:ownerURL.path error:NULL]) {
+          if (![file.pathExtension isEqualToString:@"app"]) continue;
+          NSString *plugins = [[ownerURL.path stringByAppendingPathComponent:file]
+              stringByAppendingPathComponent:@"PlugIns"];
+          for (NSString *ext in [files contentsOfDirectoryAtPath:plugins error:NULL]) {
+            if (![ext.pathExtension isEqualToString:@"appex"]) continue;
+            NSString *candidate = [plugins stringByAppendingPathComponent:ext];
+            NSDictionary *candidateInfo = bundleInfo(candidate, cache);
+            if ([candidateInfo[@"CFBundleIdentifier"] isEqual:ident]) { bundle = candidate; break; }
+          }
+          if (bundle.length) break;
+        }
+      }
+    }
+    if (!bundle.length && isApp) {
+      // An app can be installed without a LaunchServices registration: the replacement
+      // transaction finds it in its bundle container, so the previous copy is looked for there
+      // too. One that is there and cannot be named is not a fresh install, and signing it with a
+      // generated group would leave the items in its old group out of reach.
+      BOOL existed = NO;
+      NSURL *containerURL = [[NSClassFromString(@"MCMAppContainer") containerWithIdentifier:ident
+                                                                          createIfNecessary:NO
+                                                                                     existed:&existed
+                                                                                       error:nil] url];
+      struct idroid_installed_facts facts = {0, 0, 0, 0};
+      if (existed && containerURL.path.length) {
+        facts.container_existed = 1;
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSArray* contents = [files contentsOfDirectoryAtPath:containerURL.path error:NULL];
+        facts.container_listed = contents != nil ? 1 : 0;
+        for (NSString *file in contents) {
+          if (![file.pathExtension isEqualToString:@"app"]) continue;
+          ++facts.bundles;
+          NSString *candidate = [containerURL.path stringByAppendingPathComponent:file];
+          NSDictionary *candidateInfo = bundleInfo(candidate, cache);
+          if ([candidateInfo[@"CFBundleIdentifier"] isEqual:ident]) {
+            if (++facts.matching == 1) bundle = candidate;
+          }
+        }
+      }
+      // A container that was looked in and holds no bundle is not an installed copy: an install
+      // that failed part way leaves its container behind, and the retry is a fresh install. Every
+      // other answer is the one the installer gave before (install_choice.h).
+      if (idroid_installed_choose(&facts) == IDROID_INSTALLED_REFUSE) return ADHOC_SIGN_ERROR;
+    }
+    NSDictionary *installedInfo = bundle.length ? bundleInfo(bundle, cache) : nil;
+    id installedExe = installedInfo[@"CFBundleExecutable"];
+    if ([installedExe isKindOfClass:NSString.class] && [installedExe length])
+      installedExePath = [bundle stringByAppendingPathComponent:installedExe];
+  }
+  struct AdhocSignInfo sign = {ident.UTF8String, kSideloadTeam, NULL, 0, NULL, 0, !allowResign,
+                                replace};
   uint8_t *xml = NULL, *der = NULL;
-  if (main && !adhoc_app_entitlements_full(kSideloadTeam, ident.UTF8String, NULL, cloudkit,
-                                           &xml, &sign.ents_xml_len, &der, &sign.ents_der_len))
+  // One call: the installer's set, the keychain groups the installed copy carries, and the shared
+  // application group the replacement carries over.
+  if (main && !adhoc_update_entitlements(kSideloadTeam, ident.UTF8String,
+                                         installedExePath.length ? installedExePath.fileSystemRepresentation : NULL,
+                                         NULL, cloudkit, &xml, &sign.ents_xml_len, &der,
+                                         &sign.ents_der_len))
     return ADHOC_SIGN_ERROR;
   sign.ents_xml = xml;
   sign.ents_der = der;
   enum AdhocSignResult result = adhoc_sign_file_info(path.fileSystemRepresentation, &sign);
   free(xml);
   free(der);
+  // A main executable left as it was shipped is an install that did not happen: the app would
+  // keep the entitlements it declared for itself.
+  if (sign.replace_entitlements && result == ADHOC_SIGN_SKIPPED) result = ADHOC_SIGN_ERROR;
   if (main && result == ADHOC_SIGN_SIGNED)
     NSLog(@"%@: signed with the keychain access group %s.%@%@", path.lastPathComponent, kSideloadTeam, ident,
           cloudkit ? @" and CloudKit entitlements" : @"");
@@ -906,7 +1015,7 @@ static void turnOffGuestBluetooth(void) {
   });
 }
 
-// Only fixed actions and Settings pages are accepted.
+// Only fixed actions are accepted.
 static void runAction(char command) {
   if (command == 'B') { turnOffGuestBluetooth(); return; }
   if (command == 'D') { checkNetwork(); return; }
@@ -928,42 +1037,14 @@ static void runAction(char command) {
   }
   if (command == 'C' || command == 'N') {
     // SpringBoard presents these in the current interface orientation, without touching the app.
+    // Its answer is NO also when it does, so there is nothing to tell the user by it.
     IDroidAXServer *server = axSpringBoardServer();
-    BOOL ok = command == 'C'
-        ? ([server respondsToSelector:@selector(showControlCenter:)] && [server showControlCenter:YES])
-        : ([server respondsToSelector:@selector(showNotificationCenter:)] && [server showNotificationCenter:YES]);
-    if (!ok) alert(@"Guest quick actions", @"SpringBoard could not open the requested center.");
-    return;
-  }
-  if (command=='E') {
-    void *ax=dlopen("/usr/lib/libAccessibility.dylib",RTLD_LAZY);
-    void (*enable)(Boolean)=ax?dlsym(ax,"_AXSAssistiveTouchSetEnabled"):NULL;
-    if (enable) {
-      CFStringRef domain=CFSTR("com.apple.Accessibility"), user=CFSTR("mobile");
-      for (NSString *key in @[@"AssistiveTouchEnabled", @"AssistiveTouchUIEnabled"])
-        CFPreferencesSetValue((__bridge CFStringRef)key,kCFBooleanTrue,domain,user,kCFPreferencesAnyHost);
-      CFPreferencesSynchronize(domain,user,kCFPreferencesAnyHost);
-      enable(true);
-      void (*enableUI)(Boolean)=dlsym(ax,"_AXSAssistiveTouchSetUIEnabled");
-      if(enableUI) enableUI(true);
-      CFStringRef *changed=(CFStringRef*)dlsym(ax,"kAXSAssistiveTouchEnabledNotification");
-      if(changed && *changed) CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),*changed,NULL,NULL,true);
-      return;
-    }
-    command='A';
-  }
-  NSString *page = command=='W' ? @"WIFI" : command=='L' ? @"Privacy&path=LOCATION" : command=='A' ? @"ACCESSIBILITY&path=TOUCH_REACHABILITY_TITLE/AIR_TOUCH_TITLE" : nil;
-  if (!page) return;
-  NSURL *url = [NSURL URLWithString:[@"prefs:root=" stringByAppendingString:page]];
-  dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices",RTLD_LAZY);
-  LSApplicationWorkspace *ws=[NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
-  BOOL ok=[ws respondsToSelector:@selector(openSensitiveURL:withOptions:)] && [ws openSensitiveURL:url withOptions:@{}];
-  if(!ok) {
-    void *framework=dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",RTLD_LAZY);
-    Boolean (*openSettingsURL)(CFURLRef,Boolean)=framework?dlsym(framework,"SBSOpenSensitiveURLAndUnlock"):NULL;
-    if(openSettingsURL) {
-      openSettingsURL((__bridge CFURLRef)url, false);
-    }
+    if (command == 'C' && [server respondsToSelector:@selector(showControlCenter:)])
+      [server showControlCenter:YES];
+    else if (command == 'N' && [server respondsToSelector:@selector(showNotificationCenter:)])
+      [server showNotificationCenter:YES];
+    else
+      NSLog(@"SpringBoard has no call for the center %c", command);
   }
 }
 

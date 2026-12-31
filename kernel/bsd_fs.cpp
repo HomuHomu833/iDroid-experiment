@@ -13,6 +13,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/statfs.h>
 #include <sys/time.h>
 #include <sys/xattr.h>
@@ -641,6 +642,51 @@ struct CloneScratch {
   char names[4096], value[8192];
 };
 
+// The data of `in` for a clone the file system cannot make (on Android it never may). A clone takes no
+// room of its own: what the source has as holes stays holes, or a copy of a disk image that is mostly
+// empty would fill the device.
+int copy_data(int in, int out, const struct stat& st, CloneScratch& scratch) {
+  const off_t size = st.st_size;
+  const bool sparse = size >= 1 << 16 && st.st_blocks < size / 512;
+  bool by_kernel = !sparse;
+  off_t at = 0, end = sparse ? 0 : size;
+  while (at < size) {
+    if (at == end) {
+      // A hole with data behind it was seen in one call, so it was there. Finding no data does not
+      // tell a hole to the end from a source that was cut short, and another thread or process may
+      // be writing to it again: the rest is read then, and its zeros are not written.
+      at = std::max(at, std::min(size, lseek(in, at, SEEK_DATA)));
+      const off_t hole = lseek(in, at, SEEK_HOLE);
+      end = hole > at ? std::min(size, hole) : size;
+      continue;
+    }
+    ssize_t n;
+    if (by_kernel) {
+      loff_t from = at, to = at;
+      n = syscall(SYS_copy_file_range, in, &from, out, &to, static_cast<size_t>(end - at), 0);
+      if (n < 0 && errno != EINTR) {
+        by_kernel = false;  // not across these file systems, or not this kernel
+        continue;
+      }
+    } else {
+      const char* data = scratch.data;
+      n = pread(in, scratch.data, static_cast<size_t>(std::min<off_t>(end - at, sizeof scratch.data)), at);
+      const bool zeros = n > 0 && !data[0] && !memcmp(data, data + 1, static_cast<size_t>(n - 1));
+      for (ssize_t done = sparse && zeros ? n : 0; done < n;) {
+        const ssize_t w = pwrite(out, data + done, static_cast<size_t>(n - done), at + done);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return w < 0 ? d::err(errno) : d::EIO_;
+        done += w;
+      }
+    }
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) return d::err(errno);
+    if (n == 0) break;  // cut short meanwhile
+    at += n;
+  }
+  return sparse && ftruncate(out, at) != 0 ? d::err(errno) : 0;
+}
+
 int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scratch, int depth) {
   struct stat st;
   if (lstat(src, &st) != 0) return d::err(errno);
@@ -721,40 +767,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
         g_ficlone_unsupported.store(true, std::memory_order_relaxed);
     }
     if (!cloned) {
-      off_t left = st.st_size;
-      while (left > 0 && !e) {
-        ssize_t k = syscall(SYS_copy_file_range, in, nullptr, out, nullptr, static_cast<size_t>(left), 0);
-        if (k > 0) { left -= k; continue; }
-        if (k == 0) break;
-        if (errno == EINTR) continue;
-        // (not across these file systems, or not this kernel): by hand
-        auto& buf = scratch.data;
-        ssize_t r;
-        while (!e) {
-          r = read(in, buf, sizeof buf);
-          if (r < 0) {
-            if (errno == EINTR) continue;
-            e = d::err(errno);
-            break;
-          }
-          if (r == 0) break;
-          size_t off = 0;
-          while (off < static_cast<size_t>(r)) {
-            ssize_t w = write(out, buf + off, static_cast<size_t>(r) - off);
-            if (w < 0) {
-              if (errno == EINTR) continue;
-              e = d::err(errno);
-              break;
-            }
-            if (w == 0) {
-              e = d::EIO_;
-              break;
-            }
-            off += static_cast<size_t>(w);
-          }
-        }
-        break;
-      }
+      e = copy_data(in, out, st, scratch);
     }
     // APFS clones keep a regular file's access and modification times. Use the
     // snapshot from before the fallback copy read the source and wrote the clone.
@@ -801,7 +814,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
     // source's mode whatever the umask, so it is set, not compared with what was asked for.
     d::set_guest_mode(dst, -1, guest.st_mode & 07777, false);
     uint32_t fl = d::get_guest_flags(src, -1, false);
-    if (d::g_macos_ssv) fl &= ~d::UF_TRACKED_;  // A copy has no claim on the source's versions.
+    if (d::tracks_documents()) fl &= ~d::UF_TRACKED_;  // A copy has no claim on the source's versions.
     if (fl) d::set_guest_flags(dst, -1, fl, false);
   }
   if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false, true);
@@ -1038,9 +1051,9 @@ constexpr uint64_t kFsoptNoFollow = 0x1, kFsoptCmnExtended = 0x20, kFsoptReturnR
                    kFsoptResolveBeneath = 0x1000;
 // Darwin bsd/sys/attr.h: ATTR_CMNEXT_* share the fork bitmap.
 constexpr uint32_t kCmnExtRelPath = 0x4, kCmnExtLinkId = 0x10, kCmnExtNoFirmlinkPath = 0x20,
-                   kCmnExtRealDev = 0x40, kCmnExtRealFsid = 0x80;
+                   kCmnExtRealDev = 0x40, kCmnExtRealFsid = 0x80, kCmnExtFlags = 0x200;
 constexpr uint32_t kCmnExtKnown = kCmnExtRelPath | kCmnExtLinkId | kCmnExtNoFirmlinkPath |
-                                  kCmnExtRealDev | kCmnExtRealFsid;
+                                  kCmnExtRealDev | kCmnExtRealFsid | kCmnExtFlags;
 constexpr uint32_t kCmnExtValidMask = 0x1FFC, kForkValidMask = 0x3;
 
 // Keep metadata tied to the resolved parent even if the caller replaces
@@ -1111,6 +1124,39 @@ struct AttrLookup {
   }
 };
 
+// ATTR_CMN_USERACCESS, by the guest's owner and mode in st (a link's own, for a link asked
+// about) and the effective credential, less what the sandbox refuses and, for W, the volume:
+// mount_flags are of the mount this getattrlist answers for. Only paths under /Volumes
+// can need a live volume lookup: getattrlistbulk asks once an entry.
+uint32_t user_access(const char* host_path, const char* guest_path, const struct stat& st,
+                     uint32_t mount_flags) {
+  if (sandbox::host_path_denied(host_path, false)) return 0;
+  const proc::Cred& cr = proc::cred();
+  int granted = proc::granted_access(cr, cr.euid, cr.egid, st);
+  if (granted & W_OK) {
+    // XNU's read-only volume refuses writes to files, directories and links, not to nodes.
+    // The OS cryptex is mounted read-only at /System/Cryptexes/OS but is a folder of the
+    // Preboot volume, whose mount a resolved path selects: a Mac's is a sealed path, iOS's
+    // is where fwprep puts it.
+    static constexpr char kCryptex[] = "/private/preboot/Cryptexes/OS";
+    constexpr size_t kLen = sizeof kCryptex - 1;
+    const bool cryptex = !d::g_macos_ssv && !strncmp(guest_path, kCryptex, kLen) &&
+                         (!guest_path[kLen] || guest_path[kLen] == '/');
+    // iOS installers can write under /usr/local even though it reports the root mount.
+    const bool ios_local = !d::g_macos_ssv && (mount_flags & 0x4000 /*MNT_ROOTFS*/) &&
+                           !strncmp(guest_path, "/usr/local", 10) &&
+                           (!guest_path[10] || guest_path[10] == '/');
+    const bool mount_read_only = (mount_flags & 0x1 /*MNT_RDONLY*/) && !ios_local;
+    bool read_only = (mount_read_only || cryptex || d::is_macos_sealed_host_path(host_path)) &&
+                     (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode));
+    // The mount snapshot can miss an image whose reservation is being published.
+    read_only = read_only || diskimage::in_hidden_folder(guest_path) ||
+                (!strncmp(guest_path, "/Volumes/", 9) && on_attached_volume(host_path));
+    if (read_only || sandbox::host_path_denied(host_path, true)) granted &= ~W_OK;
+  }
+  return static_cast<uint32_t>(granted);
+}
+
 // `al` (an attrlist's six words) and `buf` are this process's memory: the calls check a guest's.
 Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t* al, uint64_t buf,
                    uint64_t size, uint64_t options, int fd = -1, const AttrLookup* lookup = nullptr,
@@ -1130,7 +1176,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
     int fd = -1;
     ~Pin() { if (fd >= 0) close(fd); }
   } pin;
-  const char* locked_path = fd < 0 && d::g_macos_ssv && (common & 0x100000) ? host_path : nullptr;
+  const char* locked_path = fd < 0 && d::tracks_documents() && (common & 0x100000) ? host_path : nullptr;
   AttrHold order(locked_path, locked_path);
   if (locked_path) {
     pin.fd = open(host_path, O_PATH | O_CLOEXEC | (nofollow ? O_NOFOLLOW : 0));
@@ -1157,8 +1203,8 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
   } else r = nofollow ? lstat(host_path, &st) : stat(host_path, &st);
   if (r != 0) return Sys::fail(d::err(errno));
   if (dir_only && !S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTDIR_);
-  bool need_owner = (common & (0x8000u | 0x10000u)) != 0;
-  bool need_mode = (common & 0x20000u) != 0;
+  bool need_owner = (common & (0x8000u | 0x10000u | 0x200000u)) != 0;
+  bool need_mode = (common & (0x20000u | 0x200000u)) != 0;
   if (pin.fd >= 0 && !S_ISLNK(st.st_mode) && (need_owner || need_mode)) {
     // O_PATH cannot use fgetxattr. Keep owner and mode on this same inode.
     char proc[32];
@@ -1204,6 +1250,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
   if (ext & kCmnExtNoFirmlinkPath) fixed += 8;
   if (ext & kCmnExtRealDev) fixed += 4;
   if (ext & kCmnExtRealFsid) fixed += 8;
+  if (ext & kCmnExtFlags) fixed += 8;
 
   AttrOut o{reinterpret_cast<uint8_t*>(buf), static_cast<uint32_t>(std::min<uint64_t>(size, UINT32_MAX)), 4, fixed, false};
   // ATTR_CMN_ERROR comes right after the returned set, out of bit order, and only when
@@ -1229,7 +1276,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
     d::whole_second_times(st);         // as stat reports them (darwin.h)
   }
   uint32_t flags = 0, document = 0;
-  if (d::g_macos_ssv && (rc & 0x100000)) {
+  if (d::tracks_documents() && (rc & 0x100000)) {
     AttrHold hold(st);
     if (int e = document_flags(fd, &flags, &document)) return Sys::fail(e);
   } else if (rc & 0x40000) {
@@ -1311,7 +1358,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
       case 0x40000: o.put32(flags); break;
       case 0x80000: o.put32(0); break;
       case 0x100000: o.put32(document); break;
-      case 0x200000: o.put32(7); break;  // user access: R|W|X
+      case 0x200000: o.put32(user_access(host_path, guest_path, st, mnt.flags)); break;
       case 0x400000: {  // ATTR_CMN_EXTENDED_SECURITY: the stored kauth_filesec, if any
         uint8_t acl[d::kAclMaxSize];
         ssize_t alen = d::get_guest_acl(host_path, fd, !nofollow, acl, sizeof acl);
@@ -1393,7 +1440,12 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
           // macOS assigns and keeps document IDs on the Data volume (set_guest_flags gives
           // one under UF_TRACKED and writes it beside the flags in user.idroid.flags), so the
           // capability is advertised there; the sealed system volume has none.
-          const uint32_t documents = (d::g_macos_ssv && mnt.fsid == kMacData.fsid) ? 0x80000u : 0u;
+          // iOS keeps them on /private/var. This says nothing about write generation counts, a
+          // separate capability.
+          const uint32_t documents = ((d::g_macos_ssv && mnt.fsid == kMacData.fsid) ||
+                                      (d::g_ios_documents && !strcmp(mnt.on, "/private/var")))
+                                         ? 0x80000u
+                                         : 0u;
           const uint32_t fmt_caps = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | sensitive | 0x200 | 0x400 | 0x800 |
                                     0x2000 | (path_from_id ? 0x4000u : 0u) | 0x20000 | documents |
                                     (joined ? 0x01000000u /*VOL_CAP_FMT_VOL_GROUPS*/ : 0u) |
@@ -1454,8 +1506,12 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
         case 0x10000000: case 0x20000000: o.put64(0); break;  // QUOTA_SIZE, RESERVED_SIZE
         case 0x40000000: {
           // ATTRIBUTES: valid then native attribute sets (common, vol, dir, file, fork)
-          uint32_t sets[10] = {kCmnKnown, vol_known, kDirKnown, kFileKnown, 0,
-                               kCmnKnown, vol_known, kDirKnown, kFileKnown, 0};
+          // The fork sets name the ATTR_CMNEXT attributes the volume answers: the extended
+          // common attributes live in the fork group. Without them CoreServicesInternal never
+          // asks for ATTR_CMNEXT_REALDEVID, gives every item of the joined System/Data tree the
+          // System volume's device, and Finder refuses to change any.
+          uint32_t sets[10] = {kCmnKnown, vol_known, kDirKnown, kFileKnown, kCmnExtKnown,
+                               kCmnKnown, vol_known, kDirKnown, kFileKnown, kCmnExtKnown};
           o.put(sets, 40);
           break;
         }
@@ -1466,7 +1522,12 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
     for (int b = 0; b < 6; ++b) {
       if (!(rd & (1u << b))) continue;
       switch (1u << b) {
-        case 0x1: o.put32(static_cast<uint32_t>(st.st_nlink)); break;
+        // LINKCOUNT: the hard links to the directory, which a volume without directory
+        // hard links answers with 1 (XNU's default, vfs_attrlist.c). st_nlink counts "."
+        // and each subdirectory's ".." too, so it is 2 or more, and above 1 a directory
+        // reads as a hard link: to XNU's vnode_hasmultipath, and to CarbonCore, which sets
+        // kFSNodeHardLinkMask.
+        case 0x1: o.put32(1); break;
         case 0x2: {
           uint32_t n = 0;
           if (DIR* dd = opendir(host_path)) {
@@ -1525,6 +1586,9 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, const uint32_t
     int32_t fs[2] = {mnt.fsid, mount_type(mnt)};
     o.put(fs, sizeof fs);
   }
+  // EF_*, each a promise about the file (no xattrs, shared blocks, ...): none is made. Every program
+  // asks for its directory's as it starts, and complains to syslogd where there is no answer.
+  if (ext & kCmnExtFlags) o.put64(0);
   uint32_t total = o.var;
   if (o.overflow && !(options & 0x4 /*FSOPT_REPORT_FULLSIZE*/))
     total = static_cast<uint32_t>(std::min<uint64_t>(size, UINT32_MAX));
@@ -1767,15 +1831,19 @@ int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own) {
 // Finish interrupted saves first while the original name is still visible
 // through /proc/self/fd, including when another process keeps the file open.
 Sys unlink_file(const char* name) {
-  if (!d::g_macos_ssv) {
+  auto unlink_untracked = [&] {
     struct stat st;
     bool was_lnk = g_symlink_modes && g_symlink_modes->count.load(std::memory_order_acquire) != 0 &&
                    lstat(name, &st) == 0 && S_ISLNK(st.st_mode) && st.st_nlink <= 1;
     Sys r = host(path::unlink_file(name));
     if (!r.err && was_lnk) forget_symlink_mode(st.st_dev, st.st_ino);
     return r;
-  }
+  };
+  if (!d::tracks_documents()) return unlink_untracked();
   AttrHold order(name, name);
+  // A new staged replacement needs this same name lock. With no flags
+  // there is nothing to recover, even if an open fd outlives the name.
+  if (d::g_ios_documents && d::absent_guest_flags(name)) return unlink_untracked();
   int fd = open(name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return Sys::fail(d::err(errno));
   struct stat st;
@@ -1844,7 +1912,7 @@ EventFile::EventFile(int32_t event, const char* host) : type(event) {
   file.uid = st.st_uid;
   if (type == fsevents::kCreateFile && !(file.mode & fsevents::kModeHardLink)) return;  // new: none yet
   uint32_t flags, document;
-  if (d::g_macos_ssv && d::read_guest_flags(host, -1, false, &flags, &document) == 0) file.document = document;
+  if (d::tracks_documents() && d::read_guest_flags(host, -1, false, &flags, &document) == 0) file.document = document;
 }
 
 void EventFile::post(const EventFile* to) const {
@@ -1875,10 +1943,16 @@ Sys rename_files(const char* from, const char* to, unsigned flags) {
     return res;
   };
   const bool swap = flags & 2u;  // RENAME_EXCHANGE
-  if (!d::g_macos_ssv) return perform();
+  if (!d::tracks_documents()) return perform();
   // A second save to the same name must pin the new target, not the
   // previous one. The inode locks alone cannot serialize that lookup.
   AttrHold order(from, to);
+  // An ordinary move to an absent name has no target ID to transfer.
+  // Leave exchanges, replacements and any uncertain lookup on the full path.
+  if (d::g_ios_documents && !swap && d::absent_guest_flags(from)) {
+    struct stat target;
+    if (lstat(to, &target) && errno == ENOENT) return perform();
+  }
   // Pin both objects: a second rename must not transfer a document ID to
   // an unrelated replacement. O_PATH also leaves guest record locks alone.
   struct File {
@@ -2814,7 +2888,7 @@ bool preboot_path(int32_t fsid, uint64_t ino, char* out, size_t cap) {
     shm::Hold h(g_ino_cache->preboot_lock);
     index = g_ino_cache->preboot.load(std::memory_order_relaxed);
     if (!index) {
-      if (path::resolve(kMacPreboot, true, host) || volume_dev(host) != fsid) return false;
+      if (path::resolve_real(kMacPreboot, true, host) || volume_dev(host) != fsid) return false;
       int fd = open(host, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
       if (fd < 0) return false;
       index = shm::make<PrebootIndex>();
@@ -2846,7 +2920,7 @@ bool preboot_path(int32_t fsid, uint64_t ino, char* out, size_t cap) {
   char* guest = buf + pos;
   memcpy(guest, kMacPreboot, sizeof kMacPreboot - 1);
   struct stat st;
-  if (path::resolve(guest, false, host) || volume_dev(host) != fsid ||
+  if (path::resolve_real(guest, false, host) || volume_dev(host) != fsid ||
       lstat(host, &st) || static_cast<uint64_t>(st.st_ino) != ino) return false;
   record_inode_path(fsid, ino, guest);
   memcpy(out, guest, sizeof buf - pos);
@@ -2988,7 +3062,7 @@ template <class T>
   }
   const size_t len = strlen(guest);
   struct stat st;
-  if (len >= cap || path::resolve(guest, false, host) != 0 || lstat(host, &st) != 0 ||
+  if (len >= cap || path::resolve_real(guest, false, host) != 0 || lstat(host, &st) != 0 ||
       static_cast<uint64_t>(st.st_ino) != ino || !S_ISDIR(st.st_mode) ||
       !identity_matches(fsid, host)) {
     return false;
@@ -3023,7 +3097,7 @@ bool find_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap, const ch
     memcpy(parent, stale, len);
     parent[len] = 0;
     int budget = 4096;
-    if (path::resolve(parent, true, host) == 0 &&
+    if (path::resolve_real(parent, true, host) == 0 &&
         find_inode_at(host, parent, fsid, ino, out, cap, kInodeWalkDepth, &budget, nullptr, 0))
       return true;
   }
@@ -3031,7 +3105,7 @@ bool find_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap, const ch
   auto try_root = [&](const char* r, int start_depth, int* budget,
                       const char* const* skip, size_t n_skip, Walk walk = Walk::Tree) -> bool {
     char h[path::kMax];
-    if (path::resolve(r, true, h) != 0) return false;
+    if (path::resolve_real(r, true, h) != 0) return false;
     struct stat st;
     if (lstat(h, &st) == 0 && identity_matches(fsid, h) && static_cast<uint64_t>(st.st_ino) == ino) {
       record_inode_path(volume_dev(h), st.st_ino, r);
@@ -3092,6 +3166,15 @@ bool find_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap, const ch
     int budget = kPriorityBudget;
     if (try_root(r, kPriorityDepth, &budget, nullptr, 0)) return true;
     if (budget > 0) completed[n_completed++] = r;
+  }
+
+  // The folders for temporary files, with budgets of their own: after the larger roots below
+  // nothing was left to find a file there with. The last is for iCloud Drive's uploads, which
+  // cloudd opens by id.
+  for (const char* r : {"/private/var/tmp", "/private/tmp",
+                        "/private/var/mobile/Library/Application Support/CloudDocs/session"}) {
+    int budget = 2048;
+    if (try_root(r, 0, &budget, nullptr, 0)) return true;
   }
 
   // Then all of those places, with the full original 4096-entry budget.
@@ -3505,6 +3588,23 @@ int sem_host_path(const char* nm, char* hp, size_t cap) {
 }
 }  // namespace
 
+Sys file_sync(int fd, bool data_only) {
+  struct stat st;
+  if (fstat(fd, &st)) return Sys::fail(d::EBADF_);
+  // A descriptor that is no file's (a pipe, a socket) has nothing to write out.
+  if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && is_anonymous_pipe(fd))) return Sys::fail(d::EINVAL_);
+  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return Sys::ok();
+  // The disk can take its time: a thread pool's worker lets the next one run meanwhile.
+  threads::BlockingGuard bg;
+  int r;
+  do r = data_only ? fdatasync(fd) : fsync(fd);
+  while (r != 0 && errno == EINTR);
+  // Anything else is answered as before: EINVAL and EROFS of a file system that has nothing to
+  // write, and EBADF of an O_EVTONLY descriptor, which is O_PATH here and not flushed by Linux.
+  if (r != 0 && (errno == EIO || errno == ENOSPC || errno == EDQUOT)) return Sys::fail(d::err(errno));
+  return Sys::ok();
+}
+
 // freadlink: the target of the link an O_SYMLINK descriptor holds. Validate the open
 // descriptor with fstat first so non-link descriptors return EINVAL (Linux readlinkat
 // with an empty path returns ENOENT on regular files) and read directly from the fd.
@@ -3519,6 +3619,42 @@ Sys freadlink(int fd, uint64_t buf, size_t cap) {
   const size_t take = std::min(cap, static_cast<size_t>(n));
   if (take && !copy_out(buf, target, take)) return Sys::fail(d::EFAULT_);
   return Sys::ok(take);
+}
+
+// mknod/mknodat: FIFOs are allowed for any user (via mkfifo); character and block nodes
+// require the superuser, and are refused then: a guest may never create nodes of the host's devices.
+// Matches XNU: S_IFSOCK and other file types return EINVAL, and the process umask applies.
+Sys make_node(const char* guest_path, int64_t dirfd, uint32_t mode) {
+  const uint32_t type = mode & S_IFMT;
+  // XNU checks superuser privilege for non-FIFO nodes before lookup and type validation.
+  if (type != S_IFIFO && proc::cred().euid) return Sys::fail(d::EPERM_);
+  char hp[path::kMax];
+  int e = at_path(dirfd, guest_path, false, hp);
+  if (e) return Sys::fail(e);
+  if (taken(hp)) return Sys::fail(d::EEXIST_);
+  if (sandbox::host_path_denied(hp, true, "file-write-create")) return Sys::fail(d::EPERM_);
+  if (!path::may_make(hp)) return Sys::fail(d::EILSEQ_);
+  VolumePlaces places(hp);
+  if (d::is_read_only_host_path(hp)) return Sys::fail(d::EROFS_);
+  if (type != S_IFIFO) {
+    struct stat st{};
+    // Check that the parent directory exists before rejecting unsupported node types.
+    char parent[path::kMax];
+    strncpy(parent, hp, sizeof parent - 1);
+    parent[sizeof parent - 1] = 0;
+    char* slash = strrchr(parent, '/');
+    if (slash) {
+      if (slash == parent) slash[1] = 0;
+      else *slash = 0;
+      if (stat(parent, &st) != 0) return Sys::fail(d::err(errno));
+      if (!S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTDIR_);
+    }
+    return Sys::fail(type == S_IFCHR || type == S_IFBLK ? d::ENOTSUP_ : d::EINVAL_);
+  }
+  if (mkfifo(hp, static_cast<mode_t>(mode & 07777)) != 0) return Sys::fail(d::err(errno));
+  d::set_owner(hp, -1, proc::cred().euid, proc::cred().egid, true, true);
+  event_created(hp);
+  return Sys::ok();
 }
 
 Sys named_sem_open(const char* nm, int oflag, uint32_t value) {
@@ -4582,17 +4718,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       *out = host(ftruncate(static_cast<int>(a[0]), static_cast<off_t>(a[1])));
       return true;
-    // Same strategy as F_FULLFSYNC / F_BARRIERFSYNC in do_fcntl: keep SQLite and app
-    // installs from stalling on host block-device flushes during boot.
-    // A descriptor that is no file's (a pipe, a socket) has nothing to write out: EINVAL.
-    // fdatasync asks for less than fsync and is answered the same way.
-    case B_fsync: case B_fsync_nocancel: case B_fdatasync: {
-      struct stat st;
-      if (fstat(static_cast<int>(a[0]), &st)) *out = Sys::fail(d::EBADF_);
-      else if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && is_anonymous_pipe(static_cast<int>(a[0])))) *out = Sys::fail(d::EINVAL_);
-      else *out = Sys::ok();
+    case B_fsync: case B_fsync_nocancel: case B_fdatasync:
+      *out = file_sync(static_cast<int>(a[0]), n == B_fdatasync);
       return true;
-    }
     case B_sync: *out = Sys::ok(); return true;
     // MAC label calls (security/mac_base.c), above mac_externalize_none's shortcut.
     case B___mac_get_proc:
@@ -4966,6 +5094,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (fstat(fd, &st)) { *out = Sys::fail(d::EBADF_); return true; }
       if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && is_anonymous_pipe(fd))) { *out = Sys::fail(d::ENOTSUP_); return true; }
       if (!lock) { *out = Sys::fail(d::EBADF_); return true; }
+      if (lock != LOCK_UN) note_description_lock(fd);
       threads::BlockingGuard bg(lock != LOCK_UN && !(op & LOCK_NB));
       *out = host(flock(fd, lock | (op & LOCK_NB)));
       if (lock == LOCK_UN && !out->err) kevent::file_event(fd, kevent::kNoteFunlock);
@@ -5001,28 +5130,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       return true;
     }
-    case B_mknod: case B_mknodat:
-    case B_mkfifo: case B_mkfifoat: case B_mkfifo_extended: {
-      const bool relative = n == B_mkfifoat || n == B_mknodat;
-      const mode_t mode = static_cast<mode_t>(a[n == B_mkfifo_extended ? 3 : relative ? 2 : 1]);
-      if ((n == B_mknod || n == B_mknodat) && !S_ISFIFO(mode)) {
-        // A guest may never create Android host device nodes.
-        *out = Sys::fail(proc::cred().euid ? d::EPERM_ :
-                         S_ISCHR(mode) || S_ISBLK(mode) ? d::ENOTSUP_ : d::EINVAL_);
-        return true;
-      }
+    case B_mknod: case B_mknodat: case B_mkfifo: case B_mkfifoat: case B_mkfifo_extended: {
+      const bool node = n == B_mknod || n == B_mknodat, relative = n == B_mkfifoat || n == B_mknodat;
+      const uint32_t mode = static_cast<uint32_t>(a[n == B_mkfifo_extended ? 3 : relative ? 2 : 1]);
       if (n == B_mkfifo_extended && (e = copy_in_filesec(a[4]))) { *out = Sys::fail(e); return true; }
-      if ((e = at(relative ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[relative ? 1 : 0], false, hp))) {
-        *out = Sys::fail(e);
-        return true;
-      }
-      if (taken(hp)) { *out = Sys::fail(d::EEXIST_); return true; }
-      if (sandbox::host_path_denied(hp, true, "file-write-create")) { *out = Sys::fail(d::EPERM_); return true; }
-      if (!path::may_make(hp)) { *out = Sys::fail(d::EILSEQ_); return true; }
-      VolumePlaces places(hp);
-      if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
-      *out = host(mkfifo(hp, mode & 07777));
-      if (!out->err) event_created(hp);
+      if ((e = copy_in_path(a[relative ? 1 : 0], gpath))) { *out = Sys::fail(e); return true; }
+      *out = make_node(gpath, relative ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_,
+                       node ? mode : S_IFIFO | (mode & 07777));
       return true;
     }
     case B_searchfs:
@@ -5301,7 +5415,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       while (true) {
         off_t pos = lseek(dfd, 0, SEEK_CUR);
         long nb = syscall(SYS_getdents64, dfd, dbuf, sizeof dbuf);
-        if (nb <= 0) break;
+        if (nb < 0) {
+          *out = count ? Sys::ok(count) : Sys::fail(d::err(errno));
+          return true;
+        }
+        if (!nb) break;
         bool full = false;
         for (long i = 0; i < nb;) {
           auto* de = reinterpret_cast<struct dirent64*>(dbuf + i);
@@ -5309,8 +5427,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) { pos = de->d_off; continue; }
           const size_t bytes = strlen(de->d_name) + 1;
           if (hbase + bytes > sizeof ch || gbase + bytes > sizeof cg) {
-            pos = de->d_off;  // Never use a truncated name to look up another entry.
-            continue;
+            lseek(dfd, pos, SEEK_SET);
+            *out = count ? Sys::ok(count) : Sys::fail(d::ENAMETOOLONG_);
+            return true;
           }
           memcpy(ch + hbase, de->d_name, bytes);
           memcpy(cg + gbase, de->d_name, bytes);
@@ -5326,9 +5445,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
                                  kFsoptNoFollow | kFsoptCmnExtended | (a[4] & (0x8 /*FSOPT_PACK_INVAL_ATTRS*/ | kFsoptReturnRealDev)),
                                  -1, nullptr, &bulk);
           if (r.err) {
-            // A failed document lookup must not silently hide a Mac file.
+            // A failed document lookup must not silently hide a file.
             // Return completed records first, then retry from this entry.
-            if (d::g_macos_ssv && (al[1] & 0x100000) && r.err != d::ENOENT_) {
+            if (d::tracks_documents() && (al[1] & 0x100000) && r.err != d::ENOENT_) {
               lseek(dfd, pos, SEEK_SET);
               *out = count ? Sys::ok(count) : r;
               return true;
@@ -5356,7 +5475,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           pos = de->d_off;
         }
         lseek(dfd, pos, SEEK_SET);
-        if (full) break;
+        if (full) {
+          // A zero count means end of directory. Keep an unreturned
+          // entry pending so the caller can retry with a larger buffer.
+          *out = count ? Sys::ok(count) : Sys::fail(d::ERANGE_);
+          return true;
+        }
       }
       *out = Sys::ok(count);
       return true;
