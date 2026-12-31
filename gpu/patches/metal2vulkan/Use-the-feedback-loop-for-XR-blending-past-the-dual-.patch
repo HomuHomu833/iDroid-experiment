@@ -21,7 +21,7 @@ Signed-off-by: Homura <egzozu.be.bas@gmail.com>
  4 files changed, 72 insertions(+), 10 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 41d5b8d0c221312aff3c781a9768915c522c030f..87e230ddbe943c812f4e9890e9f0fab713b31b2c 100644
+index f3c5d0ac37a86cacc5f64f9959bfe6b723d33ff4..e9df141c5ebfc058f280a7c76c7f260432b75196 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -58,7 +58,7 @@ mod tests;
