@@ -508,7 +508,7 @@ void test_fdinfo() {
   int32_t dev = 0;
   memcpy(&dev, vnode_info + 24, sizeof dev);
   check(!r.err && r.v0 == sizeof vnode_info && dev == trap::kVolume, "vnode flavor of another process");
-  check(call_proc(3, 200, 1, pfd[0], nullptr, 0).err == d::EBADF_, "vnode flavor on another's pipe returns EBADF");
+  check(call_proc(3, 200, 1, pfd[0], any, sizeof any).err == d::EBADF_, "vnode flavor on another's pipe returns EBADF");
   check(fcntl(next, F_GETFD) < 0 && trap::g_pending_opens.empty(), "vnode flavor leaves no descriptor open");
   g_caller_cred = {501, 501, 501, 501, 501, 501};
   close(file);
