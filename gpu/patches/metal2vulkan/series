@@ -124,4 +124,6 @@ Runtime-keep-a-pass-that-reads-in-place-off-transien.patch
 Runtime-give-memoryless-scratch-with-ShaderRead-usag.patch
 Runtime-let-transient-colours-read-in-place-share-an.patch
 Runtime-load-a-pass-that-reads-in-place-before-the-s.patch
+Runtime-probe-linear-RT-plane-layout-and-honor-verif.patch
+Runtime-import-Android-dma-heap-for-Shared-pool.patch
 Use-the-feedback-loop-for-XR-blending-past-the-dual-.patch

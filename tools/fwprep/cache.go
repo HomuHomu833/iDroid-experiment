@@ -351,6 +351,18 @@ var codePatches = []codePatch{
 	// Forcing just the Espresso engine later fails during upsampling.
 	{addr: 0x1A5F10D10, phone: true, sum: "d03414dba7970e7ba2c1f5520768ee55f916496a57c2b2baeaf3aa2f2b51cbe6",
 		words: []uint32{branch(0x1A5F10D10, 0x1A5EA3D14) | 0x80000000}},
+	// FileProviderDaemon (24B156): with an Apple Account signed in, iCloud Drive's domain cannot
+	// start: FileProvider wants a volume with write generation counts, which ikernel does not
+	// have and so does not advertise, and gives up with ENODEV. fileproviderd then loads the
+	// domain anew, "unable to start". -[FPDDomain shouldDisconnectWithStartupError] says whether
+	// it gets the backend that does nothing; it knows a full disk and two errors of FileProvider's
+	// own, and for any other the domain is started again, fails again, and so on some 18 times a
+	// second (a whole CPU, for as long as iOS runs). Have it say yes to the others too: its cbz
+	// for a domain that is not being migrated goes to the mov w0, #1 before the epilogue and not
+	// past it. The domain stays off until fileproviderd next starts, which tries it once. One
+	// that starts is never asked.
+	{addr: 0x1D89DFA94, phone: true, sum: "374e02cecb3dbb63f0d12ee1f8dcdee3cb950884bd9b75a5f0db587f2cbc8ecf",
+		words: []uint32{cbz64(0x1D89DFA94, 0, 0x1D89DFA6C)}},
 }
 
 const fullScreenPC = 0x226A19290
@@ -1744,7 +1756,7 @@ var syncCache = func(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
+	phoneCachePatchVersion = "phone-16\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: a FileProvider domain that cannot start stays off
 )
 
 func refreshCachePatches(root string) error {

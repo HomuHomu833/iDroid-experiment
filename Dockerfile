@@ -49,7 +49,7 @@ RUN CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o /build/fwpr
       done; \
     } > /build/NOTICES.txt
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       ca-certificates \
       zlib1g \
