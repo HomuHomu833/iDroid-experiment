@@ -70,6 +70,14 @@ ANDROID_STUBS = {
 }
 
 PANEL_STUBS = {
+    "Gpu": """
+        static final String NATIVE_DRIVERS = "drivers", MAC_GL_ENGINES = "mac/", MAC_GL_ENGINE = "mac/engine",
+                IOS_GL_ENGINES = "ios";
+        enum DriverMode {
+            AUTO, RADV;
+            static DriverMode current(android.content.Context c) { return AUTO; }
+        }
+    """,
     "BundleAssets": """
         public static java.io.File stampFile(java.io.File dir, String prefix, java.io.File to) { return null; }
         public interface ModeSetter { void set(java.io.File f, int mode) throws java.io.IOException; }

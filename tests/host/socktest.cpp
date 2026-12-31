@@ -212,7 +212,7 @@ void shut(int) {}
 // and owncontainertest.cpp do): it refuses the one name the test below binds to, so that a
 // Unix address is shown to reach the policy, and allows every other.
 namespace sandbox {
-bool host_path_denied(const char* path, bool) {
+bool host_path_denied(const char* path, bool, const char*) {
   return path && strstr(path, "denied-by-policy") != nullptr;
 }
 }  // namespace sandbox

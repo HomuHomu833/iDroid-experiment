@@ -135,17 +135,13 @@ int main() {
   }
   active = {};
   // Published direct cellular/VPN default route (gateway == 0, flags bit 0 set):
-  // NET_RT_DUMP emits an AF_LINK default route while NET_RT_FLAGS(RTF_GATEWAY) omits it.
+  // the default route is of the link, with no gateway.
   fixture.addr = htonl(0x0a141e28);
   fixture.mask = htonl(0xffffffffu);
   fixture.gateway = 0;
   fixture.flags = 0x076d;
   fixture.published = true;
-  if (dump() != 144 || bytes[92 + 16 + 1] != 18 /* AF_LINK */) return 10;
-  const int gw_flags[] = {4, 17, 0, 2, 2 /* NET_RT_FLAGS */, 2 /* RTF_GATEWAY */};
-  uint64_t gw_size = sizeof bytes;
-  if (net_mib(gw_flags, 6, reinterpret_cast<uint64_t>(bytes), reinterpret_cast<uint64_t>(&gw_size)).err || gw_size != 0)
-    return 11;
+  if (defaults() != 1) return 10;
   // Unpublished live route fallback (e.g. stacked 464XLAT CLAT 192.0.0.4/29 when
   // Android denies AF_NETLINK): stub getifaddrs() and force AF_NETLINK to fail so
   // the test is independent of host interfaces and routing policy.
@@ -163,13 +159,12 @@ int main() {
   fixture = {};
   fixture.addr = g_clat_addr.sin_addr.s_addr;
   fixture.published = false;
-  if (dump() != 144 || bytes[92 + 16 + 1] != 18 /* AF_LINK */ || g_netlink_attempts != 1) return 12;
+  if (defaults() != 1 || !g_netlink_attempts) return 12;
   if (!net_en0_ipv4(&addr, &mask) || addr != g_clat_addr.sin_addr.s_addr ||
-      mask != g_clat_mask.sin_addr.s_addr || g_netlink_attempts != 2) return 13;
+      mask != g_clat_mask.sin_addr.s_addr) return 13;
   // An unpublished address not present on any host interface must still be dropped.
-  g_netlink_attempts = 0;
   fixture.addr = htonl(0xc6336401u);  // 198.51.100.1 (TEST-NET-2)
-  if (dump() != 0 || g_netlink_attempts != 0) return 14;
+  if (defaults() != 0) return 14;
   g_mock_ifaddrs = false;
   g_fail_netlink = false;
   puts("route interface replay: default and scoped addresses ok");

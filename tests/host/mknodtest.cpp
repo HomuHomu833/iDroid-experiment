@@ -16,6 +16,7 @@
 #include <cstring>
 
 #include "../../kernel/darwin.h"
+#include "../../kernel/fsevents.h"
 #include "../../kernel/path.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/shm.h"
@@ -40,8 +41,12 @@ void logf(const char* fmt, ...) {
   abort();
 }
 namespace sandbox {
-bool host_path_denied(const char*, bool) { return false; }
+bool host_path_denied(const char*, bool, const char*) { return false; }
 }  // namespace sandbox
+namespace fsevents {
+std::atomic<uint32_t>* g_wanted = nullptr;
+void post(int32_t, int32_t, uint64_t, const File&, const File*) {}
+}  // namespace fsevents
 namespace trap {
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!src) return false;

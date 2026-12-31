@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "../../kernel/ipc.h"
 #include "../../kernel/threads.h"
@@ -121,12 +122,18 @@ uint32_t live_threads(LiveThread*, uint32_t) { return 0; }
 uint32_t thread_suspend_port(uint32_t) { return 0; }
 uint32_t thread_resume_port(uint32_t) { return 0; }
 uint32_t thread_terminate_port(uint32_t) { return 0; }
+int thread_suspend_token(uint32_t) { return 0; }
+int thread_resume_token(uint64_t) { return 0; }
+void thread_tokens_gone(uint64_t) {}
+bool thread_port_is_current(uint32_t) { return false; }
+int thread_set_state_port(uint32_t, uint32_t, const uint32_t*, uint32_t) { return 0; }
+void post_sigsys_to_caller() {}
 int thread_get_state_port(uint32_t, uint32_t, uint32_t*, uint32_t*) { return 0; }
 int thread_info_port(uint32_t, int32_t, uint32_t*, uint32_t*) { return 0; }
 bool thread_with_port_key(uint32_t, void (*)(ThreadHost*, uint64_t, void*), void*) { return false; }
 namespace threads {
 bool qos_nice_apply_policy(uint32_t, qos_nice::PolicyAction) { return false; }
-int spawn_state(const GuestState&, uint32_t) { return 0; }
+int spawn_state(const GuestState&, uint32_t, bool) { return 0; }
 }
 namespace path { const char* shm_dir() { return "/tmp"; } }
 namespace iosurface { void port_gone(uint32_t) {} }
@@ -138,12 +145,16 @@ namespace kcdata { int map_into_self(uint64_t, uint64_t*, uint64_t*) { return -1
 namespace iokit {
 int serve(mig::Kobj, const mig::Request&, mig::ReplySpec&) { return -1; }
 int user_client_trap(const uint64_t*) { return -1; }
+bool is_kext_load_history_request(const std::string&) { return false; }
 }
 namespace trap {
 int32_t audit_auid_of(int32_t) { return -1; }
 AuditIdentity audit_identity_of_pid(int32_t) { return {}; }
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
 const char* mach_name(int) { return "?"; }
+const char* kernel_version() { return ""; }
+bool platform_binary_of(int32_t) { return false; }
+uint32_t security_config_of(int32_t, bool*) { return 0; }
 uint32_t received_persona(uint32_t sent) { return sent; }
 void task_counters(int, uint8_t (&)[96], bool) {}
 }
@@ -157,6 +168,7 @@ int host_pids(int*, int) { return 0; }
 bool image_of(int, char*, size_t, ExecImage*) { return false; }
 MemoryPressure memory_pressure() { return {}; }
 uint32_t persona_of_pid(int32_t) { return 0; }
+bool swap_footprint_limit(int32_t, int32_t, int32_t*) { return false; }
 int32_t self_pid() { return 0; }
 bool set_task_role_of_pid(int32_t, int) { return false; }
 bool set_task_suppression_of_pid(int32_t, const TaskSuppressionPolicy&) { return false; }
